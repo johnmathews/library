@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.5.1: the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.5.1. Moved verbatim to the archive; checked that the pointer's links resolve and `uv run python scripts/check_docs.py` accepts the file. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (§1.5: the rate-limit sentence names all four OAuth endpoints, the trusted-proxy check and the known-device lockout). Earlier the same day (§1.5.1: the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.5's rate-limit sentence, checked against `auth/ratelimit.py` and `api/auth.py`. Earlier the same day, partial, scoped to §1.5.1. Moved verbatim to the archive; checked that the pointer's links resolve and `uv run python scripts/check_docs.py` accepts the file. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -351,10 +351,14 @@ by a user approving it on the web app's consent page (`/oauth/consent`)
 from a signed-in browser session — the session that started the flow.
 Each user sees and disconnects their own apps under Settings → Connected
 apps; disabling a user revokes all of them. See [mcp.md](mcp.md) and
-[api.md §1.9.4](api.md). Failed logins and `POST /mcp/token` / `/mcp/register` are
-rate-limited in-process, per client (the socket peer, or the header named by
-`LIBRARY_TRUSTED_CLIENT_IP_HEADER`); see [api.md §1.9.1](api.md),
-[mcp.md §1.4](mcp.md) and [deployment.md §1.5.1](deployment.md).
+[api.md §1.9.4](api.md). Failed logins and the OAuth endpoints (`/mcp/token`,
+`/mcp/register`, `/mcp/authorize`, `/mcp/revoke`) are rate-limited in-process,
+per client: the socket peer, or the header named by
+`LIBRARY_TRUSTED_CLIENT_IP_HEADER` when the peer is a proxy inside
+`LIBRARY_TRUSTED_PROXY_CIDRS`. Login failures from a browser the user has
+signed in on before count separately from everyone else's, so a stranger cannot
+lock the owner out; see [api.md §1.9.1](api.md), [mcp.md §1.4](mcp.md) and
+[deployment.md §1.5.1](deployment.md).
 
 A single boolean **admin** role (`users.is_admin`) layers on top: admins
 gate global project mutations and an admin-only views surface

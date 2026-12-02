@@ -1,7 +1,7 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.2.1: any user can create a project or matter by use, through PATCH, Ask and MCP; only the dedicated write routes are admin-only).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.2.1. Read `documents_service.apply_document_update` (`get_or_create_project` / `get_or_create_matter`), its callers `edit_document` in `api/documents.py`, `ask/engine.py` and `mcp_server.py`, and `require_admin` on the write routes in `api/projects.py` and `api/matters.py`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (§1.1.1 and §1.2.2: new passwords must pass the password policy; the admin API refuses one that fails with a `422`, the CLI warns and saves it). Earlier the same day, §1.2.1: any user can create a project or matter by use, through PATCH, Ask and MCP; only the dedicated write routes are admin-only.
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.1.1 and §1.2.2's `POST /api/admin/users` row. Read `create_user` in `api/admin/users.py` and `user_add` / `user_passwd` in `cli.py`, and ran `tests/test_admin_api.py` and `tests/test_cli.py` (the policy tests seen red first). Earlier the same day, partial, scoped to §1.2.1. Read `documents_service.apply_document_update` (`get_or_create_project` / `get_or_create_matter`), its callers `edit_document` in `api/documents.py`, `ask/engine.py` and `mcp_server.py`, and `require_admin` on the write routes in `api/projects.py` and `api/matters.py`. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
@@ -38,6 +38,10 @@ library user add alice --admin
 
 `library user list` shows each account's role and active state.
 
+`library user add` and `library user passwd` check the password against the
+same policy as the admin API ([api.md §1.9](api.md)). A password that fails
+prints a `warning:` with the reason and is saved anyway.
+
 ## 1.2 What admin gates
 
 ### 1.2.1 Project and matter mutations
@@ -70,7 +74,7 @@ All under `require_admin`:
 | `GET /api/admin/architecture` | `docs/architecture.md` + `docs/ingestion.md` as markdown (rendered client-side) |
 | `GET /api/admin/coverage` | backend + frontend coverage % vs gate, plus per-file detail (file counts, lowest-covered files), from the CI-baked summary (§1.4) |
 | `GET /api/admin/users` | every user (role + active state, no secrets) |
-| `POST /api/admin/users` | create a user (optionally admin); also links a recipient (§1.2.4) |
+| `POST /api/admin/users` | create a user (optionally admin); also links a recipient (§1.2.4). The password must pass the policy in [api.md §1.9](api.md) (15 to 64 characters, not a common or breached password); one that fails gets a `422` whose `detail` says why, and the Users panel shows it |
 | `PATCH /api/admin/users/{id}` | promote/demote and activate/deactivate |
 | `DELETE /api/admin/users/{id}` | delete a user (guarded: not yourself, not the last admin) (§1.2.4) |
 | `POST /api/admin/recipients` | create a recipient (dedupes case-insensitively) (§1.2.3) |

@@ -6,16 +6,21 @@ shapes rather than exact table contents.
 """
 
 import asyncio
+import hashlib
 import json
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from library import taxonomy
+from library.auth import password_policy
+from library.config import get_settings
 from tests.conftest import AuthUser, create_user
 from tests.test_documents_api import seed_document
 
@@ -217,6 +222,50 @@ def test_create_user_then_login(admin_client: TestClient) -> None:
     assert created.status_code == 201, created.text
     assert created.json()["username"] == "w2-created"
     assert created.json()["is_admin"] is False
+
+
+def test_create_user_short_password_422_says_why(admin_client: TestClient) -> None:
+    username = f"w3-short-{uuid.uuid4().hex[:8]}"
+    response = admin_client.post(
+        "/api/admin/users", json={"username": username, "password": "hunter2hunter2"}
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "14 characters" in detail and "minimum is 15" in detail
+    assert username not in {
+        user["username"] for user in admin_client.get("/api/admin/users").json()
+    }
+
+
+def test_create_user_common_password_422(admin_client: TestClient) -> None:
+    response = admin_client.post(
+        "/api/admin/users",
+        json={"username": f"w3-common-{uuid.uuid4().hex[:8]}", "password": "passwordpassword"},
+    )
+    assert response.status_code == 422, response.text
+    assert "common" in response.json()["detail"]
+
+
+def test_create_user_breached_password_422(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    password = "plum tractor quietly orbits"
+    suffix = hashlib.sha1(password.encode()).hexdigest().upper()[5:]  # HIBP keys on SHA-1
+    monkeypatch.setenv("LIBRARY_PASSWORD_BREACH_CHECK", "true")
+    get_settings.cache_clear()
+    monkeypatch.setattr(
+        password_policy,
+        "_new_client",
+        lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, text=f"{suffix}:7"))
+        ),
+    )
+    response = admin_client.post(
+        "/api/admin/users",
+        json={"username": f"w3-breached-{uuid.uuid4().hex[:8]}", "password": password},
+    )
+    assert response.status_code == 422, response.text
+    assert "breach" in response.json()["detail"]
 
 
 def test_create_user_duplicate_409(admin_client: TestClient, auth_user: AuthUser) -> None:

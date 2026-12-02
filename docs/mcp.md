@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-11-22 (§1.2: five held mcp advisories, not four; GHSA-qx49 is client-side; fastmcp 4.2.4 still has no body-size setting; the alerts are dismissed with a pointer here). Earlier entries are in this file's history.
-**Last verified:** 2026-11-22 — method: partial, scoped to §1.2's mcp point: read the GHSA-qx49 advisory (servers not affected), grepped `src/` and `tests/` for the SDK's OAuth client classes (tests only), and grepped the fastmcp-slim 4.2.4 wheel for `max_request_body_size` (absent). Earlier, 2026-11-21: partial, scoped to "What the user sees" and "Disconnecting" against the restyle's diff of `OAuthConsentView.vue` and `SettingsView.vue`: class and logo changes only (the consent card now shows the app logo); every step and label this doc names is unchanged. Earlier, 2026-11-07: partial. §1.2's hold: the live archive has no document with source `mcp`; the output-length limit is reasoning, not measured. The mcp 1.30 point: the guard test on 1.28.1 (pass) and 1.30.0 (`413`) (journal 261107-dependabot-alerts). The rest carries forward journal 261107-library-followups-run-closed.
+**Status:** active. **Last updated:** 2026-12-02 (§1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.4's rate-limit point. Read `OAUTH_LIMITS` and `client_key` in `auth/ratelimit.py` and `OAuthRateLimit` in `app.py`, and ran `tests/test_ratelimit.py` (the authorize, revoke and trusted-proxy tests seen red first). Two other covered files changed in the same work, `auth/service.py` (login, session and known-device checks) and `config.py` (new settings for sessions, proxies and passwords); this doc describes neither change. Earlier, 2026-11-22: partial, scoped to §1.2's mcp point (GHSA-qx49 is client-side; fastmcp-slim 4.2.4 has no `max_request_body_size`). The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -593,19 +593,26 @@ the returned content, and for a file over 2 MB.
   `/mcp/authorize` (for example `invalid_scope`, or a `resource` other
   than `https://<host>/mcp`) carry no `iss`, although the metadata
   advertises `iss` support; the approve and deny redirects do carry it.
-- **Rate limits on the OAuth endpoints.** `/mcp/token` and `/mcp/register`
-  are open to the internet (§1.6), so every `POST` to them counts per
-  client: 60 per 15 minutes for the token endpoint (a refresh per
-  connector is about hourly, so this leaves room for several connectors
-  behind one shared egress address), 10 per hour for registration (once per
-  connector setup). Over the limit: `429`, `Retry-After` in seconds and
+- **Rate limits on the OAuth endpoints.** The OAuth endpoints are open to
+  the internet (§1.6), so every request to them counts per client, each
+  path in its own bucket:
+
+  | Path | Methods counted | Limit |
+  |------|-----------------|-------|
+  | `/mcp/token` | `POST` | 60 per 15 minutes (a refresh per connector is about hourly, so this leaves room for several connectors behind one shared egress address) |
+  | `/mcp/register` | `POST` | 10 per hour (once per connector setup) |
+  | `/mcp/authorize` | `GET` and `POST` | 30 per 15 minutes (each call stores a pending authorization request, so this caps how fast a caller can add rows) |
+  | `/mcp/revoke` | `POST` | 30 per 15 minutes |
+
+  Over the limit: `429`, `Retry-After` in seconds and
   `{"error": "slow_down", …}` (RFC 6749 has no 429 code; clients treat it
   as a failed request). A refused request is not counted, so waiting out
   `Retry-After` always works. Counters are in-process and reset on restart.
-  The client is the socket peer unless `LIBRARY_TRUSTED_CLIENT_IP_HEADER`
-  names a header the proxy sets (`docs/deployment.md` §1.5.1); without it,
-  everyone behind the proxy shares one bucket. `/api/auth/login` is
-  throttled too (`docs/api.md` §1.9.1).
+  The client is the socket peer. `LIBRARY_TRUSTED_CLIENT_IP_HEADER` names
+  the header the proxy sets with the real client address, and it is used
+  only when the peer is inside `LIBRARY_TRUSTED_PROXY_CIDRS`
+  (`docs/deployment.md` §1.5.1); otherwise everyone behind the proxy shares
+  one bucket. `/api/auth/login` is throttled too (`docs/api.md` §1.9.1).
 - **Size caps:** ingest respects `LIBRARY_MAX_UPLOAD_BYTES` (default
   100 MB, before base64 expansion), though in practice how much base64 the
   model can write is the lower limit (§1.2); `get_document_file` returns bytes

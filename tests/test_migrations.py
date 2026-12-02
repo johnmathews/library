@@ -17,6 +17,7 @@ EXPECTED_TABLES: set[str] = {
     "users",
     "sessions",
     "api_tokens",
+    "user_devices",
     "kinds",
     "senders",
     "tags",

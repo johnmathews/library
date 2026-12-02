@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -184,15 +185,18 @@ class SlashlessMcpPath:
 
 
 class OAuthRateLimit:
-    """ASGI middleware: throttle ``POST /mcp/token`` and ``POST /mcp/register``.
+    """ASGI middleware: throttle the OAuth endpoints listed in ``OAUTH_LIMITS``.
 
-    Both are reachable from the internet without a proxy login (the Access
-    bypass in docs/mcp.md §1.6), so every request counts per client key
-    (``library.auth.ratelimit.client_key``). Over the limit: ``429`` with
-    ``Retry-After`` and a JSON body, before the request reaches the OAuth
-    provider. Installed inside ``SlashlessMcpPath`` and outside the mount, so
-    it matches the full ``/mcp/...`` path; the limits apply even when OAuth is
-    off (the routes then 404, and the count is harmless).
+    ``/mcp/token``, ``/mcp/register`` and ``/mcp/revoke`` count ``POST``;
+    ``/mcp/authorize`` counts ``GET`` and ``POST``, because each call parks a
+    pending authorization-request row. All are reachable from the internet
+    without a proxy login (the Access bypass in docs/mcp.md §1.6), so every
+    request counts per client key (``library.auth.ratelimit.client_key``).
+    Over the limit: ``429`` with ``Retry-After`` and a JSON body, before the
+    request reaches the OAuth provider. Installed inside ``SlashlessMcpPath``
+    and outside the mount, so it matches the full ``/mcp/...`` path; the
+    limits apply even when OAuth is off (the routes then 404, and the count
+    is harmless).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -200,9 +204,14 @@ class OAuthRateLimit:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         limit = OAUTH_LIMITS.get(scope["path"]) if scope["type"] == "http" else None
-        if limit is not None and scope["method"] == "POST":
-            key = client_key(HTTPConnection(scope), get_settings().trusted_client_ip_header)
-            wait = limiter.hit(f"oauth:{scope['path']}", key, *limit)
+        if limit is not None and scope["method"] in limit.methods:
+            settings = get_settings()
+            key = client_key(
+                HTTPConnection(scope),
+                settings.trusted_client_ip_header,
+                settings.trusted_proxy_cidrs,
+            )
+            wait = limiter.hit(f"oauth:{scope['path']}", key, limit.requests, limit.window_seconds)
             if wait:
                 response = JSONResponse(
                     {
@@ -245,7 +254,31 @@ def warn_if_oauth_without_client_ip_header(*, oauth_on: bool, trusted_header: st
         logger.warning(
             "MCP OAuth is on but LIBRARY_TRUSTED_CLIENT_IP_HEADER is unset: behind a "
             "reverse proxy every client shares one rate-limit bucket. Set it to the "
-            "proxy's client-IP header (e.g. CF-Connecting-IP behind cloudflared)."
+            "proxy's client-IP header (e.g. CF-Connecting-IP behind cloudflared), and "
+            "LIBRARY_TRUSTED_PROXY_CIDRS to the network the proxy connects from."
+        )
+
+
+def warn_if_client_ip_header_without_proxies(
+    trusted_header: str | None, trusted_proxies: Sequence[IPv4Network | IPv6Network]
+) -> None:
+    """Log a startup warning when the client-IP header is set but cannot count.
+
+    The header is honoured only from a peer inside LIBRARY_TRUSTED_PROXY_CIDRS
+    (``library.auth.ratelimit.client_key``). With the header named and no
+    networks, nobody is trusted, so the header is ignored and every client
+    behind the proxy shares the proxy's bucket. That is the safe reading of a
+    half-done configuration, but it is a change for a deployment that set only
+    the header, so say so loudly.
+    """
+    if trusted_header and not trusted_proxies:
+        logger.warning(
+            "LIBRARY_TRUSTED_CLIENT_IP_HEADER=%s is ignored because "
+            "LIBRARY_TRUSTED_PROXY_CIDRS is empty: rate limits key on the socket peer, so "
+            "behind a reverse proxy every client shares one bucket. Set "
+            "LIBRARY_TRUSTED_PROXY_CIDRS to the network the proxy connects from "
+            "(docs/deployment.md §1.5.1).",
+            trusted_header,
         )
 
 
@@ -364,6 +397,9 @@ def create_app() -> FastAPI:
         warn_if_oauth_without_client_ip_header(
             oauth_on=oauth_provider_of(mcp_auth) is not None,
             trusted_header=settings.trusted_client_ip_header,
+        )
+        warn_if_client_ip_header_without_proxies(
+            settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
         )
         _configure_telemetry_from_settings(settings)
         telemetry.observe_claude_credentials(_read_credential_status)

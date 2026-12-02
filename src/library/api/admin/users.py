@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import library
 from library.api.admin._base import _ADMIN_MUTATION_LOCK_KEY, router
 from library.auth.deps import current_user
+from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.budget_backfill import budget_skipped_count
@@ -323,7 +324,10 @@ async def list_users(
     response_model=AdminUserOut,
     status_code=status.HTTP_201_CREATED,
     summary="Create a user",
-    responses={409: {"description": "Username already exists"}},
+    responses={
+        409: {"description": "Username already exists"},
+        422: {"description": "The password fails the password policy; `detail` says why"},
+    },
 )
 async def create_user(
     payload: AdminUserCreate,
@@ -331,9 +335,11 @@ async def create_user(
 ) -> AdminUserOut:
     """Create a user (optionally admin), auto-linking a recipient.
 
-    Mirrors the `library user add` CLI. A recipient named by the user's display
-    name (falling back to the username) is created and linked via ``user_id`` so
-    documents addressed to either name resolve to it (see docs/admin.md §1.2.4).
+    Mirrors the `library user add` CLI, except that a password failing the
+    policy (``library.auth.password_policy``) is refused here, while the CLI
+    only warns. A recipient named by the user's display name (falling back to
+    the username) is created and linked via ``user_id`` so documents addressed
+    to either name resolve to it (see docs/admin.md §1.2.4).
     """
     existing = (
         await session.execute(select(User).where(User.username == payload.username))
@@ -343,6 +349,9 @@ async def create_user(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"username already exists: {payload.username!r}",
         )
+    problem = await password_problem(payload.password)
+    if problem is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=problem)
     user = User(
         username=payload.username,
         password_hash=hash_password(payload.password),

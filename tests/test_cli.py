@@ -166,6 +166,31 @@ def test_user_add_with_prompt(cli_database_url: str) -> None:
     stored = password_hash_of(cli_database_url, username)
     assert stored.startswith("$argon2id$")
     assert verify_password("hunter2hunter2", stored)
+    # 14 characters: the policy warns, and the operator's choice stands.
+    assert "warning: The password is too short" in result.output
+
+
+def test_user_add_strong_password_saves_without_warning(cli_database_url: str) -> None:
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin"], input="plum tractor quietly orbits\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning" not in result.output
+    assert verify_password(
+        "plum tractor quietly orbits", password_hash_of(cli_database_url, username)
+    )
+
+
+def test_user_add_common_password_warns_with_the_reason(cli_database_url: str) -> None:
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin"], input="passwordpassword\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning: The password is too easy to guess" in result.output
+    assert "Saved anyway" in result.output
+    assert verify_password("passwordpassword", password_hash_of(cli_database_url, username))
 
 
 def test_user_add_password_stdin(cli_database_url: str) -> None:
@@ -196,6 +221,8 @@ def test_user_passwd_changes_hash(cli_database_url: str) -> None:
     after = password_hash_of(cli_database_url, user.username)
     assert after != before
     assert verify_password("new-password-1", after)
+    assert "warning: The password is too short" in result.output
+    assert "password updated for" in result.output
 
 
 def test_user_passwd_unknown_user_fails(cli_database_url: str) -> None:

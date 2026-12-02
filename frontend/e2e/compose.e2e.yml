@@ -3,7 +3,12 @@
 #
 # The stack is reached over plain HTTP (vite preview proxy), so the session
 # cookie must not carry the Secure flag or the browser will drop it.
+#
+# The password breach check is off: e2e must not depend on, or send anything
+# to, Have I Been Pwned (the `library user add` that seeds the e2e users runs
+# in this container).
 services:
   api:
     environment:
       LIBRARY_COOKIE_SECURE: "false"
+      LIBRARY_PASSWORD_BREACH_CHECK: "false"

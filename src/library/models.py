@@ -296,6 +296,30 @@ class ApiToken(Base):
     user: Mapped[User] = relationship(back_populates="api_tokens")
 
 
+class UserDevice(Base):
+    """A browser a user has signed in on: a "known device" for login lockout.
+
+    The browser holds the raw token in the HttpOnly ``library_device`` cookie;
+    only its SHA-256 hex digest is stored. It is not a credential: it never
+    signs anyone in. It only lets failed logins from that browser count in
+    their own bucket, so strangers cannot lock the owner out
+    (``library.auth.ratelimit``). Rows go with the user (``ON DELETE CASCADE``)
+    and with ``revoke_all_credentials``.
+    """
+
+    __tablename__ = "user_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    user: Mapped[User] = relationship()
+
+
 # ---------------------------------------------------------------------- OAuth
 #
 # Library is its own OAuth 2.1 authorization server for MCP clients that cannot

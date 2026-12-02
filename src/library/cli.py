@@ -28,6 +28,7 @@ from library.ask.disclosure_scenarios import SCENARIOS, Scenario
 from library.ask.engine import _tool_result_payloads, run_ask
 from library.ask.recall_eval import RecallVerdict, score_recall
 from library.ask.recall_scenarios import CASES, CORPUS
+from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.config import get_settings
@@ -107,6 +108,20 @@ def _read_password(*, password_stdin: bool, confirm: bool = True) -> str:
     return password
 
 
+def _warn_about_password(password: str) -> None:
+    """Print the password policy's objection, if any, without refusing.
+
+    The admin API refuses such a password; the CLI is run by the operator on
+    the host, who has the last word (docs/admin.md §1.1.1).
+    """
+    problem = asyncio.run(password_problem(password))
+    if problem is not None:
+        typer.echo(
+            f"warning: {problem} Saved anyway: the CLI lets the operator override the policy.",
+            err=True,
+        )
+
+
 async def _get_user(session: AsyncSession, username: str) -> User:
     user = (
         await session.execute(select(User).where(User.username == username))
@@ -150,6 +165,7 @@ def user_add(
 
     password = _read_password(password_stdin=password_stdin)
     _run(operation)
+    _warn_about_password(password)
     role = "admin user" if admin else "user"
     typer.echo(f"created {role} {username}")
 
@@ -189,6 +205,7 @@ def user_passwd(
 
     password = _read_password(password_stdin=password_stdin)
     _run(operation)
+    _warn_about_password(password)
     typer.echo(f"password updated for {username}")
 
 

@@ -1,6 +1,7 @@
 """Application settings, loaded from the environment with the LIBRARY_ prefix."""
 
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -65,12 +66,21 @@ class Settings(BaseSettings):
     frontend_dist: Path = Path("frontend/dist")
     # Auth (see docs/api.md §1.9).
     session_ttl_days: int = 30
+    # A session ends this many days after it was created, however active it
+    # is (the sliding TTL above only ends idle ones).
+    session_absolute_days: int = 90
     cookie_secure: bool = True
     # Request header naming the real client IP, set by the reverse proxy
     # (e.g. "CF-Connecting-IP" behind cloudflared). Rate limiting keys on it
-    # when present, else on the socket peer. Trust it only if the app is
-    # reachable solely through that proxy (docs/deployment.md).
+    # only when the socket peer is inside ``trusted_proxy_cidrs``; with no
+    # networks configured the header is ignored (docs/deployment.md §1.5.1).
     trusted_client_ip_header: str | None = None
+    # Networks the reverse proxy connects from. Comma-separated in the env
+    # (LIBRARY_TRUSTED_PROXY_CIDRS=10.0.0.0/8,fd00::/8).
+    trusted_proxy_cidrs: Annotated[list[IPv4Network | IPv6Network], NoDecode] = []
+    # Check new passwords against the Have I Been Pwned range API
+    # (library.auth.password_policy). Off in tests and the e2e stack.
+    password_breach_check: bool = True
     # Admin views (see docs/admin.md). Build metadata is injected at image
     # build time; coverage_summary_path points at a JSON file the CI build
     # bakes into the image (absent in dev → the admin coverage view reports
@@ -392,6 +402,36 @@ class Settings(BaseSettings):
                     f"oauth_redirect_allowlist: not an absolute URL with a path: {entry!r}"
                 )
         return value
+
+    @field_validator("trusted_proxy_cidrs", mode="before")
+    @classmethod
+    def _parse_proxy_networks(cls, value: object) -> object:
+        """Parse the comma-separated env value into networks, naming a bad entry.
+
+        Strict: ``10.0.0.5/8`` is refused rather than widened to ``10.0.0.0/8``,
+        because a silently wider network would trust more peers than intended.
+        """
+        if isinstance(value, str):
+            value = value.split(",")
+        if not isinstance(value, list):
+            return value
+        networks: list[IPv4Network | IPv6Network] = []
+        for item in value:
+            if isinstance(item, IPv4Network | IPv6Network):
+                networks.append(item)
+                continue
+            text = str(item).strip()
+            if not text:
+                continue
+            try:
+                networks.append(ip_network(text))
+            except ValueError as error:
+                raise ValueError(
+                    f"trusted_proxy_cidrs: {text!r} is not a network. Use an address with "
+                    "a prefix length and no host bits set, such as 10.0.0.0/8, "
+                    f"172.18.0.5/32 or fd00::/8 ({error})"
+                ) from None
+        return networks
 
     @field_validator("pdf_unlock_passwords", mode="before")
     @classmethod

@@ -689,13 +689,20 @@ jobs:
         run: |
           docker compose exec -T api python -m scripts.fetch_ocr_models --check
           docker compose exec -T worker python -m scripts.fetch_ocr_models --check
+      # And for the bundled common-password list the password policy reads
+      # (src/library/auth/data/, carried by the Dockerfile's `COPY src/`).
+      # --check verifies the pinned SHA-256, so a missing or truncated file
+      # fails here rather than at the first account creation.
+      - name: The common-password list shipped in the image
+        run: docker compose exec -T api python -m library.auth.password_policy --check
       - name: /healthz reports the OCR weights present
         run: |
           curl -fsS http://localhost:8000/healthz \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ocr_models"] == "ok", d'
       - name: Create a user
         run: |
-          echo 'smoke-password-123' | docker compose exec -T api \
+          echo 'smoke-password-123' | docker compose exec -T \
+            -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
             library user add smoke --display-name "Smoke" --password-stdin
       - name: Log in (cookie) and list documents
         run: |

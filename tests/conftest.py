@@ -90,6 +90,34 @@ def _llm_backend_is_the_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _password_breach_check_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test calls Have I Been Pwned: the check is off, and armed to fail.
+
+    ``LIBRARY_PASSWORD_BREACH_CHECK`` defaults on in production. Off here,
+    and in case a test turns it on without stubbing the HTTP client, the
+    client factory is swapped for one whose every request fails the test.
+    Tests of the check install their own ``httpx.MockTransport`` client
+    (tests/test_password_policy.py).
+    """
+    import httpx
+
+    from library.auth import password_policy
+
+    def _no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"a test reached the network: {request.url}")
+
+    monkeypatch.setenv("LIBRARY_PASSWORD_BREACH_CHECK", "false")
+    monkeypatch.setattr(
+        password_policy,
+        "_new_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(_no_network)),
+    )
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _rate_limiter_reset() -> Iterator[None]:
     """Fresh login / OAuth rate-limit counters (and clock) for every test.
 
