@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-11-05 (*Notes*: creating a note is `notes_service.create_note`, shared by `POST /api/notes` and the MCP `create_note` tool; the body helpers moved there from the router). Earlier entries are in this file's history.
-**Last verified:** 2026-11-05 — method: partial, scoped to the *Notes* section and the `pages_markdown` paragraph, read against `src/library/notes_service.py` and `src/library/api/notes.py`; `tests/test_notes_api.py` passes unchanged. Other sections carry forward their earlier verifications.
+**Status:** active. **Last updated:** 2026-12-02 (the example email settings use placeholder addresses).
+**Last verified:** 2026-12-02 — method: partial, scoped to the example `.env` block under the email section: placeholders replaced and the variable names checked against `src/library/config.py`. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -1952,9 +1952,9 @@ from personal mail. Example:
 
 ```sh
 LIBRARY_EMAIL_HOST=imap.gmail.com
-LIBRARY_EMAIL_USERNAME=library.intake@gmail.com
+LIBRARY_EMAIL_USERNAME=library-intake@example.com
 LIBRARY_EMAIL_PASSWORD=abcd efgh ijkl mnop   # Gmail app password
-LIBRARY_EMAIL_ALLOWED_SENDERS=mthwsjc@gmail.com,partner@example.com
+LIBRARY_EMAIL_ALLOWED_SENDERS=you@example.com,partner@example.com
 LIBRARY_EMAIL_POLL_MINUTES=10
 ```
 

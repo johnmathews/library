@@ -1,7 +1,8 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-11-21 (the Web app bullet describes the Quiet design system and self-hosted Inter, not Mosaic with Google Fonts.) Earlier: 2026-11-07 (the `ask_turns` entry names the per-turn backend, token split and model calls). Earlier entries are in this file's history.
-**Last verified:** 2026-11-21 — method: partial, scoped to the Web app bullet, read against `frontend/src/assets/main.css` (tokens.css import, no Google Fonts import) and `frontend/src/assets/fonts/`. Earlier, 2026-11-07: partial, scoped to the `ask_turns` entry, read against `AskTurn` in `src/library/models.py` and migration 0043. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (§1.5.1: the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.5.1. Moved verbatim to the archive; checked that the pointer's links resolve and `uv run python scripts/check_docs.py` accepts the file. The rest carries its earlier verifications forward.
+**Covers:** src/library/auth/deps.py
 
 Library is a self-hosted personal/family document archive. This document
 describes the system design. The original decision record (with research and
@@ -359,41 +360,16 @@ A single boolean **admin** role (`users.is_admin`) layers on top: admins
 gate global project mutations and an admin-only views surface
 (`/api/admin/*`, the `/admin` page). See [admin.md](admin.md).
 
-### 1.5.1 Authorization model — shared library, no per-user ownership
+### 1.5.1 Authorization model
 
-This is a **deliberate design decision**, stated here so it is not mistaken for
-a gap: **the corpus itself has no per-user resource ownership.** Authentication
-is the only gate on it, and beyond the admin/non-admin split every authenticated
-user has full read **and write** access to the *entire* library.
-
-- The API router applies `current_user` + CSRF globally (`src/library/app.py`),
-  so anonymous requests are rejected (`401`). But no *corpus* endpoint checks the
-  caller against a resource's creator. Any signed-in user can view, edit, and
-  delete **any** document, its metadata, notes, **comments**, tags, projects,
-  matters and projects — not only the ones they created.
-- `documents.uploader_id` and `document_comments.author_id` are **provenance /
-  attribution** ("who added this"), surfaced for context. They are **not**
-  authorization boundaries and are never enforced on read or mutation.
-- **Two exceptions, both per-user by design and genuinely enforced:**
-  **Ask conversations** (`ask_threads`) and **saved views** (`saved_views`).
-  Each is scoped to `user_id` and another user's row 404s rather than loading —
-  `src/library/api/ask.py` (`thread.user_id != user.id`) and
-  `src/library/api/saved_views.py` (`_get_owned_view_or_404`). These are
-  personal working state, not shared corpus, which is why they are scoped.
-- The only elevated boundary is **admin** (`users.is_admin`), which gates global
-  taxonomy/project mutations, user management, and the `/admin` surface.
-
-**Why:** the deployment is a single household — named family accounts sharing
-one library (§1.5). The whole point is a shared, fully visible and collaboratively
-editable corpus (e.g. two family members annotating the same document), not
-per-user silos. Per-user ACLs would work against that.
-
-**For reviewers and automated tooling:** a finding that assumes per-user
-ownership — e.g. "IDOR: user A can edit user B's comment" — describes the
-*intended* model in this deployment, not a vulnerability. This decision would
-need revisiting **only** if the app is ever opened beyond a single trusted
-household; at that point per-resource authorization would have to be added
-across documents, notes, comments, and taxonomy alike.
+Authorization is changing from one shared library to one library per
+household. The old "no per-user ownership" decision is archived at
+[archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md);
+the decisions that replace it are in
+[adr/0001-open-signup-multi-household.md](adr/0001-open-signup-multi-household.md).
+Until the household rollout ships, the live behaviour is still the archived
+model: every authenticated user can read and write the whole library, apart
+from per-user Ask threads and saved views.
 
 ## 1.6 Module map
 

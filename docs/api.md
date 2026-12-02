@@ -1,7 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-11-07 (§1.11 and §1.12: Ask responses and thread turns carry `backend`). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to the `backend` field in §1.11 and §1.12. `tests/test_api_ask.py::test_a_turn_records_its_backend_token_split_and_model_calls` reads it back from `GET /api/ask/threads/{id}`, seen red before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (adds a `Covers:` line for `src/library/api/auth.py`; no prose changed).
+**Last verified:** 2026-12-02 — method: partial, scoped to the stamp block only. Added `Covers:` for `src/library/api/auth.py` so a change to the auth routes turns the freshness gate red; no prose was re-read. The rest carries its earlier verifications forward.
+**Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.

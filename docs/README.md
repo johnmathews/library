@@ -1,7 +1,7 @@
 # Documentation
 
-**Status:** active. **Last updated:** 2026-11-27 (the `deployment.md` row names the live host by its SSH name, `library`). Earlier: 2026-11-21 (adds `brand.md` and the visual-change pointer in §1; the `frontend.md` and `frontend-view-principles.md` rows name the design system). Earlier entries are in this file's history.
-**Last verified:** 2026-11-27 — method: partial; the `deployment.md` row read against its §1.7.2. Before that, partial, scoped to the three rows and the §1 pointer, read against `brand.md`, `frontend.md` §1.2 and `frontend-view-principles.md` §3; `uv run python scripts/check_docs.py` for the index rules. No other row changed.
+**Status:** active. **Last updated:** 2026-12-02 (§3 links the new `adr/` directory and its first record).
+**Last verified:** 2026-12-02 — method: partial, scoped to the new §3 bullet; the link target exists and `uv run python scripts/check_docs.py` accepts the index. No other row changed.
 
 Reference documentation for Library — a self-hosted document archive (FastAPI
 backend + Vue 3 SPA, Postgres/pgvector, OCR ingestion, an MCP server, and an
@@ -48,6 +48,7 @@ Changing anything visual (a screen, a component, a colour, an icon)? Read
 - [`runbooks/`](runbooks/) — operational runbooks: the [deploy runbook](runbooks/deploy.md) and the [email-triage runbook](runbooks/email-triage.md) (reading the email decision trace and the held queue).
 - [`benchmarks/`](benchmarks/) — performance benchmarks (e.g. the OCR engine comparison).
 - [`archive/`](archive/) — superseded docs, kept for their decisions and rationale.
+- [`adr/`](adr/) — point-in-time decision records, e.g. [open signup and many households](adr/0001-open-signup-multi-household.md), which replaces the single-household authorization model.
 - [`superpowers/`](superpowers/) — historical implementation plans and design specs (completed work, kept as a decision record).
 
 The development journal (dated decisions, progress, and context) lives in [`../journal/`](../journal/).

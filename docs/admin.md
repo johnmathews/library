@@ -1,7 +1,8 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-11-04 (§1.2: deactivating a user also revokes their OAuth connected apps). Earlier entries are in this file's history.
-**Last verified:** 2026-11-04 — method: partial, scoped to the deactivation sentence in §1.2. Read `api/admin/users.py` (a deactivating `PATCH` calls `revoke_all_credentials`) and that function in `auth/service.py`, which now also revokes OAuth grants and tokens; asserted by `tests/test_auth.py::test_revoke_all_credentials_deletes_sessions_and_revokes_live_tokens`, seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (§1.2.1: any user can create a project or matter by use, through PATCH, Ask and MCP; only the dedicated write routes are admin-only).
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.2.1. Read `documents_service.apply_document_update` (`get_or_create_project` / `get_or_create_matter`), its callers `edit_document` in `api/documents.py`, `ask/engine.py` and `mcp_server.py`, and `require_admin` on the write routes in `api/projects.py` and `api/matters.py`. The rest carries its earlier verifications forward.
+**Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
 (see [architecture.md](architecture.md) §1.5). On top of that, a single boolean
@@ -46,6 +47,15 @@ changing them affects everyone.
 `POST`/`PATCH`/`DELETE /api/projects*` and `/api/matters*` require admin;
 `GET /api/projects*` and `GET /api/matters*`
 stay open to all authenticated users (they still filter and assign documents).
+
+That gate does **not** stop creation by use. Any authenticated user can create
+a new project or matter by naming one that does not exist yet: the document
+edit path (`documents_service.apply_document_update`, reached from
+`PATCH /api/documents/{id}`, an Ask metadata edit and the MCP
+`update_document_metadata` tool) resolves each name through
+`get_or_create_project` / `get_or_create_matter`. Only the dedicated
+`/api/projects*` and `/api/matters*` write routes, and so changing or deleting an
+existing one, are admin-only.
 Ordinary per-user or recoverable actions (document soft-delete, notes, uploads,
 settings, ask threads) remain open to all authenticated users — only globally
 shared, destructive, or administrative operations are gated.
