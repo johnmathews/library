@@ -75,6 +75,8 @@ jobs:
               - 'Dockerfile'
               - '.dockerignore'
               - 'docker-compose.yml'
+              # Run by compose's db-roles one-shot, which compose-smoke boots.
+              - 'docker/**'
               # .env.example is guarded by test_env_example_documents_every_setting;
               # without it here, a PR that edits only that file skips the very
               # test that checks it.
@@ -699,6 +701,13 @@ jobs:
         run: |
           curl -fsS http://localhost:8000/healthz \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ocr_models"] == "ok", d'
+      # The api must connect as library_app: row-level security filters
+      # nothing for a superuser or a BYPASSRLS role. Proves db-roles gave the
+      # role its login and the compose defaults point the api at it.
+      - name: /healthz reports the api's database role is not privileged
+        run: |
+          curl -fsS http://localhost:8000/healthz \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["db_role"] == {"super": False, "bypassrls": False}, d'
       - name: Create a user
         run: |
           echo 'smoke-password-123' | docker compose exec -T \

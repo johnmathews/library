@@ -38,7 +38,17 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="LIBRARY_")
 
+    # The role the api, worker and CLI connect as. In a compose deployment it
+    # is library_app, which is not a superuser and has no BYPASSRLS, so
+    # row-level security binds it (docs/deployment.md §1.1.1).
     database_url: str = "postgresql+asyncpg://library:library@db:5432/library"
+    # A BYPASSRLS role (library_system), for work that must see every
+    # household. Empty: database_url, so a deployment that sets only that
+    # keeps running as one role.
+    system_database_url: str = ""
+    # The owner, which `alembic upgrade head` runs as (migrations/env.py).
+    # Empty: database_url.
+    migrate_database_url: str = ""
     data_dir: Path = Path("/data")
     environment: str = "production"
     max_upload_bytes: int = 100 * 1024 * 1024
@@ -442,6 +452,19 @@ class Settings(BaseSettings):
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
         return value
+
+    @model_validator(mode="after")
+    def _default_role_urls_to_the_database_url(self) -> "Settings":
+        """Fill an unset or empty system or migrate URL with ``database_url``.
+
+        Empty counts as unset because compose passes ``${VAR:-}`` through as
+        an empty string.
+        """
+        if not self.system_database_url:
+            self.system_database_url = self.database_url
+        if not self.migrate_database_url:
+            self.migrate_database_url = self.database_url
+        return self
 
     @model_validator(mode="after")
     def _default_consume_archive_dirs(self) -> "Settings":

@@ -282,6 +282,39 @@ def warn_if_client_ip_header_without_proxies(
         )
 
 
+#: How long the startup role probe waits for the database before giving up.
+DB_ROLE_PROBE_TIMEOUT_S: float = 5.0
+
+
+async def probe_db_role() -> db.DbRole | None:
+    """Read, once at startup, what kind of role the api connects as.
+
+    ``/healthz`` reports the answer as ``db_role``. A superuser or a
+    ``BYPASSRLS`` role is logged as a warning and nothing more: a deployment
+    still on the owner role must keep serving until its operator gives the
+    app ``library_app`` (docs/deployment.md §1.1.1). ``None`` when the
+    database cannot be reached in time, also logged; the app starts anyway,
+    as the events broker does.
+    """
+    try:
+        role = await asyncio.wait_for(
+            db.connected_role(db.get_engine()), timeout=DB_ROLE_PROBE_TIMEOUT_S
+        )
+    except Exception:
+        logger.warning(
+            "could not read the database role at startup; /healthz reports db_role null",
+            exc_info=True,
+        )
+        return None
+    if role.super or role.bypassrls:
+        logger.warning(
+            "the api connects to the database as a %s, so row-level security will not "
+            "apply to it. Connect as library_app (docs/deployment.md §1.1.1).",
+            "superuser" if role.super else "BYPASSRLS role",
+        )
+    return role
+
+
 class HashedStaticFiles(StaticFiles):
     """Vite's content-hashed bundles under /assets never change: cache forever."""
 
@@ -402,6 +435,7 @@ def create_app() -> FastAPI:
             settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
         )
         _configure_telemetry_from_settings(settings)
+        app.state.db_role = await probe_db_role()
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
@@ -496,19 +530,24 @@ def create_app() -> FastAPI:
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str | None]:
+    def healthz() -> dict[str, str | dict[str, bool] | None]:
         """Container healthcheck: no auth, no database access.
 
         ``git_sha`` is the commit baked into the image at build time (CI's
         ``--build-arg GIT_SHA``); ``None`` in dev / unbuilt contexts. Exposed
         here, unauthenticated, so a deploy can be verified with a single curl:
         compare it to the commit CI promoted (see docs/deployment.md).
+
+        ``db_role`` is what the lifespan's one startup probe read
+        (:func:`probe_db_role`), so this endpoint still queries nothing.
         """
         settings = get_settings()
-        payload: dict[str, str | None] = {
+        role: db.DbRole | None = getattr(app.state, "db_role", None)
+        payload: dict[str, str | dict[str, bool] | None] = {
             "status": "ok",
             "version": library.__version__,
             "git_sha": settings.git_sha,
+            "db_role": None if role is None else {"super": role.super, "bypassrls": role.bypassrls},
         }
         credentials = claude_credential_status(settings)
         if credentials is not None:

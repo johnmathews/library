@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.5: the rate-limit sentence names all four OAuth endpoints, the trusted-proxy check and the known-device lockout). Earlier the same day (§1.5.1: the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.5's rate-limit sentence, checked against `auth/ratelimit.py` and `api/auth.py`. Earlier the same day, partial, scoped to §1.5.1. Moved verbatim to the archive; checked that the pointer's links resolve and `uv run python scripts/check_docs.py` accepts the file. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-02 (§1.1: the `db-roles` one-shot, and the api and worker connect as `library_app`, not the owner). Earlier the same day, §1.5 (the rate-limit sentence names all four OAuth endpoints, the trusted-proxy check and the known-device lockout) and §1.5.1 (the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
+**Last verified:** 2026-12-02 — method: partial, scoped to §1.1's service sentence, checked against `docker-compose.yml` and the role migration. Earlier the same day, partial, scoped to §1.5's rate-limit sentence (`auth/ratelimit.py`, `api/auth.py`) and to §1.5.1 (moved verbatim to the archive; the pointer's links resolve). The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -16,8 +16,10 @@ development journal in [../journal/](../journal/).
 ## 1.1 System overview
 
 Long-running services — `api`, `worker`, a Postgres (`db`) and a local
-`embedder` sidecar — plus a one-shot `migrate` job, over one shared data
-volume:
+`embedder` sidecar — plus two one-shot jobs, `db-roles` and `migrate`, over
+one shared data volume. `migrate` runs as the database owner; `api` and
+`worker` connect as `library_app`, a role that is not a superuser
+([deployment.md](deployment.md) §1.1.1):
 
 ```
                 ┌────────────────────────────────────────┐

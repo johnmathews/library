@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from library.extraction.schema import KIND_SLUGS
 from library.models import FTS_EXPRESSION
-from tests.conftest import alembic_config, create_database, fetch_all
+from tests.conftest import APP_ROLE, SYSTEM_ROLE, alembic_config, create_database, fetch_all
 
 pytestmark = pytest.mark.integration
 
@@ -828,3 +828,47 @@ def test_0043_backfills_backend_only_where_the_history_proves_it(
         assert {row[2:] for row in rows} == {(None, None, None, None)}
         command.downgrade(config, "0042")
         assert fetch_all(url, present) == []
+
+
+#: What 0045 grants, read from the catalog: per role, whether it can log in,
+#: bypass RLS, write `documents`, use its id sequence and maintain it, and how
+#: many default-privilege entries (tables, sequences) name it.
+_ROLE_STATE = """
+SELECT r.rolname, r.rolcanlogin, r.rolbypassrls,
+       has_table_privilege(r.oid, 'documents', 'INSERT'),
+       has_sequence_privilege(r.oid, 'documents_id_seq', 'USAGE'),
+       has_table_privilege(r.oid, 'documents', 'MAINTAIN'),
+       (SELECT count(DISTINCT d.oid) FROM pg_default_acl d, aclexplode(d.defaclacl) a
+        WHERE a.grantee = r.oid)
+FROM pg_roles r WHERE r.rolname IN ('library_app', 'library_system') ORDER BY r.rolname
+"""
+
+
+def test_0045_roles_survive_a_downgrade_and_the_upgrade_reuses_them(
+    admin_database_url: str, migrated_database_url: str
+) -> None:
+    """Roles belong to the cluster, not the database, so the downgrade only
+    revokes, and the next upgrade finds the roles already there.
+
+    They already exist when this runs: ``migrated_database_url`` migrated
+    another database in this container and gave both roles a login, as an
+    operator would. Re-running 0045 must keep that login.
+    """
+    url = create_database(admin_database_url, "library_roles_cycle")
+    config = alembic_config(url)
+    granted = [
+        (APP_ROLE, True, False, True, True, True, 2),
+        (SYSTEM_ROLE, True, True, True, True, True, 2),
+    ]
+
+    command.upgrade(config, "head")
+    assert fetch_all(url, _ROLE_STATE) == granted
+
+    command.downgrade(config, "0044")
+    assert fetch_all(url, _ROLE_STATE) == [
+        (APP_ROLE, True, False, False, False, False, 0),
+        (SYSTEM_ROLE, True, True, False, False, False, 0),
+    ]
+
+    command.upgrade(config, "head")
+    assert fetch_all(url, _ROLE_STATE) == granted

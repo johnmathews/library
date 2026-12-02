@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from procrastinate import PsycopgConnector
 from procrastinate.testing import InMemoryConnector
 from sqlalchemy import delete, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 from testcontainers.postgres import PostgresContainer
@@ -42,6 +43,19 @@ from library.models import (
 )
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
+
+#: The database image, pinned to the digest docker-compose.yml runs, so the
+#: suite tests the Postgres and pgvector builds a deployment gets.
+#: tests/test_db_roles.py checks the two stay equal.
+POSTGRES_IMAGE: str = (
+    "pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0"
+)
+
+#: The runtime roles migration 0045 creates without a login, and the passwords
+#: the suite gives them (docker/db-roles.sql does the same in compose).
+APP_ROLE: str = "library_app"
+SYSTEM_ROLE: str = "library_system"
+_ROLE_PASSWORDS: dict[str, str] = {APP_ROLE: "library_app", SYSTEM_ROLE: "library_system"}
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -226,7 +240,7 @@ def postgres_container() -> Iterator[PostgresContainer]:
     Debian-based pgvector image would otherwise default to a glibc linguistic
     collation and silently reorder taxonomy/sender listings. See docs/deployment.md.
     """
-    container = PostgresContainer("pgvector/pgvector:pg17", driver="asyncpg").with_env(
+    container = PostgresContainer(POSTGRES_IMAGE, driver="asyncpg").with_env(
         "POSTGRES_INITDB_ARGS", "--locale=C.UTF-8"
     )
     with container:
@@ -239,20 +253,70 @@ def admin_database_url(postgres_container: PostgresContainer) -> str:
     return postgres_container.get_connection_url()
 
 
+async def _enable_role_logins(owner_url: str) -> None:
+    engine = create_async_engine(owner_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            for role, password in _ROLE_PASSWORDS.items():
+                # Fixed identifiers, not input: ALTER ROLE takes no bind parameters.
+                await connection.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"))
+    finally:
+        await engine.dispose()
+
+
+def role_url(owner_url: str, role: str) -> str:
+    """``owner_url`` with the user and password swapped for one runtime role."""
+    url = make_url(owner_url).set(username=role, password=_ROLE_PASSWORDS[role])
+    return url.render_as_string(hide_password=False)
+
+
+def migrate_to_head(owner_url: str) -> None:
+    """Migrate as the owner, then let the runtime roles log in.
+
+    The migration creates ``library_app`` and ``library_system`` without a
+    login, as it must in production, where the operator sets the passwords.
+    Roles belong to the whole cluster, so this covers every database in the
+    container.
+    """
+    command.upgrade(alembic_config(owner_url), "head")
+    asyncio.run(_enable_role_logins(owner_url))
+
+
 @pytest.fixture(scope="session")
 def migrated_database_url(admin_database_url: str) -> str:
     """A dedicated database migrated to head, shared by model-level tests."""
     url = create_database(admin_database_url, "library_models")
-    command.upgrade(alembic_config(url), "head")
+    migrate_to_head(url)
     return url
 
 
 @pytest.fixture(scope="session")
 def api_database_url(admin_database_url: str) -> str:
-    """A dedicated database migrated to head for API-level integration tests."""
+    """The owner's URL for the database the API-level integration tests share.
+
+    The owner is the container's superuser, as ``library`` is in production.
+    Seed helpers and the truncation between tests use it: the app role may
+    not ``TRUNCATE``. The app under test connects with ``app_database_url``.
+    """
     url = create_database(admin_database_url, "library_api")
-    command.upgrade(alembic_config(url), "head")
+    migrate_to_head(url)
     return url
+
+
+@pytest.fixture(scope="session")
+def app_database_url(api_database_url: str) -> str:
+    """The API test database as ``library_app``: no superuser, no BYPASSRLS.
+
+    What ``api_app`` and the clients connect with, as the api and worker do
+    in a compose deployment.
+    """
+    return role_url(api_database_url, APP_ROLE)
+
+
+@pytest.fixture(scope="session")
+def system_database_url(api_database_url: str) -> str:
+    """The API test database as ``library_system``, the BYPASSRLS role."""
+    return role_url(api_database_url, SYSTEM_ROLE)
 
 
 #: Tables the migrations seed as reference data. Truncating these would break
@@ -348,7 +412,7 @@ def build_test_app(database_url: str) -> FastAPI:
 
 
 @pytest.fixture(scope="session")
-def _api_app_instance(api_database_url: str) -> FastAPI:
+def _api_app_instance(app_database_url: str) -> FastAPI:
     """The single FastAPI instance shared by the whole API suite.
 
     ``create_app()`` costs ~110 ms — almost all of it FastAPI rebuilding the
@@ -367,7 +431,7 @@ def _api_app_instance(api_database_url: str) -> FastAPI:
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
         get_settings.cache_clear()
-        application = build_test_app(api_database_url)
+        application = build_test_app(app_database_url)
     get_settings.cache_clear()
     return application
 
@@ -375,18 +439,21 @@ def _api_app_instance(api_database_url: str) -> FastAPI:
 @pytest.fixture
 def api_app(
     _api_app_instance: FastAPI,
-    api_database_url: str,
+    app_database_url: str,
+    system_database_url: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[FastAPI]:
     """An app wired to the test database, with data_dir pointed at tmp_path.
 
+    The app connects as ``library_app``, the role a deployment's api runs as.
     The session dependency is overridden with a NullPool engine created
     lazily inside the app's event loop (TestClient runs the app in its own
     loop, and asyncpg connections are loop-bound).
     """
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
     # TestClient speaks plain http://testserver; Secure cookies would never
     # be sent back, so tests run with the dev override.
     monkeypatch.setenv("LIBRARY_COOKIE_SECURE", "false")
@@ -477,7 +544,7 @@ def login(client: TestClient, user: AuthUser) -> None:
 
 @pytest.fixture
 def api_client(
-    api_app: FastAPI, api_database_url: str, auth_user: AuthUser
+    api_app: FastAPI, app_database_url: str, auth_user: AuthUser
 ) -> Iterator[TestClient]:
     """Authenticated HTTP client against api_app with a real Procrastinate connector.
 
@@ -485,7 +552,7 @@ def api_client(
     pre-set. Deferred jobs land in the test database's procrastinate_jobs
     table, so tests can assert on real queue rows.
     """
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         login(test_client, auth_user)
         yield test_client
@@ -493,19 +560,19 @@ def api_client(
 
 @pytest.fixture
 def admin_client(
-    api_app: FastAPI, api_database_url: str, admin_user: AuthUser
+    api_app: FastAPI, app_database_url: str, admin_user: AuthUser
 ) -> Iterator[TestClient]:
     """Authenticated HTTP client logged in as an admin user."""
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         login(test_client, admin_user)
         yield test_client
 
 
 @pytest.fixture
-def anon_client(api_app: FastAPI, api_database_url: str) -> Iterator[TestClient]:
+def anon_client(api_app: FastAPI, app_database_url: str) -> Iterator[TestClient]:
     """Unauthenticated HTTP client against api_app (same wiring as api_client)."""
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         yield test_client
 

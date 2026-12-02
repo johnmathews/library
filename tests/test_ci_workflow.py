@@ -126,6 +126,8 @@ def test_backend_suite_runs_on_docs_changes() -> None:
         # checks both are there, so a change to either must run it.
         ("models/ocr/latin_PP-OCRv5_rec_mobile.onnx", {"backend"}),
         ("recall-baseline.json", {"backend"}),
+        # Run by compose's db-roles one-shot; compose-smoke is what proves it.
+        ("docker/db-roles.sql", {"backend"}),
     ],
 )
 def test_path_classification(path: str, expected: set[str]) -> None:
