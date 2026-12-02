@@ -202,6 +202,23 @@ def test_user_add_password_stdin(cli_database_url: str) -> None:
     assert verify_password("from-stdin-pw", password_hash_of(cli_database_url, username))
 
 
+@pytest.mark.parametrize(("flags", "role"), [([], "member"), (["--admin"], "owner")])
+def test_user_add_joins_household_1(cli_database_url: str, flags: list[str], role: str) -> None:
+    """A new user belongs to the one household there is, so it is never orphaned."""
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, *flags, "--password-stdin"], input="from-stdin-pw\n"
+    )
+    assert result.exit_code == 0, result.output
+    rows = fetch_all(
+        cli_database_url,
+        "SELECT m.household_id, m.role FROM household_memberships m "
+        "JOIN users u ON u.id = m.user_id WHERE u.username = :u",
+        u=username,
+    )
+    assert rows == [(1, role)]
+
+
 def test_user_add_duplicate_username_fails(cli_database_url: str) -> None:
     existing = create_user(cli_database_url)
     result = runner.invoke(

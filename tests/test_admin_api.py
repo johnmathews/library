@@ -21,7 +21,7 @@ from sqlalchemy.pool import NullPool
 from library import taxonomy
 from library.auth import password_policy
 from library.config import get_settings
-from tests.conftest import AuthUser, create_user
+from tests.conftest import AuthUser, create_user, fetch_all
 from tests.test_documents_api import seed_document
 
 pytestmark = pytest.mark.integration
@@ -361,6 +361,29 @@ def test_create_user_creates_linked_recipient(admin_client: TestClient) -> None:
     )
     assert created.status_code == 201, created.text
     assert "Wanda Display" in _recipients(admin_client)
+
+
+@pytest.mark.parametrize(("is_admin", "role"), [(False, "member"), (True, "owner")])
+def test_create_user_joins_household_one(
+    admin_client: TestClient, api_database_url: str, is_admin: bool, role: str
+) -> None:
+    """A user made on the admin page joins household 1, like `library user add`.
+
+    Without the membership the account would belong to no household at all.
+    """
+    username = f"hh-{uuid.uuid4().hex[:8]}"
+    created = admin_client.post(
+        "/api/admin/users",
+        json={"username": username, "password": "a-strong-pw-12345", "is_admin": is_admin},
+    )
+    assert created.status_code == 201, created.text
+    rows = fetch_all(
+        api_database_url,
+        "SELECT m.household_id, m.role FROM household_memberships m "
+        "JOIN users u ON u.id = m.user_id WHERE u.username = :username",
+        username=username,
+    )
+    assert rows == [(1, role)]
 
 
 def test_create_user_recipient_falls_back_to_username(admin_client: TestClient) -> None:

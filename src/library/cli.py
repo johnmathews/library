@@ -63,6 +63,8 @@ from library.models import (
     DocumentSource,
     DocumentStatus,
     EvalRun,
+    HouseholdMembership,
+    HouseholdRole,
     IngestionEvent,
     Kind,
     Sender,
@@ -160,6 +162,15 @@ def user_add(
         # Auto-link a recipient (named by display name, else username) so
         # documents addressed to this person resolve to it — mirrors create_user.
         await session.flush()
+        # Household 1 is the only household until households can be created,
+        # so every new user joins it, as migration 0046 did for existing ones.
+        session.add(
+            HouseholdMembership(
+                household_id=1,
+                user_id=user.id,
+                role=HouseholdRole.OWNER if admin else HouseholdRole.MEMBER,
+            )
+        )
         await get_or_create_user_recipient(session, user)
         await session.commit()
 

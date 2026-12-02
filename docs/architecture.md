@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.1: the `db-roles` one-shot, and the api and worker connect as `library_app`, not the owner). Earlier the same day, §1.5 (the rate-limit sentence names all four OAuth endpoints, the trusted-proxy check and the known-device lockout) and §1.5.1 (the single-household authorization decision is archived and replaced by a pointer; the design record is `adr/0001-open-signup-multi-household.md`).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.1's service sentence, checked against `docker-compose.yml` and the role migration. Earlier the same day, partial, scoped to §1.5's rate-limit sentence (`auth/ratelimit.py`, `api/auth.py`) and to §1.5.1 (moved verbatim to the archive; the pointer's links resolve). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: the households tables, the `household_id` column on every household-owned table, and the household columns on sessions, API tokens and OAuth grants, migration 0046). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's households block. Read migration 0046, `TENANT_TABLES` and the three household models in `models.py`, and `user_add` in `cli.py`; ran `tests/test_migrations.py`, `tests/test_db_roles.py` and `tests/test_cli.py`. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -298,6 +298,36 @@ are stored as SHA-256 digests only:
   alongside per-user display preferences (`users.preferences`) and startup
   environment variables (`Settings`); it exists because a value that is both
   instance-wide *and* mutable at runtime fits neither.
+
+**Households** (migration 0046):
+
+- `households` — one row per household. The existing library is household 1.
+- `household_memberships` — which users belong to which household, keyed by
+  `(household_id, user_id)`, each with a role: `owner`, `admin`, `member` or
+  `viewer`. 0046 made every existing user a member of household 1: `owner` if
+  `users.is_admin`, otherwise `member`. `library user add` adds a new user to
+  household 1 the same way. A user created through `POST /api/admin/users`
+  gets no membership.
+- `household_settings` — one row per household, keyed by `household_id`. It
+  has no setting columns yet.
+
+Every table that holds a household's data has a `household_id` column:
+`NOT NULL`, `DEFAULT 1`, and a foreign key to `households` with
+`ON DELETE RESTRICT`. `TENANT_TABLES` in `src/library/models.py` lists them, and
+`tests/test_migrations.py` checks that list against the database in both
+directions. The twelve tables other rows point at (documents, the lookup and
+collection tables, facets and facet values, spend lines, document comments and
+Ask threads) also carry `UNIQUE (household_id, id)`, and `document_chunks` has
+a btree index on `(household_id, document_id)`. Users, credentials, OAuth
+clients, `fx_rates`, `instance_settings` and `eval_runs` stay instance-wide.
+
+`sessions.active_household_id`, `api_tokens.household_id` and
+`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.
+Deleting a household clears a session's active household and deletes the API
+tokens and OAuth grants bound to it.
+
+Nothing reads `household_id` yet. No query filters by it, and new rows take the
+default, so the live behaviour is still the one §1.5.1 describes.
 
 ## 1.4 Interfaces
 

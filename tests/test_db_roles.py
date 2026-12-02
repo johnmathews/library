@@ -181,6 +181,51 @@ def test_a_table_the_owner_creates_later_is_usable_by_both_roles(
         asyncio.run(_execute(migrated_database_url, ["DROP TABLE later_probe"]))
 
 
+def test_the_app_role_can_use_the_household_tables(migrated_database_url: str) -> None:
+    """0046's tables are covered by 0045's default privileges, identity included.
+
+    ``households.id`` is an identity column, so the insert proves the grant on
+    its sequence as well as on the table.
+    """
+    app_url = role_url(migrated_database_url, APP_ROLE)
+    asyncio.run(
+        _execute(
+            app_url,
+            [
+                "INSERT INTO users (username, password_hash, display_name) "
+                "VALUES ('household-grant-probe', 'x', '')",
+                "INSERT INTO households (name) VALUES ('household-grant-probe')",
+                "INSERT INTO household_memberships (household_id, user_id, role) "
+                "SELECT h.id, u.id, 'member' FROM households h, users u "
+                "WHERE h.name = 'household-grant-probe' AND u.username = 'household-grant-probe'",
+                "INSERT INTO household_settings (household_id) "
+                "SELECT id FROM households WHERE name = 'household-grant-probe'",
+            ],
+        )
+    )
+    try:
+        rows = asyncio.run(
+            _rows(
+                app_url,
+                "SELECT h.name, m.role, s.household_id = h.id FROM households h "
+                "JOIN household_memberships m ON m.household_id = h.id "
+                "JOIN household_settings s ON s.household_id = h.id "
+                "WHERE h.name = 'household-grant-probe'",
+            )
+        )
+        assert rows == [("household-grant-probe", "member", True)]
+    finally:
+        asyncio.run(
+            _execute(
+                migrated_database_url,
+                [
+                    "DELETE FROM households WHERE name = 'household-grant-probe'",
+                    "DELETE FROM users WHERE username = 'household-grant-probe'",
+                ],
+            )
+        )
+
+
 def test_the_suite_runs_the_database_image_compose_runs() -> None:
     """One pinned build for tests and deployments, so they cannot drift apart.
 

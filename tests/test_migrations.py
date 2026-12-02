@@ -1,12 +1,14 @@
 """Migration round-trip tests against a real ephemeral Postgres 17."""
 
 import asyncio
+import re
 
 import pytest
 from alembic import command
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from library import models
 from library.extraction.schema import KIND_SLUGS
 from library.models import FTS_EXPRESSION
 from tests.conftest import APP_ROLE, SYSTEM_ROLE, alembic_config, create_database, fetch_all
@@ -31,6 +33,9 @@ EXPECTED_TABLES: set[str] = {
     "ask_turns",
     "projects",
     "document_projects",
+    "households",
+    "household_memberships",
+    "household_settings",
 }
 
 PROCRASTINATE_TABLES: set[str] = {
@@ -620,6 +625,8 @@ def test_email_selection_traces_table_exists(migrated_database_url: str) -> None
         "from_address": ("text", "YES"),
         "decisions": ("jsonb", "NO"),
         "created_at": ("timestamp with time zone", "NO"),
+        # 0046.
+        "household_id": ("bigint", "NO"),
     }
     indexes = asyncio.run(
         _fetch_scalars(
@@ -872,3 +879,311 @@ def test_0045_roles_survive_a_downgrade_and_the_upgrade_reuses_them(
 
     command.upgrade(config, "head")
     assert fetch_all(url, _ROLE_STATE) == granted
+
+
+# --- Households and the tenant column (0046) ---------------------------------
+
+#: The tables 0046 gives `household_id NOT NULL DEFAULT 1`: every table that
+#: holds a household's data. Written out here rather than read from
+#: `library.models.TENANT_TABLES`, so the migration is checked against a list of
+#: its own; `test_tenant_tables_match_the_catalog` checks the model's constant
+#: against the database.
+_TENANT_COLUMN_TABLES: tuple[str, ...] = (
+    "documents",
+    "document_chunks",
+    "document_pages",
+    "document_comments",
+    "ingestion_events",
+    "note_versions",
+    "document_tags",
+    "document_projects",
+    "document_matters",
+    "document_labels",
+    "spend_lines",
+    "line_labels",
+    "payment_overrides",
+    "facet_value_suggestions",
+    "senders",
+    "recipients",
+    "kinds",
+    "tags",
+    "projects",
+    "matters",
+    "facets",
+    "facet_values",
+    "facet_value_aliases",
+    "charts",
+    "held_emails",
+    "email_selection_traces",
+    "ask_threads",
+    "ask_turns",
+    "saved_views",
+)
+
+#: The parents later composite keys point at, each with `UNIQUE (household_id, id)`.
+_HOUSEHOLD_PARENTS: tuple[str, ...] = (
+    "documents",
+    "senders",
+    "recipients",
+    "kinds",
+    "tags",
+    "projects",
+    "matters",
+    "facets",
+    "facet_values",
+    "spend_lines",
+    "document_comments",
+    "ask_threads",
+)
+
+_HOUSEHOLD_TABLES: frozenset[str] = frozenset(
+    {"households", "household_memberships", "household_settings"}
+)
+
+#: A pre-0046 database with rows in every tenant table, rows that point at each
+#: other, users with and without admin, and a session, an API token and an OAuth
+#: grant. Ids are fixed so the assertions can name them.
+_DIRTY_ROWS_AT_0045: tuple[str, ...] = (
+    "INSERT INTO users (id, username, password_hash, display_name, is_admin, is_active) VALUES "
+    "(501, 'probe-admin', 'x', '', true, true), "
+    "(502, 'probe-member', 'x', '', false, true), "
+    "(503, 'probe-disabled-admin', 'x', '', true, false)",
+    "INSERT INTO sessions (id, token_hash, user_id, expires_at) "
+    "VALUES (601, 'session-hash', 501, now() + interval '1 day')",
+    "INSERT INTO api_tokens (id, user_id, name, token_hash) VALUES (602, 502, 't', 'token-hash')",
+    "INSERT INTO oauth_clients (client_id, client_info) VALUES ('probe-client', '{}')",
+    "INSERT INTO oauth_grants (id, user_id, client_id) VALUES (603, 501, 'probe-client')",
+    "INSERT INTO senders (id, name) VALUES (701, 'Probe Sender')",
+    "INSERT INTO recipients (id, name, user_id) VALUES (702, 'Probe Recipient', 502)",
+    "INSERT INTO kinds (id, slug, name) VALUES (703, 'probe-kind', 'Probe kind')",
+    "INSERT INTO tags (id, slug, name) VALUES (704, 'probe-tag', 'Probe tag')",
+    "INSERT INTO projects (id, slug, name) VALUES (705, 'probe-project', 'Probe project')",
+    "INSERT INTO matters (id, slug, name) VALUES (706, 'probe-matter', 'Probe matter')",
+    "INSERT INTO facets (id, key, label) VALUES (707, 'probe-facet', 'Probe facet')",
+    "INSERT INTO facet_values (id, facet_id, key, label) VALUES (708, 707, 'v', 'V')",
+    "INSERT INTO facet_value_aliases (facet_value_id, alias) VALUES (708, 'vee')",
+    "INSERT INTO documents (id, sha256, mime_type, source, uploader_id, sender_id, "
+    "recipient_id, kind_id, amount_total, currency) VALUES "
+    "(801, 'probe-sha-1', 'application/pdf', 'upload', 502, 701, 702, 703, 10.00, 'EUR'), "
+    "(802, 'probe-sha-2', 'application/pdf', 'note', 501, 701, NULL, NULL, NULL, NULL)",
+    "INSERT INTO document_comments (id, document_id, author_id, body) VALUES (811, 801, 502, 'c')",
+    "INSERT INTO document_chunks (id, document_id, chunk_index, text, embedding, comment_id) "
+    "VALUES (812, 801, 1, 'chunk', CAST(array_fill(0.1, ARRAY[1024]) AS vector), 811)",
+    "INSERT INTO document_pages (document_id, page_number, markdown, char_count) "
+    "VALUES (801, 1, 'page', 4)",
+    "INSERT INTO ingestion_events (id, document_id, event) VALUES (813, 801, 'received')",
+    "INSERT INTO note_versions (id, document_id, version_no, body) VALUES (814, 802, 1, 'v1')",
+    "INSERT INTO document_tags (document_id, tag_id) VALUES (801, 704)",
+    "INSERT INTO document_projects (document_id, project_id) VALUES (801, 705)",
+    "INSERT INTO document_matters (document_id, matter_id) VALUES (801, 706)",
+    "INSERT INTO document_labels (document_id, facet_id, facet_value_id) VALUES (801, 707, 708)",
+    "INSERT INTO spend_lines (id, document_id, amount) VALUES (815, 801, 10.00)",
+    "INSERT INTO line_labels (line_id, facet_id, facet_value_id) VALUES (815, 707, 708)",
+    "INSERT INTO payment_overrides (id, kind, doc_a, doc_b) VALUES (816, 'SPLIT', 801, 802)",
+    "INSERT INTO facet_value_suggestions (id, facet_id, document_id, suggested_label, reason) "
+    "VALUES (817, 707, 801, 'w', 'r')",
+    "INSERT INTO charts (id, name, question_text, rule, display_currency) "
+    "VALUES (818, 'probe chart', 'q', '{}', 'EUR')",
+    "INSERT INTO held_emails (id, verdict, imap_folder, owner_id) "
+    "VALUES (819, 'llm_hold', 'INBOX', 502)",
+    "INSERT INTO email_selection_traces (id, decisions) VALUES (820, '[]')",
+    "INSERT INTO ask_threads (id, user_id, title) VALUES (821, 502, 't')",
+    "INSERT INTO ask_turns (id, thread_id, query, answer, model, input_tokens, output_tokens, "
+    "cost_usd) VALUES (822, 821, 'q', 'a', 'm', 1, 1, 0.0)",
+    "INSERT INTO saved_views (id, user_id, name) VALUES (823, 502, 'v')",
+)
+
+#: Rows that point at each other, read back by their keys. Equal before 0046,
+#: after it, after its downgrade and after the second upgrade.
+_REFERENCES = """
+SELECT d.id, d.sender_id, d.recipient_id, d.kind_id, d.uploader_id,
+       c.comment_id, l.id, ll.facet_value_id, t.thread_id, r.user_id
+FROM documents d
+JOIN document_chunks c ON c.document_id = d.id
+JOIN spend_lines l ON l.document_id = d.id
+JOIN line_labels ll ON ll.line_id = l.id
+JOIN recipients r ON r.id = d.recipient_id
+CROSS JOIN ask_turns t
+WHERE d.id = 801
+"""
+
+
+def _row_counts(url: str) -> dict[str, int]:
+    tables = (*_TENANT_COLUMN_TABLES, "users", "sessions", "api_tokens", "oauth_grants")
+    return {table: int(fetch_all(url, f"SELECT count(*) FROM {table}")[0][0]) for table in tables}
+
+
+def _columns_named(url: str, column: str) -> set[str]:
+    rows = fetch_all(
+        url,
+        "SELECT table_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND column_name = :column",
+        column=column,
+    )
+    return {str(row[0]) for row in rows}
+
+
+def _dirty_database_at_0045(admin_database_url: str, name: str) -> str:
+    url = create_database(admin_database_url, name)
+    command.upgrade(alembic_config(url), "0045")
+    asyncio.run(_execute(url, list(_DIRTY_ROWS_AT_0045)))
+    return url
+
+
+def _assert_everything_is_in_household_1(url: str) -> None:
+    """Every tenant row is in household 1, the only household, and the next is 2."""
+    assert fetch_all(url, "SELECT id FROM households") == [(1,)]
+    for table in _TENANT_COLUMN_TABLES:
+        rows = fetch_all(url, f"SELECT DISTINCT household_id FROM {table}")
+        assert rows == [(1,)], f"{table}: {rows}"
+    assert fetch_all(
+        url,
+        "SELECT (SELECT active_household_id FROM sessions WHERE id = 601), "
+        "(SELECT household_id FROM api_tokens WHERE id = 602), "
+        "(SELECT household_id FROM oauth_grants WHERE id = 603)",
+    ) == [(1, 1, 1)]
+    # The identity hands out 2 next: household 1 went in with an explicit id,
+    # and without the setval this insert would collide with it.
+    asyncio.run(_execute(url, ["INSERT INTO households (name) VALUES ('probe')"]))
+    assert fetch_all(url, "SELECT id FROM households ORDER BY id") == [(1,), (2,)]
+    asyncio.run(_execute(url, ["DELETE FROM households WHERE id = 2"]))
+
+
+def test_0046_backfills_a_membership_for_every_user_by_admin_bit(
+    admin_database_url: str,
+) -> None:
+    """Admins become owners and everyone else a member, active or not."""
+    url = _dirty_database_at_0045(admin_database_url, "library_households_backfill")
+    command.upgrade(alembic_config(url), "0046")
+
+    rows = fetch_all(
+        url,
+        "SELECT household_id, user_id, role FROM household_memberships ORDER BY user_id",
+    )
+    assert rows == [(1, 501, "owner"), (1, 502, "member"), (1, 503, "owner")]
+
+
+def test_0046_upgrade_downgrade_upgrade_keeps_every_row(admin_database_url: str) -> None:
+    """0045 -> 0046 -> 0045 -> 0046 on a database already holding data.
+
+    Every tenant row lands in household 1, rows that point at each other still
+    do, and the downgrade takes away exactly what 0046 added and no row.
+    """
+    url = _dirty_database_at_0045(admin_database_url, "library_households_cycle")
+    config = alembic_config(url)
+    counts = _row_counts(url)
+    references = fetch_all(url, _REFERENCES)
+    assert len(references) == 1 and None not in references[0]
+    assert all(count > 0 for count in counts.values()), counts
+
+    for _ in range(2):
+        command.upgrade(config, "0046")
+        _assert_everything_is_in_household_1(url)
+        assert _row_counts(url) == counts
+        assert fetch_all(url, _REFERENCES) == references
+        assert len(fetch_all(url, "SELECT 1 FROM household_memberships")) == 3
+
+        command.downgrade(config, "0045")
+        assert _table_names(url) & _HOUSEHOLD_TABLES == set()
+        assert _columns_named(url, "household_id") == set()
+        assert _columns_named(url, "active_household_id") == set()
+        assert _row_counts(url) == counts
+        assert fetch_all(url, _REFERENCES) == references
+
+
+#: Every constraint that names `households`, and every `UNIQUE (household_id, id)`.
+_TENANCY_CONSTRAINTS = """
+SELECT conrelid::regclass::text, conname, CAST(contype AS text), CAST(confdeltype AS text),
+       pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE connamespace = 'public'::regnamespace
+  AND (confrelid = 'households'::regclass OR conname LIKE '%household_id_id')
+"""
+
+
+def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None:
+    """Later migrations reference these by name, so the names are pinned.
+
+    ``confdeltype``: ``r`` RESTRICT, ``c`` CASCADE, ``n`` SET NULL.
+    """
+    rows = fetch_all(migrated_database_url, _TENANCY_CONSTRAINTS)
+    found = {
+        str(name): (str(table), str(kind), str(on_delete))
+        for table, name, kind, on_delete, _ in rows
+    }
+    definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
+
+    for table in _TENANT_COLUMN_TABLES:
+        assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
+    for table in _HOUSEHOLD_PARENTS:
+        name = f"uq_{table}_household_id_id"
+        assert found.pop(name)[:2] == (table, "u")
+        assert definitions[name] == "UNIQUE (household_id, id)"
+    assert found == {
+        "fk_household_memberships_household_id_households": ("household_memberships", "f", "c"),
+        "fk_household_settings_household_id_households": ("household_settings", "f", "c"),
+        "fk_sessions_active_household_id_households": ("sessions", "f", "n"),
+        "fk_api_tokens_household_id_households": ("api_tokens", "f", "c"),
+        "fk_oauth_grants_household_id_households": ("oauth_grants", "f", "c"),
+    }
+
+    indexes = dict(
+        fetch_all(
+            migrated_database_url,
+            "SELECT indexname, indexdef FROM pg_indexes WHERE indexname IN "
+            "('ix_document_chunks_household_id_document_id', 'ix_household_memberships_user_id')",
+        )
+    )
+    assert "btree (household_id, document_id)" in str(
+        indexes["ix_document_chunks_household_id_document_id"]
+    )
+    assert "btree (user_id)" in str(indexes["ix_household_memberships_user_id"])
+
+
+def test_0046_membership_roles_are_the_four_roles(migrated_database_url: str) -> None:
+    [(definition,)] = fetch_all(
+        migrated_database_url,
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conname = 'ck_household_memberships_role'",
+    )
+    assert set(re.findall(r"'(\w+)'", str(definition))) == {"owner", "admin", "member", "viewer"}
+
+
+def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
+    """``TENANT_TABLES`` is the set row-level security will cover, so it must
+    equal the database's, both ways.
+
+    Every entry has a ``household_id`` that is ``NOT NULL`` and references
+    ``households``; every table with a ``household_id`` column is an entry,
+    apart from the three that tie a user or a credential to a household rather
+    than hold a household's data.
+    """
+    rows = fetch_all(
+        migrated_database_url,
+        """
+        SELECT c.table_name, c.is_nullable, c.data_type, c.column_default,
+               EXISTS (
+                 SELECT 1 FROM pg_constraint k
+                 WHERE k.conrelid = CAST(CAST(c.table_name AS text) AS regclass) AND k.contype = 'f'
+                   AND k.confrelid = CAST('households' AS regclass)
+                   AND k.conkey = ARRAY[CAST(c.ordinal_position AS smallint)]
+               )
+        FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.column_name = 'household_id'
+        """,
+    )
+    by_table = {str(table): tuple(rest) for table, *rest in rows}
+
+    assert set(by_table) == models.TENANT_TABLES | {
+        "household_memberships",
+        "api_tokens",
+        "oauth_grants",
+    }
+    assert set(_TENANT_COLUMN_TABLES) | {"household_settings"} == models.TENANT_TABLES
+    for table in models.TENANT_TABLES:
+        nullable, data_type, default, references_households = by_table[table]
+        assert (nullable, data_type, references_households) == ("NO", "bigint", True), table
+        if table != "household_settings":
+            assert default == "1", table
+    for table in ("api_tokens", "oauth_grants"):
+        assert by_table[table][:3] == ("YES", "bigint", None)

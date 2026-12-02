@@ -20,7 +20,7 @@ from library.budget_backfill import budget_skipped_count
 from library.config import Settings, get_settings
 from library.db import get_session
 from library.extraction.apply import get_or_create_user_recipient
-from library.models import Document, DocumentStatus, User
+from library.models import Document, DocumentStatus, HouseholdMembership, HouseholdRole, User
 
 # Settings fields safe to surface in the system view: operational knobs only,
 # never secrets (API keys, passwords) or internal URLs (db, embedder, mail host).
@@ -360,6 +360,15 @@ async def create_user(
     )
     session.add(user)
     await session.flush()  # assign user.id before linking the recipient
+    # Household 1 is the only household until households can be created, so
+    # every new user joins it, as `library user add` and migration 0046 do.
+    session.add(
+        HouseholdMembership(
+            household_id=1,
+            user_id=user.id,
+            role=HouseholdRole.OWNER if payload.is_admin else HouseholdRole.MEMBER,
+        )
+    )
     await get_or_create_user_recipient(session, user)
     await session.commit()
     await session.refresh(user)

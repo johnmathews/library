@@ -38,6 +38,8 @@ from library.models import (
     DocumentSource,
     DocumentStatus,
     FxRate,
+    HouseholdMembership,
+    HouseholdRole,
     Sender,
     User,
 )
@@ -322,7 +324,13 @@ def system_database_url(api_database_url: str) -> str:
 #: Tables the migrations seed as reference data. Truncating these would break
 #: every test that resolves a kind slug or a recipient, and they are not test
 #: state — they are part of a migrated schema.
-_SEEDED_TABLES: frozenset[str] = frozenset({"kinds", "recipients", "fx_rates", "alembic_version"})
+#:
+#: ``households`` holds household 1, which every tenant row's ``DEFAULT 1``
+#: points at. It must never be truncated: with ``CASCADE`` that would empty
+#: every table referencing it, the seeded kinds included.
+_SEEDED_TABLES: frozenset[str] = frozenset(
+    {"kinds", "recipients", "fx_rates", "alembic_version", "households"}
+)
 
 #: Procrastinate's own tables. Not in Base.metadata (they are created by
 #: Procrastinate's migrations, not ours), so they must be named explicitly or a
@@ -494,6 +502,16 @@ async def _insert_user(
                 is_admin=is_admin,
             )
             session.add(user)
+            await session.flush()
+            # Every user belongs to household 1, as migration 0046 and
+            # `library user add` arrange outside the suite.
+            session.add(
+                HouseholdMembership(
+                    household_id=1,
+                    user_id=user.id,
+                    role=HouseholdRole.OWNER if is_admin else HouseholdRole.MEMBER,
+                )
+            )
             await session.commit()
             return user.id
     finally:
