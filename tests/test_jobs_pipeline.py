@@ -393,7 +393,9 @@ async def test_pipeline_defers_thumbnail_job_after_ocr(
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.generate_thumbnail"
     ]
-    assert [job["args"] for job in thumbnail_jobs] == [{"document_id": document_id}]
+    assert [job["args"] for job in thumbnail_jobs] == [
+        {"document_id": document_id, "household_id": 1}
+    ]
 
 
 async def test_pipeline_defers_matter_classification_after_extract(
@@ -413,7 +415,7 @@ async def test_pipeline_defers_matter_classification_after_extract(
     # ``skip_if_classified`` rides along so a pipeline resume that re-defers
     # this job cannot pay for a second classification of the same document.
     assert [job["args"] for job in matter_jobs] == [
-        {"document_id": document_id, "skip_if_classified": True}
+        {"document_id": document_id, "household_id": 1, "skip_if_classified": True}
     ]
 
 
@@ -546,20 +548,14 @@ async def test_sweep_is_noop_when_disabled(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.fixture
-def purge_worker(
-    session_factory: async_sessionmaker[AsyncSession],
-    data_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def purge_worker(worker_database: None, data_dir: Path) -> None:
     """Wire the purge task to the test database and tmp data_dir.
 
-    ``purge_deleted_documents`` reaches for the module-level
-    ``get_sessionmaker()`` (a settings-derived, process-wide engine) rather than
-    an injected factory. Redirect that name to the test-bound ``session_factory``
-    so the task hits the testcontainer DB, and pull in ``data_dir`` so stored
-    originals land under tmp_path.
+    ``purge_deleted_documents`` opens a system session from the process-wide
+    engines rather than an injected factory; ``worker_database`` points those
+    at the testcontainer DB, and ``data_dir`` keeps stored originals under
+    tmp_path.
     """
-    monkeypatch.setattr(jobs, "get_sessionmaker", lambda: session_factory)
 
 
 async def _seed_deleted_document(
@@ -906,6 +902,7 @@ async def test_resume_from_markdown_does_not_respend_completed_markdown(
 
 
 async def test_classification_job_skips_a_document_already_classified(
+    worker_database: None,
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -927,7 +924,6 @@ async def test_classification_job_skips_a_document_already_classified(
         billed_calls.append(document.id)
 
     monkeypatch.setattr(jobs, "apply_matter_classification", stub_classify)
-    monkeypatch.setattr(jobs, "get_sessionmaker", lambda: session_factory)
 
     document_id = await make_document(session_factory, "matter-already-classified")
     async with session_factory() as session:

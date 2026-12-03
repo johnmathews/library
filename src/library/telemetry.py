@@ -58,6 +58,8 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 
+from library.tenancy import install_household_log_filter
+
 logger = logging.getLogger(__name__)
 
 _METER_NAME = "library.ask"
@@ -376,3 +378,19 @@ def timed() -> Iterator[dict[str, float]]:
         yield box
     finally:
         box["elapsed"] = time.perf_counter() - started
+
+
+#: The log line format of the api and the worker. ``household`` is the
+#: household the line was logged in, or ``-`` (``library.tenancy``).
+LOG_FORMAT: str = "%(asctime)s %(levelname)s %(name)s household=%(household_id)s %(message)s"
+
+
+def configure_logging(level: int) -> None:
+    """Give the root logger a handler in :data:`LOG_FORMAT`, at ``level``.
+
+    ``logging.basicConfig`` does nothing when the root logger already has a
+    handler. Either way, every root handler then gets the household filter,
+    which :data:`LOG_FORMAT` needs.
+    """
+    logging.basicConfig(level=level, format=LOG_FORMAT)
+    install_household_log_filter(logging.getLogger().handlers)

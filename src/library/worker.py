@@ -12,18 +12,27 @@ import contextlib
 import logging
 
 from library.config import Settings, get_settings
-from library.consume import ConsumeWatcher
+from library.consume import ConsumeHouseholdError, ConsumeWatcher
 from library.db import get_sessionmaker
 from library.jobs import job_app
+from library.telemetry import configure_logging
 
 logger = logging.getLogger(__name__)
 
 
 def _log_watcher_exit(task: asyncio.Task[None]) -> None:
-    """Surface a watcher crash immediately (the worker itself keeps running)."""
+    """Surface a watcher crash immediately (the worker itself keeps running).
+
+    A watcher that refused to start for want of its household says why in
+    one line: that is configuration to fix, not a crash to debug.
+    """
     if task.cancelled() or task.exception() is None:
         return
-    logger.error("consume watcher crashed", exc_info=task.exception())
+    exception = task.exception()
+    if isinstance(exception, ConsumeHouseholdError):
+        logger.error("%s", exception)
+        return
+    logger.error("consume watcher crashed", exc_info=exception)
 
 
 async def run_worker_with_consume(settings: Settings) -> None:
@@ -53,10 +62,7 @@ async def run_worker_with_consume(settings: Settings) -> None:
 
 def main() -> None:
     """Open the job app and run the worker (plus watcher) until interrupted."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging(logging.INFO)
     settings = get_settings()
     if settings.consume_dir is None:
         with job_app.open():

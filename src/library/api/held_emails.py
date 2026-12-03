@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.auth.deps import current_user
 from library.db import get_session
 from library.email_ingest import dismiss_held_email
-from library.jobs import ingest_held_email
+from library.jobs import defer_in_household, ingest_held_email
 from library.models import HeldEmail, HeldEmailStatus, User
 from library.schemas import (
     HeldEmailDetail,
@@ -165,7 +165,12 @@ async def queue_held_email_ingest(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"held email {held_email_id} is already {row.status.value}",
         )
-    job_id = await ingest_held_email.defer_async(held_email_id=row.id, resolved_by_id=user.id)
+    job_id = await defer_in_household(
+        ingest_held_email,
+        household_id=row.household_id,
+        held_email_id=row.id,
+        resolved_by_id=user.id,
+    )
     return HeldEmailIngestQueuedResponse(queued=True, job_id=job_id)
 
 

@@ -6,6 +6,7 @@ Uses the shared API test database; usernames are randomized per test
 
 import asyncio
 import hashlib
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from sqlalchemy.pool import NullPool
 
 from library.auth import service
 from library.auth.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
+from library.config import get_settings
 from library.models import (
     ApiToken,
     OAuthAuthorizationCode,
@@ -29,7 +31,8 @@ from library.models import (
     User,
 )
 from library.models import Session as SessionModel
-from tests.conftest import AuthUser, create_user, fetch_all, login
+from tests.conftest import AuthUser, _insert_user, create_user, fetch_all, login
+from tests.isolation.route_classes import ROUTE_CLASSES, RouteClass
 
 pytestmark = pytest.mark.integration
 
@@ -391,12 +394,19 @@ def test_uploads_record_uploader(
 
 
 def test_every_api_route_requires_auth(api_app: FastAPI, anon_client: TestClient) -> None:
-    """Every /api route except POST /api/auth/login must 401 anonymously.
+    """Every /api route outside the ``PUBLIC`` class must 401 anonymously.
 
     Iterates the live route table so routes added later are covered
-    automatically.
+    automatically; which routes are public comes from the isolation
+    harness's class map (``tests/isolation/route_classes.py``), so a route
+    without a class fails here too.
     """
-    checked = 0
+    expected = {
+        key
+        for key, route_class in ROUTE_CLASSES.items()
+        if key.split(" ", 1)[1].startswith("/api/") and route_class is not RouteClass.PUBLIC
+    }
+    checked: set[str] = set()
     for route in api_app.routes:
         if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
             continue
@@ -404,14 +414,16 @@ def test_every_api_route_requires_auth(api_app: FastAPI, anon_client: TestClient
             **dict.fromkeys(route.param_convertors, "1")  # any path params -> "1"
         )
         for method in route.methods - {"HEAD", "OPTIONS"}:
-            if method == "POST" and route.path == "/api/auth/login":
+            key = f"{method} {route.path}"
+            assert key in ROUTE_CLASSES, f"{key} has no class in tests/isolation/route_classes.py"
+            if ROUTE_CLASSES[key] is RouteClass.PUBLIC:
                 continue
             response = anon_client.request(method, path)
             assert response.status_code == 401, (
                 f"{method} {path} returned {response.status_code}, expected 401"
             )
-            checked += 1
-    assert checked >= 14  # documents (8) + jobs + logout + me + tokens(3) + settings(2)
+            checked.add(key)
+    assert checked == expected
 
 
 # --------------------------------------- service-layer session/token lifecycle
@@ -671,3 +683,146 @@ async def test_revoke_all_credentials_deletes_sessions_and_revokes_live_tokens(
             )
         ).all()
         assert len(other_codes) == 1
+
+
+# ------------------------------------------------- account hygiene: timing
+
+
+async def test_unknown_and_inactive_users_still_verify_a_password(
+    api_database_url: str, auth_user: AuthUser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every failed lookup pays for one Argon2 verify, against a dummy hash.
+
+    Without it an unknown or disabled username answers ~40 ms sooner than a
+    wrong password, which tells a caller which usernames exist and are live.
+    """
+    disabled = AuthUser(id=0, username=f"disabled-{uuid.uuid4().hex[:12]}", password="right-one")
+    await _insert_user(api_database_url, disabled.username, disabled.password, is_active=False)
+    calls: list[tuple[str, str]] = []
+    real_verify = service.verify_password
+
+    def spy(password: str, password_hash: str) -> bool:
+        calls.append((password, password_hash))
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(service, "verify_password", spy)
+    async with _service_session(api_database_url) as db:
+        assert await service.authenticate_user(db, "no-such-user", "guess-one") is None
+        assert await service.authenticate_user(db, disabled.username, disabled.password) is None
+        assert await service.authenticate_user(db, auth_user.username, "guess-three") is None
+    dummy = service.dummy_password_hash()
+    assert dummy.startswith("$argon2id$")
+    assert calls[0] == ("guess-one", dummy)
+    assert calls[1] == (disabled.password, dummy)
+    # A real user with a wrong password is checked against their own hash.
+    assert calls[2][0] == "guess-three" and calls[2][1] != dummy
+    assert len(calls) == 3
+
+
+def test_dummy_hash_is_built_once() -> None:
+    assert service.dummy_password_hash() is service.dummy_password_hash()
+
+
+# ------------------------------------------- account hygiene: session lifetime
+
+
+async def test_validate_session_rejects_a_session_past_the_absolute_cap(
+    api_database_url: str, auth_user: AuthUser
+) -> None:
+    async with _service_session(api_database_url) as db:
+        user = await _load_user(db, auth_user.id)
+        raw = await service.create_session(db, user)
+        record = (
+            await db.execute(
+                select(SessionModel).where(SessionModel.token_hash == service.sha256_hex(raw))
+            )
+        ).scalar_one()
+        now = datetime.now(UTC)
+        # In use a minute ago and not near its sliding expiry: only its age counts.
+        record.last_seen_at = now - timedelta(minutes=1)
+        record.expires_at = now + timedelta(days=29)
+        record.created_at = now - timedelta(days=89)
+        await db.commit()
+        assert await service.validate_session(db, raw) is not None
+
+        record.created_at = now - timedelta(days=90, minutes=1)
+        await db.commit()
+        assert await service.validate_session(db, raw) is None
+
+
+def test_session_older_than_the_cap_returns_401(
+    api_client: TestClient, api_database_url: str, auth_user: AuthUser
+) -> None:
+    execute_sql(
+        api_database_url,
+        "UPDATE sessions SET created_at = now() - interval '91 days',"
+        " last_seen_at = now(), expires_at = now() + interval '29 days'"
+        " WHERE user_id = :uid",
+        uid=auth_user.id,
+    )
+    assert api_client.get("/api/auth/me").status_code == 401
+
+
+def test_session_cap_follows_the_setting(
+    api_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    execute_sql(
+        api_database_url,
+        "UPDATE sessions SET created_at = now() - interval '10 days' WHERE user_id = :uid",
+        uid=auth_user.id,
+    )
+    assert api_client.get("/api/auth/me").status_code == 200
+    monkeypatch.setenv("LIBRARY_SESSION_ABSOLUTE_DAYS", "7")
+    get_settings.cache_clear()
+    assert api_client.get("/api/auth/me").status_code == 401
+
+
+# ------------------------------------------------ account hygiene: devices
+
+
+async def test_remember_device_creates_then_reuses(
+    api_database_url: str, auth_user: AuthUser
+) -> None:
+    async with _service_session(api_database_url) as db:
+        user = await _load_user(db, auth_user.id)
+        raw = await service.remember_device(db, user, None, None)
+        device = await service.find_known_device(db, raw, user.username)
+        assert device is not None and device.user_id == user.id
+        # Signing in again on that device keeps its token; the cookie is renewed.
+        assert await service.remember_device(db, user, device, raw) == raw
+        assert await service.find_known_device(db, raw, "someone-else") is None
+        assert await service.find_known_device(db, "forged", user.username) is None
+
+
+async def test_a_user_keeps_at_most_twenty_devices(
+    api_database_url: str, auth_user: AuthUser
+) -> None:
+    async with _service_session(api_database_url) as db:
+        user = await _load_user(db, auth_user.id)
+        first = await service.remember_device(db, user, None, None)
+        for _ in range(service.MAX_DEVICES_PER_USER + 2):
+            await service.remember_device(db, user, None, None)
+        count = (
+            await db.execute(
+                text("SELECT count(*) FROM user_devices WHERE user_id = :u"), {"u": user.id}
+            )
+        ).scalar_one()
+        assert count == service.MAX_DEVICES_PER_USER == 20
+        # The least recently seen device went first.
+        assert await service.find_known_device(db, first, user.username) is None
+
+
+async def test_revoke_all_credentials_forgets_known_devices(
+    api_database_url: str, auth_user: AuthUser, bystander: AuthUser
+) -> None:
+    async with _service_session(api_database_url) as db:
+        user = await _load_user(db, auth_user.id)
+        other = await _load_user(db, bystander.id)
+        raw = await service.remember_device(db, user, None, None)
+        other_raw = await service.remember_device(db, other, None, None)
+        await service.revoke_all_credentials(db, user.id)
+        assert await service.find_known_device(db, raw, user.username) is None
+        assert await service.find_known_device(db, other_raw, other.username) is not None

@@ -1,8 +1,15 @@
 """Tests for the /healthz container healthcheck endpoint."""
 
+import logging
+
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from procrastinate.testing import InMemoryConnector
 
 import library
+from library.config import get_settings
+from library.jobs import job_app
 
 
 def test_healthz_returns_200(client: TestClient) -> None:
@@ -12,8 +19,11 @@ def test_healthz_returns_200(client: TestClient) -> None:
 
 def test_healthz_body_shape(client: TestClient) -> None:
     body: dict[str, str] = client.get("/healthz").json()
-    assert set(body.keys()) == {"status", "version", "git_sha", "ocr_models"}
+    assert set(body.keys()) == {"status", "version", "git_sha", "db_role", "ocr_models"}
     assert body["status"] == "ok"
+    # This app's database host does not resolve, so the startup probe could
+    # not ask, and says so rather than guessing.
+    assert body["db_role"] is None
     # Reported unconditionally, not only when broken: "ok" is what lets a
     # deploy check distinguish a healthy image from an older one that predates
     # the key entirely. `claude_credentials` can be absent because it is
@@ -91,3 +101,44 @@ def test_healthz_is_ok_again_after_the_degraded_test(client: TestClient) -> None
     body: dict[str, str] = client.get("/healthz").json()
     assert body["ocr_models"] == "ok"
     assert body["status"] == "ok"
+
+
+def _healthz_after_startup(app: FastAPI) -> dict[str, object]:
+    """Run the app's lifespan, which is where the role probe runs, and ask."""
+    with job_app.replace_connector(InMemoryConnector()), TestClient(app) as test_client:
+        body: dict[str, object] = test_client.get("/healthz").json()
+    return body
+
+
+def test_healthz_reports_the_app_role_is_neither_super_nor_bypassrls(api_app: FastAPI) -> None:
+    """`api_app` connects as library_app, as a compose deployment's api does.
+
+    The field a deploy is checked against once the live services move off the
+    owner role (docs/deployment.md §1.7.2 point 6).
+    """
+    body = _healthz_after_startup(api_app)
+    assert body["db_role"] == {"super": False, "bypassrls": False}
+    assert body["status"] == "ok"
+
+
+def test_healthz_reports_an_owner_connection_and_warns_but_still_serves(
+    api_app: FastAPI,
+    api_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The live instance today: the api connects as the superuser owner.
+
+    Reported and logged, not refused and not degraded: the image must deploy
+    unchanged before the operator gives the app its own role.
+    """
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
+    get_settings.cache_clear()
+    with caplog.at_level(logging.WARNING, logger="library.app"):
+        body = _healthz_after_startup(api_app)
+    assert body["db_role"] == {"super": True, "bypassrls": True}
+    assert body["status"] == "ok"
+    assert any(
+        "superuser" in record.getMessage() and record.levelno == logging.WARNING
+        for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]

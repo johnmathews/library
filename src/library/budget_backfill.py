@@ -33,7 +33,7 @@ latest_markdown AS (
     WHERE event IN ('markdown_completed', 'markdown_skipped', 'markdown_failed')
     ORDER BY document_id, id DESC
 )
-SELECT d.id
+SELECT d.id, d.household_id
 FROM documents d
 WHERE d.deleted_at IS NULL AND (
     d.id IN (
@@ -47,13 +47,19 @@ WHERE d.deleted_at IS NULL AND (
 )
 """
 
-_BUDGET_SKIPPED_IDS_SQL = text(_BUDGET_SKIPPED_IDS + " ORDER BY d.id")
+_BUDGET_SKIPPED_SQL = text(_BUDGET_SKIPPED_IDS + " ORDER BY d.id")
 _BUDGET_SKIPPED_COUNT_SQL = text(f"SELECT count(*) FROM ({_BUDGET_SKIPPED_IDS}) s")
 
 
-async def budget_skipped_document_ids(session: AsyncSession) -> list[int]:
-    """IDs of non-deleted documents currently budget-skipped for extraction or markdown."""
-    return list((await session.execute(_BUDGET_SKIPPED_IDS_SQL)).scalars().all())
+async def budget_skipped_documents(session: AsyncSession) -> list[tuple[int, int]]:
+    """``(id, household_id)`` of each non-deleted document currently budget-skipped.
+
+    For extraction or markdown, in id order, across every household the
+    session can see: the daily backfill reads them on a system session and
+    queues each document's jobs in its own household.
+    """
+    rows = (await session.execute(_BUDGET_SKIPPED_SQL)).all()
+    return [(int(row.id), int(row.household_id)) for row in rows]
 
 
 async def budget_skipped_count(session: AsyncSession) -> int:

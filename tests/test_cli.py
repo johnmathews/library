@@ -166,6 +166,31 @@ def test_user_add_with_prompt(cli_database_url: str) -> None:
     stored = password_hash_of(cli_database_url, username)
     assert stored.startswith("$argon2id$")
     assert verify_password("hunter2hunter2", stored)
+    # 14 characters: the policy warns, and the operator's choice stands.
+    assert "warning: The password is too short" in result.output
+
+
+def test_user_add_strong_password_saves_without_warning(cli_database_url: str) -> None:
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin"], input="plum tractor quietly orbits\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning" not in result.output
+    assert verify_password(
+        "plum tractor quietly orbits", password_hash_of(cli_database_url, username)
+    )
+
+
+def test_user_add_common_password_warns_with_the_reason(cli_database_url: str) -> None:
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin"], input="passwordpassword\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning: The password is too easy to guess" in result.output
+    assert "Saved anyway" in result.output
+    assert verify_password("passwordpassword", password_hash_of(cli_database_url, username))
 
 
 def test_user_add_password_stdin(cli_database_url: str) -> None:
@@ -175,6 +200,23 @@ def test_user_add_password_stdin(cli_database_url: str) -> None:
     )
     assert result.exit_code == 0, result.output
     assert verify_password("from-stdin-pw", password_hash_of(cli_database_url, username))
+
+
+@pytest.mark.parametrize(("flags", "role"), [([], "member"), (["--admin"], "owner")])
+def test_user_add_joins_household_1(cli_database_url: str, flags: list[str], role: str) -> None:
+    """A new user belongs to the one household there is, so it is never orphaned."""
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, *flags, "--password-stdin"], input="from-stdin-pw\n"
+    )
+    assert result.exit_code == 0, result.output
+    rows = fetch_all(
+        cli_database_url,
+        "SELECT m.household_id, m.role FROM household_memberships m "
+        "JOIN users u ON u.id = m.user_id WHERE u.username = :u",
+        u=username,
+    )
+    assert rows == [(1, role)]
 
 
 def test_user_add_duplicate_username_fails(cli_database_url: str) -> None:
@@ -196,6 +238,8 @@ def test_user_passwd_changes_hash(cli_database_url: str) -> None:
     after = password_hash_of(cli_database_url, user.username)
     assert after != before
     assert verify_password("new-password-1", after)
+    assert "warning: The password is too short" in result.output
+    assert "password updated for" in result.output
 
 
 def test_user_passwd_unknown_user_fails(cli_database_url: str) -> None:

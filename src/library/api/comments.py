@@ -18,7 +18,7 @@ from library import comments_service
 from library.auth.deps import current_user
 from library.db import get_session
 from library.document_reads import load_comments
-from library.jobs import embed_document
+from library.jobs import defer_for_document, embed_document
 from library.models import Document, DocumentComment, IngestionEvent, User
 from library.schemas import CommentIn, CommentOut
 
@@ -105,7 +105,7 @@ async def update_comment(
     )
     await session.commit()
     await session.refresh(comment)
-    await embed_document.defer_async(document_id=document_id)
+    await defer_for_document(embed_document, document_id=document_id)
     return CommentOut.model_validate(comment)
 
 
@@ -130,4 +130,4 @@ async def delete_comment(
         )
     )
     await session.commit()
-    await embed_document.defer_async(document_id=document_id)
+    await defer_for_document(embed_document, document_id=document_id)

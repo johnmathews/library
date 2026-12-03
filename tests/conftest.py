@@ -18,30 +18,48 @@ from fastapi.testclient import TestClient
 from procrastinate import PsycopgConnector
 from procrastinate.testing import InMemoryConnector
 from sqlalchemy import delete, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+from starlette.types import ASGIApp, Receive, Scope, Send
 from testcontainers.postgres import PostgresContainer
 
 from library.app import create_app
 from library.auth.deps import CSRF_COOKIE, CSRF_HEADER
 from library.auth.passwords import hash_password
 from library.config import get_settings
-from library.db import get_session
+from library.db import dispose_engine, get_session
 from library.extraction import apply as extraction_apply_module
 from library.facets.vocabulary import create_facet, create_value, set_document_label
 from library.jobs import job_app, procrastinate_conninfo
 from library.models import (
+    TENANT_TABLES,
     AmountKind,
     Base,
     Document,
     DocumentSource,
     DocumentStatus,
     FxRate,
+    HouseholdMembership,
+    HouseholdRole,
     Sender,
     User,
 )
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
+
+#: The database image, pinned to the digest docker-compose.yml runs, so the
+#: suite tests the Postgres and pgvector builds a deployment gets.
+#: tests/test_db_roles.py checks the two stay equal.
+POSTGRES_IMAGE: str = (
+    "pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0"
+)
+
+#: The runtime roles migration 0045 creates without a login, and the passwords
+#: the suite gives them (docker/db-roles.sql does the same in compose).
+APP_ROLE: str = "library_app"
+SYSTEM_ROLE: str = "library_system"
+_ROLE_PASSWORDS: dict[str, str] = {APP_ROLE: "library_app", SYSTEM_ROLE: "library_system"}
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -84,6 +102,34 @@ def _llm_backend_is_the_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     SDK (see tests/test_ask_backend.py).
     """
     monkeypatch.setenv("LIBRARY_ASK_LLM_BACKEND", "api")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _password_breach_check_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test calls Have I Been Pwned: the check is off, and armed to fail.
+
+    ``LIBRARY_PASSWORD_BREACH_CHECK`` defaults on in production. Off here,
+    and in case a test turns it on without stubbing the HTTP client, the
+    client factory is swapped for one whose every request fails the test.
+    Tests of the check install their own ``httpx.MockTransport`` client
+    (tests/test_password_policy.py).
+    """
+    import httpx
+
+    from library.auth import password_policy
+
+    def _no_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"a test reached the network: {request.url}")
+
+    monkeypatch.setenv("LIBRARY_PASSWORD_BREACH_CHECK", "false")
+    monkeypatch.setattr(
+        password_policy,
+        "_new_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(_no_network)),
+    )
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -142,6 +188,76 @@ def _facet_labelling_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> Ite
     yield
 
 
+#: The command-line switch that runs the ``ledger_gate`` tests (docs/testing.md).
+LEDGER_GATE_OPTION: str = "--ledger-gate"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        LEDGER_GATE_OPTION,
+        action="store_true",
+        default=False,
+        help="Run the ledger_gate tests: tests/isolation's test_ledger_is_empty, red until "
+        "the isolation ledger is empty (docs/testing.md).",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Deselect the ``ledger_gate`` tests unless ``--ledger-gate`` was given.
+
+    Deselected, not skipped: the summary line counts them ("1 deselected"),
+    and no skip reaches the JUnit report. ``test_ledger_is_empty`` is red by
+    design until every household route is isolated; the ratchet tests that
+    run every time already pin the ledger's exact size.
+    """
+    if config.getoption(LEDGER_GATE_OPTION):
+        return
+    gated = [item for item in items if item.get_closest_marker("ledger_gate")]
+    if gated:
+        config.hook.pytest_deselected(items=gated)
+        items[:] = [item for item in items if not item.get_closest_marker("ledger_gate")]
+
+
+#: The household test-side code works in, unless a test names another: the one
+#: every migrated row, every seeded kind and every ``create_user`` user is in.
+TEST_HOUSEHOLD_ID: int = 1
+
+
+@pytest.fixture(autouse=True)
+def _strict_tenancy_in_household_1(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Every test runs with ``tenancy.STRICT`` on, and test-side code in household 1.
+
+    ``STRICT`` turns a row written with no ``household_id`` and no household
+    set into ``NoHouseholdError`` instead of a silent fallback to household 1.
+    On for the whole suite, so any path that forgets its household fails in
+    whichever test reaches it.
+
+    Test-side code (seed helpers, a test's own sessions, a production
+    function a test calls directly) works in household 1 through the
+    ``current_household`` context variable, as the suite's fixtures and seed
+    data do. The app under test does not inherit it: ``build_test_app`` starts
+    every request with no household, as a deployment does, so ``STRICT`` judges
+    the request path on its own.
+
+    A test of an entry point that must set its own household (the CLI, the
+    consume folder, the email poll, a job) is marked
+    ``@pytest.mark.no_test_household``: it then starts with no household at
+    all, so this fixture cannot stand in for the household the entry point
+    forgot.
+    """
+    from library import tenancy
+
+    monkeypatch.setattr(tenancy, "STRICT", True)
+    household = None if request.node.get_closest_marker("no_test_household") else TEST_HOUSEHOLD_ID
+    token = tenancy.current_household.set(household)
+    try:
+        yield
+    finally:
+        tenancy.current_household.reset(token)
+
+
 @dataclass(frozen=True)
 class AuthUser:
     """Credentials of a user created directly in the test database."""
@@ -149,6 +265,8 @@ class AuthUser:
     id: int
     username: str
     password: str
+    #: The household the user was made a member of.
+    household_id: int = TEST_HOUSEHOLD_ID
 
 
 @pytest.fixture
@@ -198,7 +316,7 @@ def postgres_container() -> Iterator[PostgresContainer]:
     Debian-based pgvector image would otherwise default to a glibc linguistic
     collation and silently reorder taxonomy/sender listings. See docs/deployment.md.
     """
-    container = PostgresContainer("pgvector/pgvector:pg17", driver="asyncpg").with_env(
+    container = PostgresContainer(POSTGRES_IMAGE, driver="asyncpg").with_env(
         "POSTGRES_INITDB_ARGS", "--locale=C.UTF-8"
     )
     with container:
@@ -211,26 +329,82 @@ def admin_database_url(postgres_container: PostgresContainer) -> str:
     return postgres_container.get_connection_url()
 
 
+async def _enable_role_logins(owner_url: str) -> None:
+    engine = create_async_engine(owner_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            for role, password in _ROLE_PASSWORDS.items():
+                # Fixed identifiers, not input: ALTER ROLE takes no bind parameters.
+                await connection.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"))
+    finally:
+        await engine.dispose()
+
+
+def role_url(owner_url: str, role: str) -> str:
+    """``owner_url`` with the user and password swapped for one runtime role."""
+    url = make_url(owner_url).set(username=role, password=_ROLE_PASSWORDS[role])
+    return url.render_as_string(hide_password=False)
+
+
+def migrate_to_head(owner_url: str) -> None:
+    """Migrate as the owner, then let the runtime roles log in.
+
+    The migration creates ``library_app`` and ``library_system`` without a
+    login, as it must in production, where the operator sets the passwords.
+    Roles belong to the whole cluster, so this covers every database in the
+    container.
+    """
+    command.upgrade(alembic_config(owner_url), "head")
+    asyncio.run(_enable_role_logins(owner_url))
+
+
 @pytest.fixture(scope="session")
 def migrated_database_url(admin_database_url: str) -> str:
     """A dedicated database migrated to head, shared by model-level tests."""
     url = create_database(admin_database_url, "library_models")
-    command.upgrade(alembic_config(url), "head")
+    migrate_to_head(url)
     return url
 
 
 @pytest.fixture(scope="session")
 def api_database_url(admin_database_url: str) -> str:
-    """A dedicated database migrated to head for API-level integration tests."""
+    """The owner's URL for the database the API-level integration tests share.
+
+    The owner is the container's superuser, as ``library`` is in production.
+    Seed helpers and the truncation between tests use it: the app role may
+    not ``TRUNCATE``. The app under test connects with ``app_database_url``.
+    """
     url = create_database(admin_database_url, "library_api")
-    command.upgrade(alembic_config(url), "head")
+    migrate_to_head(url)
     return url
+
+
+@pytest.fixture(scope="session")
+def app_database_url(api_database_url: str) -> str:
+    """The API test database as ``library_app``: no superuser, no BYPASSRLS.
+
+    What ``api_app`` and the clients connect with, as the api and worker do
+    in a compose deployment.
+    """
+    return role_url(api_database_url, APP_ROLE)
+
+
+@pytest.fixture(scope="session")
+def system_database_url(api_database_url: str) -> str:
+    """The API test database as ``library_system``, the BYPASSRLS role."""
+    return role_url(api_database_url, SYSTEM_ROLE)
 
 
 #: Tables the migrations seed as reference data. Truncating these would break
 #: every test that resolves a kind slug or a recipient, and they are not test
 #: state — they are part of a migrated schema.
-_SEEDED_TABLES: frozenset[str] = frozenset({"kinds", "recipients", "fx_rates", "alembic_version"})
+#:
+#: ``households`` holds household 1, which every tenant row's ``DEFAULT 1``
+#: points at. It must never be truncated: with ``CASCADE`` that would empty
+#: every table referencing it, the seeded kinds included.
+_SEEDED_TABLES: frozenset[str] = frozenset(
+    {"kinds", "recipients", "fx_rates", "alembic_version", "households"}
+)
 
 #: Procrastinate's own tables. Not in Base.metadata (they are created by
 #: Procrastinate's migrations, not ours), so they must be named explicitly or a
@@ -299,13 +473,39 @@ def _truncate_api_database(
         cursor.execute(f"TRUNCATE TABLE {', '.join(targets)} CASCADE")
 
 
+class _NoInheritedHousehold:
+    """ASGI wrapper: each request and the lifespan start with no household.
+
+    TestClient and ``httpx.ASGITransport`` run the app in a copy of the
+    calling test's context, so without this the test's household (see
+    ``_strict_tenancy_in_household_1``) would reach every request and stand in
+    for a route that sets none. A deployment's request starts with none.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from library.tenancy import current_household
+
+        token = current_household.set(None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_household.reset(token)
+
+
 def build_test_app(database_url: str) -> FastAPI:
     """``create_app()`` with the session dependency on a per-request NullPool
     engine against ``database_url`` (created lazily inside the app's event
     loop: TestClient runs the app in its own loop, and asyncpg connections
     are loop-bound). Reads settings at call time — see ``_api_app_instance``.
+
+    Each request starts with no household, as in a deployment
+    (``_NoInheritedHousehold``).
     """
     application = create_app()
+    application.add_middleware(_NoInheritedHousehold)
 
     async def override_session() -> AsyncIterator[AsyncSession]:
         engine = create_async_engine(database_url, poolclass=NullPool)
@@ -320,7 +520,7 @@ def build_test_app(database_url: str) -> FastAPI:
 
 
 @pytest.fixture(scope="session")
-def _api_app_instance(api_database_url: str) -> FastAPI:
+def _api_app_instance(app_database_url: str) -> FastAPI:
     """The single FastAPI instance shared by the whole API suite.
 
     ``create_app()`` costs ~110 ms — almost all of it FastAPI rebuilding the
@@ -339,7 +539,7 @@ def _api_app_instance(api_database_url: str) -> FastAPI:
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
         get_settings.cache_clear()
-        application = build_test_app(api_database_url)
+        application = build_test_app(app_database_url)
     get_settings.cache_clear()
     return application
 
@@ -347,24 +547,78 @@ def _api_app_instance(api_database_url: str) -> FastAPI:
 @pytest.fixture
 def api_app(
     _api_app_instance: FastAPI,
-    api_database_url: str,
+    app_database_url: str,
+    system_database_url: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[FastAPI]:
     """An app wired to the test database, with data_dir pointed at tmp_path.
 
+    The app connects as ``library_app``, the role a deployment's api runs as.
     The session dependency is overridden with a NullPool engine created
     lazily inside the app's event loop (TestClient runs the app in its own
     loop, and asyncpg connections are loop-bound).
     """
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
     # TestClient speaks plain http://testserver; Secure cookies would never
     # be sent back, so tests run with the dev override.
     monkeypatch.setenv("LIBRARY_COOKIE_SECURE", "false")
     get_settings.cache_clear()
     yield _api_app_instance
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def worker_database(
+    app_database_url: str,
+    system_database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """Point the process-wide engines at the test database, as the worker has them.
+
+    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
+    not through an injected factory. With this fixture those connect as
+    ``library_app``, and the system sessions as ``library_system``, as they do
+    in a compose deployment. ``data_dir`` is ``tmp_path``. The engines are
+    disposed on both sides: asyncpg connections belong to the test's own loop.
+    """
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    await dispose_engine()
+    yield
+    await dispose_engine()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
+    """A second household, inserted as the owner and removed again after the test.
+
+    ``households`` is never truncated between tests (household 1 must
+    survive), so this fixture deletes the household's own rows, children
+    first, and then the household. Only its rows: a ``TRUNCATE`` of the
+    household tables would also empty household 1's seeded kinds for every
+    later test.
+    """
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("INSERT INTO households (name) VALUES ('Second') RETURNING id")
+        row = cursor.fetchone()
+    assert row is not None
+    household_id = int(row[0])
+    assert household_id != 1
+    yield household_id
+    tenant = [
+        table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES
+    ]
+    with _api_truncate_connection.cursor() as cursor:
+        for table in tenant:
+            cursor.execute(f"DELETE FROM {table} WHERE household_id = %s", (household_id,))
+        cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
 
 
 @pytest.fixture
@@ -388,6 +642,8 @@ async def _insert_user(
     *,
     is_active: bool = True,
     is_admin: bool = False,
+    household_id: int = TEST_HOUSEHOLD_ID,
+    role: HouseholdRole | None = None,
 ) -> int:
     engine = create_async_engine(database_url, poolclass=NullPool)
     try:
@@ -399,6 +655,13 @@ async def _insert_user(
                 is_admin=is_admin,
             )
             session.add(user)
+            await session.flush()
+            # Every user belongs to one household, household 1 unless the
+            # caller names another, as migration 0046 and `library user add`
+            # arrange outside the suite.
+            if role is None:
+                role = HouseholdRole.OWNER if is_admin else HouseholdRole.MEMBER
+            session.add(HouseholdMembership(household_id=household_id, user_id=user.id, role=role))
             await session.commit()
             return user.id
     finally:
@@ -412,13 +675,27 @@ def create_user(
     *,
     is_active: bool = True,
     is_admin: bool = False,
+    household_id: int = TEST_HOUSEHOLD_ID,
+    role: HouseholdRole | None = None,
 ) -> AuthUser:
-    """Insert a user (random unique username by default) from sync test code."""
+    """Insert a user (random unique username by default) from sync test code.
+
+    The user is a member of ``household_id``: an owner when ``is_admin``,
+    else a member, unless ``role`` says otherwise.
+    """
     name = username or f"user-{uuid.uuid4().hex[:12]}"
     user_id = asyncio.run(
-        _insert_user(database_url, name, password, is_active=is_active, is_admin=is_admin)
+        _insert_user(
+            database_url,
+            name,
+            password,
+            is_active=is_active,
+            is_admin=is_admin,
+            household_id=household_id,
+            role=role,
+        )
     )
-    return AuthUser(id=user_id, username=name, password=password)
+    return AuthUser(id=user_id, username=name, password=password, household_id=household_id)
 
 
 @pytest.fixture
@@ -449,7 +726,7 @@ def login(client: TestClient, user: AuthUser) -> None:
 
 @pytest.fixture
 def api_client(
-    api_app: FastAPI, api_database_url: str, auth_user: AuthUser
+    api_app: FastAPI, app_database_url: str, auth_user: AuthUser
 ) -> Iterator[TestClient]:
     """Authenticated HTTP client against api_app with a real Procrastinate connector.
 
@@ -457,7 +734,7 @@ def api_client(
     pre-set. Deferred jobs land in the test database's procrastinate_jobs
     table, so tests can assert on real queue rows.
     """
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         login(test_client, auth_user)
         yield test_client
@@ -465,19 +742,19 @@ def api_client(
 
 @pytest.fixture
 def admin_client(
-    api_app: FastAPI, api_database_url: str, admin_user: AuthUser
+    api_app: FastAPI, app_database_url: str, admin_user: AuthUser
 ) -> Iterator[TestClient]:
     """Authenticated HTTP client logged in as an admin user."""
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         login(test_client, admin_user)
         yield test_client
 
 
 @pytest.fixture
-def anon_client(api_app: FastAPI, api_database_url: str) -> Iterator[TestClient]:
+def anon_client(api_app: FastAPI, app_database_url: str) -> Iterator[TestClient]:
     """Unauthenticated HTTP client against api_app (same wiring as api_client)."""
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(api_database_url))
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
     with job_app.replace_connector(connector), TestClient(api_app) as test_client:
         yield test_client
 

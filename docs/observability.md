@@ -1,7 +1,7 @@
 # Observability
 
-**Status:** active. **Last updated:** 2026-11-07 (§3: the `library.ask.input_tokens_per_call` histogram and its query; subscription cost is now the API-equivalent, not a full-rate ceiling). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to the `input_tokens_per_call` row and its subsection. `tests/test_telemetry.py::test_input_tokens_per_call_reaches_the_scrape` reads the series from a real `/metrics` scrape and `tests/test_api_ask.py::test_a_turn_records_its_input_tokens_per_model_call` pins the call site, both seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§3.1: every log line from the api and the worker carries `household=`, from `telemetry.configure_logging`). Earlier, 2026-11-07, §3: the `library.ask.input_tokens_per_call` histogram and its query; subscription cost is now the API-equivalent, not a full-rate ceiling. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the log-line paragraphs of §3.1. Read `configure_logging` and `LOG_FORMAT` in `telemetry.py`, the filter in `tenancy.py`, and the two callers, `main.py` and `worker.py`; ran `tests/test_tenancy_context.py::test_log_lines_name_the_household` and `::test_configure_logging_filters_every_root_handler`, both seen red first. Earlier, 2026-11-07: partial, scoped to the `input_tokens_per_call` row and its subsection. The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_rejected_log.py, src/library/telemetry.py
 
 > Purpose
@@ -126,8 +126,15 @@ which `main.py` turns on in the API process (uvicorn sets up no handler for
 application loggers, so without it an INFO line is dropped):
 
 ```text
-2026-11-05 13:45:12,345 INFO library.mcp_server.calls mcp_call tool=get_document user_id=2 outcome=ok duration_ms=41
+2026-11-05 13:45:12,345 INFO library.mcp_server.calls household=- mcp_call tool=get_document user_id=2 outcome=ok duration_ms=41
 ```
+
+Every line the api and the worker log has that shape:
+`telemetry.configure_logging` sets the format, `LOG_FORMAT`, and puts a filter
+on each root handler that fills `household=` with the household the line was
+logged in ([architecture.md §1.5.2](architecture.md)), or `-` when there is
+none. A REST request's lines carry its household. MCP tool calls and worker
+jobs do not have one yet, so theirs read `household=-`.
 
 `user_id` is the Library user the token belongs to (`None` only if a token
 carries none). The line **never** contains arguments or results: both can
@@ -142,7 +149,7 @@ the 401 sign-in challenge) logs one line on `library.mcp_rejected_log`, also at
 INFO:
 
 ```text
-2026-11-05 13:45:12,345 INFO library.mcp_rejected_log mcp_rejected status=400 method=tools/list protocol_version=2026-07-28 reason="Bad Request: Unsupported protocol version: 2026-07-28. Supported versions: …"
+2026-11-05 13:45:12,345 INFO library.mcp_rejected_log household=- mcp_rejected status=400 method=tools/list protocol_version=2026-07-28 reason="Bad Request: Unsupported protocol version: 2026-07-28. Supported versions: …"
 ```
 
 `method` is the JSON-RPC method (`-` when the body is not a single JSON

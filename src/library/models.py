@@ -38,6 +38,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -53,6 +54,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from library.tenancy import household_id_default
 
 # Dimensionality of the bge-m3 embeddings stored in ``document_chunks``.
 EMBEDDING_DIM: int = 1024
@@ -245,6 +248,185 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
+# ----------------------------------------------------------------- Households
+#
+# A household owns its documents and everything hung off them (migration 0046).
+# Each table in ``TENANT_TABLES`` carries ``household_id``; nothing filters on
+# it yet. A row written without one takes the current household
+# (``library.tenancy.household_id_default``), else household 1.
+#
+# None of these columns has an ORM relationship to ``Household``, on purpose.
+# A relationship would let the ORM write ``household_id`` itself (and null it
+# when the related object is cleared). The plain foreign key to ``households``
+# here adds no path between two mapped tables that already have a
+# relationship, so no existing relationship becomes ambiguous.
+#
+# References between two household tables are composite (migration 0047, see
+# ``_household_key``), so ``household_id`` is part of every such foreign key.
+# Each relationship over one is pinned: ``foreign_keys`` names the reference
+# column alone and ``primaryjoin`` adds household equality. The ORM then
+# writes only the reference column, so clearing ``Document.sender`` sets
+# ``sender_id`` to NULL and leaves ``household_id``; unpinned, it would null
+# ``household_id`` too. A link row the ORM inserts for ``Document.tags``,
+# ``projects`` or ``matters`` carries the two references and takes
+# ``household_id`` from the column's Python-side default, the current
+# household. The database default (1) would put a link to another
+# household's document in household 1, which its composite key refuses.
+# ``tests/test_tenancy_schema.py`` checks every such relationship.
+
+#: Every table that holds a household's data: each has ``household_id NOT NULL``
+#: referencing ``households``. These are the tables row-level security is to cover.
+#: ``tests/test_migrations.py`` checks this set against the database both ways.
+#: ``household_memberships``, ``api_tokens.household_id`` and
+#: ``oauth_grants.household_id`` are deliberately not in it: they say which
+#: household a user or a credential belongs to, and are read across households.
+TENANT_TABLES: frozenset[str] = frozenset(
+    {
+        "documents",
+        "document_chunks",
+        "document_pages",
+        "document_comments",
+        "ingestion_events",
+        "note_versions",
+        "document_tags",
+        "document_projects",
+        "document_matters",
+        "document_labels",
+        "spend_lines",
+        "line_labels",
+        "payment_overrides",
+        "facet_value_suggestions",
+        "senders",
+        "recipients",
+        "kinds",
+        "tags",
+        "projects",
+        "matters",
+        "facets",
+        "facet_values",
+        "facet_value_aliases",
+        "charts",
+        "held_emails",
+        "email_selection_traces",
+        "ask_threads",
+        "ask_turns",
+        "saved_views",
+        "household_settings",
+    }
+)
+
+
+class HouseholdRole(enum.StrEnum):
+    """A member's role in one household (``household_memberships.role``)."""
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+    VIEWER = "viewer"
+
+
+def _household_id() -> Mapped[int]:
+    """``household_id`` on a tenant model: ``NOT NULL DEFAULT 1``, ``ON DELETE RESTRICT``.
+
+    The foreign key's name comes from the naming convention
+    (``fk_<table>_household_id_households``), which is the name 0046 gives it.
+    An insert that leaves it out gets the current household from the
+    Python-side default, so the database default is reached only by an
+    INSERT written as SQL text.
+    """
+    return mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+    )
+
+
+def _household_id_column() -> Column[int]:
+    """``household_id`` on a Core link table, as ``_household_id`` on a model."""
+    return Column(
+        "household_id",
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        nullable=False,
+        default=household_id_default,
+        server_default=text("1"),
+    )
+
+
+def _household_parent_key(table: str) -> UniqueConstraint:
+    """``UNIQUE (household_id, id)``, which composite foreign keys reference by name."""
+    return UniqueConstraint("household_id", "id", name=f"uq_{table}_household_id_id")
+
+
+def _household_key(table: str, column: str, referred: str, ondelete: str) -> ForeignKeyConstraint:
+    """``(household_id, <column>) REFERENCES <referred> (household_id, id)`` (migration 0047).
+
+    A row can only point at a parent in its own household. ``SET NULL`` becomes
+    ``SET NULL (<column>)``: a plain one would null ``household_id`` too, which
+    is ``NOT NULL``. Named explicitly, as 0047 names it: the naming convention
+    takes the first column, ``household_id``, so two keys from one table to
+    the same parent (``payment_overrides.doc_a``/``doc_b``) would collide.
+
+    The database also still has the single-column key each one shadows, until
+    the contract migration drops it. The model declares only the composite
+    one: with both, every relationship over the column has two foreign-key
+    paths and SQLAlchemy cannot choose between them.
+    """
+    return ForeignKeyConstraint(
+        ["household_id", column],
+        [f"{referred}.household_id", f"{referred}.id"],
+        name=f"fk_{table}_household_id_{column}_{referred}",
+        ondelete=f"SET NULL ({column})" if ondelete == "SET NULL" else ondelete,
+    )
+
+
+def _household_unique(table: str, column: str) -> UniqueConstraint:
+    """``UNIQUE (household_id, <column>)``, beside the instance-wide unique (migration 0047)."""
+    return UniqueConstraint("household_id", column, name=f"uq_{table}_household_id_{column}")
+
+
+class Household(Base):
+    """One household: the unit that owns documents and taxonomy."""
+
+    __tablename__ = "households"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HouseholdMembership(Base):
+    """A user's membership of a household, with the role they hold in it."""
+
+    __tablename__ = "household_memberships"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ({})".format(", ".join(f"'{role.value}'" for role in HouseholdRole)),
+            name="role",
+        ),
+    )
+
+    household_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("households.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HouseholdSetting(Base):
+    """A household's settings. No setting columns yet; a missing row means the defaults."""
+
+    __tablename__ = "household_settings"
+
+    household_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("households.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -278,6 +460,11 @@ class Session(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The household this browser session is working in. Cleared, not
+    #: deleted, with the household: the session is still a valid sign-in.
+    active_household_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("households.id", ondelete="SET NULL")
+    )
 
     user: Mapped[User] = relationship(back_populates="sessions")
 
@@ -292,8 +479,37 @@ class ApiToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The household this token was issued for. Deleted with the household:
+    #: a token whose household is gone must not fall back to another one.
+    household_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("households.id", ondelete="CASCADE")
+    )
 
     user: Mapped[User] = relationship(back_populates="api_tokens")
+
+
+class UserDevice(Base):
+    """A browser a user has signed in on: a "known device" for login lockout.
+
+    The browser holds the raw token in the HttpOnly ``library_device`` cookie;
+    only its SHA-256 hex digest is stored. It is not a credential: it never
+    signs anyone in. It only lets failed logins from that browser count in
+    their own bucket, so strangers cannot lock the owner out
+    (``library.auth.ratelimit``). Rows go with the user (``ON DELETE CASCADE``)
+    and with ``revoke_all_credentials``.
+    """
+
+    __tablename__ = "user_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    user: Mapped[User] = relationship()
 
 
 # ---------------------------------------------------------------------- OAuth
@@ -340,6 +556,10 @@ class OAuthGrant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The household the user consented for, as ``api_tokens.household_id``.
+    household_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("households.id", ondelete="CASCADE")
+    )
 
     user: Mapped[User] = relationship()
     client: Mapped[OAuthClient] = relationship()
@@ -426,6 +646,8 @@ class SavedView(Base):
 
     __tablename__ = "saved_views"
 
+    household_id: Mapped[int] = _household_id()
+
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(255))
@@ -448,6 +670,9 @@ class Kind(Base):
     """Document kind (invoice, receipt, ...); rows are seeded by migration."""
 
     __tablename__ = "kinds"
+    __table_args__ = (_household_parent_key("kinds"), _household_unique("kinds", "slug"))
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -457,6 +682,8 @@ class Kind(Base):
 class Sender(Base):
     __tablename__ = "senders"
 
+    household_id: Mapped[int] = _household_id()
+
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -464,7 +691,11 @@ class Sender(Base):
     #: NULL means "derive a palette slot from the id" — the normal state.
     colour: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
-    __table_args__ = (CheckConstraint("colour ~ '^#[0-9a-fA-F]{6}$'", name="colour_hex"),)
+    __table_args__ = (
+        CheckConstraint("colour ~ '^#[0-9a-fA-F]{6}$'", name="colour_hex"),
+        _household_parent_key("senders"),
+        _household_unique("senders", "name"),
+    )
 
 
 class Recipient(Base):
@@ -478,6 +709,12 @@ class Recipient(Base):
     """
 
     __tablename__ = "recipients"
+    __table_args__ = (
+        _household_parent_key("recipients"),
+        _household_unique("recipients", "name"),
+    )
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True)
@@ -491,6 +728,9 @@ class Recipient(Base):
 
 class Tag(Base):
     __tablename__ = "tags"
+    __table_args__ = (_household_parent_key("tags"), _household_unique("tags", "slug"))
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -501,12 +741,11 @@ class Tag(Base):
 document_tags: Table = Table(
     "document_tags",
     Base.metadata,
-    Column(
-        "document_id",
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
-    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+    _household_id_column(),
+    Column("document_id", BigInteger, primary_key=True),
+    Column("tag_id", Integer, primary_key=True),
+    _household_key("document_tags", "document_id", "documents", "CASCADE"),
+    _household_key("document_tags", "tag_id", "tags", "CASCADE"),
 )
 
 
@@ -514,6 +753,9 @@ class Facet(Base):
     """A named label dimension. A document carries at most one value per facet."""
 
     __tablename__ = "facets"
+    __table_args__ = (_household_parent_key("facets"), _household_unique("facets", "key"))
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(64), unique=True)
@@ -531,19 +773,23 @@ class FacetValue(Base):
     """
 
     __tablename__ = "facet_values"
+
     __table_args__ = (
         UniqueConstraint("facet_id", "key", name="facet_values_facet_key"),
         UniqueConstraint("id", "facet_id", name="facet_values_id_facet"),
+        _household_parent_key("facet_values"),
         CheckConstraint("colour ~ '^#[0-9a-fA-F]{6}$'", name="colour_hex"),
+        _household_key("facet_values", "facet_id", "facets", "RESTRICT"),
+        _household_key("facet_values", "parent_id", "facet_values", "RESTRICT"),
     )
 
+    household_id: Mapped[int] = _household_id()
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    facet_id: Mapped[int] = mapped_column(ForeignKey("facets.id", ondelete="RESTRICT"))
+    facet_id: Mapped[int] = mapped_column(Integer)
     key: Mapped[str] = mapped_column(String(64))
     label: Mapped[str] = mapped_column(String(255))
-    parent_id: Mapped[int | None] = mapped_column(
-        ForeignKey("facet_values.id", ondelete="RESTRICT"), nullable=True
-    )
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ordinal: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     #: A stored colour for this value as a chart split value (spec §10.3).
     #: NULL means "derive a palette slot from the key" — the normal state.
@@ -554,10 +800,13 @@ class FacetValueAlias(Base):
     """A surface form that resolves to a value: a plate, a marque, a misspelling."""
 
     __tablename__ = "facet_value_aliases"
-
-    facet_value_id: Mapped[int] = mapped_column(
-        ForeignKey("facet_values.id", ondelete="CASCADE"), primary_key=True
+    __table_args__ = (
+        _household_key("facet_value_aliases", "facet_value_id", "facet_values", "CASCADE"),
     )
+
+    household_id: Mapped[int] = _household_id()
+
+    facet_value_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     alias: Mapped[str] = mapped_column(String(255), primary_key=True)
 
 
@@ -565,20 +814,21 @@ class DocumentLabel(Base):
     """One document's value for one facet. The PK enforces at-most-one."""
 
     __tablename__ = "document_labels"
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["facet_value_id", "facet_id"],
             ["facet_values.id", "facet_values.facet_id"],
             name="document_labels_value_facet",
         ),
+        _household_key("document_labels", "document_id", "documents", "CASCADE"),
+        _household_key("document_labels", "facet_id", "facets", "RESTRICT"),
     )
 
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
-    )
-    facet_id: Mapped[int] = mapped_column(
-        ForeignKey("facets.id", ondelete="RESTRICT"), primary_key=True
-    )
+    household_id: Mapped[int] = _household_id()
+
+    document_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    facet_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     facet_value_id: Mapped[int] = mapped_column(Integer)
 
 
@@ -594,11 +844,15 @@ class SpendLine(Base):
     """
 
     __tablename__ = "spend_lines"
+    __table_args__ = (
+        _household_parent_key("spend_lines"),
+        _household_key("spend_lines", "document_id", "documents", "CASCADE"),
+    )
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), index=True
-    )
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     origin: Mapped[SpendLineOrigin] = mapped_column(
@@ -621,20 +875,21 @@ class LineLabel(Base):
     """One line's value for one facet. Overrides the document's, if any."""
 
     __tablename__ = "line_labels"
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["facet_value_id", "facet_id"],
             ["facet_values.id", "facet_values.facet_id"],
             name="line_labels_value_facet",
         ),
+        _household_key("line_labels", "line_id", "spend_lines", "CASCADE"),
+        _household_key("line_labels", "facet_id", "facets", "RESTRICT"),
     )
 
-    line_id: Mapped[int] = mapped_column(
-        ForeignKey("spend_lines.id", ondelete="CASCADE"), primary_key=True
-    )
-    facet_id: Mapped[int] = mapped_column(
-        ForeignKey("facets.id", ondelete="RESTRICT"), primary_key=True
-    )
+    household_id: Mapped[int] = _household_id()
+
+    line_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    facet_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     facet_value_id: Mapped[int] = mapped_column(Integer)
 
 
@@ -646,15 +901,20 @@ class FacetValueSuggestion(Base):
     """
 
     __tablename__ = "facet_value_suggestions"
+
     __table_args__ = (
         UniqueConstraint(
             "facet_id", "document_id", "suggested_label", name="facet_value_suggestions_unique"
         ),
+        _household_key("facet_value_suggestions", "facet_id", "facets", "CASCADE"),
+        _household_key("facet_value_suggestions", "document_id", "documents", "CASCADE"),
     )
 
+    household_id: Mapped[int] = _household_id()
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    facet_id: Mapped[int] = mapped_column(ForeignKey("facets.id", ondelete="CASCADE"))
-    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    facet_id: Mapped[int] = mapped_column(Integer)
+    document_id: Mapped[int] = mapped_column(BigInteger)
     suggested_label: Mapped[str] = mapped_column(String(255))
     reason: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
@@ -665,6 +925,9 @@ class Project(Base):
     """A first-class project/collection grouping documents (M2M, soft-archive)."""
 
     __tablename__ = "projects"
+    __table_args__ = (_household_parent_key("projects"), _household_unique("projects", "slug"))
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -680,16 +943,11 @@ class Project(Base):
 document_projects: Table = Table(
     "document_projects",
     Base.metadata,
-    Column(
-        "document_id",
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
-    Column(
-        "project_id",
-        ForeignKey("projects.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
+    _household_id_column(),
+    Column("document_id", BigInteger, primary_key=True),
+    Column("project_id", Integer, primary_key=True),
+    _household_key("document_projects", "document_id", "documents", "CASCADE"),
+    _household_key("document_projects", "project_id", "projects", "CASCADE"),
 )
 
 Index("ix_document_projects_project_id", document_projects.c.project_id)
@@ -708,6 +966,9 @@ class Matter(Base):
     """
 
     __tablename__ = "matters"
+    __table_args__ = (_household_parent_key("matters"), _household_unique("matters", "slug"))
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
@@ -725,23 +986,36 @@ class Matter(Base):
 document_matters: Table = Table(
     "document_matters",
     Base.metadata,
-    Column(
-        "document_id",
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
-    Column(
-        "matter_id",
-        ForeignKey("matters.id", ondelete="CASCADE"),
-        primary_key=True,
-    ),
+    _household_id_column(),
+    Column("document_id", BigInteger, primary_key=True),
+    Column("matter_id", Integer, primary_key=True),
+    _household_key("document_matters", "document_id", "documents", "CASCADE"),
+    _household_key("document_matters", "matter_id", "matters", "CASCADE"),
 )
 
 Index("ix_document_matters_matter_id", document_matters.c.matter_id)
 
 
+def _document_child_join(child: str) -> str:
+    """A pinned one-to-many join from ``Document`` to a child holding ``document_id``.
+
+    Both sides of each pair use the same string, so they cannot drift apart.
+    """
+    return (
+        f"and_(Document.household_id == {child}.household_id, Document.id == {child}.document_id)"
+    )
+
+
+_DOCUMENT_EVENTS_JOIN: str = _document_child_join("IngestionEvent")
+_DOCUMENT_CHUNKS_JOIN: str = _document_child_join("DocumentChunk")
+_DOCUMENT_COMMENTS_JOIN: str = _document_child_join("DocumentComment")
+_DOCUMENT_PAGES_JOIN: str = _document_child_join("DocumentPage")
+
+
 class Document(Base):
     __tablename__ = "documents"
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     sha256: Mapped[str] = mapped_column(String(64), unique=True)
@@ -834,15 +1108,10 @@ class Document(Base):
     paperless_id: Mapped[int | None] = mapped_column(Integer, unique=True)
 
     uploader_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    sender_id: Mapped[int | None] = mapped_column(
-        ForeignKey("senders.id", ondelete="SET NULL"), index=True
-    )
-    recipient_id: Mapped[int | None] = mapped_column(
-        ForeignKey("recipients.id", ondelete="SET NULL"), index=True
-    )
-    kind_id: Mapped[int | None] = mapped_column(
-        ForeignKey("kinds.id", ondelete="SET NULL"), index=True
-    )
+    # Composite keys with the household (``__table_args__``).
+    sender_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    recipient_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    kind_id: Mapped[int | None] = mapped_column(Integer, index=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
@@ -861,15 +1130,59 @@ class Document(Base):
         Computed(FTS_EXPRESSION.format(config="english"), persisted=True),
     )
 
+    # Every relationship below except ``uploader`` crosses a composite key and
+    # is pinned (see the households note at the top of the module).
     uploader: Mapped[User | None] = relationship(lazy="selectin")
-    sender: Mapped[Sender | None] = relationship(lazy="selectin")
-    recipient: Mapped[Recipient | None] = relationship(lazy="selectin")
-    kind: Mapped[Kind | None] = relationship(lazy="selectin")
-    tags: Mapped[list[Tag]] = relationship(secondary=document_tags, lazy="selectin")
-    projects: Mapped[list[Project]] = relationship(secondary=document_projects, lazy="selectin")
-    matters: Mapped[list[Matter]] = relationship(secondary=document_matters, lazy="selectin")
+    sender: Mapped[Sender | None] = relationship(
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == Sender.household_id, "
+        "Document.sender_id == Sender.id)",
+        foreign_keys="[Document.sender_id]",
+    )
+    recipient: Mapped[Recipient | None] = relationship(
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == Recipient.household_id, "
+        "Document.recipient_id == Recipient.id)",
+        foreign_keys="[Document.recipient_id]",
+    )
+    kind: Mapped[Kind | None] = relationship(
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == Kind.household_id, Document.kind_id == Kind.id)",
+        foreign_keys="[Document.kind_id]",
+    )
+    tags: Mapped[list[Tag]] = relationship(
+        secondary=document_tags,
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == document_tags.c.household_id, "
+        "Document.id == document_tags.c.document_id)",
+        secondaryjoin="and_(Tag.household_id == document_tags.c.household_id, "
+        "Tag.id == document_tags.c.tag_id)",
+        foreign_keys="[document_tags.c.document_id, document_tags.c.tag_id]",
+    )
+    projects: Mapped[list[Project]] = relationship(
+        secondary=document_projects,
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == document_projects.c.household_id, "
+        "Document.id == document_projects.c.document_id)",
+        secondaryjoin="and_(Project.household_id == document_projects.c.household_id, "
+        "Project.id == document_projects.c.project_id)",
+        foreign_keys="[document_projects.c.document_id, document_projects.c.project_id]",
+    )
+    matters: Mapped[list[Matter]] = relationship(
+        secondary=document_matters,
+        lazy="selectin",
+        primaryjoin="and_(Document.household_id == document_matters.c.household_id, "
+        "Document.id == document_matters.c.document_id)",
+        secondaryjoin="and_(Matter.household_id == document_matters.c.household_id, "
+        "Matter.id == document_matters.c.matter_id)",
+        foreign_keys="[document_matters.c.document_id, document_matters.c.matter_id]",
+    )
     events: Mapped[list["IngestionEvent"]] = relationship(
-        back_populates="document", cascade="all, delete-orphan", lazy="selectin"
+        back_populates="document",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        primaryjoin=_DOCUMENT_EVENTS_JOIN,
+        foreign_keys="[IngestionEvent.document_id]",
     )
     # Chunks carry large embedding vectors and are never wanted on a normal
     # document load: rely on the DB-level ON DELETE CASCADE (passive_deletes)
@@ -880,6 +1193,8 @@ class Document(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         lazy="raise",
+        primaryjoin=_DOCUMENT_CHUNKS_JOIN,
+        foreign_keys="[DocumentChunk.document_id]",
     )
     comments: Mapped[list["DocumentComment"]] = relationship(
         back_populates="document",
@@ -887,6 +1202,8 @@ class Document(Base):
         passive_deletes=True,
         order_by="DocumentComment.created_at",
         lazy="raise",
+        primaryjoin=_DOCUMENT_COMMENTS_JOIN,
+        foreign_keys="[DocumentComment.document_id]",
     )
     pages: Mapped[list["DocumentPage"]] = relationship(
         back_populates="document",
@@ -894,11 +1211,19 @@ class Document(Base):
         passive_deletes=True,
         lazy="raise",
         order_by="DocumentPage.page_number",
+        primaryjoin=_DOCUMENT_PAGES_JOIN,
+        foreign_keys="[DocumentPage.document_id]",
     )
 
     __table_args__ = (
         Index("ix_documents_search_vector_nl", "search_vector_nl", postgresql_using="gin"),
         Index("ix_documents_search_vector_en", "search_vector_en", postgresql_using="gin"),
+        _household_parent_key("documents"),
+        _household_unique("documents", "sha256"),
+        _household_unique("documents", "paperless_id"),
+        _household_key("documents", "sender_id", "senders", "SET NULL"),
+        _household_key("documents", "recipient_id", "recipients", "SET NULL"),
+        _household_key("documents", "kind_id", "kinds", "SET NULL"),
     )
 
 
@@ -915,10 +1240,10 @@ class DocumentChunk(Base):
 
     __tablename__ = "document_chunks"
 
+    household_id: Mapped[int] = _household_id()
+
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), index=True
-    )
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True)
     chunk_index: Mapped[int] = mapped_column(Integer)
     page_number: Mapped[int | None] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
@@ -933,14 +1258,13 @@ class DocumentChunk(Base):
     context_header: Mapped[str | None] = mapped_column(Text)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    comment_id: Mapped[int | None] = mapped_column(
-        BigInteger,
-        ForeignKey("document_comments.id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
+    comment_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
 
-    document: Mapped[Document] = relationship(back_populates="chunks")
+    document: Mapped[Document] = relationship(
+        back_populates="chunks",
+        primaryjoin=_DOCUMENT_CHUNKS_JOIN,
+        foreign_keys="[DocumentChunk.document_id]",
+    )
 
     __table_args__ = (
         Index(
@@ -950,6 +1274,10 @@ class DocumentChunk(Base):
             postgresql_ops={"embedding": "vector_cosine_ops"},
             postgresql_with={"m": 16, "ef_construction": 200},
         ),
+        # The household predicate inside the vector prefetch reads this.
+        Index("ix_document_chunks_household_id_document_id", "household_id", "document_id"),
+        _household_key("document_chunks", "document_id", "documents", "CASCADE"),
+        _household_key("document_chunks", "comment_id", "document_comments", "CASCADE"),
     )
 
 
@@ -964,32 +1292,42 @@ class DocumentPage(Base):
     """
 
     __tablename__ = "document_pages"
+    __table_args__ = (_household_key("document_pages", "document_id", "documents", "CASCADE"),)
 
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
-    )
+    household_id: Mapped[int] = _household_id()
+
+    document_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     page_number: Mapped[int] = mapped_column(Integer, primary_key=True)
     markdown: Mapped[str] = mapped_column(Text)
     char_count: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    document: Mapped[Document] = relationship(back_populates="pages")
+    document: Mapped[Document] = relationship(
+        back_populates="pages",
+        primaryjoin=_DOCUMENT_PAGES_JOIN,
+        foreign_keys="[DocumentPage.document_id]",
+    )
 
 
 class IngestionEvent(Base):
     """Append-only audit trail of pipeline events for a document."""
 
     __tablename__ = "ingestion_events"
+    __table_args__ = (_household_key("ingestion_events", "document_id", "documents", "CASCADE"),)
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), index=True
-    )
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True)
     event: Mapped[str] = mapped_column(Text)
     detail: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    document: Mapped[Document] = relationship(back_populates="events")
+    document: Mapped[Document] = relationship(
+        back_populates="events",
+        primaryjoin=_DOCUMENT_EVENTS_JOIN,
+        foreign_keys="[IngestionEvent.document_id]",
+    )
 
 
 class NoteVersion(Base):
@@ -1004,11 +1342,12 @@ class NoteVersion(Base):
     """
 
     __tablename__ = "note_versions"
+    __table_args__ = (_household_key("note_versions", "document_id", "documents", "CASCADE"),)
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    document_id: Mapped[int] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), index=True
-    )
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True)
     version_no: Mapped[int] = mapped_column(Integer)
     title: Mapped[str | None] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
@@ -1024,11 +1363,15 @@ class DocumentComment(Base):
     """
 
     __tablename__ = "document_comments"
+    __table_args__ = (
+        _household_parent_key("document_comments"),
+        _household_key("document_comments", "document_id", "documents", "CASCADE"),
+    )
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    document_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("documents.id", ondelete="CASCADE"), index=True, nullable=False
-    )
+    document_id: Mapped[int] = mapped_column(BigInteger, index=True, nullable=False)
     author_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -1040,13 +1383,26 @@ class DocumentComment(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    document: Mapped["Document"] = relationship(back_populates="comments")
+    document: Mapped["Document"] = relationship(
+        back_populates="comments",
+        primaryjoin=_DOCUMENT_COMMENTS_JOIN,
+        foreign_keys="[DocumentComment.document_id]",
+    )
+
+
+#: The pinned join between a thread and its turns, shared by both sides.
+_ASK_THREAD_TURNS_JOIN: str = (
+    "and_(AskThread.household_id == AskTurn.household_id, AskThread.id == AskTurn.thread_id)"
+)
 
 
 class AskThread(Base):
     """One Ask conversation: an ordered series of question/answer turns."""
 
     __tablename__ = "ask_threads"
+    __table_args__ = (_household_parent_key("ask_threads"),)
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int | None] = mapped_column(
@@ -1062,6 +1418,8 @@ class AskThread(Base):
         back_populates="thread",
         cascade="all, delete-orphan",
         order_by="AskTurn.created_at",
+        primaryjoin=_ASK_THREAD_TURNS_JOIN,
+        foreign_keys="[AskTurn.thread_id]",
     )
 
 
@@ -1075,11 +1433,12 @@ class AskTurn(Base):
     """
 
     __tablename__ = "ask_turns"
+    __table_args__ = (_household_key("ask_turns", "thread_id", "ask_threads", "CASCADE"),)
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    thread_id: Mapped[int] = mapped_column(
-        ForeignKey("ask_threads.id", ondelete="CASCADE"), index=True
-    )
+    thread_id: Mapped[int] = mapped_column(BigInteger, index=True)
     query: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(String(64))
@@ -1100,7 +1459,11 @@ class AskTurn(Base):
     model_calls: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    thread: Mapped[AskThread] = relationship(back_populates="turns")
+    thread: Mapped[AskThread] = relationship(
+        back_populates="turns",
+        primaryjoin=_ASK_THREAD_TURNS_JOIN,
+        foreign_keys="[AskTurn.thread_id]",
+    )
 
 
 class EvalRun(Base):
@@ -1143,6 +1506,8 @@ class HeldEmail(Base):
     """
 
     __tablename__ = "held_emails"
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     message_id: Mapped[str | None] = mapped_column(Text)
@@ -1188,6 +1553,15 @@ class HeldEmail(Base):
             unique=True,
             postgresql_where=text("status = 'held' AND message_id IS NOT NULL"),
         ),
+        # The same, per household (migration 0047). The one above goes with
+        # the contract migration.
+        Index(
+            "ix_held_emails_household_id_message_id_held",
+            "household_id",
+            "message_id",
+            unique=True,
+            postgresql_where=text("status = 'held' AND message_id IS NOT NULL"),
+        ),
     )
 
 
@@ -1208,6 +1582,8 @@ class EmailSelectionTrace(Base):
     """
 
     __tablename__ = "email_selection_traces"
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     message_id: Mapped[str | None] = mapped_column(Text)
@@ -1281,16 +1657,21 @@ class PaymentOverride(Base):
     """
 
     __tablename__ = "payment_overrides"
+
     __table_args__ = (
         CheckConstraint("kind IN ('MERGE','SPLIT')", name="payment_overrides_kind"),
         CheckConstraint("doc_a < doc_b", name="payment_overrides_ordered"),
         UniqueConstraint("kind", "doc_a", "doc_b", name="payment_overrides_unique"),
+        _household_key("payment_overrides", "doc_a", "documents", "CASCADE"),
+        _household_key("payment_overrides", "doc_b", "documents", "CASCADE"),
     )
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(8))
-    doc_a: Mapped[int] = mapped_column(BigInteger, ForeignKey("documents.id", ondelete="CASCADE"))
-    doc_b: Mapped[int] = mapped_column(BigInteger, ForeignKey("documents.id", ondelete="CASCADE"))
+    doc_a: Mapped[int] = mapped_column(BigInteger)
+    doc_b: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -1304,6 +1685,9 @@ class Chart(Base):
     """
 
     __tablename__ = "charts"
+    __table_args__ = (_household_unique("charts", "name"),)
+
+    household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(120), unique=True)

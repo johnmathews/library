@@ -571,6 +571,7 @@ async def test_second_run_same_prompt_version_skips_already_repaired(
 
 
 async def test_markdown_document_task_runs_repair_pass(
+    worker_database: None,
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -579,7 +580,6 @@ async def test_markdown_document_task_runs_repair_pass(
     document_id = await make_doc150_document(
         session_factory, f"repair-task-wiring-{uuid.uuid4().hex[:8]}"
     )
-    monkeypatch.setattr(jobs, "get_sessionmaker", lambda: session_factory)
     monkeypatch.delenv("LIBRARY_ANTHROPIC_API_KEY", raising=False)
     get_settings.cache_clear()
 

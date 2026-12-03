@@ -433,8 +433,9 @@ async def test_static_token_still_works_with_oauth_enabled(
 async def test_static_token_claims_name_their_kind(
     oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser
 ) -> None:
-    """Static tokens say ``auth: api_token`` (OAuth ones say ``oauth``) and
-    hold the one scope, which no route requires."""
+    """Static tokens say ``auth: api_token`` (OAuth ones say ``oauth``),
+    name the household they were issued for (none here), and hold the one
+    scope, which no route requires."""
     from library.mcp_server import LibraryTokenVerifier
 
     raw, _ = await _insert_token(api_database_url, auth_user.id, "claims")
@@ -445,6 +446,7 @@ async def test_static_token_claims_name_their_kind(
         "user_id": auth_user.id,
         "username": auth_user.username,
         "auth": "api_token",
+        "household_id": None,
     }
     assert token.scopes == ["library"]
 

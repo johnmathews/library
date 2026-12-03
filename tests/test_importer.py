@@ -392,7 +392,8 @@ def jobs_named(connector: InMemoryConnector, task_name: str, document_id: int) -
     return [
         job
         for job in connector.jobs.values()
-        if job["task_name"] == task_name and job["args"] == {"document_id": document_id}
+        if job["task_name"] == task_name
+        and job["args"] == {"document_id": document_id, "household_id": 1}
     ]
 
 
@@ -774,6 +775,16 @@ async def test_dry_run_writes_nothing_and_reports_mapping(
 runner = CliRunner()
 
 
+@pytest.fixture
+def cli_database(app_database_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The CLI's app role on the test database: ``import paperless`` checks
+    that its household exists before it runs the (mocked) import."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def _invoke_with_mocked_runner(
     monkeypatch: pytest.MonkeyPatch, args: list[str], report: ImportReport
 ) -> tuple[Any, dict[str, Any]]:
@@ -791,6 +802,7 @@ def _invoke_with_mocked_runner(
     return result, captured
 
 
+@pytest.mark.usefixtures("cli_database")
 def test_cli_import_paperless_passes_flags_and_prints_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -816,6 +828,7 @@ def test_cli_import_paperless_passes_flags_and_prints_report(
     assert "documents seen:     3" in result.output
 
 
+@pytest.mark.usefixtures("cli_database")
 def test_cli_import_paperless_uses_env_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LIBRARY_PAPERLESS_URL", "http://paperless.env")
     monkeypatch.setenv("LIBRARY_PAPERLESS_TOKEN", "env-token")
@@ -848,6 +861,7 @@ def test_cli_import_paperless_requires_credentials(monkeypatch: pytest.MonkeyPat
         get_settings.cache_clear()
 
 
+@pytest.mark.usefixtures("cli_database")
 def test_cli_import_paperless_exits_nonzero_on_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

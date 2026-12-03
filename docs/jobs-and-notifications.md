@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-08-31 (the legacy series stack was deleted: dropped the series-insight refresh job section and renumbered §1.2.2/§1.2.3 up to §1.2.1/§1.2.2 — nothing cites those numbers; corrected §1.6.1's best-effort deferral count, five → two; dropped series links from the purge cascade and series-insight from the no-toast list). Earlier: 2026-08-12 (documentation verification sweep: the Jobs view is one ordered table, not an Active/Recent split — corrected the column set and refresh trigger and documented the three filters; fixed the ownerless-document examples, the `duplicate` dispatch site and the document-less push link titles).
-**Last verified:** 2026-08-31 — method: partial, scoped to §1.2, §1.3 and §1.6.1. Re-derived the task list from `src/library/jobs.py` (`grep -n '@job_app'`): no series task remains and the four `@job_app.periodic` tasks §1.6 names are still exactly `sweep_stalled_jobs`, `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`; counted the `_defer_best_effort` call sites — two, `generate_thumbnail` and `classify_document_matters`; and confirmed by `grep -rn '§1\.2\.[123]' docs/ src/ frontend/src/` that no document or source file cites this section's subsection numbers, which is why the renumber is safe here and was not done in `api.md`. Nothing else was re-checked this pass; the rest carries forward the 2026-08-12 verification, whose method was: checked every event name, channel, endpoint, payload field, task name, cron, retry-exception class, `data-testid` and storage key against `jobs.py`, `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py` and the Jobs view, jobs/notifications stores, toast container and header indicator in `frontend/src`.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.2.3: the periodic tasks run on system-role sessions with no household; the budget backfill queues each document's jobs with its household). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3. Re-derived the periodic tasks from `src/library/jobs.py` (`grep -n '@job_app.periodic'`): still exactly `sweep_stalled_jobs`, `backfill_budget_skipped`, `purge_deleted_documents` and `poll_email_inbox`; read each body for the session it opens; ran the periodic-task tests in `tests/test_job_households.py`, which read the role of each session, each seen red first. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -99,6 +99,31 @@ original and derived artifacts. File unlink is safe and unconditional because
 task is gated by `LIBRARY_DELETED_PURGE_ENABLED` (default on): with it off,
 soft-deleted documents stay in the Recently-Deleted area indefinitely and remain
 restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
+
+### 1.2.3 Periodic tasks and households
+
+Each document job runs in its document's household (see
+[ingestion.md](ingestion.md), "Households in jobs"). The four periodic tasks
+work across every household, so none of them runs in one:
+
+1. `purge_deleted_documents` and `backfill_budget_skipped` read and write
+   through `library.tenancy.system_session()`: a session on the system role
+   (`LIBRARY_SYSTEM_DATABASE_URL`, [deployment.md §1.1.1](deployment.md)) that
+   carries no household. The budget backfill reads each document's household
+   with its id and queues that document's `extract_document` and
+   `markdown_document` jobs with it.
+2. `poll_email_inbox` gives the mail poll a session factory on the system
+   role whose sessions carry no household. A document the poll files is
+   written with no household, so it lands in household 1, as the column's
+   database default does. Each `process_document` job it queues reads the
+   new document's household.
+3. `sweep_stalled_jobs` opens no database session of its own. It asks
+   Procrastinate for stalled `process_document` jobs and retries them, and a
+   retried job keeps its arguments, its household among them.
+
+When `LIBRARY_SYSTEM_DATABASE_URL` is unset it takes the value of
+`LIBRARY_DATABASE_URL`, so these tasks then connect as the rest of the worker
+does.
 
 ## 1.3 Scope & non-goals
 

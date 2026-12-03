@@ -222,7 +222,7 @@ async def test_drop_pdf_creates_document_and_archives(
         job
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.process_document"
-        and job["args"] == {"document_id": document.id}
+        and job["args"] == {"document_id": document.id, "household_id": 1}
     ]
     assert len(process_jobs) == 1
 

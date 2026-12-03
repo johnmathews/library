@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from library import budget_backfill, jobs
-from library.budget_backfill import budget_skipped_count, budget_skipped_document_ids
+from library.budget_backfill import budget_skipped_count, budget_skipped_documents
 from library.config import get_settings
 from library.jobs import backfill_budget_skipped, job_app
 from library.models import Document, DocumentSource, IngestionEvent
@@ -57,9 +57,10 @@ async def test_budget_skipped_detects_latest_extraction_and_markdown(
     # A non-budget skip (disabled) is not a budget skip.
     disabled = await _seed(session, "disabled", [("extraction_skipped", {"reason": "disabled"})])
 
-    ids = await budget_skipped_document_ids(session)
+    documents = await budget_skipped_documents(session)
+    ids = [document_id for document_id, _ in documents]
 
-    assert set(ids) == {ext, md}
+    assert set(documents) == {(ext, 1), (md, 1)}
     assert recovered not in ids
     assert disabled not in ids
     assert await budget_skipped_count(session) == 2
@@ -74,12 +75,13 @@ async def test_backfill_task_registered_daily() -> None:
 
 
 async def test_backfill_reenqueues_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When enabled, each budget-skipped doc is re-enqueued for extract + markdown."""
+    """When enabled, each budget-skipped doc is re-enqueued for extract + markdown,
+    in its own household."""
     monkeypatch.setenv("LIBRARY_BUDGET_BACKFILL_ENABLED", "true")
     get_settings.cache_clear()
 
-    async def fake_ids(_session: object) -> list[int]:
-        return [11, 22]
+    async def fake_documents(_session: object) -> list[tuple[int, int]]:
+        return [(11, 1), (22, 2)]
 
     class _DummySession:
         async def __aenter__(self) -> "_DummySession":
@@ -88,17 +90,17 @@ async def test_backfill_reenqueues_when_enabled(monkeypatch: pytest.MonkeyPatch)
         async def __aexit__(self, *args: object) -> bool:
             return False
 
-    extracted: list[int] = []
-    marked: list[int] = []
+    extracted: list[tuple[int, int]] = []
+    marked: list[tuple[int, int]] = []
 
-    async def fake_extract(*, document_id: int) -> None:
-        extracted.append(document_id)
+    async def fake_extract(*, document_id: int, household_id: int) -> None:
+        extracted.append((document_id, household_id))
 
-    async def fake_markdown(*, document_id: int) -> None:
-        marked.append(document_id)
+    async def fake_markdown(*, document_id: int, household_id: int) -> None:
+        marked.append((document_id, household_id))
 
-    monkeypatch.setattr(budget_backfill, "budget_skipped_document_ids", fake_ids)
-    monkeypatch.setattr(jobs, "get_sessionmaker", lambda: lambda: _DummySession())
+    monkeypatch.setattr(budget_backfill, "budget_skipped_documents", fake_documents)
+    monkeypatch.setattr(jobs, "system_session", lambda: _DummySession())
     monkeypatch.setattr(jobs.extract_document, "defer_async", fake_extract)
     monkeypatch.setattr(jobs.markdown_document, "defer_async", fake_markdown)
 
@@ -107,8 +109,8 @@ async def test_backfill_reenqueues_when_enabled(monkeypatch: pytest.MonkeyPatch)
     finally:
         get_settings.cache_clear()
 
-    assert extracted == [11, 22]
-    assert marked == [11, 22]
+    assert extracted == [(11, 1), (22, 2)]
+    assert marked == [(11, 1), (22, 2)]
 
 
 async def test_backfill_noop_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,12 +119,12 @@ async def test_backfill_noop_when_disabled(monkeypatch: pytest.MonkeyPatch) -> N
     get_settings.cache_clear()
     called = False
 
-    async def fake_ids(_session: object) -> list[int]:
+    async def fake_documents(_session: object) -> list[tuple[int, int]]:
         nonlocal called
         called = True
-        return [1]
+        return [(1, 1)]
 
-    monkeypatch.setattr(budget_backfill, "budget_skipped_document_ids", fake_ids)
+    monkeypatch.setattr(budget_backfill, "budget_skipped_documents", fake_documents)
     try:
         await backfill_budget_skipped(timestamp=0)
     finally:

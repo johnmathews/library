@@ -3,7 +3,20 @@
 There is deliberately no signup endpoint: users of this family-scale
 archive are created from the host. Each command opens a fresh async
 engine (NullPool) and disposes it, so repeated invocations never share a
-loop-bound connection.
+loop-bound connection. The process-wide engines in ``library.db`` are never
+used here: each command runs in an ``asyncio.run`` loop of its own.
+
+Every command is one of two kinds (docs/architecture.md §1.5.2):
+
+* **Operator commands** span every household: accounts, the whole-corpus
+  backfills and sweeps, ``eval-extractions``. They run through
+  :func:`_run_system`, on the system role with no household. A row one of
+  them writes names its household, and a backfill queues each document's
+  job with the document's household.
+* **Household commands** act on one household's data: ``import paperless``,
+  ``label-archive``, ``recipients``, ``eval-disclosure``, ``eval-recall``.
+  They take ``--household`` and run through :func:`_run_household` or
+  :func:`_run_rolled_back`, on the app role in that household.
 """
 
 import asyncio
@@ -20,7 +33,7 @@ from urllib.parse import urlsplit, urlunsplit
 import typer
 from anthropic import AsyncAnthropic
 from sqlalchemy import BigInteger, Select, cast, exists, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from library.ask.disclosure_eval import DisclosureVerdict, score
@@ -28,6 +41,7 @@ from library.ask.disclosure_scenarios import SCENARIOS, Scenario
 from library.ask.engine import _tool_result_payloads, run_ask
 from library.ask.recall_eval import RecallVerdict, score_recall
 from library.ask.recall_scenarios import CASES, CORPUS
+from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.config import get_settings
@@ -48,6 +62,7 @@ from library.importer.runner import ImportReport, format_report, run_import
 from library.ingest import resolve_owner_id
 from library.jobs import (
     classify_document_matters,
+    defer_for_document,
     embed_document,
     extract_document,
     job_app,
@@ -62,6 +77,9 @@ from library.models import (
     DocumentSource,
     DocumentStatus,
     EvalRun,
+    Household,
+    HouseholdMembership,
+    HouseholdRole,
     IngestionEvent,
     Kind,
     Sender,
@@ -70,6 +88,7 @@ from library.models import (
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.search import DocumentFilters, semantic_search
 from library.storage import path_for, remove, store
+from library.tenancy import household_context
 
 app: typer.Typer = typer.Typer(
     no_args_is_help=True, help="Library administration (accounts, imports)."
@@ -82,14 +101,72 @@ import_app: typer.Typer = typer.Typer(
 app.add_typer(import_app, name="import")
 
 
-def _run[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
-    """Run one database operation on a fresh engine, then dispose it."""
+#: The household a household command works in when ``--household`` is not
+#: given, and the one ``user add`` adds a new user to.
+DEFAULT_HOUSEHOLD_ID: int = 1
+
+#: ``--household``'s help, the same on every household command.
+HOUSEHOLD_HELP: str = (
+    "The household to work in, by id. Default 1, the only household until more can be created."
+)
+
+
+def _engine(url: str) -> AsyncEngine:
+    """An engine for one command: no pool, so nothing outlives the command's loop."""
+    return create_async_engine(url, poolclass=NullPool)
+
+
+def _run_system[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Run an operator command's operation on a system session, then dispose the engine.
+
+    The session is on the system role (``system_database_url``) and marked
+    ``session.info["system"]``, so it carries no household, and no household is
+    set in the context either: a row the operation writes must name its
+    ``household_id``.
+    """
 
     async def _execute() -> T:
-        engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+        engine = _engine(get_settings().system_database_url)
         try:
-            async with AsyncSession(engine, expire_on_commit=False) as session:
-                return await operation(session)
+            with household_context(None):
+                async with AsyncSession(
+                    engine, expire_on_commit=False, info={"system": True}
+                ) as session:
+                    return await operation(session)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_execute())
+
+
+async def _require_household(session: AsyncSession, household_id: int) -> None:
+    """Stop the command, saying why, when ``household_id`` names no household."""
+    if await session.get(Household, household_id) is None:
+        typer.echo(
+            f"error: there is no household {household_id}, so there is nothing to work in. "
+            "Pass --household with the id of an existing household."
+        )
+        raise typer.Exit(code=1)
+
+
+def _run_household[T](household_id: int, operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Run a household command's operation in ``household_id``, then dispose the engine.
+
+    The session is on the app role (``database_url``) and bound to the
+    household, which is also the context's, so every transaction hands it to
+    Postgres and every row written takes it. A household that does not exist
+    stops the command before the operation runs.
+    """
+
+    async def _execute() -> T:
+        engine = _engine(get_settings().database_url)
+        try:
+            with household_context(household_id):
+                async with AsyncSession(
+                    engine, expire_on_commit=False, info={"household_id": household_id}
+                ) as session:
+                    await _require_household(session, household_id)
+                    return await operation(session)
         finally:
             await engine.dispose()
 
@@ -105,6 +182,20 @@ def _read_password(*, password_stdin: bool, confirm: bool = True) -> str:
         typer.echo("error: empty password")
         raise typer.Exit(code=1)
     return password
+
+
+def _warn_about_password(password: str) -> None:
+    """Print the password policy's objection, if any, without refusing.
+
+    The admin API refuses such a password; the CLI is run by the operator on
+    the host, who has the last word (docs/admin.md §1.1.1).
+    """
+    problem = asyncio.run(password_problem(password))
+    if problem is not None:
+        typer.echo(
+            f"warning: {problem} Saved anyway: the CLI lets the operator override the policy.",
+            err=True,
+        )
 
 
 async def _get_user(session: AsyncSession, username: str) -> User:
@@ -142,14 +233,27 @@ def user_add(
             is_admin=admin,
         )
         session.add(user)
+        await session.flush()
+        # Household 1 is the only household until households can be created,
+        # so every new user joins it, as migration 0046 did for existing ones.
+        session.add(
+            HouseholdMembership(
+                household_id=DEFAULT_HOUSEHOLD_ID,
+                user_id=user.id,
+                role=HouseholdRole.OWNER if admin else HouseholdRole.MEMBER,
+            )
+        )
         # Auto-link a recipient (named by display name, else username) so
         # documents addressed to this person resolve to it — mirrors create_user.
-        await session.flush()
-        await get_or_create_user_recipient(session, user)
+        # It belongs to the household the user just joined: this is a system
+        # session, which sets no household of its own.
+        with household_context(DEFAULT_HOUSEHOLD_ID):
+            await get_or_create_user_recipient(session, user)
         await session.commit()
 
     password = _read_password(password_stdin=password_stdin)
-    _run(operation)
+    _run_system(operation)
+    _warn_about_password(password)
     role = "admin user" if admin else "user"
     typer.echo(f"created {role} {username}")
 
@@ -168,7 +272,7 @@ def user_set_admin(
         user.is_admin = not revoke
         await session.commit()
 
-    _run(operation)
+    _run_system(operation)
     verb = "revoked admin from" if revoke else "granted admin to"
     typer.echo(f"{verb} {username}")
 
@@ -188,7 +292,8 @@ def user_passwd(
         await session.commit()
 
     password = _read_password(password_stdin=password_stdin)
-    _run(operation)
+    _run_system(operation)
+    _warn_about_password(password)
     typer.echo(f"password updated for {username}")
 
 
@@ -202,7 +307,7 @@ def user_disable(username: str) -> None:
         await session.commit()
         await revoke_all_credentials(session, user.id)
 
-    _run(operation)
+    _run_system(operation)
     typer.echo(f"disabled user {username} (sessions, tokens and connected apps revoked)")
 
 
@@ -213,7 +318,7 @@ def user_list() -> None:
     async def operation(session: AsyncSession) -> list[User]:
         return list((await session.execute(select(User).order_by(User.id))).scalars().all())
 
-    for user in _run(operation):
+    for user in _run_system(operation):
         state = "active" if user.is_active else "disabled"
         role = "admin" if user.is_admin else "user"
         display = f" ({user.display_name})" if user.display_name else ""
@@ -240,6 +345,7 @@ def import_paperless(
     limit: int | None = typer.Option(
         None, "--limit", min=1, help="Only consider the first N documents."
     ),
+    household: int = typer.Option(DEFAULT_HOUSEHOLD_ID, "--household", min=1, help=HOUSEHOLD_HELP),
 ) -> None:
     """Import every document from a paperless-ngx instance (see docs/migration.md).
 
@@ -273,7 +379,7 @@ def import_paperless(
                 default_owner_id=default_owner_id,
             )
 
-    report = _run(operation)
+    report = _run_household(household, operation)
     typer.echo(format_report(report))
     if report.failed:
         raise typer.Exit(code=1)
@@ -364,11 +470,11 @@ def backfill(
             return len(document_ids)
         async with job_app.open_async():
             for document_id in document_ids:
-                await extract_document.defer_async(document_id=document_id)
-                await markdown_document.defer_async(document_id=document_id)
+                for task in (extract_document, markdown_document):
+                    await defer_for_document(task, document_id=document_id, session=session)
         return len(document_ids)
 
-    count = _run(operation)
+    count = _run_system(operation)
     if dry_run:
         if kinds:
             kinds_scope = f"kinds {kinds}"
@@ -411,10 +517,10 @@ def backfill_embeddings(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await embed_document.defer_async(document_id=document_id)
+                await defer_for_document(embed_document, document_id=document_id, session=session)
         return len(document_ids)
 
-    count = _run(operation)
+    count = _run_system(operation)
     typer.echo(f"queued embedding for {count} document(s)")
 
 
@@ -461,7 +567,7 @@ def backfill_validation(
         await session.commit()
         return len(documents)
 
-    count = _run(operation)
+    count = _run_system(operation)
     typer.echo(f"revalidated {count} document(s)")
 
 
@@ -492,10 +598,12 @@ def backfill_markdown(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await markdown_document.defer_async(document_id=document_id)
+                await defer_for_document(
+                    markdown_document, document_id=document_id, session=session
+                )
         return len(document_ids)
 
-    count = _run(operation)
+    count = _run_system(operation)
     typer.echo(f"queued markdown generation for {count} document(s)")
 
 
@@ -530,10 +638,10 @@ def backfill_summaries(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await extract_document.defer_async(document_id=document_id)
+                await defer_for_document(extract_document, document_id=document_id, session=session)
         return len(document_ids)
 
-    count = _run(operation)
+    count = _run_system(operation)
     typer.echo(f"queued extraction for {count} document(s)")
 
 
@@ -544,6 +652,7 @@ def label_archive(
     relabel: bool = typer.Option(
         False, "--relabel", help="Also re-label documents that already carry labels."
     ),
+    household: int = typer.Option(DEFAULT_HOUSEHOLD_ID, "--household", min=1, help=HOUSEHOLD_HELP),
 ) -> None:
     """Seed the facet vocabulary if needed, then label documents that lack labels."""
     from library.facets.apply import label_and_apply
@@ -568,7 +677,7 @@ def label_archive(
             return 1, 0, 0
         return await run_backfill(session, settings, relabel=relabel, limit=limit or None)
 
-    labelled, empty, skipped = _run(_operation)
+    labelled, empty, skipped = _run_household(household, _operation)
     typer.echo(f"labelled {labelled}, empty {empty}, skipped {skipped}")
 
 
@@ -578,6 +687,7 @@ def recipients_command(
     merge: str = typer.Option(
         "", "--merge", help="KEEP_ID:DROP_ID[,DROP_ID...] — repoint and delete."
     ),
+    household: int = typer.Option(DEFAULT_HOUSEHOLD_ID, "--household", min=1, help=HOUSEHOLD_HELP),
 ) -> None:
     """Inspect and consolidate duplicate recipient rows."""
     from library.facets.recipients import duplicate_recipient_groups, merge_recipients
@@ -609,7 +719,7 @@ def recipients_command(
             return "\n".join(lines)
         return None
 
-    result = _run(_operation)
+    result = _run_household(household, _operation)
     if result is None:
         typer.echo("(pass --list or --merge)")
         return
@@ -630,7 +740,7 @@ def backfill_amounts(
     async def _operation(session: AsyncSession) -> tuple[int, int, int]:
         return await run_amount_backfill(session, settings, limit=limit or None)
 
-    classified, empty, skipped = _run(_operation)
+    classified, empty, skipped = _run_system(_operation)
     typer.echo(f"classified {classified}, empty {empty}, skipped {skipped}")
 
 
@@ -693,12 +803,15 @@ def sweep_matters(
             return len(document_ids)
         async with job_app.open_async():
             for document_id in document_ids:
-                await classify_document_matters.defer_async(
-                    document_id=document_id, replace=reclassify
+                await defer_for_document(
+                    classify_document_matters,
+                    document_id=document_id,
+                    session=session,
+                    replace=reclassify,
                 )
         return len(document_ids)
 
-    count = _run(operation)
+    count = _run_system(operation)
     verb = "re-classify (replace)" if reclassify else "matter classification"
     if dry_run:
         typer.echo(f"{count} document(s) would be queued for {verb}")
@@ -782,7 +895,7 @@ def sweep_junk(
             rows = (await session.execute(_sweep_candidates_statement())).all()
             return [(row[0], row[1], row[2]) for row in rows]
 
-        candidates = _run(list_operation)
+        candidates = _run_system(list_operation)
         for document, ocr_chars, size_bytes in candidates:
             size = "?" if size_bytes is None else str(size_bytes)
             typer.echo(
@@ -838,14 +951,22 @@ def sweep_junk(
             if document_id in already:
                 continue
             document = documents[document_id]
-            # Mirror DELETE /api/documents/{id}: soft-delete + audit event.
+            # Mirror DELETE /api/documents/{id}: soft-delete + audit event, in
+            # the document's household (a system session sets none).
             document.deleted_at = datetime.now(UTC)
-            session.add(IngestionEvent(document_id=document.id, event="deleted", detail={}))
+            session.add(
+                IngestionEvent(
+                    household_id=document.household_id,
+                    document_id=document.id,
+                    event="deleted",
+                    detail={},
+                )
+            )
             deleted.append(document_id)
         await session.commit()
         return deleted, already
 
-    deleted, already = _run(apply_operation)
+    deleted, already = _run_system(apply_operation)
     for document_id in already:
         typer.echo(f"{document_id} already deleted — skipped")
     for document_id in deleted:
@@ -945,7 +1066,7 @@ def sweep_encrypted(
                     candidates.append((document, label))
             return len(documents), candidates
 
-        scanned, candidates = _run(list_operation)
+        scanned, candidates = _run_system(list_operation)
         unlockable = [document for document, label in candidates if label == "unlockable"]
         for document, label in candidates:
             typer.echo(f"{document.id}\t{document.original_filename or '-'}\t{label}")
@@ -1042,6 +1163,7 @@ def sweep_encrypted(
             document.searchable_pdf = False
             session.add(
                 IngestionEvent(
+                    household_id=document.household_id,
                     document_id=document.id,
                     event="pdf_unlocked_backfill",
                     detail={"old_sha256": old_sha, "new_sha256": new_sha, "pdf_unlocked": True},
@@ -1058,10 +1180,12 @@ def sweep_encrypted(
         if unlocked_ids:
             async with job_app.open_async():
                 for document_id in unlocked_ids:
-                    await process_document.defer_async(document_id=document_id)
+                    await defer_for_document(
+                        process_document, document_id=document_id, session=session
+                    )
         return unlocked_ids, collisions
 
-    unlocked_ids, collisions = _run(apply_operation)
+    unlocked_ids, collisions = _run_system(apply_operation)
     for document_id, existing_id in collisions:
         typer.echo(
             f"{document_id} skipped — decrypted content already exists as document {existing_id}"
@@ -1139,7 +1263,7 @@ def eval_extractions(
         await session.refresh(run)
         return run
 
-    run = _run(operation)
+    run = _run_system(operation)
     typer.echo(
         f"eval run #{run.id}"
         f"  prompt={run.prompt_version} model={run.model} judged={run.sample_size}"
@@ -1427,9 +1551,9 @@ def _coverage_from_turn_messages(turn_messages: list[dict[str, Any]]) -> dict[st
     return {"excluded": excluded, "needs_review": needs_review}
 
 
-def _run_rolled_back[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
-    """Run ``operation`` inside an outer, connection-level transaction that is
-    unconditionally rolled back — the standard SQLAlchemy "external
+def _run_rolled_back[T](household_id: int, operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Run ``operation`` in ``household_id``, inside an outer, connection-level
+    transaction that is unconditionally rolled back — the standard SQLAlchemy "external
     transaction" pattern for tests, used here (unlike plain ``_run``) because
     this command's session touches the CONFIGURED database, which may be the
     real archive, by default.
@@ -1451,20 +1575,28 @@ def _run_rolled_back[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
     below as a second, independent safety net that also clears each
     scenario's savepoint so one scenario's seeded rows can never bleed into
     the next scenario's query results.
+
+    The session works in ``household_id``, as :func:`_run_household`'s does,
+    on the app role. The ``after_begin`` listener fires for each savepoint
+    the session opens, so the household reaches Postgres again after every
+    ``commit()``; a household that does not exist stops the command first.
     """
 
     async def _execute() -> T:
-        engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+        engine = _engine(get_settings().database_url)
         try:
             async with engine.connect() as conn:
                 outer_transaction = await conn.begin()
                 try:
-                    async with AsyncSession(
-                        bind=conn,
-                        expire_on_commit=False,
-                        join_transaction_mode="create_savepoint",
-                    ) as session:
-                        return await operation(session)
+                    with household_context(household_id):
+                        async with AsyncSession(
+                            bind=conn,
+                            expire_on_commit=False,
+                            join_transaction_mode="create_savepoint",
+                            info={"household_id": household_id},
+                        ) as session:
+                            await _require_household(session, household_id)
+                            return await operation(session)
                 finally:
                     await outer_transaction.rollback()
         finally:
@@ -1481,6 +1613,7 @@ def eval_disclosure(
         "--show-answer",
         help="Print the model's answer for every scenario, not only failures.",
     ),
+    household: int = typer.Option(DEFAULT_HOUSEHOLD_ID, "--household", min=1, help=HOUSEHOLD_HELP),
 ) -> None:
     """Measure whether Ask's model discloses incomplete coverage.
 
@@ -1560,7 +1693,7 @@ def eval_disclosure(
                 await session.rollback()
         return results
 
-    results = _run_rolled_back(operation)
+    results = _run_rolled_back(household, operation)
 
     failures = 0
     skipped = 0
@@ -1733,6 +1866,7 @@ def eval_recall(
     write_baseline: bool = typer.Option(
         False, "--write-baseline", help="Overwrite recall-baseline.json with this run."
     ),
+    household: int = typer.Option(DEFAULT_HOUSEHOLD_ID, "--household", min=1, help=HOUSEHOLD_HELP),
 ) -> None:
     """Measure whether retrieval reaches the documents that answer a question.
 
@@ -1825,7 +1959,7 @@ def eval_recall(
         )
         return verdicts, archive_documents, corpus_chunks
 
-    verdicts, archive_documents, corpus_chunks = _run_rolled_back(operation)
+    verdicts, archive_documents, corpus_chunks = _run_rolled_back(household, operation)
     _report_recall(
         verdicts,
         write_baseline=write_baseline,

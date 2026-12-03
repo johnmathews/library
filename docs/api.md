@@ -1,7 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-11-07 (§1.11 and §1.12: Ask responses and thread turns carry `backend`). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to the `backend` field in §1.11 and §1.12. `tests/test_api_ask.py::test_a_turn_records_its_backend_token_split_and_model_calls` reads it back from `GET /api/ask/threads/{id}`, seen red before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.9.5: the household a request works in, the `X-Library-Household` header, and the `403` and `409` a user without a household gets). Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.9.5. Read `tenancy.py`, `current_user` in `auth/deps.py` and the router assembly in `app.py`, and ran `tests/test_tenancy_context.py`, each test seen red first. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1 (`api/auth.py`, `auth/service.py`, `auth/ratelimit.py`, `auth/password_policy.py`, and their tests). The rest carries its earlier verifications forward.
+**Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
@@ -643,13 +644,25 @@ Endpoints do not check the caller against a resource's creator, and
 single-family shared library. See [architecture.md §1.5.1](architecture.md) for
 the full rationale (and what would have to change to support multiple tenants).
 
-Passwords are hashed with **Argon2id** (pwdlib). Accounts are managed from
-the host with the bundled CLI — there is no signup endpoint:
+Passwords are hashed with **Argon2id** (pwdlib). A new password must be 15
+to 64 characters long, with no rules about which characters it contains. It
+must not be one of 10,000 common passwords bundled with the app, or two of
+them joined together, and it must not appear in the Have I Been Pwned breach
+corpus. The breach check sends only the first five characters of the
+password's SHA-1 hash, with response padding, and gives up after 2 seconds;
+when the service cannot be reached it logs a warning and lets the password
+through. `LIBRARY_PASSWORD_BREACH_CHECK=false` turns it off. `POST
+/api/admin/users` refuses a password that fails with a `422` whose `detail`
+says why. The CLI prints the same reason as a warning and saves the password
+anyway, because the operator at the host has the last word.
+
+Accounts are managed from the host with the bundled CLI — there is no
+signup endpoint:
 
 ```console
 library user add anna --display-name "Anna"   # prompts for password
 library user passwd anna
-library user disable anna                      # also revokes sessions, tokens, connected apps
+library user disable anna                      # also revokes sessions, tokens, connected apps, known devices
 library user list
 ```
 
@@ -662,30 +675,54 @@ JSON body `{"username": "...", "password": "..."}`. On success, `200` with
 |--------|-------|---------|
 | `library_session` | `HttpOnly; Secure; SameSite=Lax; Path=/` | Opaque 256-bit session token; only its SHA-256 hash is stored server-side |
 | `library_csrftoken` | `Secure; SameSite=Lax; Path=/` (readable by JS) | CSRF double-submit value |
+| `library_device` | `HttpOnly; Secure; SameSite=Lax; Path=/api/auth` | Marks this browser as a **known device** of the user who signed in (see the lockout below). Opaque 256-bit token, stored hashed in `user_devices`; renewed on every successful login, trusted for 365 days after the last one, and kept on logout |
 
 Wrong username, wrong password, and disabled accounts all return the same
 generic `401` (`{"detail": "invalid credentials"}`) — no account
-enumeration. The `Secure` flag follows the `LIBRARY_COOKIE_SECURE` setting
-(default `true`; set `false` only for plain-HTTP dev).
+enumeration. An unknown username or a disabled account still runs one
+password verification, against a dummy hash, so the response takes as long
+as a wrong password does. The `Secure` flag follows the
+`LIBRARY_COOKIE_SECURE` setting (default `true`; set `false` only for
+plain-HTTP dev).
 
-**Rate limit.** Only *failed* attempts count: 5 per username (case-folded)
-and 20 per client in any 15 minutes. Past either limit the endpoint answers
-`429` with `{"detail": "too many login attempts"}` and a `Retry-After`
-header (seconds) *before* checking credentials, so even the right password
-is refused until the window slides, and the response is identical whether or
+**Rate limit and lockout.** Only *failed* attempts count, in any 15
+minutes, and which counter they go to depends on the browser:
+
+- **A known device** (it holds a valid `library_device` cookie issued to
+  that same username): 5 failures for that username on that device.
+- **Any other browser or script:** 5 failures per username (case-folded),
+  shared by every unknown device, and 20 failures per client.
+
+So a stranger who keeps failing against someone's username locks out only
+unknown devices: the owner signs in as usual from a browser they have
+signed in on before. This follows OWASP's device-cookie pattern. A browser
+that has never signed in since this was introduced is an unknown device
+until its next successful login.
+
+Past a limit the endpoint answers `429` with a `Retry-After` header
+(seconds) and a `detail` such as `"Too many failed sign-in attempts. Try
+again in 15 minutes, or sign in from a device you have signed in on
+before."` *before* checking credentials, so even the right password is
+refused until the window slides, and the response is identical whether or
 not the username exists. Each attempt is counted as it starts (before the
 password is verified) and uncounted if it succeeds, so a burst of
 simultaneous requests gets no more checks than the limit, and a finished
-successful login leaves no trace; it does not reset anything either. The
-client is the socket peer, or the header named by
-`LIBRARY_TRUSTED_CLIENT_IP_HEADER` when set (see `docs/deployment.md` §1.5.1).
-The counters live in the single API process's memory and reset on restart.
+successful login leaves no trace; it does not reset anything either.
+
+The client is the socket peer. The header named by
+`LIBRARY_TRUSTED_CLIENT_IP_HEADER` replaces it only when the peer is inside
+`LIBRARY_TRUSTED_PROXY_CIDRS`, so a caller that reaches the app directly
+cannot choose its own key (see `docs/deployment.md` §1.5.1). The counters
+live in the single API process's memory and reset on restart.
 
 Sessions live in Postgres and expire after `LIBRARY_SESSION_TTL_DAYS`
 (default 30) of inactivity, with **sliding expiry**: any authenticated use
 pushes the expiry forward (the refresh is write-throttled to at most once
-per ~5 minutes). `POST /api/auth/logout` deletes the session row — the
-cookie is dead server-side immediately — and clears both cookies.
+per ~5 minutes). However active, a session ends
+`LIBRARY_SESSION_ABSOLUTE_DAYS` (default 90) after it was created, and the
+user signs in again. `POST /api/auth/logout` deletes the session row — the
+cookie is dead server-side immediately — and clears the session and CSRF
+cookies.
 
 `GET /api/auth/me` returns `{id, username, display_name, is_admin, preferences}`
 for the authenticated user (either credential). The login response (`POST
@@ -797,6 +834,36 @@ first.
   under it at once; the client has to be approved again to reconnect.
   Only live grants are listed. The `GET` and `DELETE` grant routes accept
   either credential, like `/api/auth/tokens`.
+
+### 1.9.5 Household
+
+Every `/api` route except `/api/auth/*` and `/api/oauth/*` works in one
+household, chosen after authentication:
+
+- a browser session uses the household it has selected, when the user is
+  still a member of it, and otherwise the user's only household;
+- an API token bound to a household uses that one, and is refused if the
+  user is no longer a member of it; an unbound token uses the user's only
+  household.
+
+Every account is in exactly one household today, so this always picks it.
+A successful JSON response carries its id in the `X-Library-Household`
+header. Errors, files and event streams do not.
+
+Two errors, both with a `detail` that says what to do:
+
+- `403` when the user belongs to no household: `{"detail": "You are not a
+  member of any household, so there is no library to show. Ask whoever runs
+  this Library to add you to a household."}`. The same status refuses an API
+  token whose household the user has left: `{"detail": "This API token was
+  issued for a household you are no longer a member of. Create a new token
+  in a household you belong to."}`.
+- `409` when the user belongs to several households and this session has not
+  chosen one: `{"detail": "You belong to several households and this
+  session has not chosen one. Choose a household, then try again."}`.
+
+`/api/auth/*` keeps working in both cases, so the user can still see who
+they are and sign out.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 

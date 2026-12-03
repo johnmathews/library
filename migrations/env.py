@@ -1,7 +1,6 @@
 """Alembic environment (async engine / asyncpg)."""
 
 import asyncio
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -20,16 +19,19 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    """Resolve the database URL: explicit config > env var > app settings."""
+    """Resolve the URL migrations run as: explicit config, else the owner's.
+
+    The owner's is ``LIBRARY_MIGRATE_DATABASE_URL``, falling back to
+    ``LIBRARY_DATABASE_URL`` (``Settings.migrate_database_url``). Never the
+    app role alone where both are set: ``library_app`` cannot create tables
+    (docs/deployment.md §1.1.1).
+    """
     configured = config.get_main_option("sqlalchemy.url")
     if configured:
         return configured
-    env_url = os.environ.get("LIBRARY_DATABASE_URL")
-    if env_url:
-        return env_url
     from library.config import get_settings
 
-    return get_settings().database_url
+    return get_settings().migrate_database_url
 
 
 def run_migrations_offline() -> None:

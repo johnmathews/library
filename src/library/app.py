@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -34,7 +35,7 @@ from library.api import (
     spending,
     taxonomy,
 )
-from library.auth.deps import csrf_protect, current_user, require_admin
+from library.auth.deps import csrf_protect, current_household, current_user, require_admin
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
@@ -184,15 +185,18 @@ class SlashlessMcpPath:
 
 
 class OAuthRateLimit:
-    """ASGI middleware: throttle ``POST /mcp/token`` and ``POST /mcp/register``.
+    """ASGI middleware: throttle the OAuth endpoints listed in ``OAUTH_LIMITS``.
 
-    Both are reachable from the internet without a proxy login (the Access
-    bypass in docs/mcp.md §1.6), so every request counts per client key
-    (``library.auth.ratelimit.client_key``). Over the limit: ``429`` with
-    ``Retry-After`` and a JSON body, before the request reaches the OAuth
-    provider. Installed inside ``SlashlessMcpPath`` and outside the mount, so
-    it matches the full ``/mcp/...`` path; the limits apply even when OAuth is
-    off (the routes then 404, and the count is harmless).
+    ``/mcp/token``, ``/mcp/register`` and ``/mcp/revoke`` count ``POST``;
+    ``/mcp/authorize`` counts ``GET`` and ``POST``, because each call parks a
+    pending authorization-request row. All are reachable from the internet
+    without a proxy login (the Access bypass in docs/mcp.md §1.6), so every
+    request counts per client key (``library.auth.ratelimit.client_key``).
+    Over the limit: ``429`` with ``Retry-After`` and a JSON body, before the
+    request reaches the OAuth provider. Installed inside ``SlashlessMcpPath``
+    and outside the mount, so it matches the full ``/mcp/...`` path; the
+    limits apply even when OAuth is off (the routes then 404, and the count
+    is harmless).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -200,9 +204,14 @@ class OAuthRateLimit:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         limit = OAUTH_LIMITS.get(scope["path"]) if scope["type"] == "http" else None
-        if limit is not None and scope["method"] == "POST":
-            key = client_key(HTTPConnection(scope), get_settings().trusted_client_ip_header)
-            wait = limiter.hit(f"oauth:{scope['path']}", key, *limit)
+        if limit is not None and scope["method"] in limit.methods:
+            settings = get_settings()
+            key = client_key(
+                HTTPConnection(scope),
+                settings.trusted_client_ip_header,
+                settings.trusted_proxy_cidrs,
+            )
+            wait = limiter.hit(f"oauth:{scope['path']}", key, limit.requests, limit.window_seconds)
             if wait:
                 response = JSONResponse(
                     {
@@ -245,8 +254,65 @@ def warn_if_oauth_without_client_ip_header(*, oauth_on: bool, trusted_header: st
         logger.warning(
             "MCP OAuth is on but LIBRARY_TRUSTED_CLIENT_IP_HEADER is unset: behind a "
             "reverse proxy every client shares one rate-limit bucket. Set it to the "
-            "proxy's client-IP header (e.g. CF-Connecting-IP behind cloudflared)."
+            "proxy's client-IP header (e.g. CF-Connecting-IP behind cloudflared), and "
+            "LIBRARY_TRUSTED_PROXY_CIDRS to the network the proxy connects from."
         )
+
+
+def warn_if_client_ip_header_without_proxies(
+    trusted_header: str | None, trusted_proxies: Sequence[IPv4Network | IPv6Network]
+) -> None:
+    """Log a startup warning when the client-IP header is set but cannot count.
+
+    The header is honoured only from a peer inside LIBRARY_TRUSTED_PROXY_CIDRS
+    (``library.auth.ratelimit.client_key``). With the header named and no
+    networks, nobody is trusted, so the header is ignored and every client
+    behind the proxy shares the proxy's bucket. That is the safe reading of a
+    half-done configuration, but it is a change for a deployment that set only
+    the header, so say so loudly.
+    """
+    if trusted_header and not trusted_proxies:
+        logger.warning(
+            "LIBRARY_TRUSTED_CLIENT_IP_HEADER=%s is ignored because "
+            "LIBRARY_TRUSTED_PROXY_CIDRS is empty: rate limits key on the socket peer, so "
+            "behind a reverse proxy every client shares one bucket. Set "
+            "LIBRARY_TRUSTED_PROXY_CIDRS to the network the proxy connects from "
+            "(docs/deployment.md §1.5.1).",
+            trusted_header,
+        )
+
+
+#: How long the startup role probe waits for the database before giving up.
+DB_ROLE_PROBE_TIMEOUT_S: float = 5.0
+
+
+async def probe_db_role() -> db.DbRole | None:
+    """Read, once at startup, what kind of role the api connects as.
+
+    ``/healthz`` reports the answer as ``db_role``. A superuser or a
+    ``BYPASSRLS`` role is logged as a warning and nothing more: a deployment
+    still on the owner role must keep serving until its operator gives the
+    app ``library_app`` (docs/deployment.md §1.1.1). ``None`` when the
+    database cannot be reached in time, also logged; the app starts anyway,
+    as the events broker does.
+    """
+    try:
+        role = await asyncio.wait_for(
+            db.connected_role(db.get_engine()), timeout=DB_ROLE_PROBE_TIMEOUT_S
+        )
+    except Exception:
+        logger.warning(
+            "could not read the database role at startup; /healthz reports db_role null",
+            exc_info=True,
+        )
+        return None
+    if role.super or role.bypassrls:
+        logger.warning(
+            "the api connects to the database as a %s, so row-level security will not "
+            "apply to it. Connect as library_app (docs/deployment.md §1.1.1).",
+            "superuser" if role.super else "BYPASSRLS role",
+        )
+    return role
 
 
 class HashedStaticFiles(StaticFiles):
@@ -365,7 +431,11 @@ def create_app() -> FastAPI:
             oauth_on=oauth_provider_of(mcp_auth) is not None,
             trusted_header=settings.trusted_client_ip_header,
         )
+        warn_if_client_ip_header_without_proxies(
+            settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
+        )
         _configure_telemetry_from_settings(settings)
+        app.state.db_role = await probe_db_role()
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
@@ -405,37 +475,39 @@ def create_app() -> FastAPI:
     # Auth gate + CSRF for the whole /api surface, attached at include level
     # so future routers are protected by default. current_user runs first:
     # anonymous requests get 401, not a confusing CSRF 403.
-    #
-    # NOTE (deliberate authorization model): authentication is the ONLY gate on
-    # the library. There is intentionally no per-user resource ownership — beyond
-    # the admin/non-admin split, any authenticated user has full read+write access
-    # to the entire library (every document, note, comment, tag, project, series).
-    # `uploader_id`/`author_id` are provenance, not authz. This is a single-family
-    # shared library by design; endpoints do NOT check the caller against a
-    # resource's creator, and that is not a bug. See docs/architecture.md §1.5.1.
     api_router = APIRouter(
         prefix="/api", dependencies=[Depends(current_user), Depends(csrf_protect)]
     )
-    api_router.include_router(documents.router)
-    api_router.include_router(notes.router)
-    api_router.include_router(payments.router)
-    api_router.include_router(spending.router)
-    api_router.include_router(comments.router)
-    api_router.include_router(facets.router)
-    api_router.include_router(taxonomy.router)
-    api_router.include_router(projects.router)
-    api_router.include_router(matters.router)
-    api_router.include_router(saved_views.router)
-    api_router.include_router(jobs.router)
-    api_router.include_router(held_emails.router)
-    api_router.include_router(events.router)
-    api_router.include_router(settings.router)
-    api_router.include_router(ask.router)
-    api_router.include_router(auth.router)
-    api_router.include_router(oauth.router)
+    # Every data route works in one household (docs/architecture.md §1.5.2):
+    # current_household runs after current_user and hands the household to the
+    # request's database session. A router added here gets it by default.
+    # Nothing filters by household yet, so any member still sees the whole
+    # library (§1.5.1).
+    household_router = APIRouter(dependencies=[Depends(current_household)])
+    household_router.include_router(documents.router)
+    household_router.include_router(notes.router)
+    household_router.include_router(payments.router)
+    household_router.include_router(spending.router)
+    household_router.include_router(comments.router)
+    household_router.include_router(facets.router)
+    household_router.include_router(taxonomy.router)
+    household_router.include_router(projects.router)
+    household_router.include_router(matters.router)
+    household_router.include_router(saved_views.router)
+    household_router.include_router(jobs.router)
+    household_router.include_router(held_emails.router)
+    household_router.include_router(events.router)
+    household_router.include_router(settings.router)
+    household_router.include_router(ask.router)
     # Admin surface: additionally gated by require_admin (which layers on the
     # already-attached current_user, so anon → 401, non-admin → 403).
-    api_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    household_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    api_router.include_router(household_router)
+    # Without a household: the account itself (who am I, sign out, API
+    # tokens) and OAuth consent, so a user who has no household, or has not
+    # chosen one, can still see who they are and sign out.
+    api_router.include_router(auth.router)
+    api_router.include_router(oauth.router)
     app.include_router(api_router)
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).
@@ -460,19 +532,24 @@ def create_app() -> FastAPI:
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str | None]:
+    def healthz() -> dict[str, str | dict[str, bool] | None]:
         """Container healthcheck: no auth, no database access.
 
         ``git_sha`` is the commit baked into the image at build time (CI's
         ``--build-arg GIT_SHA``); ``None`` in dev / unbuilt contexts. Exposed
         here, unauthenticated, so a deploy can be verified with a single curl:
         compare it to the commit CI promoted (see docs/deployment.md).
+
+        ``db_role`` is what the lifespan's one startup probe read
+        (:func:`probe_db_role`), so this endpoint still queries nothing.
         """
         settings = get_settings()
-        payload: dict[str, str | None] = {
+        role: db.DbRole | None = getattr(app.state, "db_role", None)
+        payload: dict[str, str | dict[str, bool] | None] = {
             "status": "ok",
             "version": library.__version__,
             "git_sha": settings.git_sha,
+            "db_role": None if role is None else {"super": role.super, "bypassrls": role.bypassrls},
         }
         credentials = claude_credential_status(settings)
         if credentials is not None:

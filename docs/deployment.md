@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-11-27 (§1.7.2 point 1: the host is reached as `ssh library` (`libraryt` over Tailscale); the `documents` SSH names are no longer used). Earlier: 2026-11-07 (§1.7.3: grouped Dependabot security updates and how to handle them). Earlier: 2026-11-07 (§1.7.2 point 5: WUD deploys each new `:latest`; `scripts/deploy.sh` verifies by default). Earlier entries are in this file's history.
-**Last verified:** 2026-11-27 — method: partial. §1.7.2 point 1: `ssh -G library` and `ssh -G libraryt` resolve to the host's LAN and Tailscale addresses, and `hostname` run through both returned `documents`. §1.7.3: the config read against GitHub's Dependabot options reference; GitHub's acceptance of it is checked after merge (journal 261107-dependabot-alerts). §1.7.2 point 5: read on the host and the verify run after WUD deployed `045b235`. The rest carries forward the 2026-11-05 `compose-smoke` check of §1.4 and the 2026-11-04 check of §1.5.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`; new §1.1.2: `LIBRARY_CONSUME_HOUSEHOLD_ID` and `LIBRARY_EMAIL_HOUSEHOLD_ID`; a troubleshooting entry for a consume folder that is not watched). Earlier the same day, §1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the two role rows of §1.1.1, §1.1.2 and the consume-household troubleshooting entry. Read `_run_system` and `_run_household` in `cli.py`, the household checks in `consume.py` and `email_ingest.py`, and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, whose CLI tests read `current_user` of each session, each test seen red first. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -9,15 +9,16 @@ Proxmox — but nothing below is Proxmox-specific.
 
 ## 1.1 What you are deploying
 
-Four long-running containers plus a one-shot migration job, defined in
-the repository's single `docker-compose.yml` (it is production-shaped:
+Four long-running containers plus two one-shot jobs, defined in the
+repository's single `docker-compose.yml` (it is production-shaped:
 restart policies, healthchecks and memory limits are already in it):
 
 | Service | Image | Role |
 |---------|-------|------|
 | `db` | `pgvector/pgvector:pg17` (pinned) | Metadata, full-text search, **chunk embeddings (pgvector)**, users/sessions, job queue |
 | `embedder` | `ghcr.io/huggingface/text-embeddings-inference:cpu-1.7` | Local bge-m3 embeddings for semantic Ask ([ask.md](ask.md)); downloads the model (~2 GB) into `embedder_cache` on first start |
-| `migrate` | built from `Dockerfile` | Runs `alembic upgrade head`, exits; the others wait for it |
+| `db-roles` | same as `db` | Gives the two runtime database roles their login and password (§1.1.1), exits; `migrate` waits for it |
+| `migrate` | built from `Dockerfile` | Runs `alembic upgrade head` as the owner role, exits; the others wait for it |
 | `api` | same image | FastAPI: `/api`, `/mcp`, `/healthz`, and the built web app at `/` |
 | `worker` | same image | OCR, Claude extraction, thumbnails, embedding, consume-folder watcher, email poller |
 
@@ -41,6 +42,92 @@ bge-m3 — a large batch OOM-kills it below that) total ~9.5 GB: **size the
 LXC at 8 GB RAM or more** (the embedder is the dominant cost). If you don't
 need semantic Ask you can omit the `embedder` service and set
 `LIBRARY_EMBEDDING_ENABLED=false` to stay at ~4 GB.
+
+### 1.1.1 Database roles
+
+The api and worker do not connect as the database owner. Three roles share
+the cluster:
+
+| Role | Used by | What it may do |
+|------|---------|----------------|
+| `library` | `migrate`, `db-roles`, backups | Owns every table and runs migrations. It is the image's `POSTGRES_USER`, so it is the cluster's bootstrap superuser, and that cannot be reassigned |
+| `library_app` | `api`, `worker`, the CLI's household commands (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
+| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
+
+Row-level security never applies to a superuser or a `BYPASSRLS` role, so
+any per-household policy needs the api and worker on `library_app`.
+
+**Who creates what.**
+
+1. Migration `0045` creates both roles when they are missing, without a
+   login, and enforces their attributes. It grants `CONNECT`, schema
+   `USAGE`, `SELECT, INSERT, UPDATE, DELETE` on every table and view,
+   `USAGE, SELECT` on every sequence, and `MAINTAIN` on the money tables.
+   Default privileges give both roles the same rights on tables and
+   sequences the owner creates later. The grants are issued as whoever runs
+   the migration, never `FOR ROLE`. Its downgrade revokes the grants and
+   leaves the roles, because roles belong to the whole cluster and another
+   database may use them. The migration has to run as a role that may
+   create a `BYPASSRLS` role, which in practice means a superuser.
+2. The `db-roles` one-shot runs [`docker/db-roles.sql`](../docker/db-roles.sql)
+   with `psql` as the owner on every `docker compose up`. It creates the
+   roles if the migration has not yet, then sets `LOGIN` and the passwords
+   from `DB_APP_ROLE_PASSWORD` and `DB_SYSTEM_ROLE_PASSWORD`.
+
+A one-shot, not a `/docker-entrypoint-initdb.d` script, because init
+scripts run only when the data directory is empty. An existing `pgdata`
+volume would never get the logins, and its api and worker would fail to
+connect after the upgrade. The one-shot is idempotent, works on fresh and
+existing volumes, and keeps the environment the single source of the
+passwords: change one and the next `up` applies it.
+
+**Settings.**
+
+| Variable | Read by | Compose default | When unset |
+|----------|---------|-----------------|------------|
+| `LIBRARY_DATABASE_URL` | api, worker, CLI | `library_app:library_app@db` | The app default, `library:library@db` |
+| `LIBRARY_SYSTEM_DATABASE_URL` | api, worker, CLI | `library_system:library_system@db` | Falls back to `LIBRARY_DATABASE_URL` |
+| `LIBRARY_MIGRATE_DATABASE_URL` | `migrate` (`migrations/env.py`) | `library:library@db` | Falls back to `LIBRARY_DATABASE_URL` |
+| `DB_APP_ROLE_PASSWORD` | `db-roles` | `library_app` | Required by `db-roles` |
+| `DB_SYSTEM_ROLE_PASSWORD` | `db-roles` | `library_system` | Required by `db-roles` |
+
+The two password variables carry no `LIBRARY_` prefix because the app
+never reads them; only `db-roles` does. The defaults are development
+values, like `library:library`. To change a password, set the password
+variable and the matching URL in `.env` together. The URLs are not built
+from the password variables, so a password containing URL-reserved
+characters must be percent-encoded in the URL. Compose passes `.env` to
+every app container, so an owner URL written there also reaches the api
+and worker. A deployment that wants the owner's password kept from them
+sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
+`environment:` instead.
+
+**Without the new settings nothing changes.** A deployment that sets only
+`LIBRARY_DATABASE_URL` runs migrations, the api, the worker and the system
+URL as that one role, exactly as before. The live instance runs this way
+until its templates change (§1.7.2 point 6). `/healthz` reports which kind
+of role the api connected as (§1.4.1).
+
+### 1.1.2 Which household the folder and the mailbox file into
+
+The consume folder and the email mailbox each file into one household:
+
+| Variable | Default | Read by |
+|----------|---------|---------|
+| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker` |
+
+Household 1 is the only household until more can be created, so a
+deployment leaves both unset. Two settings rather than one because the two
+channels are independent: the folder and the mailbox may belong to
+different households, and the mailbox will route by address later, which
+retires its setting alone. An id that is not a household stops the
+channel and says so in the worker log (§1.8, and
+[ingestion.md](ingestion.md), "Consume folder" and "Email-in").
+
+The CLI's household commands (`import paperless`, `label-archive`,
+`recipients`, `eval-disclosure`, `eval-recall`) take `--household <id>`
+instead, also default 1.
 
 ## 1.2 Fresh-machine walkthrough (Proxmox LXC)
 
@@ -224,8 +311,14 @@ image, so a deploy can be confirmed with one request — no admin login:
 
 ```bash
 curl -s https://library.<host>/healthz
-# {"status":"ok","version":"0.1.0","git_sha":"<commit>","ocr_models":"ok"}
+# {"status":"ok","version":"0.1.0","git_sha":"<commit>","db_role":{"super":false,"bypassrls":false},"ocr_models":"ok"}
 ```
+
+`db_role` says whether the role the api connects as is a superuser or has
+`BYPASSRLS` (§1.1.1). The api reads it once, at startup, and logs a
+warning when either is true. It is `null` when the database could not be
+reached at startup. It does not change `status`: an owner connection still
+serves every request.
 
 `git_sha` is the `GIT_SHA` build-arg CI bakes in (`ENV LIBRARY_GIT_SHA` →
 `Settings.git_sha`); it is `null` on a locally-built/dev image. To confirm the
@@ -310,28 +403,60 @@ proxy — the cookie flag is about what the *browser* sees.
 
 ### 1.5.1 Client IP for rate limiting
 
-Login failures, `POST /mcp/token` and `POST /mcp/register` are rate-limited
-per client (limits: `docs/api.md` §1.9.1, `docs/mcp.md` §1.4). Uvicorn runs
-without `--proxy-headers`, so behind any reverse proxy the socket peer is
-the proxy and every user would share one bucket. Set
+Login failures and the OAuth endpoints (`/mcp/token`, `/mcp/register`,
+`/mcp/authorize`, `/mcp/revoke`) are rate-limited per client (limits:
+`docs/api.md` §1.9.1, `docs/mcp.md` §1.4). Uvicorn runs without
+`--proxy-headers`, so behind any reverse proxy the socket peer is the proxy
+and every user would share one bucket. Two settings fix that together:
 
 ```
 LIBRARY_TRUSTED_CLIENT_IP_HEADER=CF-Connecting-IP
+LIBRARY_TRUSTED_PROXY_CIDRS=172.18.0.0/16
 ```
 
-behind cloudflared (Cloudflare sets that header to the real client address;
-Traefik forwards it untouched). Leave it unset when the app is reached
-directly or the proxy sets no such header.
+- `LIBRARY_TRUSTED_CLIENT_IP_HEADER` names the header the proxy sets to the
+  real client address. Behind cloudflared that is `CF-Connecting-IP`
+  (Cloudflare sets it; Traefik forwards it untouched).
+- `LIBRARY_TRUSTED_PROXY_CIDRS` is a comma-separated list of networks
+  (`10.0.0.0/8`, `172.18.0.5/32`, `fd00::/8`) that the proxy connects from.
+  The header counts **only** when the socket peer is inside one of them. Any
+  other caller, such as a browser on the LAN reaching the published port
+  directly, is keyed on its own address whatever header it sends, so it
+  cannot pick a fresh key per request and dodge the limit. Use the address
+  of the container or host that opens the connection to Library: for a proxy
+  on the same Docker network, the network's subnet from
+  `docker network inspect <network>` (the `IPAM.Config[].Subnet` field), or
+  the proxy container's own address with `/32`.
 
-**Only set it when the app is reachable solely through that proxy.** The
-value is taken at face value: if clients can reach port 8000 directly (or
-through a second route that does not overwrite the header), they can send
-any value and never be limited. Unset, or header absent, falls back to the
-socket peer. The setting is host configuration (the ansible-templated
-`.env` for the live instance). When MCP OAuth is on and the setting is
-unset, the API logs a warning at startup: set it before exposing `/mcp*`
-to the internet, or one caller can use up the shared token budget and
-stall every connector's token refresh.
+Leave both unset when the app is reached directly or the proxy sets no such
+header. A value that is not a network (for example a bare hostname) stops
+the app at startup with a validation error naming the setting.
+
+**The header alone is ignored.** With `LIBRARY_TRUSTED_CLIENT_IP_HEADER`
+set and `LIBRARY_TRUSTED_PROXY_CIDRS` empty, no peer is trusted, so every
+client is keyed on its socket peer and the API logs a warning at startup
+saying the header is ignored. Behind a proxy that means everyone shares the
+proxy's bucket until the networks are set. The settings are host
+configuration (the ansible-templated `.env` for the live instance). When MCP
+OAuth is on and the header is unset, the API also logs a warning at
+startup: set both before exposing `/mcp*` to the internet, or one caller
+can use up the shared token budget and stall every connector's token
+refresh.
+
+### 1.5.2 Account security settings
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_SESSION_TTL_DAYS` | `30` | A session ends after this many days without use |
+| `LIBRARY_SESSION_ABSOLUTE_DAYS` | `90` | A session ends this many days after sign-in, however active |
+| `LIBRARY_PASSWORD_BREACH_CHECK` | `true` | Check new passwords against Have I Been Pwned (`docs/api.md` §1.9) |
+
+The breach check needs outbound HTTPS to `api.pwnedpasswords.com`. It sends
+only the first five characters of the password's SHA-1 hash and waits at
+most 2 seconds. If the service cannot be reached, the API logs a
+`password breach check skipped` warning and accepts the password, so a
+host without internet access still works; set the check to `false` there
+to skip the wait. Tests and the e2e stack run with it off.
 
 ## 1.6 Backups
 
@@ -379,6 +504,11 @@ docker run --rm -v library_library_data:/data -v /var/backups/library:/backup \
   alpine tar xzf /backup/library-data-YYYY-MM-DD.tar.gz -C /data
 docker compose up -d
 ```
+
+The dump carries the grants to `library_app` and `library_system`
+(§1.1.1), and `pg_restore` reports an error for each grant whose role is
+missing. Bringing the stack up first, as above, runs `db-roles`, which
+creates both roles before the restore.
 
 Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only
 `originals/` and the database are irreplaceable.
@@ -495,10 +625,13 @@ image; proxmox-setup owns how it is run. Concrete details:
    this split: the **daily PBS backup of the LXC** captures `pgdata` (local),
    while the file store is covered by **TrueNAS ZFS snapshots + replication** of
    `tank`. No separate `pg_dump` cron is required for disaster recovery.
-4. **`.env` is regenerated externally** (Portainer) — durable env overrides go
-   in the service's `environment:` block in the compose file, **not** in `.env`.
-   So the Anthropic key for Ask must be set on `library-webserver`'s
-   `environment:`, not `.env`.
+4. **Both `/srv/apps/.env` and the compose file are rendered by ansible**, from
+   the `document_library_lxc` role's templates in the home-server repo. Nothing else regenerates
+   them (Portainer does not). A hand edit on the host, in either file, is
+   reverted the next time the role runs, so make every durable change in the
+   role's template, re-apply it, and diff the rendered file against the live
+   one. The Anthropic key for Ask has been set on `library-webserver`'s
+   `environment:` block rather than in `.env`; that block is templated too.
 5. **Deploys are automatic.** What's Up Docker (`wud`, configured by the
    proxmox-setup role) polls ghcr every minute and deploys each new `:latest`
    with `/srv/apps/wud-deploy-library.sh`: pull, migrate, start web + worker,
@@ -513,6 +646,26 @@ image; proxmox-setup owns how it is run. Concrete details:
    migration twice on 2026-11-06. See the focused
    [deploy runbook](runbooks/deploy.md). The root disk is only 16G, and each
    deploy's leftover image is 1.4GB.
+6. **Database roles.** The live services still connect as the owner,
+   `library`, until the `document_library_lxc` role's templates change.
+   The image runs either way (§1.1.1): migration `0045` creates
+   `library_app` and `library_system` without a login and grants them, and
+   nothing reads the new settings unless they are set. The switch, in the
+   role:
+   1. give both roles a login and a password, once, as the owner:
+      `ALTER ROLE library_app LOGIN PASSWORD '…'` and
+      `ALTER ROLE library_system LOGIN PASSWORD '…'` (the same statements
+      as `docker/db-roles.sql`, which an ansible task can run on every
+      apply);
+   2. set `LIBRARY_DATABASE_URL` to `library_app` and
+      `LIBRARY_SYSTEM_DATABASE_URL` to `library_system` for
+      `library-webserver` and `library-worker`;
+   3. set `LIBRARY_MIGRATE_DATABASE_URL` to the owner URL for
+      `library-migrate`, which the WUD deploy script and
+      `scripts/deploy.sh --deploy` both run;
+   4. after the deploy, `/healthz` reports `"db_role":{"super":false,…}`.
+
+   Point `LIBRARY_DATABASE_URL` back at `library` to undo it.
 
 ### 1.7.3 Dependency security updates
 
@@ -569,6 +722,19 @@ weekly version PRs.
 - **Consume folder ignores files on a NAS mount** — inotify does not
   cross NFS/SMB: set `LIBRARY_CONSUME_FORCE_POLLING=true`
   ([ingestion.md](ingestion.md), "Syncthing / NAS notes").
+- **Consume folder not watched, or the email poll skipped** — the worker log
+  says `the consume folder is not watched: LIBRARY_CONSUME_HOUSEHOLD_ID is
+  N, and there is no household N`, or, at every poll, `email poll skipped:
+  LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N`. Set the
+  variable to an existing household's id, or unset it for household 1, and
+  restart the worker (§1.1.2). Files and messages wait where they are until
+  then.
 - **Healthcheck failing on `worker`** — almost always the database
   connection (the check is exactly "import + connect"): check `db`
   health and `LIBRARY_DATABASE_URL` in `.env`.
+- **`password authentication failed for user "library_app"` or `role
+  "library_app" is not permitted to log in`** — the role has no login or a
+  different password from the one in the URL. Check that `db-roles` exited
+  0 (`docker compose ps -a db-roles`, `docker compose logs db-roles`) and
+  that `DB_APP_ROLE_PASSWORD` matches the password in
+  `LIBRARY_DATABASE_URL` (§1.1.1). The same applies to `library_system`.

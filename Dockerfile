@@ -32,6 +32,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Then install the project itself.
 COPY pyproject.toml uv.lock README.md alembic.ini ./
 COPY migrations/ migrations/
+# src/ includes the runtime data files the package reads from beside its code,
+# such as the password policy's common-password list
+# (src/library/auth/data/common-passwords.txt). compose-smoke asserts that list
+# is in the built image with its pinned SHA-256, so keep any .dockerignore rule
+# from excluding src/**/data.
 COPY src/ src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev

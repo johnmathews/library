@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-11-05 (*Notes*: creating a note is `notes_service.create_note`, shared by `POST /api/notes` and the MCP `create_note` tool; the body helpers moved there from the router). Earlier entries are in this file's history.
-**Last verified:** 2026-11-05 — method: partial, scoped to the *Notes* section and the `pages_markdown` paragraph, read against `src/library/notes_service.py` and `src/library/api/notes.py`; `tests/test_notes_api.py` passes unchanged. Other sections carry forward their earlier verifications.
+**Status:** active. **Last updated:** 2026-12-03 (the consume folder files into `LIBRARY_CONSUME_HOUSEHOLD_ID`'s household and the email poll into `LIBRARY_EMAIL_HOUSEHOLD_ID`'s, both default 1; "Households in jobs" says so). Earlier the same day, new "Households in jobs": each document job carries its household and runs in it. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the "Household" bullets of "Consume folder" and "Email-in", the last paragraph of "Households in jobs" and the two new rows of "Configuration". Read `ConsumeWatcher` in `consume.py`, `poll_mailbox_async` in `email_ingest.py` and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, each test seen red first, `tests/test_consume.py`, `tests/test_email_ingest.py` and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -30,7 +30,7 @@ The request handler runs these steps in order:
 6. **Store original** — atomic, idempotent write to `/data/originals/ab/cd/<sha256>`.
 7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/derived/ab/cd/<sha256>/converted.jpg`.
 8. **Insert row** — `documents` row with `status=received` + a `received` ingestion event (whose detail records `pdf_unlocked`).
-9. **Commit & defer** — commit, then defer `process_document(document_id)`.
+9. **Commit & defer** — commit, then defer `process_document(document_id, household_id)`: the job carries the document's household (see [Households in jobs](#households-in-jobs)).
 10. **Respond** — `201 {id, sha256, status, duplicate: false}`.
 
 ### Worker pipeline — `process_document(document_id)`
@@ -222,7 +222,7 @@ write the derived artifact for transform-at-ingest types (`converted.jpg`
 for HEIC, `converted.md` for `.docx`) → create `Document`
 (`status=received`, `source`, `original_filename`, `mime_type`) →
 append a `received` ingestion event → **commit** → defer
-`process_document(document_id)`.
+`process_document(document_id, household_id)`.
 
 Decisions:
 
@@ -263,6 +263,45 @@ Decisions:
   once (default 1 — serial). Raising it drains bursts faster but multiplies
   peak worker RAM (parallel OCR subprocesses + embedder batches), so only
   raise it with host headroom to spare.
+
+### Households in jobs
+
+Every job that works on one household's data carries that household in its
+arguments: the document jobs (`process_document`, `generate_thumbnail`,
+`extract_document`, `markdown_document`, `embed_document`,
+`classify_document_matters`) as `{"document_id": …, "household_id": …}`, and
+`ingest_held_email` as `{"held_email_id": …, "household_id": …}`.
+
+- **Queueing.** Code queues a document job through
+  `library.jobs.defer_for_document(task, document_id=…)`, never
+  `task.defer_async` directly. The household is the one the caller passes,
+  else the current household (a request's), else the document's own, read
+  from the database. Jobs a job queues (the thumbnail and matter
+  classification after OCR and extraction) carry the household of the job
+  that queued them.
+- **Running.** Before any work the job reads the document's household with
+  one query on the system role. The job then runs in that household: rows it
+  writes (events, pages, chunks) take it, and every transaction hands it to
+  Postgres, as a request does ([architecture.md §1.5.2](architecture.md)).
+- **A job queued before households were added to job arguments** has no
+  `household_id`. It runs in the household that query finds, so it
+  processes as it always did.
+- **A job whose `household_id` is not its document's household fails
+  closed.** It logs the mismatch at error level and raises
+  `HouseholdMismatchError` before touching the document, so Procrastinate
+  marks the job `failed` with that error. The document is not changed: no
+  status change, no `failed` event, no notification, since those would be
+  writes into another household's document. The error is not on the
+  transient allowlist, so the job is not retried. A held email job checks
+  the held email's household the same way.
+- **A job for a document that no longer exists** fails as it always has,
+  with `document N not found`.
+
+The periodic tasks work across households and do not take one; see
+[jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3. The email
+poll is one of them, but each message it files is ingested in one household
+(see "Email-in"), so the jobs it queues carry that household, as the consume
+folder's do.
 
 ### `process_document(document_id)` — pipeline
 
@@ -776,8 +815,8 @@ extraction-owned fields are overwritten, user-edited fields and
 existing tags are preserved.
 
 ```python
-from library.jobs import extract_document
-await extract_document.defer_async(document_id=123)
+from library.jobs import defer_for_document, extract_document
+await defer_for_document(extract_document, document_id=123)
 ```
 
 ### Backfill (stale prompt version)
@@ -1458,6 +1497,16 @@ Details and decisions:
 - **Per-file isolation.** All per-file exceptions are caught and logged
   inside the watcher loop; nothing a dropped file does can take down
   the Procrastinate worker sharing the process.
+- **Household.** Every file is ingested in the household
+  `LIBRARY_CONSUME_HOUSEHOLD_ID` names (default 1): its document, events and
+  jobs belong to that household, and the session that writes them hands it
+  to Postgres. One folder files into one household. Before it sweeps or
+  watches anything, the watcher checks that the household exists. When it
+  does not, the watcher stops with `the consume folder is not watched:
+  LIBRARY_CONSUME_HOUSEHOLD_ID is N, and there is no household N. Set it to
+  the id of an existing household and restart the worker.`, logged by the
+  worker, which carries on processing jobs. Files dropped meanwhile wait in
+  the folder for the next start.
 
 ### Archive layout
 
@@ -1622,6 +1671,16 @@ Details and decisions:
   `received`/`duplicate_upload` event carries `email_from`,
   `email_subject`, and `email_message_id` alongside the standard keys
   (via `ingest_file`'s `extra_event_detail` parameter).
+- **Household.** Every message is filed in the household
+  `LIBRARY_EMAIL_HOUSEHOLD_ID` names (default 1): its documents, events,
+  held row and skip trace belong to that household, and so do the jobs it
+  queues. The poll itself runs on system sessions, like the other periodic
+  tasks; each message's writes run inside that household. One mailbox files
+  into one household. Before it connects, the poll checks that the household
+  exists. When it does not, it logs `email poll skipped:
+  LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N. Set it to the
+  id of an existing household.` at error level and leaves the mailbox
+  untouched, so nothing is moved until the setting is fixed.
 - **Sender → owner attribution.** Before ingesting, the poller resolves
   the sender address to a user (`resolve_sender_owner`): the document is
   owned by (`uploader_id`) the user whose
@@ -1952,9 +2011,9 @@ from personal mail. Example:
 
 ```sh
 LIBRARY_EMAIL_HOST=imap.gmail.com
-LIBRARY_EMAIL_USERNAME=library.intake@gmail.com
+LIBRARY_EMAIL_USERNAME=library-intake@example.com
 LIBRARY_EMAIL_PASSWORD=abcd efgh ijkl mnop   # Gmail app password
-LIBRARY_EMAIL_ALLOWED_SENDERS=mthwsjc@gmail.com,partner@example.com
+LIBRARY_EMAIL_ALLOWED_SENDERS=you@example.com,partner@example.com
 LIBRARY_EMAIL_POLL_MINUTES=10
 ```
 
@@ -2218,6 +2277,7 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_CONSUME_POLL_INTERVAL_S` | `2.0` | Poll cadence when force-polling |
 | `LIBRARY_CONSUME_STABILITY_S` | `3.0` | A file's size+mtime must be unchanged this long before ingest |
 | `LIBRARY_CONSUME_ON_SUCCESS` | `archive` | `archive` → move to `{LIBRARY_CONSUMED_DIR}/YYYY/MM/`; `delete` → unlink |
+| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | Household every consumed file is filed in; the watcher refuses to start when no household has this id |
 | `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns consume-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Unset = unowned |
 | `LIBRARY_EMAIL_HOST` | unset | IMAP host; unset disables the email poller |
 | `LIBRARY_EMAIL_PORT` | `993` | IMAP TLS port |
@@ -2228,6 +2288,7 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_EMAIL_PROCESSED_FOLDER` | `Library/Processed` | Where handled messages are moved (created if missing) |
 | `LIBRARY_EMAIL_POLL_MINUTES` | `10` | Poll cadence (cron step; clamped to 1–59) |
 | `LIBRARY_EMAIL_ALLOWED_SENDERS` | empty | Comma-separated sender allowlist; empty accepts anyone |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | Household every polled message is filed in; the poll skips, leaving the mailbox untouched, when no household has this id |
 | `LIBRARY_EMAIL_DEFAULT_OWNER` | unset | Username owning email documents whose sender matches no user's forwarding addresses; unset leaves them unowned |
 | `LIBRARY_EMAIL_FILTER_NOISE_ENABLED` | `true` | Deterministic noise gate for email attachments (signature logos, tiny images, decoration images, calendar/vCard/PKCS7/TNEF parts) — also gates the `llm_noise_corroborated` skip; `false` ingests every attachment as before |
 | `LIBRARY_EMAIL_FILTER_TINY_IMAGE_MAX_BYTES` | `4096` | Byte-size fallback for the tiny-image filter, used only when an image cannot be decoded |

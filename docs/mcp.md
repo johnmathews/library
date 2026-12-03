@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-11-22 (§1.2: five held mcp advisories, not four; GHSA-qx49 is client-side; fastmcp 4.2.4 still has no body-size setting; the alerts are dismissed with a pointer here). Earlier entries are in this file's history.
-**Last verified:** 2026-11-22 — method: partial, scoped to §1.2's mcp point: read the GHSA-qx49 advisory (servers not affected), grepped `src/` and `tests/` for the SDK's OAuth client classes (tests only), and grepped the fastmcp-slim 4.2.4 wheel for `max_request_body_size` (absent). Earlier, 2026-11-21: partial, scoped to "What the user sees" and "Disconnecting" against the restyle's diff of `OAuthConsentView.vue` and `SettingsView.vue`: class and logo changes only (the consent card now shows the app logo); every step and label this doc names is unchanged. Earlier, 2026-11-07: partial. §1.2's hold: the live archive has no document with source `mcp`; the output-length limit is reasoning, not measured. The mcp 1.30 point: the guard test on 1.28.1 (pass) and 1.30.0 (`413`) (journal 261107-dependabot-alerts). The rest carries forward journal 261107-library-followups-run-closed.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: each tool call runs in one household, the token's or the user's only one, and fails with a tool error when there is none to use). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's "Household" and "Auth mechanism" bullets. Read `HouseholdContext`, `_household_for_call`, `_session` and `LibraryTokenVerifier` in `mcp_server.py`; ran `tests/test_mcp_households.py`, each test seen red first, and the full backend suite. The covered `config.py` also gained `consume_household_id` and `email_household_id`, which this doc does not describe. The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -559,9 +559,38 @@ the returned content, and for a file over 2 MB.
   REST API; with OAuth on, a `MultiAuth` tries the OAuth provider's
   `libmcp_at_…` tokens first, then that verifier. Either way the user's id
   rides in the token's claims (with `auth: "oauth"` or `"api_token"`),
-  and tools attribute their writes to it. OAuth access tokens are bound to
+  and tools attribute their writes to it. A static token's claims also
+  carry its `household_id` (next bullet). OAuth access tokens are bound to
   the resource `https://<host>/mcp`; one minted for another resource is
   refused.
+- **Household.** Every tool call runs in one household, as a REST request
+  does ([architecture.md §1.5.2](architecture.md)): the notes, documents,
+  comments and edits it writes land in that household, and every
+  transaction hands it to Postgres. A middleware next to the metrics one
+  picks it once per call, before the tool runs:
+  - a static token bound to a household (`api_tokens.household_id`) uses
+    that household, as long as the user is still a member of it. Tokens
+    that existed when households were added are bound to household 1;
+  - any other token, OAuth ones included, uses the user's only household.
+
+  When there is none to use, the call fails with a tool error, runs
+  nothing and writes nothing. The model reads one of these:
+  - no household: `Library could not run this tool: your account is not a
+    member of any household, so there is no library to work in. Ask
+    whoever runs this Library to add you to a household.`
+  - several households and a token bound to none: `Library could not run
+    this tool: your account belongs to several households and this
+    connection is not tied to one of them, so Library cannot tell which
+    household to work in. A connection cannot choose a household yet; ask
+    whoever runs this Library for help.`
+  - a token bound to a household the user has left: `Library could not
+    run this tool: this connection was set up for a household your account
+    is no longer a member of. Create a new API token and connect with it.`
+
+  Every user is in exactly one household today, so none of the three
+  happens yet. A token whose claims name no user is refused at the same
+  point, with `No Library user is connected to this session; reconnect the
+  app.`
 - **Consent:** only a signed-in browser session can approve or deny a
   client (`POST /api/oauth/requests/{id}/approve|deny` refuses bearer
   tokens with `403` and needs the CSRF header), so a static token cannot
@@ -593,19 +622,26 @@ the returned content, and for a file over 2 MB.
   `/mcp/authorize` (for example `invalid_scope`, or a `resource` other
   than `https://<host>/mcp`) carry no `iss`, although the metadata
   advertises `iss` support; the approve and deny redirects do carry it.
-- **Rate limits on the OAuth endpoints.** `/mcp/token` and `/mcp/register`
-  are open to the internet (§1.6), so every `POST` to them counts per
-  client: 60 per 15 minutes for the token endpoint (a refresh per
-  connector is about hourly, so this leaves room for several connectors
-  behind one shared egress address), 10 per hour for registration (once per
-  connector setup). Over the limit: `429`, `Retry-After` in seconds and
+- **Rate limits on the OAuth endpoints.** The OAuth endpoints are open to
+  the internet (§1.6), so every request to them counts per client, each
+  path in its own bucket:
+
+  | Path | Methods counted | Limit |
+  |------|-----------------|-------|
+  | `/mcp/token` | `POST` | 60 per 15 minutes (a refresh per connector is about hourly, so this leaves room for several connectors behind one shared egress address) |
+  | `/mcp/register` | `POST` | 10 per hour (once per connector setup) |
+  | `/mcp/authorize` | `GET` and `POST` | 30 per 15 minutes (each call stores a pending authorization request, so this caps how fast a caller can add rows) |
+  | `/mcp/revoke` | `POST` | 30 per 15 minutes |
+
+  Over the limit: `429`, `Retry-After` in seconds and
   `{"error": "slow_down", …}` (RFC 6749 has no 429 code; clients treat it
   as a failed request). A refused request is not counted, so waiting out
   `Retry-After` always works. Counters are in-process and reset on restart.
-  The client is the socket peer unless `LIBRARY_TRUSTED_CLIENT_IP_HEADER`
-  names a header the proxy sets (`docs/deployment.md` §1.5.1); without it,
-  everyone behind the proxy shares one bucket. `/api/auth/login` is
-  throttled too (`docs/api.md` §1.9.1).
+  The client is the socket peer. `LIBRARY_TRUSTED_CLIENT_IP_HEADER` names
+  the header the proxy sets with the real client address, and it is used
+  only when the peer is inside `LIBRARY_TRUSTED_PROXY_CIDRS`
+  (`docs/deployment.md` §1.5.1); otherwise everyone behind the proxy shares
+  one bucket. `/api/auth/login` is throttled too (`docs/api.md` §1.9.1).
 - **Size caps:** ingest respects `LIBRARY_MAX_UPLOAD_BYTES` (default
   100 MB, before base64 expansion), though in practice how much base64 the
   model can write is the lower limit (§1.2); `get_document_file` returns bytes

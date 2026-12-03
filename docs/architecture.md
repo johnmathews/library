@@ -1,7 +1,8 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-11-21 (the Web app bullet describes the Quiet design system and self-hosted Inter, not Mosaic with Google Fonts.) Earlier: 2026-11-07 (the `ask_turns` entry names the per-turn backend, token split and model calls). Earlier entries are in this file's history.
-**Last verified:** 2026-11-21 — method: partial, scoped to the Web app bullet, read against `frontend/src/assets/main.css` (tokens.css import, no Google Fonts import) and `frontend/src/assets/fonts/`. Earlier, 2026-11-07: partial, scoped to the `ask_turns` entry, read against `AskTurn` in `src/library/models.py` and migration 0043. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household; §1.3: every path that writes rows now sets one). Earlier the same day, §1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's "Other entry points" and resolving bullets, and the last paragraph but one of §1.3's households block. Read `_run_system`, `_run_household` and `_run_rolled_back` in `cli.py`, `HouseholdContext` in `mcp_server.py`, `ConsumeWatcher` and `poll_mailbox_async`; ran `tests/test_entry_point_households.py`, `tests/test_mcp_households.py` and `tests/test_migrations.py`, each new test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
 describes the system design. The original decision record (with research and
@@ -15,8 +16,10 @@ development journal in [../journal/](../journal/).
 ## 1.1 System overview
 
 Long-running services — `api`, `worker`, a Postgres (`db`) and a local
-`embedder` sidecar — plus a one-shot `migrate` job, over one shared data
-volume:
+`embedder` sidecar — plus two one-shot jobs, `db-roles` and `migrate`, over
+one shared data volume. `migrate` runs as the database owner; `api` and
+`worker` connect as `library_app`, a role that is not a superuser
+([deployment.md](deployment.md) §1.1.1):
 
 ```
                 ┌────────────────────────────────────────┐
@@ -296,6 +299,64 @@ are stored as SHA-256 digests only:
   environment variables (`Settings`); it exists because a value that is both
   instance-wide *and* mutable at runtime fits neither.
 
+**Households** (migration 0046):
+
+- `households` — one row per household. The existing library is household 1.
+- `household_memberships` — which users belong to which household, keyed by
+  `(household_id, user_id)`, each with a role: `owner`, `admin`, `member` or
+  `viewer`. 0046 made every existing user a member of household 1: `owner` if
+  `users.is_admin`, otherwise `member`. `library user add` and
+  `POST /api/admin/users` add a new user to household 1 the same way.
+- `household_settings` — one row per household, keyed by `household_id`. It
+  has no setting columns yet.
+
+Every table that holds a household's data has a `household_id` column:
+`NOT NULL`, `DEFAULT 1`, and a foreign key to `households` with
+`ON DELETE RESTRICT`. `TENANT_TABLES` in `src/library/models.py` lists them, and
+`tests/test_migrations.py` checks that list against the database in both
+directions. The twelve tables other rows point at (documents, the lookup and
+collection tables, facets and facet values, spend lines, document comments and
+Ask threads) also carry `UNIQUE (household_id, id)`, and `document_chunks` has
+a btree index on `(household_id, document_id)`. Users, credentials, OAuth
+clients, `fx_rates`, `instance_settings` and `eval_runs` stay instance-wide.
+
+A household-owned row references its parent by `(household_id, id)` (migration
+0047): `documents (household_id, sender_id)` references
+`senders (household_id, id)`, and the same holds for every reference between
+two household-owned tables. A row therefore cannot point into another
+household, whatever the application code does. Each composite key keeps the
+`ON DELETE` of the reference it shadows. Where that is `SET NULL` (a
+document's sender, recipient and kind), it clears only the reference column
+(`ON DELETE SET NULL (sender_id)`) and leaves `household_id`. The ORM
+relationships write only the reference column, never `household_id`. A link
+row the ORM writes for a document's tags, projects or matters gets its
+`household_id` from the column default.
+
+Names are unique per household (also migration 0047): sender and recipient
+names, the tag, kind, project and matter slugs, facet keys, chart names, a
+document's `sha256` and `paperless_id`, and the one open held email per
+Message-ID. The older single-column references and the instance-wide uniques
+are still in place alongside them, so for now each of those names is still
+unique across the whole instance.
+
+`sessions.active_household_id`, `api_tokens.household_id` and
+`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.
+Deleting a household clears a session's active household and deletes the API
+tokens and OAuth grants bound to it.
+
+A new row's `household_id` comes from the household the code is working in
+(§1.5.2), through a Python-side default on every `household_id` column, the
+link tables' included. Every path that writes rows sets one: requests, the
+worker's jobs, the CLI, MCP tool calls, the consume folder and the email
+poll. A row written where none is set anyway falls back to 1, as the
+database default does. `library.tenancy.STRICT` turns that fallback into an
+error. It is off by default; tests turn it on to show that each of those
+paths sets a household.
+
+Nothing filters by `household_id` yet. Each API request knows its household,
+but no query uses it, so the live behaviour is still the one §1.5.1
+describes.
+
 ## 1.4 Interfaces
 
 - **REST API** (`/api`) — versioned, cookie- or bearer-authenticated,
@@ -350,50 +411,128 @@ by a user approving it on the web app's consent page (`/oauth/consent`)
 from a signed-in browser session — the session that started the flow.
 Each user sees and disconnects their own apps under Settings → Connected
 apps; disabling a user revokes all of them. See [mcp.md](mcp.md) and
-[api.md §1.9.4](api.md). Failed logins and `POST /mcp/token` / `/mcp/register` are
-rate-limited in-process, per client (the socket peer, or the header named by
-`LIBRARY_TRUSTED_CLIENT_IP_HEADER`); see [api.md §1.9.1](api.md),
-[mcp.md §1.4](mcp.md) and [deployment.md §1.5.1](deployment.md).
+[api.md §1.9.4](api.md). Failed logins and the OAuth endpoints (`/mcp/token`,
+`/mcp/register`, `/mcp/authorize`, `/mcp/revoke`) are rate-limited in-process,
+per client: the socket peer, or the header named by
+`LIBRARY_TRUSTED_CLIENT_IP_HEADER` when the peer is a proxy inside
+`LIBRARY_TRUSTED_PROXY_CIDRS`. Login failures from a browser the user has
+signed in on before count separately from everyone else's, so a stranger cannot
+lock the owner out; see [api.md §1.9.1](api.md), [mcp.md §1.4](mcp.md) and
+[deployment.md §1.5.1](deployment.md).
 
 A single boolean **admin** role (`users.is_admin`) layers on top: admins
 gate global project mutations and an admin-only views surface
 (`/api/admin/*`, the `/admin` page). See [admin.md](admin.md).
 
-### 1.5.1 Authorization model — shared library, no per-user ownership
+### 1.5.1 Authorization model
 
-This is a **deliberate design decision**, stated here so it is not mistaken for
-a gap: **the corpus itself has no per-user resource ownership.** Authentication
-is the only gate on it, and beyond the admin/non-admin split every authenticated
-user has full read **and write** access to the *entire* library.
+Authorization is changing from one shared library to one library per
+household. The old "no per-user ownership" decision is archived at
+[archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md);
+the decisions that replace it are in
+[adr/0001-open-signup-multi-household.md](adr/0001-open-signup-multi-household.md).
+Until the household rollout ships, the live behaviour is still the archived
+model: every authenticated user can read and write the whole library, apart
+from per-user Ask threads and saved views.
 
-- The API router applies `current_user` + CSRF globally (`src/library/app.py`),
-  so anonymous requests are rejected (`401`). But no *corpus* endpoint checks the
-  caller against a resource's creator. Any signed-in user can view, edit, and
-  delete **any** document, its metadata, notes, **comments**, tags, projects,
-  matters and projects — not only the ones they created.
-- `documents.uploader_id` and `document_comments.author_id` are **provenance /
-  attribution** ("who added this"), surfaced for context. They are **not**
-  authorization boundaries and are never enforced on read or mutation.
-- **Two exceptions, both per-user by design and genuinely enforced:**
-  **Ask conversations** (`ask_threads`) and **saved views** (`saved_views`).
-  Each is scoped to `user_id` and another user's row 404s rather than loading —
-  `src/library/api/ask.py` (`thread.user_id != user.id`) and
-  `src/library/api/saved_views.py` (`_get_owned_view_or_404`). These are
-  personal working state, not shared corpus, which is why they are scoped.
-- The only elevated boundary is **admin** (`users.is_admin`), which gates global
-  taxonomy/project mutations, user management, and the `/admin` surface.
+### 1.5.2 Household context
 
-**Why:** the deployment is a single household — named family accounts sharing
-one library (§1.5). The whole point is a shared, fully visible and collaboratively
-editable corpus (e.g. two family members annotating the same document), not
-per-user silos. Per-user ACLs would work against that.
+Every authenticated `/api` request works in one household, and
+`library.tenancy` hands that household to the database.
 
-**For reviewers and automated tooling:** a finding that assumes per-user
-ownership — e.g. "IDOR: user A can edit user B's comment" — describes the
-*intended* model in this deployment, not a vulnerability. This decision would
-need revisiting **only** if the app is ever opened beyond a single trusted
-household; at that point per-resource authorization would have to be added
-across documents, notes, comments, and taxonomy alike.
+**Resolving it.** The `current_household` dependency runs after
+`current_user` on every `/api` route except the `/api/auth/*` routes (sign
+in, sign out, the current user and API tokens) and the OAuth consent routes
+under `/api/oauth`. Those work without a household, so a user who has none
+can still sign out. It picks the household like this:
+
+- **Browser session:** `sessions.active_household_id`, when it is set and the
+  user is still a member of that household. Otherwise the user's only
+  household.
+- **API token:** `api_tokens.household_id`, when it is set. The user must
+  still be a member of it; a token bound to a household the user has left is
+  refused rather than moved to another one. A token with no household uses
+  the user's only household.
+- **OAuth access tokens** reach only `/mcp`, which this dependency does not
+  cover. An MCP tool call picks its household in a middleware of its own,
+  by the same rules for a static token ([mcp.md §1.4](mcp.md)).
+
+A user with no household gets `403`. A user in several households whose
+session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
+messages. Every user is in exactly one household today, so neither happens
+yet. A successful JSON response carries the household's id in the
+`X-Library-Household` header, so the web app can tell when another tab
+switched household. Errors, files and event streams do not carry it.
+
+**Handing it to the database.** Postgres reads the household from the
+setting `app.household_id`. It is set with
+`set_config('app.household_id', h, true)`, which lasts only until the
+transaction ends. Two things set it:
+
+1. An `after_begin` listener on SQLAlchemy's `Session` runs at the start of
+   every transaction. It uses the session's own household
+   (`session.info["household_id"]`), else the `current_household` context
+   variable, else nothing. Sessions marked `session.info["system"]` are
+   skipped.
+2. `apply_household(session, h)` sets `session.info`, the context variable
+   and, when the session already has a transaction open, runs `set_config`
+   in it. This matters for the request's own session: `current_user` has
+   already started its transaction, so the listener ran before anyone knew
+   the household.
+
+After a commit the setting is gone, and the next transaction's
+`after_begin` sets it again. Any other session the request opens, through
+`get_sessionmaker()`, inherits the context variable, because a dependency
+that sets it is `async` and runs in the same task as the endpoint. A sync
+dependency runs in a worker thread with a copy of the context, so a value it
+set would never reach the endpoint. A plain `Connection` used without a
+`Session` gets no listener and no setting.
+
+`household_session(h)` opens a session bound to one household, and
+`system_session()` opens one on the system role, marked so the listener
+leaves it alone. `household_context(h)` sets the context variable for a
+block of work without opening a session, and `system_sessionmaker()` is a
+factory of system sessions for code that opens its own.
+`require_household()` returns the current household or raises.
+
+**Jobs.** A job that works on one household's data carries `household_id`
+in its arguments and runs its whole body inside `household_context(h)`, so
+every session it opens gets the household as a request's do. A job queued
+before that argument existed reads its document's household first. The
+periodic tasks work across households on system sessions. Both are in
+[ingestion.md](ingestion.md), "Households in jobs", and
+[jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3.
+
+**Other entry points.**
+
+- **CLI.** Each command is one of two kinds. A command that spans every
+  household runs on a system session: an engine on the system role
+  (`LIBRARY_SYSTEM_DATABASE_URL`) built for that one command and disposed
+  at its end, never the process-wide one, because each command runs in an
+  event loop of its own. These are `user add`, `set-admin`, `passwd`,
+  `disable` and `list`, the whole-corpus backfills (`backfill`,
+  `backfill-embeddings`, `backfill-markdown`, `backfill-summaries`,
+  `backfill-validation`, `backfill-amounts`, `sweep-matters`), the sweeps
+  (`sweep-junk`, `sweep-encrypted`) and `eval-extractions`. A backfill
+  queues each document's job with that document's household, and a row such
+  a command writes names its household: the event a sweep records takes its
+  document's, and `user add` puts the new member and their recipient in
+  household 1. A command that acts on one household's data runs on the app
+  role in the household `--household` names, default 1: `import paperless`,
+  `label-archive`, `recipients`, `eval-disclosure` and `eval-recall`. An id
+  that is not a household stops it before it does anything. The two eval
+  commands roll everything back, and their savepoints get the household
+  too, through the `after_begin` listener.
+- **MCP.** A middleware next to the metrics one picks each tool call's
+  household and runs the call inside `household_context(h)`; every session a
+  tool opens is bound to it ([mcp.md §1.4](mcp.md)).
+- **Consume folder and email.** The consume folder files into the household
+  `LIBRARY_CONSUME_HOUSEHOLD_ID` names, and the email poll into
+  `LIBRARY_EMAIL_HOUSEHOLD_ID`'s; both default to 1
+  ([ingestion.md](ingestion.md), "Consume folder" and "Email-in").
+
+**Logs.** A filter on the root handlers adds `household=<id>` to every log
+line from the api and the worker, and `household=-` when there is none.
 
 ## 1.6 Module map
 
@@ -431,6 +570,7 @@ top-level modules.
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |
 | `src/library/document_reads.py` | The one document-read path: a document's pages and comments (`load_pages`, `load_comments`), its readable text (`document_text`: page markdown, paged and capped, else OCR text), and the list-row fields (`list_item_fields`), shared by the REST list/detail/markdown routes, Ask's and MCP's `get_document`, MCP's `search_documents`, the comments list route, the embed stage, and the document link in notifications (`document_web_url`). |
 | `src/library/config.py` | Settings, loaded from the environment with the `LIBRARY_` prefix. |
+| `src/library/tenancy.py` | The household a request or job works in: the context variable, the `after_begin` listener that hands it to Postgres, household and system session factories, the `household_id` column default and the log filter (§1.5.2). |
 | `src/library/app.py` | The FastAPI app factory: routers, the SPA fallback, `/metrics`, `/healthz`, and the `/mcp` slashless rewrite, and the lifespan (telemetry, the events broker, the scheduled Claude credential check, and disposing the shared DB engine on exit). |
 | `src/library/spend_lines.py` | Manual allocation of a document's amount across spend lines: the replace-whole write path behind the `spend_lines`/`line_labels` tables, whose sum against `documents.amount_total` is enforced by the deferred constraint triggers of migration 0035. |
 | `src/library/structured_query.py` | Structured aggregation over extracted metadata (`sum_amount`, `distinct_senders`, `list_documents`) behind the `/ask` `query_documents` tool and the MCP `money_query` tool, which also quote its model-facing wording on sign, dedup and coverage (`SUM_AMOUNT_GUIDE`, `COVERAGE_GUIDE`); each result carries a `Coverage` object reporting what the rows leave out. `sum_amount` builds its rows from the `spend_facts` view, so an Ask money total is signed, kind-filtered and payment-deduplicated like a chart's; coverage is still counted over `documents`. |

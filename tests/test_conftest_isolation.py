@@ -13,6 +13,7 @@ assertions on totals and on `.first()` silently order-dependent.
 
 from fastapi.testclient import TestClient
 
+from tests.conftest import AuthUser, fetch_all
 from tests.test_documents_api import list_docs, seed_document
 
 
@@ -40,3 +41,20 @@ def test_b_sees_an_empty_database(api_client: TestClient, api_database_url: str)
     """
     assert list_docs(api_client)["total"] == 0
     assert list_docs(api_client, tag="isolation-probe")["total"] == 0
+
+
+def test_c_household_1_survives_truncation_and_test_users_join_it(
+    auth_user: AuthUser, admin_user: AuthUser, api_database_url: str
+) -> None:
+    """Truncation keeps household 1, and ``create_user`` puts each user in it.
+
+    Truncating ``households`` would cascade into every table that references
+    it, the seeded kinds included, so it is never truncated.
+    """
+    assert fetch_all(api_database_url, "SELECT id FROM households WHERE id = 1") == [(1,)]
+    rows = fetch_all(
+        api_database_url,
+        "SELECT user_id, household_id, role FROM household_memberships ORDER BY user_id",
+    )
+    assert rows == [(auth_user.id, 1, "member"), (admin_user.id, 1, "owner")]
+    assert fetch_all(api_database_url, "SELECT count(*) FROM kinds") != [(0,)]

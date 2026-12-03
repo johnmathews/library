@@ -5,6 +5,7 @@ way in); ``router`` carries everything else and is included in the
 protected ``/api`` router in app.py. See docs/api.md §1.9.
 """
 
+import math
 import secrets
 from typing import Annotated
 
@@ -15,9 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.auth.deps import CSRF_COOKIE, SESSION_COOKIE, current_user
 from library.auth.ratelimit import begin_login_attempt, client_key, forget_login_attempt
 from library.auth.service import (
+    DEVICE_COOKIE,
+    DEVICE_TTL,
     authenticate_user,
     create_api_token,
     create_session,
+    find_known_device,
+    remember_device,
     revoke_api_token,
     revoke_session,
 )
@@ -35,6 +40,9 @@ from library.schemas import (
 
 login_router: APIRouter = APIRouter(tags=["auth"])
 router: APIRouter = APIRouter(tags=["auth"])
+
+#: The known-device cookie is only ever read by the auth routes.
+DEVICE_COOKIE_PATH: str = "/api/auth"
 
 
 def _user_out(user: User) -> UserOut:
@@ -75,31 +83,51 @@ async def login(
     response: Response,
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> UserOut:
-    """Verify credentials; set the session and CSRF cookies.
+    """Verify credentials; set the session, CSRF and known-device cookies.
 
     Unknown username, wrong password, and disabled account all return the
-    same generic 401. Failed attempts are throttled per username and per
-    client (``library.auth.ratelimit``); over the limit every request gets
+    same generic 401. Failed attempts are throttled (``library.auth.ratelimit``):
+    from a known device of this username in that device's own bucket,
+    otherwise per username and per client. Over the limit every request gets
     the same 429 whatever the username, before any credential is checked.
     Successful logins are neither counted nor do they reset a counter.
     """
-    client = client_key(request, get_settings().trusted_client_ip_header)
+    settings = get_settings()
+    client = client_key(request, settings.trusted_client_ip_header, settings.trusted_proxy_cidrs)
+    device_raw = request.cookies.get(DEVICE_COOKIE)
+    device = await find_known_device(db, device_raw, payload.username) if device_raw else None
+    device_key = str(device.id) if device is not None else None
     # Counted before the password check awaits, so simultaneous attempts
     # cannot all read the old count; a success is uncounted afterwards.
-    wait, stamp = begin_login_attempt(payload.username, client)
+    wait, stamp = begin_login_attempt(payload.username, client, device_key)
     if wait:
+        minutes = math.ceil(wait / 60)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="too many login attempts",
+            detail=(
+                "Too many failed sign-in attempts. Try again in "
+                f"{minutes} minute{'' if minutes == 1 else 's'}, or sign in from a device "
+                "you have signed in on before."
+            ),
             headers={"Retry-After": str(wait)},
         )
     user = await authenticate_user(db, payload.username, payload.password)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
-    forget_login_attempt(payload.username, client, stamp)
+    forget_login_attempt(payload.username, client, device_key, stamp)
     raw = await create_session(db, user)
+    device_token = await remember_device(db, user, device, device_raw)
     _set_cookie(response, SESSION_COOKIE, raw, httponly=True)
     _set_cookie(response, CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False)
+    response.set_cookie(
+        DEVICE_COOKIE,
+        device_token,
+        max_age=int(DEVICE_TTL.total_seconds()),
+        path=DEVICE_COOKIE_PATH,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+    )
     return _user_out(user)
 
 

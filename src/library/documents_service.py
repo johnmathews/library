@@ -37,7 +37,7 @@ from library.extraction.apply import (
     upsert_recipient,
     upsert_sender,
 )
-from library.jobs import embed_document
+from library.jobs import defer_for_document, embed_document
 from library.matters import get_or_create_matter
 from library.models import Document, IngestionEvent, Kind, ReviewStatus
 from library.projects import get_or_create_project
@@ -350,6 +350,7 @@ async def edit_document(
     the id is held as a plain int here.
     """
     document_id = document.id
+    household_id = document.household_id
     edited = await apply_document_update(
         session, document, update, edited_by=edited_by, user_id=user_id
     )
@@ -358,7 +359,7 @@ async def edit_document(
     await revalidate_after_edit(session, document, settings)
     await commit_allocation(session, refusal=AMOUNT_ALLOCATED_REFUSAL)
     if header_fields_changed(edited):
-        await embed_document.defer_async(document_id=document_id)
+        await defer_for_document(embed_document, document_id=document_id, household_id=household_id)
     return edited
 
 

@@ -27,7 +27,7 @@ from library import notes_service
 from library.api.documents import _detail, _refresh_for_detail
 from library.auth.deps import current_user
 from library.db import get_session
-from library.jobs import embed_document, extract_document
+from library.jobs import defer_for_document, embed_document, extract_document
 from library.models import (
     Document,
     DocumentSource,
@@ -85,8 +85,8 @@ async def _reprocess_note(document_id: int) -> None:
     Deferred after the commit — Procrastinate uses its own connection, so a job
     picked up before the edit committed would read stale content.
     """
-    await extract_document.defer_async(document_id=document_id)
-    await embed_document.defer_async(document_id=document_id)
+    for task in (extract_document, embed_document):
+        await defer_for_document(task, document_id=document_id)
 
 
 @router.post(

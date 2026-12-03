@@ -26,18 +26,32 @@ deterministic render of one file; a failure is a bad file, not bad luck, and the
 thumbnail is best-effort) and the four ``@job_app.periodic`` tasks, where the
 next scheduled tick *is* the retry and adding a second recovery mechanism would
 race the schedule.
+
+**Households.** Every task that acts on one household's data takes
+``household_id`` beside ``document_id`` (or ``held_email_id``) and runs its body
+inside :func:`library.tenancy.household_context`, so the rows it writes and
+each transaction it opens carry that household. The argument is optional: a
+job queued before it existed has none and runs in the household its document
+belongs to. A job whose household is not its document's fails closed with
+:class:`HouseholdMismatchError`. Jobs are queued only through
+:func:`defer_for_document` and :func:`defer_in_household`, which put the
+household into the arguments. The periodic tasks work across households on
+system sessions (``docs/jobs-and-notifications.md`` §1.2.3).
 """
 
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import anthropic
 import httpx
 from procrastinate import App, PsycopgConnector, RetryStrategy
-from sqlalchemy import delete, select
+from procrastinate.tasks import Task
+from sqlalchemy import Select, delete, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -57,6 +71,7 @@ from library.models import (
     Document,
     DocumentChunk,
     DocumentStatus,
+    HeldEmail,
     IngestionEvent,
     ReviewStatus,
 )
@@ -68,6 +83,12 @@ from library.ocr import router as ocr_router
 from library.schemas import NotificationEvent
 from library.storage import derived_dir, path_for
 from library.storage import remove as remove_stored_files
+from library.tenancy import (
+    current_household,
+    household_context,
+    system_session,
+    system_sessionmaker,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +161,107 @@ async def notify_document_event(
 job_app: App = App(
     connector=PsycopgConnector(conninfo=procrastinate_conninfo(get_settings().database_url))
 )
+
+
+class HouseholdMismatchError(RuntimeError):
+    """A job names one household and the row it acts on belongs to another.
+
+    Raised before the job does any work, and deliberately not on the transient
+    allowlist: the same arguments can never succeed, so the job fails at once.
+    """
+
+
+async def defer_in_household(
+    task: Task[Any, Any, Any], *, household_id: int | None, **task_kwargs: Any
+) -> int:
+    """Queue ``task`` with ``household_id`` among its arguments; the job id.
+
+    The one place a job is queued, so every job that acts on a household's
+    data names it. ``None`` leaves the argument out: the job then reads the
+    household from its row when it runs, as a job queued before households
+    did. :func:`defer_for_document` is the usual way in.
+    """
+    if household_id is not None:
+        task_kwargs["household_id"] = household_id
+    return await task.defer_async(**task_kwargs)
+
+
+async def _household_of(statement: Select[tuple[int]], session: AsyncSession | None) -> int | None:
+    """Run a one-value household lookup on ``session``, or on a system session."""
+    if session is not None:
+        return (await session.execute(statement)).scalar_one_or_none()
+    async with system_session() as system:
+        return (await system.execute(statement)).scalar_one_or_none()
+
+
+def _document_household(document_id: int) -> Select[tuple[int]]:
+    return select(Document.household_id).where(Document.id == document_id)
+
+
+async def defer_for_document(
+    task: Task[Any, Any, Any],
+    *,
+    document_id: int,
+    household_id: int | None = None,
+    session: AsyncSession | None = None,
+    **task_kwargs: Any,
+) -> int:
+    """Queue a job on one document, in the document's household; the job id.
+
+    The household is ``household_id`` when given, else the current household
+    (a request's, or the job's that queues a follow-up), else the document's
+    own, read through ``session`` when given (the caller's own connection,
+    which a CLI command must use) or a system session. A document that does not
+    exist queues the job without a household, and the job then fails as a job
+    for a missing document always has.
+    """
+    if household_id is None:
+        household_id = current_household.get()
+    if household_id is None:
+        household_id = await _household_of(_document_household(document_id), session)
+        if household_id is None:
+            logger.warning("queueing %s for missing document %s", task.name, document_id)
+    return await defer_in_household(
+        task, household_id=household_id, document_id=document_id, **task_kwargs
+    )
+
+
+@asynccontextmanager
+async def _in_household_of(
+    task: str, what: str, row_id: int, statement: Select[tuple[int]], household_id: int | None
+) -> AsyncIterator[None]:
+    """Run a job's body in the household of the row it acts on.
+
+    One lookup on the system role reads the row's household. A job queued
+    without one (before households were job arguments) takes it from there. A
+    job that names another household raises :class:`HouseholdMismatchError`
+    before doing anything. A row that is gone leaves the body to fail or skip
+    as it always has, in the job's household if it names one.
+    """
+    actual = await _household_of(statement, None)
+    if household_id is not None and actual is not None and household_id != actual:
+        logger.error(
+            "%s: job for %s %s names household %s, but it belongs to household %s; not processing",
+            task,
+            what,
+            row_id,
+            household_id,
+            actual,
+        )
+        raise HouseholdMismatchError(
+            f"{what} {row_id} belongs to household {actual}, not {household_id}"
+        )
+    with household_context(household_id if household_id is not None else actual):
+        yield
+
+
+def _in_household_of_document(
+    task: str, document_id: int, household_id: int | None
+) -> AbstractAsyncContextManager[None]:
+    return _in_household_of(
+        task, "document", document_id, _document_household(document_id), household_id
+    )
+
 
 #: Exception classes that mean "try again", never "this input is wrong".
 #:
@@ -501,7 +623,9 @@ async def _run_stage_hook(
             session,
             document.id,
             "thumbnail",
-            lambda: generate_thumbnail.defer_async(document_id=document.id),
+            lambda: defer_for_document(
+                generate_thumbnail, document_id=document.id, household_id=document.household_id
+            ),
         )
     elif status is DocumentStatus.EXTRACT:
         await run_extraction(session, document)
@@ -516,8 +640,11 @@ async def _run_stage_hook(
             session,
             document.id,
             "matter classification",
-            lambda: classify_document_matters.defer_async(
-                document_id=document.id, skip_if_classified=True
+            lambda: defer_for_document(
+                classify_document_matters,
+                document_id=document.id,
+                household_id=document.household_id,
+                skip_if_classified=True,
             ),
         )
     elif status is DocumentStatus.MARKDOWN:
@@ -626,9 +753,10 @@ async def advance_pipeline(
 
 
 @job_app.task(name="library.jobs.process_document", retry=TRANSIENT_RETRY)
-async def process_document(document_id: int) -> None:
+async def process_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: run the processing pipeline for one document."""
-    await advance_pipeline(get_sessionmaker(), document_id)
+    async with _in_household_of_document("process_document", document_id, household_id):
+        await advance_pipeline(get_sessionmaker(), document_id)
 
 
 async def run_generate_thumbnail(
@@ -662,17 +790,18 @@ async def run_generate_thumbnail(
 
 
 @job_app.task(name="library.jobs.generate_thumbnail")
-async def generate_thumbnail(document_id: int) -> None:
+async def generate_thumbnail(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: render the first-page thumbnail for one document.
 
     Deferred by the pipeline after OCR completes; safe to re-run (the
     artifact is simply rewritten).
     """
-    await run_generate_thumbnail(get_sessionmaker(), document_id)
+    async with _in_household_of_document("generate_thumbnail", document_id, household_id):
+        await run_generate_thumbnail(get_sessionmaker(), document_id)
 
 
 @job_app.task(name="library.jobs.extract_document", retry=TRANSIENT_RETRY)
-async def extract_document(document_id: int) -> None:
+async def extract_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)run metadata extraction for one document.
 
     Deferred manually (e.g. after a prompt upgrade) — independent of the
@@ -683,7 +812,10 @@ async def extract_document(document_id: int) -> None:
     button, an edited note body, a prompt upgrade), so the pipeline-only
     ``already_extracted`` guard is bypassed here.
     """
-    async with get_sessionmaker()() as session:
+    async with (
+        _in_household_of_document("extract_document", document_id, household_id),
+        get_sessionmaker()() as session,
+    ):
         document = await session.get(Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
@@ -692,7 +824,11 @@ async def extract_document(document_id: int) -> None:
 
 @job_app.task(name="library.jobs.classify_document_matters", retry=TRANSIENT_RETRY)
 async def classify_document_matters(
-    document_id: int, replace: bool = False, skip_if_classified: bool = False
+    document_id: int,
+    replace: bool = False,
+    skip_if_classified: bool = False,
+    *,
+    household_id: int | None = None,
 ) -> None:
     """Background task: auto-file one document into business matters.
 
@@ -714,7 +850,10 @@ async def classify_document_matters(
     that. Evaluated when the job runs, not when it is deferred, so a duplicate
     job queued behind the original still sees the original's stamp.
     """
-    async with get_sessionmaker()() as session:
+    async with (
+        _in_household_of_document("classify_document_matters", document_id, household_id),
+        get_sessionmaker()() as session,
+    ):
         document = await session.get(Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
@@ -735,14 +874,17 @@ async def classify_document_matters(
 
 
 @job_app.task(name="library.jobs.embed_document", retry=TRANSIENT_RETRY)
-async def embed_document(document_id: int) -> None:
+async def embed_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)embed one document, independent of pipeline status.
 
     Deferred by the backfill CLI to populate chunks for documents indexed
     before the embedding stage existed. Best-effort and idempotent (replaces
     any existing chunks); works on already-indexed documents.
     """
-    async with get_sessionmaker()() as session:
+    async with (
+        _in_household_of_document("embed_document", document_id, household_id),
+        get_sessionmaker()() as session,
+    ):
         document = await session.get(Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
@@ -750,7 +892,7 @@ async def embed_document(document_id: int) -> None:
 
 
 @job_app.task(name="library.jobs.markdown_document", retry=TRANSIENT_RETRY)
-async def markdown_document(document_id: int) -> None:
+async def markdown_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)generate markdown for one document, then re-embed.
 
     Deferred by the backfill CLI (and after a prompt upgrade), independent of
@@ -761,7 +903,10 @@ async def markdown_document(document_id: int) -> None:
     repair pass after the markdown layer is written; the repair's
     ``already_repaired`` guard keeps re-runs from re-spending *there*.
     """
-    async with get_sessionmaker()() as session:
+    async with (
+        _in_household_of_document("markdown_document", document_id, household_id),
+        get_sessionmaker()() as session,
+    ):
         document = await session.get(Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
@@ -850,18 +995,20 @@ async def backfill_budget_skipped(timestamp: int) -> None:
     # Imported lazily: budget_backfill only needs models, but keeping the import
     # local mirrors poll_email_inbox and avoids widening this module's import at
     # start-up for an opt-in feature.
-    from library.budget_backfill import budget_skipped_document_ids
+    from library.budget_backfill import budget_skipped_documents
 
-    async with get_sessionmaker()() as session:
-        document_ids = await budget_skipped_document_ids(session)
-    for document_id in document_ids:
-        await extract_document.defer_async(document_id=document_id)
-        await markdown_document.defer_async(document_id=document_id)
-    if document_ids:
+    # Across every household, so on the system role; each document's jobs
+    # carry its own household.
+    async with system_session() as session:
+        documents = await budget_skipped_documents(session)
+    for document_id, household_id in documents:
+        for task in (extract_document, markdown_document):
+            await defer_for_document(task, document_id=document_id, household_id=household_id)
+    if documents:
         logger.info(
             "backfill_budget_skipped (scheduled for %s): re-enqueued %s budget-skipped document(s)",
             timestamp,
-            len(document_ids),
+            len(documents),
         )
 
 
@@ -885,7 +1032,8 @@ async def purge_deleted_documents(timestamp: int) -> None:
     if not settings.deleted_purge_enabled:
         return
     cutoff = datetime.now(UTC) - timedelta(days=settings.deleted_retention_days)
-    async with get_sessionmaker()() as session:
+    # Across every household, so on the system role.
+    async with system_session() as session:
         expired = (
             await session.execute(
                 select(Document.id, Document.sha256).where(
@@ -932,12 +1080,17 @@ async def poll_email_inbox(timestamp: int) -> None:
     # this module for process_document — a top-level import would cycle.
     from library.email_ingest import poll_mailbox_async
 
-    summary = await poll_mailbox_async(settings, get_sessionmaker())
+    # Mail is not routed to a household by its address yet: the poll works on
+    # system sessions and files every message in LIBRARY_EMAIL_HOUSEHOLD_ID's
+    # household, which poll_mailbox_async sets around each message's writes.
+    summary = await poll_mailbox_async(settings, system_sessionmaker())
     logger.info("email poll (scheduled for %s): %s", timestamp, summary)
 
 
 @job_app.task(name="library.jobs.ingest_held_email", retry=TRANSIENT_RETRY)
-async def ingest_held_email(held_email_id: int, resolved_by_id: int | None = None) -> None:
+async def ingest_held_email(
+    held_email_id: int, resolved_by_id: int | None = None, *, household_id: int | None = None
+) -> None:
     """On-demand task: ingest a held email anyway (the human override, W12).
 
     Deferred by ``POST /api/held-emails/{id}/ingest``. Re-fetches the message
@@ -953,6 +1106,13 @@ async def ingest_held_email(held_email_id: int, resolved_by_id: int | None = Non
     # this module for process_document — a top-level import would cycle.
     from library.email_ingest import ingest_held_email_async
 
-    await ingest_held_email_async(
-        settings, get_sessionmaker(), held_email_id, resolved_by_id=resolved_by_id
-    )
+    async with _in_household_of(
+        "ingest_held_email",
+        "held email",
+        held_email_id,
+        select(HeldEmail.household_id).where(HeldEmail.id == held_email_id),
+        household_id,
+    ):
+        await ingest_held_email_async(
+            settings, get_sessionmaker(), held_email_id, resolved_by_id=resolved_by_id
+        )

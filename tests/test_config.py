@@ -18,6 +18,43 @@ def test_defaults() -> None:
     assert settings.environment == "production"
 
 
+_OWNER_URL = "postgresql+asyncpg://library:library@db:5432/library"
+_APP_URL = "postgresql+asyncpg://library_app:secret@db:5432/library"
+
+
+def test_system_and_migrate_urls_fall_back_to_the_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployment that sets only LIBRARY_DATABASE_URL keeps running as one role."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", _APP_URL)
+    monkeypatch.delenv("LIBRARY_SYSTEM_DATABASE_URL", raising=False)
+    monkeypatch.delenv("LIBRARY_MIGRATE_DATABASE_URL", raising=False)
+    settings = Settings()
+    assert settings.system_database_url == _APP_URL
+    assert settings.migrate_database_url == _APP_URL
+
+
+def test_empty_system_and_migrate_urls_fall_back_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose passes `${VAR:-}` through as an empty string, not as unset."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", _APP_URL)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", "")
+    monkeypatch.setenv("LIBRARY_MIGRATE_DATABASE_URL", "")
+    settings = Settings()
+    assert settings.system_database_url == _APP_URL
+    assert settings.migrate_database_url == _APP_URL
+
+
+def test_system_and_migrate_urls_are_kept_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    system_url = "postgresql+asyncpg://library_system:other@db:5432/library"
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", _APP_URL)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_url)
+    monkeypatch.setenv("LIBRARY_MIGRATE_DATABASE_URL", _OWNER_URL)
+    settings = Settings()
+    assert settings.database_url == _APP_URL
+    assert settings.system_database_url == system_url
+    assert settings.migrate_database_url == _OWNER_URL
+
+
 def test_env_prefix_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LIBRARY_ENVIRONMENT", "test")
     monkeypatch.setenv("LIBRARY_DATA_DIR", "/tmp/library-data")

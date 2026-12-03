@@ -1,7 +1,8 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-11-04 (§1.2: deactivating a user also revokes their OAuth connected apps). Earlier entries are in this file's history.
-**Last verified:** 2026-11-04 — method: partial, scoped to the deactivation sentence in §1.2. Read `api/admin/users.py` (a deactivating `PATCH` calls `revoke_all_credentials`) and that function in `auth/service.py`, which now also revokes OAuth grants and tokens; asserted by `tests/test_auth.py::test_revoke_all_credentials_deletes_sessions_and_revokes_live_tokens`, seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1: the admin routes also need a household; a user with none gets `403` before the admin check). Earlier the same day, §1.2.2: a user created with `POST /api/admin/users` joins household 1, as an owner when created as admin, else as a member. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the enforcement list in §1.1. Read `require_admin` and `current_household` in `auth/deps.py` and the router assembly in `app.py`; ran `tests/test_tenancy_context.py` and `tests/test_admin_api.py`. Earlier the same day: partial, scoped to the `POST /api/admin/users` row in §1.2.2 (`create_user` in `api/admin/users.py`, `tests/test_admin_api.py`). The rest carries its earlier verifications forward.
+**Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
 (see [architecture.md](architecture.md) §1.5). On top of that, a single boolean
@@ -16,9 +17,12 @@ user.
 finer-grained RBAC — it is deliberately one bit.
 
 Enforcement is the `require_admin` FastAPI dependency
-(`src/library/auth/deps.py`). It layers on `current_user`, so:
+(`src/library/auth/deps.py`). It layers on `current_user`, and runs after
+`current_household`, like every data route ([api.md §1.9.5](api.md)), so:
 
 - anonymous → **401**,
+- authenticated, but in no household → **403** (or **409** when in several
+  and none is chosen), whether admin or not,
 - authenticated non-admin → **403**,
 - admin → allowed.
 
@@ -37,6 +41,10 @@ library user add alice --admin
 
 `library user list` shows each account's role and active state.
 
+`library user add` and `library user passwd` check the password against the
+same policy as the admin API ([api.md §1.9](api.md)). A password that fails
+prints a `warning:` with the reason and is saved anyway.
+
 ## 1.2 What admin gates
 
 ### 1.2.1 Project and matter mutations
@@ -46,6 +54,15 @@ changing them affects everyone.
 `POST`/`PATCH`/`DELETE /api/projects*` and `/api/matters*` require admin;
 `GET /api/projects*` and `GET /api/matters*`
 stay open to all authenticated users (they still filter and assign documents).
+
+That gate does **not** stop creation by use. Any authenticated user can create
+a new project or matter by naming one that does not exist yet: the document
+edit path (`documents_service.apply_document_update`, reached from
+`PATCH /api/documents/{id}`, an Ask metadata edit and the MCP
+`update_document_metadata` tool) resolves each name through
+`get_or_create_project` / `get_or_create_matter`. Only the dedicated
+`/api/projects*` and `/api/matters*` write routes, and so changing or deleting an
+existing one, are admin-only.
 Ordinary per-user or recoverable actions (document soft-delete, notes, uploads,
 settings, ask threads) remain open to all authenticated users — only globally
 shared, destructive, or administrative operations are gated.
@@ -60,7 +77,7 @@ All under `require_admin`:
 | `GET /api/admin/architecture` | `docs/architecture.md` + `docs/ingestion.md` as markdown (rendered client-side) |
 | `GET /api/admin/coverage` | backend + frontend coverage % vs gate, plus per-file detail (file counts, lowest-covered files), from the CI-baked summary (§1.4) |
 | `GET /api/admin/users` | every user (role + active state, no secrets) |
-| `POST /api/admin/users` | create a user (optionally admin); also links a recipient (§1.2.4) |
+| `POST /api/admin/users` | create a user (optionally admin); also links a recipient (§1.2.4) and adds them to household 1, as an owner when created as admin, else as a member. The password must pass the policy in [api.md §1.9](api.md) (15 to 64 characters, not a common or breached password); one that fails gets a `422` whose `detail` says why, and the Users panel shows it |
 | `PATCH /api/admin/users/{id}` | promote/demote and activate/deactivate |
 | `DELETE /api/admin/users/{id}` | delete a user (guarded: not yourself, not the last admin) (§1.2.4) |
 | `POST /api/admin/recipients` | create a recipient (dedupes case-insensitively) (§1.2.3) |

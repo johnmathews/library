@@ -750,7 +750,7 @@ async def test_engine_confirmed_header_field_edit_defers_a_reembed(
         job
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.embed_document"
-        and job["args"] == {"document_id": document_id}
+        and job["args"] == {"document_id": document_id, "household_id": 1}
     ]
     assert len(embed_jobs) == 1
 
@@ -822,7 +822,7 @@ async def test_engine_confirmed_non_header_field_edit_defers_nothing(
         job
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.embed_document"
-        and job["args"] == {"document_id": document_id}
+        and job["args"] == {"document_id": document_id, "household_id": 1}
     ]
     assert embed_jobs == []
 

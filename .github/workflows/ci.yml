@@ -75,6 +75,8 @@ jobs:
               - 'Dockerfile'
               - '.dockerignore'
               - 'docker-compose.yml'
+              # Run by compose's db-roles one-shot, which compose-smoke boots.
+              - 'docker/**'
               # .env.example is guarded by test_env_example_documents_every_setting;
               # without it here, a PR that edits only that file skips the very
               # test that checks it.
@@ -231,6 +233,19 @@ jobs:
       # failure reds the job.
       - name: Assert the real OCR engines actually ran
         run: uv run python scripts/check_engine_skips.py pytest-report.xml
+      # The household isolation suite runs twice (docs/testing.md §1.5). The
+      # rls pass, as library_app, ran inside the full suite above; the grep
+      # proves it was not deselected. The bypass pass connects as
+      # library_system, which bypasses row-level security, and is judged
+      # against tests/isolation/ledger_bypass.py, so the app's own filters are
+      # checked without RLS. Isolation tests only, one container, seeded once:
+      # about 15 s.
+      - name: Isolation suite, bypass pass
+        env:
+          LIBRARY_ISOLATION_PASS: bypass
+        run: |
+          grep -q 'classname="tests.isolation.test_ledger"' pytest-report.xml
+          uv run pytest tests/isolation -q -p no:cacheprovider
       # Self-arming: hashFiles is empty until the baselines exist in the fetched
       # corpus, so the step is inert without them and enforces the moment they
       # land. The Tier-1 golden tests SKIP for want of cassettes, and a skip is
@@ -689,13 +704,27 @@ jobs:
         run: |
           docker compose exec -T api python -m scripts.fetch_ocr_models --check
           docker compose exec -T worker python -m scripts.fetch_ocr_models --check
+      # And for the bundled common-password list the password policy reads
+      # (src/library/auth/data/, carried by the Dockerfile's `COPY src/`).
+      # --check verifies the pinned SHA-256, so a missing or truncated file
+      # fails here rather than at the first account creation.
+      - name: The common-password list shipped in the image
+        run: docker compose exec -T api python -m library.auth.password_policy --check
       - name: /healthz reports the OCR weights present
         run: |
           curl -fsS http://localhost:8000/healthz \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ocr_models"] == "ok", d'
+      # The api must connect as library_app: row-level security filters
+      # nothing for a superuser or a BYPASSRLS role. Proves db-roles gave the
+      # role its login and the compose defaults point the api at it.
+      - name: /healthz reports the api's database role is not privileged
+        run: |
+          curl -fsS http://localhost:8000/healthz \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["db_role"] == {"super": False, "bypassrls": False}, d'
       - name: Create a user
         run: |
-          echo 'smoke-password-123' | docker compose exec -T api \
+          echo 'smoke-password-123' | docker compose exec -T \
+            -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
             library user add smoke --display-name "Smoke" --password-stdin
       - name: Log in (cookie) and list documents
         run: |

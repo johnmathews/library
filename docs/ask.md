@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-11-07 (§1.4: each turn records its backend, token split and model calls, migration 0043; subscription turns are priced by the API rate card and shown as "API-equivalent"; the backend paragraph drops the ~43k preamble claim after the tool lockdown). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to §1.4. `tests/test_api_ask.py::test_a_turn_records_its_backend_token_split_and_model_calls`, `tests/test_migrations.py::test_0043_backfills_backend_only_where_the_history_proves_it` and `tests/test_ask_backend.py::test_a_subscription_turn_is_priced_by_the_api_rate_card_for_its_split` pass, each seen red first; the backfill rule was previewed read-only against production. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (`eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier, 2026-11-07, §1.4: each turn records its backend, token split and model calls, migration 0043. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the `--household` sentences of "Measuring disclosure" and "Measuring recall", and the covered `src/library/cli.py` change: both commands run through `_run_rolled_back` on the app role in the household `--household` names, and its savepoints carry the household. Read `eval_disclosure`, `eval_recall` and `_run_rolled_back` in `cli.py`; ran `tests/test_entry_point_households.py` (the rolled-back test) and `tests/test_cli.py`. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -383,7 +383,8 @@ test:
 LIBRARY_CLAUDE_CONFIG_DIR="$HOME/.claude" uv run library eval-disclosure
 ```
 
-`--only <name>` runs one scenario; `--show-answer` prints the model's answer on
+`--only <name>` runs one scenario; `--household <id>` seeds and asks in that
+household, default 1; `--show-answer` prints the model's answer on
 a PASS as well as a FAIL. Use it whenever you are building or tuning a scenario:
 a `PASS` says nothing about whether the scenario would also pass with the
 behaviour it targets removed, and the answer is the only place that difference
@@ -585,6 +586,7 @@ uv run library eval-recall                      # layer 1: retrieval only
 uv run library eval-recall --ask                 # layer 2: through the Ask loop
 uv run library eval-recall --only <case-name>    # one case
 uv run library eval-recall --write-baseline      # records recall-baseline.json
+uv run library eval-recall --household 2         # seed and search household 2 (default 1)
 ```
 
 **Two layers, different dependencies.** Layer 1 calls

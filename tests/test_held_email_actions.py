@@ -123,7 +123,7 @@ def _process_jobs_for(connector: InMemoryConnector, document_id: int) -> list[di
         job
         for job in connector.jobs.values()
         if job["task_name"] == "library.jobs.process_document"
-        and job["args"] == {"document_id": document_id}
+        and job["args"] == {"document_id": document_id, "household_id": 1}
     ]
 
 
