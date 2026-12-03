@@ -6,6 +6,7 @@
  * Tabs, each shown only to the roles that may use it (docs/api.md §1.26):
  *   - Members: member and above (read-only below admin), with Leave.
  *   - Invites: admin and above.
+ *   - Email-in: member and above (the address read-only below admin).
  *   - AI usage: member and above.
  *   - Email triage: member and above (read-only; moved from Settings).
  *   - Taxonomy: admin and above (Admin's former Metadata tab, as it was).
@@ -13,7 +14,8 @@
  * A viewer may not list the members, so a viewer sees the household's name
  * and Leave only. (The Email triage API would answer a viewer too, but the
  * view is about how mail is filed, which a viewer cannot act on; the
- * decided mockup gives a viewer the name and Leave.) Email-in joins in W35 part 2, once its API exists.
+ * decided mockup gives a viewer the name and Leave. Email-in's read is open
+ * to a viewer too, and is kept from them for the same reason.)
  *
  * Every allowed tab is mounted, shown with `v-show`, and told when it shows
  * (`active`), so each loads its data the first time it is opened. `?tab=<id>`
@@ -27,6 +29,7 @@ import { getHousehold, roleLabel, type Household } from '@/api/households'
 import { atLeast, useAuthStore, type HouseholdRole } from '@/stores/auth'
 import MembersPanel from '@/components/household/MembersPanel.vue'
 import InvitesPanel from '@/components/household/InvitesPanel.vue'
+import EmailInPanel from '@/components/household/EmailInPanel.vue'
 import AiUsagePanel from '@/components/household/AiUsagePanel.vue'
 import EmailTriagePanel from '@/components/household/EmailTriagePanel.vue'
 import ExportPanel from '@/components/household/ExportPanel.vue'
@@ -34,12 +37,13 @@ import LeaveHouseholdCard from '@/components/household/LeaveHouseholdCard.vue'
 import RenameHouseholdDialog from '@/components/household/RenameHouseholdDialog.vue'
 import AdminMetadataPanel from './admin/AdminMetadataPanel.vue'
 
-type Tab = 'members' | 'invites' | 'ai-usage' | 'email-triage' | 'taxonomy' | 'export'
+type Tab = 'members' | 'invites' | 'email-in' | 'ai-usage' | 'email-triage' | 'taxonomy' | 'export'
 
 /** Each tab and the least role that sees it. */
 const ALL_TABS: { id: Tab; label: string; least: HouseholdRole }[] = [
   { id: 'members', label: 'Members', least: 'member' },
   { id: 'invites', label: 'Invites', least: 'admin' },
+  { id: 'email-in', label: 'Email-in', least: 'member' },
   { id: 'ai-usage', label: 'AI usage', least: 'member' },
   { id: 'email-triage', label: 'Email triage', least: 'member' },
   { id: 'taxonomy', label: 'Taxonomy', least: 'admin' },
@@ -101,7 +105,7 @@ watch(
   },
 )
 
-// Six tabs are wider than a phone: the list scrolls sideways (SettingsView).
+// Seven tabs are wider than a phone: the list scrolls sideways (SettingsView).
 const tabClass = (active: boolean): string =>
   [
     'shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium border-b-2 transition cursor-pointer',
@@ -170,6 +174,16 @@ const tabClass = (active: boolean): string =>
         data-testid="household-tab-invites"
       >
         <InvitesPanel :household="household" :active="tab === 'invites'" />
+      </section>
+      <section
+        v-if="shown.has('email-in')"
+        v-show="tab === 'email-in'"
+        id="household-panel-email-in"
+        role="tabpanel"
+        aria-labelledby="household-tab-email-in"
+        data-testid="household-tab-email-in"
+      >
+        <EmailInPanel :household="household" :active="tab === 'email-in'" />
       </section>
       <section
         v-if="shown.has('ai-usage')"

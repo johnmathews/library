@@ -4,14 +4,28 @@
  * 261203-household-settings, decided 2A): the ways in, as cards. Each card
  * shows only to a role that may use it: Upload for a member and above,
  * Invite someone for an admin and above. A viewer, who can do neither, gets
- * the sentence only. Forward mail joins in W35 part 2, once each household
- * has its own address.
+ * the sentence only. Forward mail sits between them for a member and above,
+ * once the server has mail-in on (docs/api.md §1.26): it leads to the
+ * household page's Email-in tab. Until that answer comes, or if it fails,
+ * the card stays out.
  */
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { AppButton } from '@/components/app'
+import { getHouseholdEmail } from '@/api/householdEmail'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
+
+const mailIn = ref(false)
+
+onMounted(async () => {
+  if (!auth.canWrite) return
+  try {
+    mailIn.value = (await getHouseholdEmail()).enabled
+  } catch {
+    mailIn.value = false
+  }
+})
 
 interface Start {
   id: string
@@ -36,6 +50,17 @@ const starts = computed<Start[]>(() => {
       to: '/upload',
       primary: true,
       icon: 'M8 1a1 1 0 0 1 .7.3l3.5 3.5a1 1 0 1 1-1.4 1.4L9 4.4V10a1 1 0 1 1-2 0V4.4L5.2 6.2a1 1 0 0 1-1.4-1.4L7.3 1.3A1 1 0 0 1 8 1ZM2 10a1 1 0 0 1 1 1v2h10v-2a1 1 0 1 1 2 0v3a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z',
+    })
+  }
+  if (auth.canWrite && mailIn.value) {
+    list.push({
+      id: 'forward',
+      title: 'Forward mail',
+      text: `Send letters and bills to ${householdName.value}’s own address. They file themselves.`,
+      action: 'Get the address',
+      to: '/household?tab=email-in',
+      primary: false,
+      icon: 'M2 3h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm.6 1.6v.2L8 8.3l5.4-3.5v-.2H2.6Zm10.8 2.1L8.5 9.9a1 1 0 0 1-1 0L2.6 6.7v4.7h10.8V6.7Z',
     })
   }
   if (auth.isHouseholdAdmin) {

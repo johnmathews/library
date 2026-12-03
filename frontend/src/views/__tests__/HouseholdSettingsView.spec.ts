@@ -18,6 +18,7 @@ const panel = (name: string) => ({
 const STUBS = {
   MembersPanel: panel('members'),
   InvitesPanel: panel('invites'),
+  EmailInPanel: panel('email-in'),
   AiUsagePanel: panel('ai-usage'),
   EmailTriagePanel: panel('email-triage'),
   AdminMetadataPanel: panel('taxonomy'),
@@ -98,21 +99,21 @@ describe('HouseholdSettingsView', () => {
   it('shows an owner every tab, Members first and mounted', async () => {
     const w = await mountAs('owner')
 
-    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'AI usage', 'Email triage', 'Taxonomy', 'Export and delete'])
+    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy', 'Export and delete'])
     expect(w.find('[data-testid="panel-members"]').attributes('data-active')).toBe('true')
   })
 
   it('shows an admin every tab but Export and delete', async () => {
     const w = await mountAs('admin')
 
-    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'AI usage', 'Email triage', 'Taxonomy'])
+    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy'])
     expect(w.find('[data-testid="panel-export"]').exists()).toBe(false)
   })
 
   it('shows a member the read-only tabs and no Rename', async () => {
     const w = await mountAs('member')
 
-    expect(tabLabels(w)).toEqual(['Members', 'AI usage', 'Email triage'])
+    expect(tabLabels(w)).toEqual(['Members', 'Email-in', 'AI usage', 'Email triage'])
     expect(w.find('[data-testid="panel-invites"]').exists()).toBe(false)
     expect(w.find('[data-testid="panel-taxonomy"]').exists()).toBe(false)
     expect(w.find('[data-testid="household-rename"]').exists()).toBe(false)
@@ -140,6 +141,19 @@ describe('HouseholdSettingsView', () => {
     const w = await mountAs('member', '/household?tab=ai-usage')
 
     expect(w.find('[data-testid="household-tab-ai-usage-btn"]').attributes('aria-selected')).toBe('true')
+  })
+
+  it('opens Email-in from the Forward mail card\'s link, for a member', async () => {
+    const w = await mountAs('member', '/household?tab=email-in')
+
+    expect(w.find('[data-testid="household-tab-email-in-btn"]').attributes('aria-selected')).toBe('true')
+    expect(w.find('[data-testid="panel-email-in"]').attributes('data-active')).toBe('true')
+  })
+
+  it('never shows a viewer Email-in, even from a link', async () => {
+    const w = await mountAs('viewer', '/household?tab=email-in')
+
+    expect(w.find('[data-testid="panel-email-in"]').exists()).toBe(false)
   })
 
   it('follows a link to another tab while the page is open', async () => {
