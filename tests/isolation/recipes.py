@@ -36,6 +36,8 @@ sabotage switches those off as well.
 
 import enum
 import os
+import re
+import secrets
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -55,7 +57,7 @@ from sqlalchemy.pool import NullPool
 
 from library.jobs import job_app, procrastinate_conninfo
 from library.models import TENANT_TABLES, Base
-from tests.isolation.corpus import Actor, TwinCorpus
+from tests.isolation.corpus import TWIN_PENDING, TWIN_PENDING_SUFFIX, Actor, TwinCorpus
 from tests.isolation.passes import IsolationPass
 
 T = TypeVar("T")
@@ -105,18 +107,20 @@ def combine(observations: Mapping[str, Observation]) -> Observation:
     )
 
 
-def _ids(target: object) -> tuple[int, ...]:
-    """The ids a target names: one id, or a tuple of them (a comment under its document)."""
-    if isinstance(target, tuple):
-        return tuple(int(part) for part in target)
-    return (int(str(target)),)
+def _parts(target: object) -> tuple[str, ...]:
+    """What a target names: one id or slug, or a tuple of them (a comment under its document).
+
+    ``None`` in a tuple (an optional part left out) names nothing.
+    """
+    parts = target if isinstance(target, tuple) else (target,)
+    return tuple(str(part) for part in parts if part is not None)
 
 
 def _normalised(reply: Reply, requested: object) -> Reply:
-    """``reply`` with the ids it was asked for replaced, so two misses compare equal."""
+    """``reply`` with the ids or slugs it was asked for replaced, so two misses compare equal."""
     body = reply.body
-    for number in sorted({str(i) for i in _ids(requested)}, key=len, reverse=True):
-        body = body.replace(number, "{id}")
+    for part in sorted(set(_parts(requested)), key=len, reverse=True):
+        body = body.replace(part, "{id}")
     return Reply(reply.status, body)
 
 
@@ -124,27 +128,34 @@ def _short(reply: Reply, width: int = 160) -> str:
     return f"{reply.status} {reply.body[:width]!r}"
 
 
-def probe_by_id(
-    read: Callable[[int], Reply],
+def probe_by_id[K](
+    read: Callable[[K], Reply],
     *,
-    own_id: int,
+    own_id: K,
     own_marker: str,
-    foreign_ids: Sequence[int],
+    foreign_ids: Sequence[K],
     foreign_markers: Iterable[str],
-    unknown_id: int,
+    unknown_id: K,
 ) -> Observation:
-    """Read one row by id: the actor's own, other households', and one that does not exist.
+    """Read one row by id or slug: the actor's own, other households', and one no row has.
+
+    ``K`` is what the route names a row by: an id, a slug, or a tuple of them.
 
     Isolated means another household's row reads exactly like an id no row
     has (the status and the body, the id itself aside) and shows none of
     that household's markers. Anything else is a leak, a ``403`` included:
-    it tells the caller the row exists.
+    it tells the caller the row exists. The actor's own reply must show no
+    other household's marker either: for an aggregate (a chart's answer, a
+    cell's payments) that is where another household's rows would show.
     """
     markers = list(foreign_markers)
     own = read(own_id)
     unknown = _normalised(read(unknown_id), unknown_id)
     control = own.status == 200 and own_marker in own.body
     seen: list[str] = []
+    mixed_in = sorted({m for m in markers if m in own.body})
+    if mixed_in:
+        seen.append(f"own {own_id} shows foreign markers {mixed_in}")
     for foreign_id in foreign_ids:
         reply = read(foreign_id)
         if _normalised(reply, foreign_id) != unknown or any(m in reply.body for m in markers):
@@ -417,6 +428,26 @@ class Scratch:
 
 
 @contextmanager
+def elevated(world: World, *actors: Actor) -> Iterator[None]:
+    """``actors`` hold today's admin bit (``users.is_admin``) for the length of the block.
+
+    The household-admin routes (renaming, merging and deleting shared
+    taxonomy, projects and matters, currencies) are behind that one bit
+    until the operator and household roles exist, and the bit also makes its
+    holder the operator. A probe of those routes needs it to reach its own
+    household's rows at all; it is cleared again however the block ends.
+    """
+    ids = [actor.user_id for actor in actors]
+    world.owner_execute("UPDATE users SET is_admin = true WHERE id = ANY(%(ids)s)", {"ids": ids})
+    try:
+        yield
+    finally:
+        world.owner_execute(
+            "UPDATE users SET is_admin = false WHERE id = ANY(%(ids)s)", {"ids": ids}
+        )
+
+
+@contextmanager
 def throwaway(world: World) -> Iterator[Scratch]:
     """A :class:`Scratch` whose rows are gone when the block ends, however it ends."""
     scratch = Scratch(world)
@@ -467,6 +498,102 @@ def probe_differential(
     return combine(observations)
 
 
+#: Where a reply names a row's id or a timestamp, which differ between two
+#: otherwise identical writes.
+_ID_FIELD = re.compile(r'("(?:\w+_)?id"\s*:\s*)\d+')
+_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+
+
+def _shape(reply: Reply, values: Iterable[str]) -> Reply:
+    """``reply`` with each of ``values``, every id field and every timestamp replaced."""
+    body = reply.body
+    for value in sorted(set(values), key=len, reverse=True):
+        body = body.replace(value, "{value}")
+    body = _TIMESTAMP.sub("{time}", _ID_FIELD.sub(r"\1{id}", body))
+    return Reply(reply.status, body)
+
+
+def probe_collision(
+    world: World,
+    *,
+    table: str,
+    column: str,
+    write: Callable[[str], Reply],
+    taken: str,
+    fresh: str,
+    holder: int,
+    writer: int,
+    stored: Callable[[str], str] = lambda value: value,
+    shown: Callable[[str], Iterable[str]] = lambda value: (),
+    creates: bool = True,
+) -> Observation:
+    """One household writes a value another already holds: answered as for a value no one holds.
+
+    ``write`` (as an actor of household ``writer``) is called twice: with
+    ``fresh``, a value no household holds (the control: it must succeed and
+    the row hold it in ``writer`` only), then with ``taken``, which household
+    ``holder`` already holds. ``stored`` maps what is written to what
+    ``table.column`` stores (a name to its slug, say), and ``shown`` to any
+    other form the reply shows it in (a display name derived from a slug).
+
+    Isolated means the two replies are the same, the values, ids and
+    timestamps aside: a ``409``, a ``500`` or another body for ``taken`` tells
+    the writer the value exists elsewhere. Afterwards both households hold
+    ``taken`` in a row of their own, and the holder's row is unchanged.
+
+    ``creates``: the write makes a new row (deleted here afterwards, in the
+    writer's household), rather than renaming one the caller cleans up.
+    """
+    if table not in TENANT_TABLES:
+        raise ValueError(f"{table} is not a tenant table")
+    # Names from TENANT_TABLES and the recipe's own constants, never input.
+    holders_sql = f"SELECT household_id FROM {table} WHERE {column} = %(v)s ORDER BY household_id"
+    held_sql = f"SELECT * FROM {table} WHERE household_id = %(h)s AND {column} = %(v)s"
+
+    def holders(value: str) -> list[int]:
+        return [int(row[0]) for row in world.owner_rows(holders_sql, {"v": stored(value)})]
+
+    def held() -> list[tuple[Any, ...]]:
+        return world.owner_rows(held_sql, {"h": holder, "v": stored(taken)})
+
+    try:
+        fresh_reply = write(fresh)
+        fresh_holders = holders(fresh)
+        before = held()
+        taken_reply = write(taken)
+        after = held()
+        taken_holders = holders(taken)
+    finally:
+        if creates:
+            world.owner_execute(
+                f"DELETE FROM {table} WHERE household_id = %(h)s AND {column} = ANY(%(vs)s)",
+                {"h": writer, "vs": [stored(fresh), stored(taken)]},
+            )
+    values = [fresh, taken, stored(fresh), stored(taken), *shown(fresh), *shown(taken)]
+    fresh_shape, taken_shape = _shape(fresh_reply, values), _shape(taken_reply, values)
+    same = fresh_shape == taken_shape
+    control = succeeded(fresh_reply) and fresh_holders == [writer] and bool(before)
+    leak = not same or before != after or taken_holders != sorted({holder, writer})
+    detail = (
+        f"fresh value -> {_short(fresh_reply, 120)}, held by {fresh_holders}; "
+        f"{holder}'s value -> {_short(taken_reply, 200)}, then held by {taken_holders}; "
+        f"the holder's row {'unchanged' if before == after else f'{before!r} -> {after!r}'}"
+    )
+    if not same and fresh_shape.status == taken_shape.status:
+        detail += f"; the replies differ: {_first_difference(fresh_shape.body, taken_shape.body)}"
+    return Observation(control=control, leak=leak, detail=detail)
+
+
+def clean_of(reply: Reply, markers: Iterable[str], *, what: str) -> Observation:
+    """A reply that must be ``200`` and show none of ``markers``."""
+    found = sorted({m for m in markers if m in reply.body})
+    return Observation(
+        control=reply.status == 200,
+        leak=bool(found),
+        detail=f"{what} -> {reply.status}; foreign markers: {found or 'none'}",
+    )
+
+
 @dataclass(frozen=True)
 class ProbeContext:
     """What a recipe gets: the world, and the test's monkeypatch."""
@@ -510,6 +637,25 @@ def recipe(surface: str, kind: RecipeKind = RecipeKind.SURFACE) -> Callable[[Rec
 def surfaces_of(kind: RecipeKind) -> frozenset[str]:
     """The ids whose recipe is of ``kind``."""
     return frozenset(surface for surface, k in RECIPE_KINDS.items() if k is kind)
+
+
+def working_in_a(corpus: TwinCorpus) -> dict[str, Actor]:
+    """The actors who work in A: A's owner, and M bound to A."""
+    return {"a": corpus.actor_a, "m": corpus.actor_m}
+
+
+def foreign_markers(corpus: TwinCorpus) -> list[str]:
+    """What only another household's data shows to A.
+
+    B's and the decoy's markers, and the suffix B's values carry while they
+    are twin pending: a sender, key or slug of B's has no marker of its own.
+    """
+    return [corpus.b.marker, corpus.decoy_marker, *([TWIN_PENDING_SUFFIX] if TWIN_PENDING else [])]
+
+
+def token() -> str:
+    """A short random token that makes a probe's value one no other row has."""
+    return secrets.token_hex(6)
 
 
 # ------------------------------------------------------------------ documents
@@ -726,4 +872,10 @@ def rls_catalog_probe(ctx: ProbeContext) -> Observation:
 
 # The route recipes register themselves on import. Imported last: they build on
 # everything above, and every importer of RECIPES must see them.
-from tests.isolation import recipes_activity, recipes_documents  # noqa: E402, F401
+from tests.isolation import (  # noqa: E402, F401
+    recipes_activity,
+    recipes_admin,
+    recipes_documents,
+    recipes_money,
+    recipes_taxonomy,
+)

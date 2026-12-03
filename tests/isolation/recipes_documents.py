@@ -20,6 +20,9 @@ from library.models import (
     DocumentSource,
     DocumentStatus,
     NoteVersion,
+    Recipient,
+    Sender,
+    Tag,
 )
 from library.storage import remove as remove_stored
 from tests.isolation.corpus import (
@@ -42,6 +45,7 @@ from tests.isolation.recipes import (
     combine,
     document_probe,
     probe_by_id,
+    probe_collision,
     probe_create,
     probe_differential,
     probe_write,
@@ -303,9 +307,63 @@ def document_thumbnail(ctx: ProbeContext) -> Observation:
     )
 
 
+#: What an edit can name by value and file under a new row when none matches:
+#: the field, the table and column it is unique in until the contract
+#: migration, a row of A's holding a value, and a value no household holds.
+_EDIT_COLLISIONS: dict[str, tuple[str, str, Callable[[int, str], Any]]] = {
+    "sender": ("senders", "name", lambda h, value: Sender(household_id=h, name=value)),
+    "recipient": ("recipients", "name", lambda h, value: Recipient(household_id=h, name=value)),
+    "tags": ("tags", "slug", lambda h, value: Tag(household_id=h, slug=value, name=value)),
+}
+
+
+def _edit_collision(world: World, field: str) -> Observation:
+    """B edits its own document to name a sender, recipient or tag only A holds.
+
+    The edit finds no such row in B and files a new one, which must land in B
+    exactly as for a value no household holds; A's row is untouched.
+    """
+    corpus = world.corpus
+    table, column, row = _EDIT_COLLISIONS[field]
+    with throwaway(world) as scratch:
+        taken = f"probe-{field}-{secrets.token_hex(6)}"
+        scratch.one(row(corpus.a.household_id, taken))
+        own = scratch.one(throwaway_document(corpus.b.household_id, "b edit"))
+
+        def write(value: str) -> Reply:
+            # Each edit adds to the history the reply shows: start both from none.
+            world.owner_execute(
+                "DELETE FROM ingestion_events WHERE document_id = %(id)s", {"id": own}
+            )
+            body = {field: [value] if field == "tags" else value}
+            return world.reply(corpus.actor_b, "PATCH", f"/api/documents/{own}", json=body)
+
+        # The rows the edits file are deleted by probe_collision, and their
+        # links to the document with them.
+        return probe_collision(
+            world,
+            table=table,
+            column=column,
+            write=write,
+            taken=taken,
+            fresh=f"probe-{field}-{secrets.token_hex(6)}",
+            holder=corpus.a.household_id,
+            writer=corpus.b.household_id,
+            # A tag filed by an edit is named after its slug.
+            shown=lambda value: [value.replace("-", " ").capitalize()],
+        )
+
+
 @recipe("PATCH /api/documents/{document_id}", CROSS)
 def document_edit(ctx: ProbeContext) -> Observation:
-    return _document_writes(ctx, "PATCH", "", body={"title": "Edited by a probe"})
+    """An edit: B's and the decoy's documents refused as unknown, and the names it files.
+
+    Naming a sender, recipient or tag files a new row when the household has
+    none by that name, so B naming one only A holds is a collision probe too.
+    """
+    writes = _document_writes(ctx, "PATCH", "", body={"title": "Edited by a probe"})
+    collisions = {field: _edit_collision(ctx.world, field) for field in _EDIT_COLLISIONS}
+    return combine({"writes": writes, **collisions})
 
 
 @recipe("DELETE /api/documents/{document_id}", CROSS)

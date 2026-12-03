@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the isolation sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes. The corpus gained held mail, threads, views, a trashed document and derived files; recipes now have kinds, each run by its own test module; the ledger holds 87 and `RLS_ONLY` 34). Earlier the same day: row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's corpus bullets, §1.4 and §1.5. Read `tests/isolation/` (`corpus.py`, `recipes.py`, `recipes_documents.py`, `recipes_activity.py`, `verdicts.py`, both ledgers and the test modules) and the routers they probe; ran `pytest tests/isolation` in both passes and the full backend suite, saw each recipe kind go red against a hand-made break, and saw both ledger ratchets go red when an entry moved without its baseline. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the isolation sweep of the taxonomy, projects, matters, facets, payments, spending, settings and admin routes. The corpus gained projects, matters, facets, labels, a chart and an email trace; collision probes for every name and slug still unique across the instance; the operator routes and a user's own settings get a test module of their own; the ledger holds 37 and `RLS_ONLY` 82). Earlier the same day: the sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's corpus bullets, §1.4 and §1.5. Read `tests/isolation/` (`corpus.py`, `recipes.py`, `recipes_documents.py`, `recipes_activity.py`, `recipes_taxonomy.py`, `recipes_money.py`, `recipes_admin.py`, `verdicts.py`, both ledgers and the test modules) and the routers they probe; ran `pytest tests/isolation` in both passes and the full backend suite; saw list, by-id, write, surface and collision probes go red with row-level security disabled on their tables, and each collision probe pass once its table's instance-wide unique was dropped. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -70,6 +70,10 @@ fixtures are package-scoped). The per-test truncation never touches it.
 - **Actors.** `a` owns A, `b` owns B, and `m` is a member of both with an API
   token bound to A. None is an operator. Actors call the API with bearer
   tokens.
+- **The admin bit.** Today one flag, `users.is_admin`, opens both the
+  household-admin routes and the operator's. A probe of a household-admin
+  route, or of creating a project or matter, holds it for its actors while it
+  runs (`recipes.elevated`), and clears it after.
 - **The twin corpus** (`corpus.py`). B mirrors A row for row: the same sender,
   recipient, tag and kind names, the same file, the same money pair (amount,
   date and reference on a payment due and a payment made), and its own marker
@@ -78,15 +82,22 @@ fixtures are package-scoped). The per-test truncation never touches it.
   soft-deleted document, an email held for review, a page of markdown and two
   derived files (a searchable PDF and a thumbnail) for its letter, each with
   its marker; the decoy holds a held email too.
+- **Taxonomy and money twins.** Each household also holds a project and a
+  matter its letter belongs to, a facet with one value and an alias, labels on
+  its letter and money pair, a pending facet suggestion, a spending chart over
+  all its spending, and an email selection trace. A's chart answers with A's
+  money pair alone: one payment of 48.00 over two documents.
 - **Per-user rows.** Ask threads and saved views belong to a user as well as
   a household. Each household holds one of its owner's and one of M's, so a
   probe as M can tell "M's own row" from "M's row in the household M is not
   working in".
-- **Twin pending.** Sender, recipient, tag and kind names and file hashes are
-  still unique across the whole instance, so B cannot hold A's exact values
-  yet. `TWIN_PENDING` in `corpus.py` lists each such field once; B gets A's
-  value with a suffix until the entry is deleted, after the instance-wide
-  uniques are dropped.
+- **Twin pending.** Sender and recipient names, tag, kind, project and matter
+  slugs, facet keys, chart names, file hashes and paperless ids are still
+  unique across the whole instance, so B cannot hold A's exact values yet.
+  `TWIN_PENDING` in `corpus.py` lists each such field once; B gets A's value
+  with a suffix until the entry is deleted, after the instance-wide uniques
+  are dropped. No corpus row holds a paperless id: its entry only switches
+  `test_collisions.py`'s probe of it.
 - **The app** (`isolation_world`) is `create_app()` bound to the isolation
   database as the pass's role (§1.5), without the built frontend.
 
@@ -127,10 +138,13 @@ and user matching, payment pairing, file-hash dedup, the storage purge, email
 routing, a job's household, and the row-level security catalog). It started
 with 124 of the 126 surfaces. Row-level security took out the catalog check
 and, as probes were written for them, 36 routes of the documents, notes,
-comments, held-mail, Ask and saved-views routers. It holds 87, of which 84
-have no probe yet (`RECIPES_PENDING`).
+comments, held-mail, Ask and saved-views routers, then 51 of the taxonomy,
+projects, matters, facets, payments, spending, settings and admin routers.
+It holds 37, of which 23 have no probe yet (`RECIPES_PENDING`: the 17 MCP
+tools, `GET /api/events` and five surfaces outside HTTP).
 
-Three ledgered surfaces have probes and still leak under row-level security:
+Fourteen ledgered surfaces have probes and still leak under row-level
+security:
 
 - `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
   filter. Another household's jobs show (task, status, document id; the
@@ -141,6 +155,24 @@ Three ledgered surfaces have probes and still leak under row-level security:
 - `dedup.sha256`: `documents.sha256` is still unique across the instance, so
   B uploading bytes A holds gets a `500` (a unique violation) where any other
   upload gets a `201`. That tells B the file exists elsewhere.
+- Every route that files a row under a name or slug still unique across the
+  instance, for the same reason. B naming a value only A holds is told it
+  exists:
+
+  | Route | Unique | B's reply for A's value |
+  | --- | --- | --- |
+  | `POST /api/kinds` | `kinds.slug` | `500` |
+  | `POST /api/projects` | `projects.slug` | `500` |
+  | `POST /api/matters` | `matters.slug` | `500` |
+  | `POST /api/facets` | `facets.key` | `409` |
+  | `POST /api/spending` | `charts.name` | `409` |
+  | `PATCH /api/spending/{chart_id}` (rename) | `charts.name` | `500` |
+  | `POST /api/admin/senders`, `PATCH` (rename) | `senders.name` | `500` |
+  | `POST /api/admin/recipients`, `PATCH` (rename) | `recipients.name` | `500` |
+  | `PATCH /api/documents/{document_id}` (sender, recipient, tags) | `senders.name`, `recipients.name`, `tags.slug` | `500` |
+
+  With the instance-wide unique dropped, each of these probes passes: the
+  per-household uniques beside them are all the app needs.
 
 **Probes.** A recipe acts as A, or as M bound to A, and reports two facts:
 the control (the actor reached its own household's twin) and the leak (it
@@ -155,8 +187,12 @@ in its own test module:
 | Collision | `test_collisions.py` | B writing a value A holds |
 
 The recipes are in `recipes.py` (the shared machinery and the surfaces),
-`recipes_documents.py` (documents, notes, comments, file-hash dedup) and
-`recipes_activity.py` (held mail, jobs, Ask, saved views). Their shapes:
+`recipes_documents.py` (documents, notes, comments, file-hash dedup),
+`recipes_activity.py` (held mail, jobs, Ask, saved views),
+`recipes_taxonomy.py` (kinds, senders, recipients, tags, projects, matters,
+facets, and the admin taxonomy routes), `recipes_money.py` (payments,
+spending charts, spend lines) and `recipes_admin.py` (the settings reads and
+the currency routes). Their shapes:
 
 - **By id.** A's own row must read `200` with A's marker. B's twin and the
   decoy's row must read exactly like an id no row has, status and body, so
@@ -171,7 +207,18 @@ The recipes are in `recipes.py` (the shared machinery and the surfaces),
   hostile rows are written into B and the decoy household carrying A's own
   marker, and the list is read again. The two replies must be byte-identical
   and show no foreign marker, so a leak a marker grep would miss (a count, a
-  task name, a row that looks like A's) still moves the snapshot.
+  task name, a row that looks like A's) still moves the snapshot. The money
+  aggregates also check A's answer is A's money alone, since B's twin money
+  is there from the start, and the currency counts are compared with A's own,
+  counted as the owner.
+- **Collisions** (`probe_collision`). B writes a value no household holds,
+  then one only A holds. The two replies must match once values, ids and
+  timestamps are blanked, both households must then hold the value, and A's
+  row must be unchanged. Renames, and the names a document edit files, are
+  probed the same way inside their routes' recipes.
+- **Routes by slug or key** (projects, matters, kinds, facets) are probed on
+  throwaway rows whose slugs only B or the decoy holds, so the probe keeps
+  its meaning once B's slugs equal A's.
 - **Ask threads and saved views** belong to a user as well as a household.
   A never owns B's, so it is M, with its own rows in both households, whose
   probes tell the households apart. `POST /api/ask` runs with the model
@@ -185,6 +232,17 @@ Each module asserts the control first, then:
 
 `pytest -rP` prints what each passing probe saw, such as how a ledgered
 surface still leaks.
+
+**Operator routes and a user's own settings** hold no household's rows and
+so are not ledgered. `test_self_and_operator.py` checks every `OPERATOR`
+route refuses A's owner, B's owner and M with a `403`, and that the same
+actor with the admin bit is let through. It also pins, as still leaking,
+that the admin bit a household owner needs for their own taxonomy opens the
+operator's user list, which shows every household's accounts: no route reads
+`household_memberships.role` yet. A `SELF` settings write (backed by
+`users.preferences`) must change the writer's row alone.
+`test_collisions.py` also probes `documents.paperless_id`, which only the
+importer writes, the way the importer does it, in B's household.
 
 Payment pairing and a job's household were never ledgered: their probes
 passed from the start. The payment views pair documents by sender, and a
@@ -249,14 +307,18 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 34 routes, grouped by router in the file: every documents
-route that takes an id, the document list and trash, the notes and comments
-routes, the held-mail routes, and the Ask and saved-views routes. Those last
-two filter by user but not by household, so only M's probes see them leak.
-This ledger holds 121: the 87 of `ledger.py` and the 34. Two routes
-probed in this sweep are isolated by the app itself and are in neither
-ledger: `POST /api/documents` and `POST /api/notes` stamp the request's
-household on the new row.
+this one. It holds 82 routes, grouped by router in the file: every documents
+route that takes an id except the edit (which `ledger.py` holds), the
+document list and trash, the notes, comments, held-mail, Ask and saved-views
+routes, every taxonomy, projects, matters, facets, payments, spending,
+spend-lines and admin currency route `ledger.py` does not hold, and the
+recent email skips. The Ask and saved-views routes filter by user but not by
+household, so only M's probes see them leak. This ledger holds 119: the 37
+of `ledger.py` and the 82. Four routes probed are isolated by the app itself
+and are in neither ledger: `POST /api/documents` and `POST /api/notes` stamp
+the request's household on the new row, and `GET /api/settings/email-triage`
+and `GET /api/settings/llm-backends` read instance-wide configuration that
+holds no household's rows.
 
 In this pass a write on another household's document often fails with a
 `500` instead of succeeding: the composite household keys refuse the child

@@ -1,7 +1,8 @@
 """Routes that take an id, or create a row, keep each household to its own.
 
-The ``CROSS_ACCESS`` recipes (``recipes_documents.py``, ``recipes_activity.py``),
-as A and as M bound to A:
+The ``CROSS_ACCESS`` recipes (``recipes_documents.py``, ``recipes_activity.py``,
+``recipes_taxonomy.py``, ``recipes_money.py``, ``recipes_admin.py``), as A and
+as M bound to A:
 
 - **Reads by id.** A's own row is the control (``200`` with A's marker). B's
   twin and the decoy's row must read exactly like an id no row has: the same

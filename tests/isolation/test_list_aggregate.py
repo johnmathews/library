@@ -6,7 +6,9 @@ hostile rows are written into B and the decoy household (carrying A's own
 marker, so they would pass for A's data), and the list is read again. The two
 replies must be byte-identical, and neither may show B's or the decoy's
 marker. A leak that a marker grep would miss, such as a count, a task name or
-a row that looks like A's, still moves the snapshot.
+a row that looks like A's, still moves the snapshot. Where B's twin data is
+there from the start (money, currencies), the recipe also checks A's answer
+equals A's own, counted as the owner.
 
 Judged against the active pass's ledger (``verdicts.py``).
 """

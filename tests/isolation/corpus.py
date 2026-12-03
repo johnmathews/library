@@ -18,6 +18,11 @@
   held for review, a page of markdown and two derived files (a searchable PDF
   and a thumbnail) for its letter, each carrying its marker. The decoy
   household holds a held email too.
+- **Taxonomy and money twins.** Each household also has a project and a
+  matter holding its letter, a facet with one value (and an alias) labelling
+  its letter and its money pair, a pending suggestion for that facet, a saved
+  chart of all its spending split by sender, and an email selection trace,
+  each carrying its marker where the row has text.
 
 **Twin pending.** Until the contract migration drops the instance-wide
 uniques, B cannot hold some of A's values in the same database. Those fields
@@ -49,18 +54,28 @@ from library.models import (
     ApiToken,
     AskThread,
     AskTurn,
+    Chart,
     Document,
     DocumentComment,
+    DocumentLabel,
     DocumentPage,
     DocumentSource,
     DocumentStatus,
+    EmailSelectionTrace,
+    Facet,
+    FacetValue,
+    FacetValueAlias,
+    FacetValueSuggestion,
+    Grain,
     HeldEmail,
     HeldEmailStatus,
     Household,
     HouseholdMembership,
     HouseholdRole,
     Kind,
+    Matter,
     NoteVersion,
+    Project,
     Recipient,
     SavedView,
     Sender,
@@ -80,8 +95,14 @@ TWIN_PENDING: dict[str, str] = {
     "recipient.name": "recipients.name is unique across households until the contract migration",
     "tag.slug": "tags.slug is unique across households until the contract migration",
     "kind.slug": "kinds.slug is unique across households until the contract migration",
+    "project.slug": "projects.slug is unique across households until the contract migration",
+    "matter.slug": "matters.slug is unique across households until the contract migration",
+    "facet.key": "facets.key is unique across households until the contract migration",
+    "chart.name": "charts.name is unique across households until the contract migration",
     "document.sha256": "documents.sha256 is unique across households until the contract "
     "migration, so B's file bytes cannot equal A's",
+    "document.paperless_id": "documents.paperless_id is unique across households until the "
+    "contract migration; no corpus row holds one, test_collisions.py probes it",
 }
 
 #: Appended to A's value to make B's, for a field in :data:`TWIN_PENDING`.
@@ -102,6 +123,10 @@ MONEY_REFERENCE: str = "TWIN-REF-0042"
 
 #: The sender both households' letters and money documents come from.
 SENDER_NAME: str = "Twin Energy Co"
+
+#: The facet value both households label their letter and money pair with.
+#: Value keys are unique per facet, not across the instance, so B's is A's.
+FACET_VALUE_KEY: str = "twin-value"
 
 #: The letter's body. B's bytes equal A's once ``document.sha256`` leaves TWIN_PENDING.
 LETTER_BODY: bytes = b"Twin letter about the boiler service contract.\n"
@@ -171,6 +196,22 @@ class HouseholdCorpus:
     #: The owner's saved view, and M's in this household.
     view_id: int
     member_view_id: int
+    #: A project and a matter, each holding the letter.
+    project_id: int
+    project_slug: str
+    matter_id: int
+    matter_slug: str
+    #: A facet whose one value labels the letter and the money pair.
+    facet_id: int
+    facet_key: str
+    facet_value_id: int
+    #: A pending suggestion of a new value for that facet, on the letter.
+    suggestion_id: int
+    #: A saved chart of all the household's spending, split by sender.
+    chart_id: int
+    chart_name: str
+    #: An email selection trace: an email some of whose items were skipped.
+    trace_id: int
 
     @property
     def document_ids(self) -> frozenset[int]:
@@ -358,7 +399,34 @@ async def _household_corpus(
             uploader_id=author.user_id,
             deleted_at=DELETED_AT,
         )
-        session.add_all([letter_document, note, *money, deleted])
+        project = Project(
+            household_id=household_id,
+            slug=twin_value("project.slug", "twin-project", letter),
+            name=f"Twin project {marker}",
+            description=f"Twin project description {marker}",
+        )
+        matter = Matter(
+            household_id=household_id,
+            slug=twin_value("matter.slug", "twin-matter", letter),
+            name=f"Twin matter {marker}",
+            hint=f"Twin matter hint {marker}",
+        )
+        facet = Facet(
+            household_id=household_id,
+            key=twin_value("facet.key", "twin-facet", letter),
+            label="Twin facet",
+        )
+        session.add_all([project, matter, facet])
+        await session.flush()
+        letter_document.projects = [project]
+        letter_document.matters = [matter]
+        facet_value = FacetValue(
+            household_id=household_id,
+            facet_id=facet.id,
+            key=FACET_VALUE_KEY,
+            label=f"Twin value {marker}",
+        )
+        session.add_all([letter_document, note, *money, deleted, facet_value])
         await session.flush()
         _write_derived(stored.sha256, marker, data_dir)
         page_text = f"Twin page {marker}"
@@ -394,8 +462,48 @@ async def _household_corpus(
             filter_state={"q": marker},
             sort_order=0,
         )
+        chart = Chart(
+            household_id=household_id,
+            name=twin_value("chart.name", "Twin chart", letter),
+            question_text=f"Twin question {marker}",
+            rule={"all": []},
+            default_grain=Grain.MONTH,
+            default_split="sender",
+            display_currency="EUR",
+        )
+        suggestion = FacetValueSuggestion(
+            household_id=household_id,
+            facet_id=facet.id,
+            document_id=letter_document.id,
+            suggested_label=f"Twin suggestion {marker}",
+            reason=f"Twin reason {marker}",
+        )
+        trace = EmailSelectionTrace(
+            household_id=household_id,
+            message_id=held_message_id(marker, "trace"),
+            subject=f"Twin trace {marker}",
+            from_address=f"trace-{marker}@isolation.invalid",
+            decisions=[],
+        )
         session.add_all(
             [
+                FacetValueAlias(
+                    household_id=household_id,
+                    facet_value_id=facet_value.id,
+                    alias=f"twin alias {marker}",
+                ),
+                *(
+                    DocumentLabel(
+                        household_id=household_id,
+                        document_id=document.id,
+                        facet_id=facet.id,
+                        facet_value_id=facet_value.id,
+                    )
+                    for document in (letter_document, *money)
+                ),
+                chart,
+                suggestion,
+                trace,
                 DocumentPage(
                     household_id=household_id,
                     document_id=letter_document.id,
@@ -461,6 +569,17 @@ async def _household_corpus(
             member_thread_id=member_thread.id,
             view_id=view.id,
             member_view_id=member_view.id,
+            project_id=project.id,
+            project_slug=project.slug,
+            matter_id=matter.id,
+            matter_slug=matter.slug,
+            facet_id=facet.id,
+            facet_key=facet.key,
+            facet_value_id=facet_value.id,
+            suggestion_id=suggestion.id,
+            chart_id=chart.id,
+            chart_name=chart.name,
+            trace_id=trace.id,
         )
 
 
