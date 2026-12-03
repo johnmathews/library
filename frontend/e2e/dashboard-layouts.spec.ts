@@ -59,6 +59,31 @@ async function seedTwo(page: Page, marker: string): Promise<{ invoice: number; o
 
 const results = (page: Page) => page.getByTestId('dashboard-results')
 
+/**
+ * The layout the results settled on. Choosing the table renders it first; the
+ * fit check then measures the results area and, where the table does not
+ * fit, switches to the list a frame later. Reading `data-layout` straight
+ * away races that switch. This answers the list, a table that fits, or a
+ * table that scrolls sideways, which never counts as settled.
+ */
+async function settledLayout(page: Page): Promise<string> {
+  const layout = await results(page).getAttribute('data-layout')
+  if (layout !== 'table') return layout ?? ''
+  const overflow = await page
+    .getByTestId('doc-table')
+    .evaluate((el) => el.scrollWidth - el.clientWidth)
+    .catch(() => -1) // switched to the list between the two reads
+  return overflow === 0 ? 'table' : `table overflowing by ${overflow}px`
+}
+
+/** Wait for the table choice to settle on the table (where it fits) or the list. */
+async function waitForTableOrList(page: Page): Promise<string> {
+  await expect
+    .poll(() => settledLayout(page), { message: 'the table fits, or the list shows' })
+    .toMatch(/^(table|list)$/)
+  return settledLayout(page)
+}
+
 test('each layout shows the documents, opens one, and is remembered', async ({ page }, testInfo) => {
   await signIn(page)
   const marker = `layouts-${testInfo.project.name}-${Date.now()}`
@@ -72,15 +97,15 @@ test('each layout shows the documents, opens one, and is remembered', async ({ p
   for (const layout of ['tiles', 'table', 'list'] as const) {
     await page.getByTestId('layout-select').selectOption(layout)
     // The table needs room; a phone or tablet results area shows the list instead.
-    const shown = await results(page).getAttribute('data-layout')
-    expect(layout === 'table' ? ['table', 'list'] : [layout]).toContain(shown)
+    const shown = layout === 'table' ? await waitForTableOrList(page) : layout
+    await expect(results(page)).toHaveAttribute('data-layout', shown)
     await expect(page.getByTestId('doc-card')).toHaveCount(2)
 
     await page.locator(`#doc-card-${ids.other}`).getByRole('link').click()
     await expect(page).toHaveURL(new RegExp(`/documents/${ids.other}(\\?|$)`))
     await page.goBack()
     await expect(page.locator(`#doc-card-${ids.other}`)).toBeVisible()
-    await expect(results(page)).toHaveAttribute('data-layout', shown!)
+    await expect(results(page)).toHaveAttribute('data-layout', shown)
   }
 
   // The last choice (list) survives a reload.
@@ -100,17 +125,13 @@ test('the table shows where it fits and the list where it does not, keeping the 
   await expect(page.locator(`#doc-card-${ids.invoice}`)).toBeVisible()
   await page.getByTestId('layout-select').selectOption('table')
 
-  const width = await results(page).evaluate((el) => el.getBoundingClientRect().width)
-  const shown = await results(page).getAttribute('data-layout')
-  if (shown === 'table') {
-    // Where the table shows, it fits: no sideways scroll inside its card.
-    const overflow = await page
-      .getByTestId('doc-table')
-      .evaluate((el) => el.scrollWidth - el.clientWidth)
-    expect(overflow).toBe(0)
-  } else {
-    expect(shown).toBe('list')
+  // Where the table shows, it fits: no sideways scroll inside its card.
+  const shown = await waitForTableOrList(page)
+  if (shown === 'list') {
+    const width = await results(page).evaluate((el) => el.getBoundingClientRect().width)
     expect(width).toBeLessThan(960)
+  } else {
+    expect(shown).toBe('table')
   }
   // Either way the stored choice is still the table.
   await expect(page.getByTestId('layout-select')).toHaveValue('table')
