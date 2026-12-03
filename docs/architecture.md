@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: the households tables, the `household_id` column on every household-owned table, and the household columns on sessions, API tokens and OAuth grants, migration 0046). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's households block. Read migration 0046, `TENANT_TABLES` and the three household models in `models.py`, and `user_add` in `cli.py`; ran `tests/test_migrations.py`, `tests/test_db_roles.py` and `tests/test_cli.py`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: household-owned rows reference their parents by `(household_id, id)`, and names are unique per household, migration 0047; `POST /api/admin/users` adds the new user to household 1). Earlier the same day, §1.3: the households tables and the `household_id` column, migration 0046. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's households block. Read migration 0047, the composite keys, per-household uniques and pinned relationships in `models.py`, and `create_user` in `api/admin/users.py`; ran `tests/test_tenancy_schema.py`, `tests/test_migrations.py` and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -305,9 +305,8 @@ are stored as SHA-256 digests only:
 - `household_memberships` — which users belong to which household, keyed by
   `(household_id, user_id)`, each with a role: `owner`, `admin`, `member` or
   `viewer`. 0046 made every existing user a member of household 1: `owner` if
-  `users.is_admin`, otherwise `member`. `library user add` adds a new user to
-  household 1 the same way. A user created through `POST /api/admin/users`
-  gets no membership.
+  `users.is_admin`, otherwise `member`. `library user add` and
+  `POST /api/admin/users` add a new user to household 1 the same way.
 - `household_settings` — one row per household, keyed by `household_id`. It
   has no setting columns yet.
 
@@ -320,6 +319,25 @@ collection tables, facets and facet values, spend lines, document comments and
 Ask threads) also carry `UNIQUE (household_id, id)`, and `document_chunks` has
 a btree index on `(household_id, document_id)`. Users, credentials, OAuth
 clients, `fx_rates`, `instance_settings` and `eval_runs` stay instance-wide.
+
+A household-owned row references its parent by `(household_id, id)` (migration
+0047): `documents (household_id, sender_id)` references
+`senders (household_id, id)`, and the same holds for every reference between
+two household-owned tables. A row therefore cannot point into another
+household, whatever the application code does. Each composite key keeps the
+`ON DELETE` of the reference it shadows. Where that is `SET NULL` (a
+document's sender, recipient and kind), it clears only the reference column
+(`ON DELETE SET NULL (sender_id)`) and leaves `household_id`. The ORM
+relationships write only the reference column, never `household_id`. A link
+row the ORM writes for a document's tags, projects or matters gets its
+`household_id` from the column default.
+
+Names are unique per household (also migration 0047): sender and recipient
+names, the tag, kind, project and matter slugs, facet keys, chart names, a
+document's `sha256` and `paperless_id`, and the one open held email per
+Message-ID. The older single-column references and the instance-wide uniques
+are still in place alongside them, so for now each of those names is still
+unique across the whole instance.
 
 `sessions.active_household_id`, `api_tokens.household_id` and
 `oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.

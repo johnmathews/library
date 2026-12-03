@@ -198,6 +198,12 @@ filterwarnings = [
     # pytest to import starlette.testclient at config time, and that import emits
     # the very warning before the filter is active.
     "ignore:Using .httpx. with .starlette.testclient. is deprecated",
+    # Any SQLAlchemy warning fails the test that raised it, or collection when
+    # the mappers are configured at import. Relationships over the composite
+    # household keys (models.py) warn when two of them write the same column,
+    # and that must never pass quietly. Naming the category imports
+    # sqlalchemy.exc at config time, which warns about nothing.
+    "error::sqlalchemy.exc.SAWarning",
 ]
 
 [tool.coverage.run]
