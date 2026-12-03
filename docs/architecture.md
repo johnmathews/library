@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's money paragraph and §1.5.3's views paragraph. Read `tenancy.py` (`household_of`, `get_in_household`), migration 0051 and the money routers and modules; ran `tests/test_household_loads_guard.py` (red with `api/spending.py` added, before the code), `tests/test_get_in_household.py`, `tests/test_rls.py`, both isolation passes and the full backend suite. Earlier the same day: partial, scoped to §1.5.2's documents paragraph. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's household paragraph, §1.5.2's taxonomy sentence and §1.6's `households` row. Read `households/seed.py`, `taxonomy.py`, `projects.py`, `matters.py`, `filter_vocabulary.py`, the `facets` package, `extraction/apply.py` and migration 0052; ran `tests/test_household_loads_guard.py` (red on `importer/runner.py` when the taxonomy modules were added to it), `tests/test_household_seed.py`, `tests/test_taxonomy_households.py`, both isolation passes and the full backend suite. Earlier the same day: partial, scoped to §1.5.2's money paragraph and §1.5.3's views paragraph. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -178,13 +178,23 @@ re-derivable artifact.
   owner — creating a plain recipient from a high-confidence document-stated name
   when it matches no known person (see ingestion.md, "Applying results", and
   admin.md §1.2.4).
-- `kinds` — document type. Seeded: invoice, receipt, certificate, utility
-  bill, parking ticket, warranty, manual, reference, research, note, letter,
-  contract, ticket, other (general-reference kinds added in migration 0010
+- `kinds` — document type. Seeded in every household: invoice, receipt,
+  certificate, utility bill, parking ticket, warranty, manual, reference,
+  research, note, letter, contract, ticket, other (general-reference kinds added in migration 0010
   alongside `topics`), and `quote` (migration 0017). Users can add kinds
   inline via `POST /api/kinds` (slugified, case-insensitively deduped, with a
   near-duplicate guard). Quotes are estimates, **not** real expenditure, so
   they are excluded from spend totals (see [ask.md](ask.md)).
+
+**Per household.** The lookup tables (`senders`, `recipients`, `kinds`), the
+collections below (`tags`, `projects`, `matters`) and the facet vocabulary
+(§1.3.1) belong to a household, like the documents that point at them. A name,
+slug or facet key is unique within its household (migration 0052 dropped the
+instance-wide uniques; 0047's per-household ones stay), so two households can
+each have a sender or a kind of the same name, and every lookup, list and
+write names its household. A new household gets the default kinds and the
+shipped facet vocabulary from `library.households.seed.seed_household`;
+household 1 has them from its migrations.
 
 **Collections:**
 
@@ -562,7 +572,14 @@ So do the money routers: payments and spending (charts and spend lines), the
 admin currency routes, and the modules behind them (`money/payments`,
 `spend_lines`, `currencies`, `structured_query`'s money total). Their reads of
 the money views need no condition of their own, since the views filter by
-household themselves (§1.5.3). Code that needs the household itself, for a
+household themselves (§1.5.3). So do the taxonomy, projects, matters and
+facets routers, the admin taxonomy routes and the services behind them
+(`taxonomy`, `projects`, `matters`, `filter_vocabulary`, the `facets`
+package, and the sender, recipient, tag and kind lookups in
+`extraction/apply.py`): every select by name, slug or key carries the
+household, and every row they create names it. The admin taxonomy and
+currency routes take their advisory locks per household, through `lock_in_household`, as
+`pg_advisory_xact_lock(key, household_id)`. Code that needs the household itself, for a
 list or an aggregate, reads it with `household_of(session)`, which follows the
 same rule as `get_in_household` and raises `NoHouseholdError` with none.
 `tests/test_household_loads_guard.py` fails on any `session.get` on a
@@ -697,6 +714,7 @@ top-level modules.
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
+| `src/library/households/` | What a household starts with: `seed_household` gives a new one the default kinds and the shipped facet vocabulary, idempotently. |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
 | `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |

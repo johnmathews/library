@@ -1732,13 +1732,16 @@ async def _merge(session: AsyncSession, *document_ids: int) -> None:
 
 async def _tag(session: AsyncSession, document_id: int, slug: str) -> None:
     await session.execute(
-        text("INSERT INTO tags (slug, name) VALUES (:slug, :slug) ON CONFLICT (slug) DO NOTHING"),
+        text(
+            "INSERT INTO tags (household_id, slug, name) VALUES (1, :slug, :slug)"
+            " ON CONFLICT (household_id, slug) DO NOTHING"
+        ),
         {"slug": slug},
     )
     await session.execute(
         text(
             "INSERT INTO document_tags (document_id, tag_id) "
-            "SELECT :document_id, id FROM tags WHERE slug = :slug"
+            "SELECT :document_id, id FROM tags WHERE household_id = 1 AND slug = :slug"
         ),
         {"document_id": document_id, "slug": slug},
     )

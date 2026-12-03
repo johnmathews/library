@@ -19,10 +19,11 @@ from tests.isolation import ledger
 #: when the app filters it itself, and its probe then passes here too.
 RLS_ONLY: frozenset[str] = frozenset(
     {
-        # PATCH /api/documents/{document_id} is in ledger.UNSCOPED: the names an
-        # edit files collide with A's under the instance-wide uniques. The
-        # other documents, notes and comments routes load their rows through
-        # tenancy.get_in_household and filter their lists by household.
+        # The documents, notes and comments routes load their rows through
+        # tenancy.get_in_household and filter their lists by household; the
+        # taxonomy, projects, matters, facets and admin taxonomy routes filter
+        # every select by household as well, and so do the MCP list tools,
+        # which share their services.
         # held mail: no filter at all.
         "GET /api/held-emails",
         "GET /api/held-emails/{held_email_id}",
@@ -40,48 +41,11 @@ RLS_ONLY: frozenset[str] = frozenset(
         "PATCH /api/saved-views/{view_id}",
         "DELETE /api/saved-views/{view_id}",
         "POST /api/saved-views/reorder",
-        # taxonomy: the lists select every row, the colour edit loads the
-        # sender with session.get.
-        "GET /api/kinds",
-        "GET /api/senders",
-        "GET /api/recipients",
-        "GET /api/tags",
-        "PATCH /api/senders/{sender_id}",
-        # projects and matters: found by slug alone.
-        "GET /api/projects",
-        "GET /api/projects/{slug}",
-        "PATCH /api/projects/{slug}",
-        "DELETE /api/projects/{slug}",
-        "GET /api/matters",
-        "GET /api/matters/{slug}",
-        "PATCH /api/matters/{slug}",
-        "DELETE /api/matters/{slug}",
-        # facets: found by key, documents and suggestions by id; the label
-        # counts read every household's labels. GET /api/facets/counts left:
-        # it reads the money views, which filter by household (0051).
-        "GET /api/facets",
-        "GET /api/facets/label-counts",
-        "POST /api/facets/{facet_key}/values",
-        "PATCH /api/facets/{facet_key}/values/{value_key}",
-        "POST /api/facets/{facet_key}/values/{value_key}/aliases",
-        "POST /api/facets/{facet_key}/values/{value_key}/merge",
-        "DELETE /api/facets/{facet_key}/values/{value_key}",
-        "GET /api/documents/{document_id}/labels",
-        "PUT /api/documents/{document_id}/labels",
-        "GET /api/facet-suggestions",
-        "POST /api/facet-suggestions/{suggestion_id}/accept",
-        "POST /api/facet-suggestions/{suggestion_id}/dismiss",
         # settings: the recent skips select every trace.
         "GET /api/settings/email-triage/recent-skips",
-        # admin: kinds by slug, senders and recipients by id (a reassignment
-        # target too).
-        "PATCH /api/admin/kinds/{slug}",
-        "DELETE /api/admin/kinds/{slug}",
-        "DELETE /api/admin/senders/{sender_id}",
-        "DELETE /api/admin/recipients/{recipient_id}",
-        # MCP: every tool session reads with no household predicate of its own;
-        # the documents by id with session.get, the lists, searches, statistics,
-        # library context and money_query over every row the role can see.
+        # MCP: these tools read with no household predicate of their own: the
+        # documents by id with session.get, the searches, statistics, library
+        # context and money_query over every row the role can see.
         # create_note stamps the call's household and is isolated here too, and
         # add_comment goes through comments_service, which loads the document
         # with tenancy.get_in_household.
@@ -92,13 +56,12 @@ RLS_ONLY: frozenset[str] = frozenset(
         "mcp.semantic_search",
         "mcp.library_stats",
         "mcp.get_library_context",
-        "mcp.list_kinds",
-        "mcp.list_senders",
-        "mcp.list_recipients",
-        "mcp.list_tags",
-        "mcp.list_projects",
-        "mcp.list_matters",
         "mcp.money_query",
+        # matching: a member's own recipient is found by user alone
+        # (get_or_create_user_recipient), so M's recipient in B is M's in A.
+        # The names it files are unique per household, so it no longer
+        # collides in the default pass.
+        "matching.recipient",
     }
 )
 
@@ -109,7 +72,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 74
+LEDGER_BASELINE: int = 30
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-03 (`eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier, 2026-11-07, §1.4: each turn records its backend, token split and model calls, migration 0043. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/cli.py` change: the new `storage adopt-legacy` command and the household filter in `sweep-encrypted`, neither of which this doc describes; `eval_disclosure`, `eval_recall` and `_run_rolled_back` are unchanged. Read the diff of `cli.py`; ran `tests/test_cli.py` and `tests/test_cli_storage.py`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in). Earlier the same day: `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `filter_vocabulary.py` change: `unknown_filter_values` names the household in each lookup, so a value only another household has is unknown, as the money-tool paragraph of the tool list now says. Read the diff; ran `tests/test_ask_tool_filters.py`, the MCP isolation probes in both passes and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -128,7 +128,7 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    carry *all* of them). Blank strings and empty lists — which the model does
    send — are treated as absent, and so is a `facets` entry whose key or value
    is blank: a filter coerced to `""` would match no document and narrow a total
-   to zero, which reads exactly like a real answer of nothing. A kind, tag, project, matter, facet or facet value the archive does not have is refused instead: the tool
+   to zero, which reads exactly like a real answer of nothing. A kind, tag, project, matter, facet or facet value the household's archive does not have is refused instead: the tool
    returns `{"error": ...}` naming only the unknown values (a concept word as `kind` gets
    the `CONCEPT_TO_KIND` slug) and pointing at the Archive context block, the same check as
    MCP `money_query` (`filter_vocabulary.unknown_filter_values`). `semantic_search` stays

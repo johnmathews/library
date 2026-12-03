@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
-**Status:** active. **Last updated:** 2026-12-03 (the import's dedup steps: a paperless id is unique within a household, and the importer looks for an earlier import only in the household it imports into). Earlier the same day, §1.2: `--household` names the household the import files into, default 1. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the dedup steps (paperless id and content hash). Read `_existing_by_paperless_id` in `importer/runner.py` and migration `0050_household_dedup_keys.py`; ran `tests/test_importer.py`, `tests/test_cli.py` and `tests/isolation/test_collisions.py::test_paperless_id` in both passes, seen red in the bypass pass with the household filter taken out. The covered `cli.py` change (`storage adopt-legacy`, `sweep-encrypted`) touches no import command. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3.1: senders, kinds and tags are found or created in the household being imported into). Earlier the same day: a paperless id is unique within a household, and the importer looks for an earlier import only in that household; §1.2: `--household` names the household the import files into, default 1. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `importer/runner.py` change: the tag and kind lookups and the tag insert name the household, the sender goes through `extraction.apply.upsert_sender`, which does too, and the linked-documents pass loads each document through `tenancy.get_in_household`. Read the diff; ran `tests/test_importer.py`, `tests/test_household_loads_guard.py` and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running
@@ -115,6 +115,10 @@ Downloads run with small concurrency (4); trashed documents
 | `added`, `archive_serial_number`, notes | `extra["paperless"]` (`added`, `asn`, `notes`) |
 | paperless id, document type name | always in `extra["paperless"]` as `id`; `document_type` when the document has one |
 | trashed (`deleted_at` set) | skipped |
+
+Senders, kinds and tags are the household's: a correspondent, document type
+or tag is matched against, and created in, the household being imported into
+only, so another household's sender or tag of the same name is never reused.
 
 Every field migrated from paperless is listed in
 `extra["user_edited_fields"]`, so later Claude extraction fills gaps but never

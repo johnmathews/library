@@ -603,9 +603,31 @@ async def worker_database(
     get_settings.cache_clear()
 
 
+async def seed_new_household(database_url: str, household_id: int) -> None:
+    """Give ``household_id`` what a new household starts with, as the owner.
+
+    ``households.seed.seed_household``: the default kinds and the facet
+    vocabulary. On the owner's connection, which row-level security does not
+    bind, and with no household set, so the seed must name the household
+    itself.
+    """
+    from library.households.seed import seed_household
+
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            await seed_household(session, household_id)
+    finally:
+        await engine.dispose()
+
+
 @pytest.fixture
 def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
-    """A second household, inserted as the owner and removed again after the test.
+    """A second household, inserted and seeded as the owner, removed again after the test.
+
+    Seeded as a new household is (``seed_new_household``): the same default
+    kinds and facet vocabulary household 1 has, so the two share every kind
+    slug and facet key.
 
     ``households`` is never truncated between tests (household 1 must
     survive), so this fixture deletes the household's own rows, children
@@ -619,6 +641,7 @@ def second_household(api_database_url: str, _api_truncate_connection: Any) -> It
     assert row is not None
     household_id = int(row[0])
     assert household_id != 1
+    asyncio.run(seed_new_household(api_database_url, household_id))
     yield household_id
     tenant = [
         table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.config import Settings
 from library.facets.apply import label_and_apply
 from library.models import Document, DocumentLabel
+from library.tenancy import household_of
 
 logger = logging.getLogger(__name__)
 
@@ -17,14 +18,18 @@ logger = logging.getLogger(__name__)
 async def documents_needing_labels(
     session: AsyncSession, *, relabel: bool, limit: int | None
 ) -> list[int]:
-    """Non-deleted document ids to label, oldest first.
+    """The household's non-deleted document ids to label, oldest first.
 
     Without ``relabel``, a document carrying ANY label is skipped, which is what
     makes the command safe to re-run after adding a facet: it picks up only what
     has never been labelled.
     """
     has_label = exists().where(DocumentLabel.document_id == Document.id)
-    statement = select(Document.id).where(Document.deleted_at.is_(None)).order_by(Document.id)
+    statement = (
+        select(Document.id)
+        .where(Document.household_id == household_of(session), Document.deleted_at.is_(None))
+        .order_by(Document.id)
+    )
     if not relabel:
         statement = statement.where(~has_label)
     if limit is not None:

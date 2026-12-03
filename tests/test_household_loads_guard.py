@@ -8,12 +8,15 @@ rows through ``tenancy.get_in_household`` instead (docs/architecture.md
 ``.get_one(...)`` whose first argument is a model in ``TENANT_TABLES``.
 
 The list is explicit, not all of ``src/``: the search, Ask, saved-view, MCP,
-held-mail, job, taxonomy and admin taxonomy modules still use ``session.get``
-until their own app filters land. Each of those changes adds its modules
-here. The documents, notes and comments modules were first; the money
-modules (payments, charts, spend lines, currencies and the money total)
-followed. ``money/backfill.py`` is not guarded: the amount backfill is an
-operator command that works across every household on the system role.
+held-mail and job modules still use ``session.get`` until their own app
+filters land. Each of those changes adds its modules here. The documents,
+notes and comments modules were first; the money modules (payments, charts,
+spend lines, currencies and the money total) followed, then the taxonomy and
+vocabulary (kinds, senders, recipients, tags, projects, matters and facets,
+their routes, the admin taxonomy routes, the extraction and import paths
+that file a document under them, and household seeding).
+``money/backfill.py`` is not guarded: the amount backfill is an operator
+command that works across every household on the system role.
 """
 
 import ast
@@ -47,6 +50,25 @@ GUARDED: tuple[str, ...] = (
     "src/library/currencies.py",
     "src/library/fx_admin.py",
     "src/library/structured_query.py",
+    "src/library/taxonomy.py",
+    "src/library/projects.py",
+    "src/library/matters.py",
+    "src/library/filter_vocabulary.py",
+    "src/library/matter_classifier.py",
+    "src/library/api/taxonomy.py",
+    "src/library/api/projects.py",
+    "src/library/api/matters.py",
+    "src/library/api/facets.py",
+    "src/library/api/admin/_base.py",
+    "src/library/api/admin/taxonomy.py",
+    "src/library/facets/apply.py",
+    "src/library/facets/backfill.py",
+    "src/library/facets/recipients.py",
+    "src/library/facets/seed.py",
+    "src/library/facets/vocabulary.py",
+    "src/library/extraction/apply.py",
+    "src/library/importer/runner.py",
+    "src/library/households/seed.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

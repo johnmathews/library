@@ -38,24 +38,21 @@ stores its files under its own root, and B's twin letter now has A's exact
 bytes, so the purge probe purges a file A shares. The chart-name collisions
 (``POST /api/spending`` and the rename in ``PATCH /api/spending/{chart_id}``)
 left when a chart's name became unique per household (migration 0051).
+The taxonomy collisions (creating a kind, project, matter, facet, sender or
+recipient under A's name, slug or key, the admin sender and recipient
+renames, ``PATCH /api/documents/{document_id}`` naming A's sender, recipient
+or tag, and ``matching.recipient``) left when those names, slugs and keys
+became unique per household (migration 0052).
 ``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
 ledgered in the pass that judges the app's own filters alone.
 
 Every ledgered id has a probe, and each still leaks here:
 
 - the jobs routes, which read Procrastinate's tables with no household filter;
-- every route that creates or renames a row under a name or slug still
-  unique across the instance (``corpus.TWIN_PENDING``): B writing a value
-  only A holds gets a ``409`` or a ``500`` where a value no one holds gets a
-  ``2xx``.
-  ``PATCH /api/documents/{document_id}`` is back for this reason: naming a
-  sender, recipient or tag A holds files a new row that collides;
 - ``GET /api/events`` and ``sse``: the broker hands every payload to every
   open stream;
 - ``matching.user``: ``users`` has no household, so a name or forwarding
-  address resolves to any household's user; ``matching.recipient``: a
-  recipient name or a member's recipient collides with B's under the
-  instance-wide name unique;
+  address resolves to any household's user;
 - ``email.routing``: the poll files every message in one configured
   household, whatever it is addressed to.
 """
@@ -77,17 +74,7 @@ _ENTRIES: dict[str, Mark] = {
     "GET /api/events": RECIPE,
     "GET /api/jobs": RECIPE,
     "GET /api/jobs/task-names": RECIPE,
-    "PATCH /api/admin/recipients/{recipient_id}": RECIPE,
-    "PATCH /api/admin/senders/{sender_id}": RECIPE,
-    "PATCH /api/documents/{document_id}": RECIPE,
-    "POST /api/admin/recipients": RECIPE,
-    "POST /api/admin/senders": RECIPE,
-    "POST /api/facets": RECIPE,
-    "POST /api/kinds": RECIPE,
-    "POST /api/matters": RECIPE,
-    "POST /api/projects": RECIPE,
     "email.routing": RECIPE,
-    "matching.recipient": RECIPE,
     "matching.user": RECIPE,
     "sse": RECIPE,
 }
@@ -225,7 +212,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 16
+LEDGER_BASELINE: int = 6
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

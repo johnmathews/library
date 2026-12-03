@@ -390,7 +390,9 @@ def test_projects_slug_unique_and_archived_at_nullable(migrated_database_url: st
         WHERE rel.relname = 'projects' AND con.contype = 'u'
         """,
     )
-    assert ("uq_projects_slug",) in unique
+    # Unique within the household since 0052, which dropped `uq_projects_slug`.
+    assert ("uq_projects_household_id_slug",) in unique
+    assert ("uq_projects_slug",) not in unique
 
 
 def test_document_projects_project_id_index_exists(migrated_database_url: str) -> None:
@@ -577,7 +579,9 @@ def test_recipients_table_and_john_seeded(migrated_database_url: str) -> None:
         WHERE rel.relname = 'recipients' AND con.contype = 'u'
         """,
     )
-    assert ("uq_recipients_name",) in unique
+    # Unique within the household since 0052, which dropped `uq_recipients_name`.
+    assert ("uq_recipients_household_id_name",) in unique
+    assert ("uq_recipients_name",) not in unique
     recipient_names = {
         str(name)
         for name in asyncio.run(
@@ -870,6 +874,119 @@ def test_0051_downgrade_fails_once_two_households_share_a_chart_name(
         (1, "Groceries"),
         (2, "Groceries"),
     ]
+
+
+#: The seven instance-wide uniques 0052 drops: ``(name, table, column)``.
+_TAXONOMY_UNIQUES: tuple[tuple[str, str, str], ...] = (
+    ("uq_senders_name", "senders", "name"),
+    ("uq_recipients_name", "recipients", "name"),
+    ("uq_tags_slug", "tags", "slug"),
+    ("uq_kinds_slug", "kinds", "slug"),
+    ("uq_projects_slug", "projects", "slug"),
+    ("uq_matters_slug", "matters", "slug"),
+    ("facets_key", "facets", "key"),
+)
+
+#: Every unique constraint on the seven taxonomy tables, with its definition.
+_TAXONOMY_UNIQUES_STATE = """
+SELECT rel.relname, con.conname, pg_get_constraintdef(con.oid)
+FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
+WHERE con.contype = 'u'
+  AND rel.relname IN ('senders', 'recipients', 'tags', 'kinds', 'projects', 'matters', 'facets')
+ORDER BY rel.relname, con.conname
+"""
+
+
+def test_0052_round_trip_restores_the_taxonomy_uniques(admin_database_url: str) -> None:
+    """0052 -> 0051 -> 0052, twice. The upgrade leaves the per-household uniques
+    alone on the seven taxonomy tables; the downgrade gives back exactly what a
+    database migrated straight to 0051 has, the seven instance-wide uniques with
+    their names and definitions."""
+    original = create_database(admin_database_url, "library_taxonomy_at_0051")
+    command.upgrade(alembic_config(original), "0051")
+    at_0051 = fetch_all(original, _TAXONOMY_UNIQUES_STATE)
+    names_0051 = {row[1] for row in at_0051}
+    for name, table, column in _TAXONOMY_UNIQUES:
+        assert (table, name, f"UNIQUE ({column})") in at_0051, name
+
+    roundtrip = create_database(admin_database_url, "library_taxonomy_roundtrip")
+    config = alembic_config(roundtrip)
+    command.upgrade(config, "0052")
+    at_0052 = fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE)
+    dropped = {name for name, _, _ in _TAXONOMY_UNIQUES}
+    assert {row[1] for row in at_0052} == names_0051 - dropped
+    replacements = {f"uq_{table}_household_id_{column}" for _, table, column in _TAXONOMY_UNIQUES}
+    assert {(row[0], row[2]) for row in at_0052 if row[1] in replacements} == {
+        (table, f"UNIQUE (household_id, {column})") for _, table, column in _TAXONOMY_UNIQUES
+    }
+
+    for _ in range(2):
+        command.downgrade(config, "0051")
+        assert fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE) == at_0051
+        command.upgrade(config, "0052")
+        assert fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE) == at_0052
+
+
+@pytest.mark.parametrize(
+    ("table", "replacement"),
+    [
+        ("kinds", "uq_kinds_household_id_slug"),
+        ("facets", "uq_facets_household_id_key"),
+        ("recipients", "uq_recipients_household_id_name"),
+    ],
+)
+def test_0052_refuses_to_drop_a_taxonomy_unique_without_its_replacement(
+    admin_database_url: str, table: str, replacement: str
+) -> None:
+    """With a per-household unique missing, dropping the instance-wide one beside
+    it would leave the name unique nowhere: the upgrade refuses, names the
+    missing one, and drops none of the seven."""
+    url = create_database(admin_database_url, f"library_taxonomy_guard_{table}")
+    config = alembic_config(url)
+    command.upgrade(config, "0051")
+    asyncio.run(_execute(url, [f"ALTER TABLE {table} DROP CONSTRAINT {replacement}"]))
+
+    with pytest.raises(RuntimeError, match=replacement):
+        command.upgrade(config, "0052")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0051",)]
+    names = {row[1] for row in fetch_all(url, _TAXONOMY_UNIQUES_STATE)}
+    assert {name for name, _, _ in _TAXONOMY_UNIQUES} <= names
+
+
+@pytest.mark.parametrize(
+    ("shared", "unique"),
+    [
+        ("INSERT INTO senders (household_id, name) VALUES ({h}, 'Twin Energy Co')", "senders"),
+        (
+            "INSERT INTO kinds (household_id, slug, name) VALUES ({h}, 'invoice', 'Invoice')",
+            "kinds",
+        ),
+        ("INSERT INTO facets (household_id, key, label) VALUES ({h}, 'category', 'C')", "facets"),
+    ],
+)
+def test_0052_downgrade_fails_once_two_households_share_a_value(
+    admin_database_url: str, shared: str, unique: str
+) -> None:
+    """The way back is closed once two households hold the same name, slug or
+    key: the downgrade cannot recreate the instance-wide unique, and nothing
+    changes. A second household seeded with the default kinds is already such
+    a pair (``invoice``, which household 1 has from 0001)."""
+    url = create_database(admin_database_url, f"library_taxonomy_shared_{unique}")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    statements = ["INSERT INTO households (id, name) VALUES (2, 'second')"]
+    if unique != "kinds":
+        statements.append(shared.format(h=1))
+    statements.append(shared.format(h=2))
+    asyncio.run(_execute(url, statements))
+    before = fetch_all(url, _TAXONOMY_UNIQUES_STATE)
+
+    with pytest.raises(IntegrityError, match="could not create unique index"):
+        command.downgrade(config, "0051")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0052",)]
+    assert fetch_all(url, _TAXONOMY_UNIQUES_STATE) == before
 
 
 # The release that added the subscription backend (#76) merged at this instant;

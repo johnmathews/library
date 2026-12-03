@@ -5,6 +5,14 @@ One shared implementation behind two surfaces — the REST endpoints
 and the MCP ``list_kinds``/``list_senders``/``list_recipients``/``list_tags``
 tools — so the counting rules (deleted documents excluded, zero-count
 entries included) cannot drift apart.
+
+Kinds, senders, recipients and tags belong to a household, and every query
+here names it: the household the session works in
+(:func:`~library.tenancy.household_of`). A row is loaded by id with
+:func:`~library.tenancy.get_in_household`, so another household's id is
+``not_found`` exactly like an id no row has. Names and slugs are unique within
+a household only, so a lookup by name that left the household out would find
+two rows once two households share one.
 """
 
 import re
@@ -15,6 +23,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import Document, Kind, Recipient, Sender, Tag, document_tags
+from library.tenancy import get_in_household, household_of
 
 
 @dataclass(frozen=True)
@@ -133,14 +142,18 @@ class TagCount:
 
 
 async def list_kinds(session: AsyncSession) -> list[KindCount]:
-    """All kinds ordered by slug; counts exclude soft-deleted documents."""
+    """The household's kinds ordered by slug; counts exclude soft-deleted documents."""
+    household = household_of(session)
     statement = (
         select(Kind.slug, Kind.name, func.count(Document.id))
         .join(
             Document,
-            (Document.kind_id == Kind.id) & Document.deleted_at.is_(None),
+            (Document.kind_id == Kind.id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Kind.household_id == household)
         .group_by(Kind.id)
         .order_by(Kind.slug)
     )
@@ -183,7 +196,10 @@ async def create_kind(session: AsyncSession, name: str) -> CreateKindResult:
 
     slug = slugify_kind(cleaned)
     normalised = cleaned.lower()
-    existing_kinds = (await session.execute(select(Kind))).scalars().all()
+    household = household_of(session)
+    existing_kinds = (
+        (await session.execute(select(Kind).where(Kind.household_id == household))).scalars().all()
+    )
 
     for kind in existing_kinds:
         if kind.slug == slug or kind.name.lower() == normalised:
@@ -192,7 +208,7 @@ async def create_kind(session: AsyncSession, name: str) -> CreateKindResult:
         if _is_near_duplicate(kind.name.lower(), normalised):
             return CreateKindResult(status="near_duplicate", existing=kind)
 
-    kind = Kind(slug=slug, name=standardize_kind_name(cleaned))
+    kind = Kind(household_id=household, slug=slug, name=standardize_kind_name(cleaned))
     session.add(kind)
     await session.commit()
     await session.refresh(kind)
@@ -200,14 +216,18 @@ async def create_kind(session: AsyncSession, name: str) -> CreateKindResult:
 
 
 async def list_senders(session: AsyncSession) -> list[SenderCount]:
-    """All senders ordered by name; counts exclude soft-deleted documents."""
+    """The household's senders ordered by name; counts exclude soft-deleted documents."""
+    household = household_of(session)
     statement = (
         select(Sender.id, Sender.name, Sender.colour, func.count(Document.id))
         .join(
             Document,
-            (Document.sender_id == Sender.id) & Document.deleted_at.is_(None),
+            (Document.sender_id == Sender.id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Sender.household_id == household)
         .group_by(Sender.id)
         .order_by(Sender.name)
     )
@@ -219,14 +239,18 @@ async def list_senders(session: AsyncSession) -> list[SenderCount]:
 
 
 async def list_recipients(session: AsyncSession) -> list[RecipientCount]:
-    """All recipients ordered by name; counts exclude soft-deleted documents."""
+    """The household's recipients ordered by name; counts exclude soft-deleted documents."""
+    household = household_of(session)
     statement = (
         select(Recipient.id, Recipient.name, func.count(Document.id))
         .join(
             Document,
-            (Document.recipient_id == Recipient.id) & Document.deleted_at.is_(None),
+            (Document.recipient_id == Recipient.id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Recipient.household_id == household)
         .group_by(Recipient.id)
         .order_by(Recipient.name)
     )
@@ -296,7 +320,11 @@ async def _recipient_document_count(session: AsyncSession, recipient_id: int) ->
         await session.execute(
             select(func.count())
             .select_from(Document)
-            .where(Document.recipient_id == recipient_id, Document.deleted_at.is_(None))
+            .where(
+                Document.household_id == household_of(session),
+                Document.recipient_id == recipient_id,
+                Document.deleted_at.is_(None),
+            )
         )
     ).scalar_one()
 
@@ -315,13 +343,14 @@ async def rename_recipient(
     cleaned = new_name.strip()
     if not cleaned:
         return RenameResult(status="empty_name")
-    recipient = await session.get(Recipient, recipient_id)
+    recipient = await get_in_household(session, Recipient, recipient_id)
     if recipient is None:
         return RenameResult(status="not_found")
 
     target = (
         await session.execute(
             select(Recipient).where(
+                Recipient.household_id == recipient.household_id,
                 func.lower(Recipient.name) == cleaned.lower(),
                 Recipient.id != recipient_id,
             )
@@ -336,7 +365,10 @@ async def rename_recipient(
         # the FK's ON DELETE SET NULL) onto the surviving target, then drop this one.
         await session.execute(
             update(Document)
-            .where(Document.recipient_id == recipient_id)
+            .where(
+                Document.household_id == recipient.household_id,
+                Document.recipient_id == recipient_id,
+            )
             .values(recipient_id=target.id)
         )
         await session.delete(recipient)
@@ -360,7 +392,7 @@ async def reassign_and_delete_recipient(
     refused (``in_use``); otherwise the documents are moved (to the target, or to
     NULL) and the recipient removed.
     """
-    recipient = await session.get(Recipient, recipient_id)
+    recipient = await get_in_household(session, Recipient, recipient_id)
     if recipient is None:
         return DeleteResult(status="not_found")
 
@@ -369,7 +401,7 @@ async def reassign_and_delete_recipient(
     if target_id is not None:
         if target_id == recipient_id:
             return DeleteResult(status="self_reassign")
-        if await session.get(Recipient, target_id) is None:
+        if await get_in_household(session, Recipient, target_id) is None:
             return DeleteResult(status="target_not_found")
 
     count = await _recipient_document_count(session, recipient_id)
@@ -378,7 +410,12 @@ async def reassign_and_delete_recipient(
 
     # Move every document (incl. soft-deleted) off this recipient before deleting.
     await session.execute(
-        update(Document).where(Document.recipient_id == recipient_id).values(recipient_id=target_id)
+        update(Document)
+        .where(
+            Document.household_id == recipient.household_id,
+            Document.recipient_id == recipient_id,
+        )
+        .values(recipient_id=target_id)
     )
     await session.delete(recipient)
     await session.commit()
@@ -390,19 +427,24 @@ async def create_recipient(session: AsyncSession, name: str) -> "CreateEntityRes
 
     Trims and collapses whitespace; an existing case-insensitive name match is
     returned (``exists``) rather than creating a duplicate (the ``name`` column
-    is unique). Owns its transaction, mirroring the other reference CRUD.
+    is unique within the household). Owns its transaction, mirroring the other
+    reference CRUD.
     """
     cleaned = " ".join(name.split())
     if not cleaned:
         return CreateEntityResult(status="empty_name")
+    household = household_of(session)
     existing = (
         await session.execute(
-            select(Recipient).where(func.lower(Recipient.name) == cleaned.lower())
+            select(Recipient).where(
+                Recipient.household_id == household,
+                func.lower(Recipient.name) == cleaned.lower(),
+            )
         )
     ).scalar_one_or_none()
     if existing is not None:
         return CreateEntityResult(status="exists", entity=existing)
-    recipient = Recipient(name=cleaned)
+    recipient = Recipient(household_id=household, name=cleaned)
     session.add(recipient)
     await session.commit()
     await session.refresh(recipient)
@@ -412,7 +454,8 @@ async def create_recipient(session: AsyncSession, name: str) -> "CreateEntityRes
 # ------------------------------------------------------------- sender management
 #
 # Admin-only mutations behind POST/PATCH/DELETE /api/admin/senders, mirroring the
-# recipient CRUD above (Sender has the same shape: unique name, Document.sender_id
+# recipient CRUD above (Sender has the same shape: a name unique in the household,
+# Document.sender_id
 # nullable ON DELETE SET NULL). Each service owns its transaction.
 
 
@@ -422,7 +465,11 @@ async def sender_document_count(session: AsyncSession, sender_id: int) -> int:
         await session.execute(
             select(func.count())
             .select_from(Document)
-            .where(Document.sender_id == sender_id, Document.deleted_at.is_(None))
+            .where(
+                Document.household_id == household_of(session),
+                Document.sender_id == sender_id,
+                Document.deleted_at.is_(None),
+            )
         )
     ).scalar_one()
 
@@ -432,12 +479,17 @@ async def create_sender(session: AsyncSession, name: str) -> "CreateEntityResult
     cleaned = " ".join(name.split())
     if not cleaned:
         return CreateEntityResult(status="empty_name")
+    household = household_of(session)
     existing = (
-        await session.execute(select(Sender).where(func.lower(Sender.name) == cleaned.lower()))
+        await session.execute(
+            select(Sender).where(
+                Sender.household_id == household, func.lower(Sender.name) == cleaned.lower()
+            )
+        )
     ).scalar_one_or_none()
     if existing is not None:
         return CreateEntityResult(status="exists", entity=existing)
-    sender = Sender(name=cleaned)
+    sender = Sender(household_id=household, name=cleaned)
     session.add(sender)
     await session.commit()
     await session.refresh(sender)
@@ -466,13 +518,14 @@ async def rename_sender(
     cleaned = new_name.strip()
     if not cleaned:
         return SenderRenameResult(status="empty_name")
-    sender = await session.get(Sender, sender_id)
+    sender = await get_in_household(session, Sender, sender_id)
     if sender is None:
         return SenderRenameResult(status="not_found")
 
     target = (
         await session.execute(
             select(Sender).where(
+                Sender.household_id == sender.household_id,
                 func.lower(Sender.name) == cleaned.lower(),
                 Sender.id != sender_id,
             )
@@ -484,7 +537,9 @@ async def rename_sender(
             count = await sender_document_count(session, target.id)
             return SenderRenameResult(status="collision", sender=target, document_count=count)
         await session.execute(
-            update(Document).where(Document.sender_id == sender_id).values(sender_id=target.id)
+            update(Document)
+            .where(Document.household_id == sender.household_id, Document.sender_id == sender_id)
+            .values(sender_id=target.id)
         )
         await session.delete(sender)
         await session.commit()
@@ -502,7 +557,7 @@ async def reassign_and_delete_sender(
 
     Three-state ``reassign_to`` exactly as :func:`reassign_and_delete_recipient`.
     """
-    sender = await session.get(Sender, sender_id)
+    sender = await get_in_household(session, Sender, sender_id)
     if sender is None:
         return DeleteResult(status="not_found")
 
@@ -511,7 +566,7 @@ async def reassign_and_delete_sender(
     if target_id is not None:
         if target_id == sender_id:
             return DeleteResult(status="self_reassign")
-        if await session.get(Sender, target_id) is None:
+        if await get_in_household(session, Sender, target_id) is None:
             return DeleteResult(status="target_not_found")
 
     count = await sender_document_count(session, sender_id)
@@ -519,7 +574,9 @@ async def reassign_and_delete_sender(
         return DeleteResult(status="in_use", document_count=count)
 
     await session.execute(
-        update(Document).where(Document.sender_id == sender_id).values(sender_id=target_id)
+        update(Document)
+        .where(Document.household_id == sender.household_id, Document.sender_id == sender_id)
+        .values(sender_id=target_id)
     )
     await session.delete(sender)
     await session.commit()
@@ -529,7 +586,8 @@ async def reassign_and_delete_sender(
 # --------------------------------------------------------------- kind management
 #
 # Admin-only mutations behind PATCH/DELETE /api/admin/kinds/{slug}. Kinds are
-# identified by their stable, unique ``slug``: rename edits the display ``name``
+# identified by their stable ``slug``, unique in the household: rename edits the
+# display ``name``
 # only (the slug never changes, so anything keyed on it keeps working), and there
 # is no name-merge — a name collision with another kind is refused. Delete
 # reassigns Document.kind_id (target named by slug) exactly like the others.
@@ -541,7 +599,11 @@ async def _kind_document_count(session: AsyncSession, kind_id: int) -> int:
         await session.execute(
             select(func.count())
             .select_from(Document)
-            .where(Document.kind_id == kind_id, Document.deleted_at.is_(None))
+            .where(
+                Document.household_id == household_of(session),
+                Document.kind_id == kind_id,
+                Document.deleted_at.is_(None),
+            )
         )
     ).scalar_one()
 
@@ -573,13 +635,20 @@ async def rename_kind(session: AsyncSession, slug: str, new_name: str) -> KindRe
     cleaned = standardize_kind_name(new_name) if new_name.strip() else ""
     if not cleaned:
         return KindRenameResult(status="empty_name")
-    kind = (await session.execute(select(Kind).where(Kind.slug == slug))).scalar_one_or_none()
+    household = household_of(session)
+    kind = (
+        await session.execute(select(Kind).where(Kind.household_id == household, Kind.slug == slug))
+    ).scalar_one_or_none()
     if kind is None:
         return KindRenameResult(status="not_found")
 
     target = (
         await session.execute(
-            select(Kind).where(func.lower(Kind.name) == cleaned.lower(), Kind.slug != slug)
+            select(Kind).where(
+                Kind.household_id == household,
+                func.lower(Kind.name) == cleaned.lower(),
+                Kind.slug != slug,
+            )
         )
     ).scalar_one_or_none()
     if target is not None:
@@ -600,7 +669,10 @@ async def reassign_and_delete_kind(
     :data:`UNSET`). Behaviour otherwise matches
     :func:`reassign_and_delete_recipient`.
     """
-    kind = (await session.execute(select(Kind).where(Kind.slug == slug))).scalar_one_or_none()
+    household = household_of(session)
+    kind = (
+        await session.execute(select(Kind).where(Kind.household_id == household, Kind.slug == slug))
+    ).scalar_one_or_none()
     if kind is None:
         return DeleteResult(status="not_found")
 
@@ -610,7 +682,9 @@ async def reassign_and_delete_kind(
         if reassign_to == slug:
             return DeleteResult(status="self_reassign")
         target = (
-            await session.execute(select(Kind).where(Kind.slug == reassign_to))
+            await session.execute(
+                select(Kind).where(Kind.household_id == household, Kind.slug == reassign_to)
+            )
         ).scalar_one_or_none()
         if target is None:
             return DeleteResult(status="target_not_found")
@@ -621,7 +695,9 @@ async def reassign_and_delete_kind(
         return DeleteResult(status="in_use", document_count=count)
 
     await session.execute(
-        update(Document).where(Document.kind_id == kind.id).values(kind_id=target_id)
+        update(Document)
+        .where(Document.household_id == household, Document.kind_id == kind.id)
+        .values(kind_id=target_id)
     )
     await session.delete(kind)
     await session.commit()
@@ -629,15 +705,19 @@ async def reassign_and_delete_kind(
 
 
 async def list_tags(session: AsyncSession) -> list[TagCount]:
-    """All tags ordered by name; counts exclude soft-deleted documents."""
+    """The household's tags ordered by name; counts exclude soft-deleted documents."""
+    household = household_of(session)
     statement = (
         select(Tag.slug, Tag.name, func.count(Document.id))
         .join(document_tags, document_tags.c.tag_id == Tag.id, isouter=True)
         .join(
             Document,
-            (Document.id == document_tags.c.document_id) & Document.deleted_at.is_(None),
+            (Document.id == document_tags.c.document_id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Tag.household_id == household)
         .group_by(Tag.id)
         .order_by(Tag.name)
     )

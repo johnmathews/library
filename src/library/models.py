@@ -385,9 +385,11 @@ def _household_key(table: str, column: str, referred: str, ondelete: str) -> For
 def _household_unique(table: str, column: str) -> UniqueConstraint:
     """``UNIQUE (household_id, <column>)`` (migration 0047).
 
-    Beside the instance-wide unique on ``<column>`` until a later migration
-    drops that: 0050 for ``documents.sha256`` and ``documents.paperless_id``,
-    the contract migration for the rest.
+    It replaced an instance-wide unique on ``<column>``, which a later
+    migration dropped: 0050 for ``documents.sha256`` and
+    ``documents.paperless_id``, 0051 for ``charts.name``, and 0052 for the
+    sender and recipient names, the tag, kind, project and matter slugs and
+    the facet key.
     """
     return UniqueConstraint("household_id", column, name=f"uq_{table}_household_id_{column}")
 
@@ -673,7 +675,7 @@ class SavedView(Base):
 
 
 class Kind(Base):
-    """Document kind (invoice, receipt, ...); rows are seeded by migration."""
+    """Document kind (invoice, receipt, ...); seeded per household (``households.seed``)."""
 
     __tablename__ = "kinds"
     __table_args__ = (_household_parent_key("kinds"), _household_unique("kinds", "slug"))
@@ -681,7 +683,8 @@ class Kind(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
 
 
@@ -691,7 +694,8 @@ class Sender(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    name: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     #: A stored colour for this sender as a chart split value (spec §10.3).
     #: NULL means "derive a palette slot from the id" — the normal state.
@@ -723,7 +727,8 @@ class Recipient(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    name: Mapped[str] = mapped_column(String(255))
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
@@ -739,7 +744,8 @@ class Tag(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -764,7 +770,8 @@ class Facet(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    key: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    key: Mapped[str] = mapped_column(String(64))
     label: Mapped[str] = mapped_column(String(255))
     ordinal: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
 
@@ -936,7 +943,8 @@ class Project(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -977,7 +985,8 @@ class Matter(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     # Short human-written description of what belongs in this matter; fed to the
     # LLM classifier as the disambiguation hint. NULL = no hint provided.

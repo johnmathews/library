@@ -1,4 +1,10 @@
-"""Reads and writes over the facet vocabulary. No LLM, no network."""
+"""Reads and writes over the facet vocabulary. No LLM, no network.
+
+The vocabulary belongs to a household: every read and write here names the
+household the session works in (:func:`~library.tenancy.household_of`), and
+every row it creates carries it. Facet keys are unique within a household
+only, so two households may each have a ``category`` facet, each its own.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import DocumentLabel, Facet, FacetValue, FacetValueAlias
+from library.tenancy import get_in_household, household_of
 
 
 class UnknownFacetError(ValueError):
@@ -48,16 +55,29 @@ class VocabularyFacet:
 
 
 async def load_vocabulary(session: AsyncSession) -> tuple[VocabularyFacet, ...]:
-    """The whole vocabulary, ordered by facet then value ordinal then key.
+    """The household's whole vocabulary, ordered by facet then value ordinal then key.
 
     Loaded whole rather than per-facet: it is a few dozen rows, it is needed in
     full by both the labelling prompt and the API, and one query beats N.
     """
-    facet_rows = (await session.execute(select(Facet).order_by(Facet.ordinal, Facet.key))).scalars()
-    value_rows = (
-        await session.execute(select(FacetValue).order_by(FacetValue.ordinal, FacetValue.key))
+    household = household_of(session)
+    facet_rows = (
+        await session.execute(
+            select(Facet).where(Facet.household_id == household).order_by(Facet.ordinal, Facet.key)
+        )
     ).scalars()
-    alias_rows = (await session.execute(select(FacetValueAlias))).scalars()
+    value_rows = (
+        await session.execute(
+            select(FacetValue)
+            .where(FacetValue.household_id == household)
+            .order_by(FacetValue.ordinal, FacetValue.key)
+        )
+    ).scalars()
+    alias_rows = (
+        await session.execute(
+            select(FacetValueAlias).where(FacetValueAlias.household_id == household)
+        )
+    ).scalars()
 
     aliases: dict[int, list[str]] = {}
     for row in alias_rows:
@@ -90,9 +110,15 @@ async def load_vocabulary(session: AsyncSession) -> tuple[VocabularyFacet, ...]:
 async def _resolve(
     session: AsyncSession, facet_key: str, value_key: str | None
 ) -> tuple[int, int | None]:
-    """``(facet_id, value_id)``; ``value_id`` is None when ``value_key`` is None."""
+    """``(facet_id, value_id)`` in the household; ``value_id`` is None when ``value_key`` is.
+
+    Another household's facet or value of the same key is unknown here.
+    """
+    household = household_of(session)
     facet_id = (
-        await session.execute(select(Facet.id).where(Facet.key == facet_key))
+        await session.execute(
+            select(Facet.id).where(Facet.household_id == household, Facet.key == facet_key)
+        )
     ).scalar_one_or_none()
     if facet_id is None:
         raise UnknownFacetError(facet_key)
@@ -101,7 +127,9 @@ async def _resolve(
     value_id = (
         await session.execute(
             select(FacetValue.id).where(
-                FacetValue.facet_id == facet_id, FacetValue.key == value_key
+                FacetValue.household_id == household,
+                FacetValue.facet_id == facet_id,
+                FacetValue.key == value_key,
             )
         )
     ).scalar_one_or_none()
@@ -116,7 +144,10 @@ async def document_labels(session: AsyncSession, document_id: int) -> dict[str, 
         select(Facet.key, FacetValue.key)
         .join(DocumentLabel, DocumentLabel.facet_id == Facet.id)
         .join(FacetValue, FacetValue.id == DocumentLabel.facet_value_id)
-        .where(DocumentLabel.document_id == document_id)
+        .where(
+            DocumentLabel.household_id == household_of(session),
+            DocumentLabel.document_id == document_id,
+        )
     )
     return dict(rows.tuples().all())
 
@@ -130,17 +161,25 @@ async def set_document_label(
     second value for the same facet is a conflict, not a second row, so the
     at-most-one rule is upheld by the database whichever path callers take.
     """
+    household = household_of(session)
     facet_id, value_id = await _resolve(session, facet_key, value_key)
     if value_id is None:
         await session.execute(
             delete(DocumentLabel).where(
-                DocumentLabel.document_id == document_id, DocumentLabel.facet_id == facet_id
+                DocumentLabel.household_id == household,
+                DocumentLabel.document_id == document_id,
+                DocumentLabel.facet_id == facet_id,
             )
         )
         return
     statement = (
         pg_insert(DocumentLabel)
-        .values(document_id=document_id, facet_id=facet_id, facet_value_id=value_id)
+        .values(
+            household_id=household,
+            document_id=document_id,
+            facet_id=facet_id,
+            facet_value_id=value_id,
+        )
         .on_conflict_do_update(
             index_elements=["document_id", "facet_id"], set_={"facet_value_id": value_id}
         )
@@ -163,7 +202,7 @@ class MergeIntoSelfError(ValueError):
 
 
 async def create_facet(session: AsyncSession, key: str, label: str, ordinal: int = 0) -> int:
-    facet = Facet(key=key, label=label, ordinal=ordinal)
+    facet = Facet(household_id=household_of(session), key=key, label=label, ordinal=ordinal)
     session.add(facet)
     await session.flush()
     return facet.id
@@ -174,11 +213,18 @@ async def create_value(session: AsyncSession, facet_key: str, key: str, label: s
     ordinal = (
         await session.execute(
             select(func.coalesce(func.max(FacetValue.ordinal), -1) + 1).where(
-                FacetValue.facet_id == facet_id
+                FacetValue.household_id == household_of(session),
+                FacetValue.facet_id == facet_id,
             )
         )
     ).scalar_one()
-    value = FacetValue(facet_id=facet_id, key=key, label=label, ordinal=ordinal)
+    value = FacetValue(
+        household_id=household_of(session),
+        facet_id=facet_id,
+        key=key,
+        label=label,
+        ordinal=ordinal,
+    )
     session.add(value)
     await session.flush()
     return value.id
@@ -187,7 +233,11 @@ async def create_value(session: AsyncSession, facet_key: str, key: str, label: s
 async def rename_value(session: AsyncSession, facet_key: str, key: str, label: str) -> None:
     """Change a value's display label. Free: labels reference the id, not the text."""
     _, value_id = await _resolve(session, facet_key, key)
-    await session.execute(update(FacetValue).where(FacetValue.id == value_id).values(label=label))
+    await session.execute(
+        update(FacetValue)
+        .where(FacetValue.household_id == household_of(session), FacetValue.id == value_id)
+        .values(label=label)
+    )
 
 
 async def set_value_colour(
@@ -196,18 +246,26 @@ async def set_value_colour(
     """Set or clear a value's stored colour. `None` clears it, returning the
     value to the derived palette slot (spec §2.5)."""
     _facet_id, value_id = await _resolve(session, facet_key, value_key)
-    await session.execute(update(FacetValue).where(FacetValue.id == value_id).values(colour=colour))
+    await session.execute(
+        update(FacetValue)
+        .where(FacetValue.household_id == household_of(session), FacetValue.id == value_id)
+        .values(colour=colour)
+    )
 
 
 async def get_value(session: AsyncSession, facet_key: str, value_key: str) -> VocabularyValue:
     """One value, with its aliases and colour. Raises like `rename_value` does."""
     _facet_id, value_id = await _resolve(session, facet_key, value_key)
-    row = await session.get(FacetValue, value_id)
+    assert value_id is not None  # _resolve raises for an unknown value_key
+    row = await get_in_household(session, FacetValue, value_id)
     assert row is not None  # _resolve just found it in this transaction
     aliases = (
         (
             await session.execute(
-                select(FacetValueAlias.alias).where(FacetValueAlias.facet_value_id == value_id)
+                select(FacetValueAlias.alias).where(
+                    FacetValueAlias.household_id == row.household_id,
+                    FacetValueAlias.facet_value_id == value_id,
+                )
             )
         )
         .scalars()
@@ -227,7 +285,7 @@ async def add_alias(session: AsyncSession, facet_key: str, key: str, alias: str)
     _, value_id = await _resolve(session, facet_key, key)
     await session.execute(
         pg_insert(FacetValueAlias)
-        .values(facet_value_id=value_id, alias=alias)
+        .values(household_id=household_of(session), facet_value_id=value_id, alias=alias)
         .on_conflict_do_nothing()
     )
 
@@ -244,6 +302,7 @@ async def merge_values(session: AsyncSession, facet_key: str, from_key: str, int
     caller mistake, and the copy-then-delete below would otherwise delete the
     value and its aliases outright.
     """
+    household = household_of(session)
     facet_id, from_id = await _resolve(session, facet_key, from_key)
     _, into_id = await _resolve(session, facet_key, into_key)
     if from_id == into_id:
@@ -256,14 +315,18 @@ async def merge_values(session: AsyncSession, facet_key: str, from_key: str, int
         CursorResult[Any],
         await session.execute(
             update(DocumentLabel)
-            .where(DocumentLabel.facet_id == facet_id, DocumentLabel.facet_value_id == from_id)
+            .where(
+                DocumentLabel.household_id == household,
+                DocumentLabel.facet_id == facet_id,
+                DocumentLabel.facet_value_id == from_id,
+            )
             .values(facet_value_id=into_id)
         ),
     ).rowcount
 
     await session.execute(
         pg_insert(FacetValueAlias)
-        .values(facet_value_id=into_id, alias=from_key)
+        .values(household_id=household, facet_value_id=into_id, alias=from_key)
         .on_conflict_do_nothing()
     )
     # Re-point the old value's aliases onto the target. Copy-then-delete rather
@@ -274,15 +337,22 @@ async def merge_values(session: AsyncSession, facet_key: str, from_key: str, int
     await session.execute(
         pg_insert(FacetValueAlias)
         .from_select(
-            ["facet_value_id", "alias"],
-            select(literal(into_id), FacetValueAlias.alias).where(
-                FacetValueAlias.facet_value_id == from_id
+            ["household_id", "facet_value_id", "alias"],
+            select(literal(household), literal(into_id), FacetValueAlias.alias).where(
+                FacetValueAlias.household_id == household,
+                FacetValueAlias.facet_value_id == from_id,
             ),
         )
         .on_conflict_do_nothing()
     )
-    await session.execute(delete(FacetValueAlias).where(FacetValueAlias.facet_value_id == from_id))
-    await session.execute(delete(FacetValue).where(FacetValue.id == from_id))
+    await session.execute(
+        delete(FacetValueAlias).where(
+            FacetValueAlias.household_id == household, FacetValueAlias.facet_value_id == from_id
+        )
+    )
+    await session.execute(
+        delete(FacetValue).where(FacetValue.household_id == household, FacetValue.id == from_id)
+    )
     return int(moved)
 
 
@@ -295,6 +365,7 @@ async def count_labels(session: AsyncSession, facet_key: str, value_key: str) ->
                 select(func.count())
                 .select_from(DocumentLabel)
                 .where(
+                    DocumentLabel.household_id == household_of(session),
                     DocumentLabel.facet_id == facet_id,
                     DocumentLabel.facet_value_id == value_id,
                 )
@@ -316,6 +387,7 @@ async def label_counts(session: AsyncSession) -> list[tuple[str, str, int]]:
         .select_from(DocumentLabel)
         .join(Facet, Facet.id == DocumentLabel.facet_id)
         .join(FacetValue, FacetValue.id == DocumentLabel.facet_value_id)
+        .where(DocumentLabel.household_id == household_of(session))
         .group_by(Facet.key, FacetValue.key)
         .order_by(func.count().desc(), Facet.key, FacetValue.key)
     )
@@ -328,5 +400,12 @@ async def delete_value(session: AsyncSession, facet_key: str, key: str) -> None:
     in_use = await count_labels(session, facet_key, key)
     if in_use:
         raise ValueInUseError(f"{facet_key}={key} is on {in_use} documents")
-    await session.execute(delete(FacetValueAlias).where(FacetValueAlias.facet_value_id == value_id))
-    await session.execute(delete(FacetValue).where(FacetValue.id == value_id))
+    household = household_of(session)
+    await session.execute(
+        delete(FacetValueAlias).where(
+            FacetValueAlias.household_id == household, FacetValueAlias.facet_value_id == value_id
+        )
+    )
+    await session.execute(
+        delete(FacetValue).where(FacetValue.household_id == household, FacetValue.id == value_id)
+    )

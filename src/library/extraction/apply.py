@@ -42,6 +42,7 @@ from library.models import (
     Tag,
     User,
 )
+from library.tenancy import household_of
 
 logger = logging.getLogger(__name__)
 
@@ -75,14 +76,19 @@ async def todays_spend_usd(
 
 
 async def upsert_sender(session: AsyncSession, name: str) -> Sender:
-    """Find a sender by case-insensitive name match, creating it if new."""
+    """Find the household's sender by case-insensitive name match, creating it if new."""
     cleaned = " ".join(name.split())
+    household = household_of(session)
     existing = (
-        await session.execute(select(Sender).where(func.lower(Sender.name) == cleaned.lower()))
+        await session.execute(
+            select(Sender).where(
+                Sender.household_id == household, func.lower(Sender.name) == cleaned.lower()
+            )
+        )
     ).scalar_one_or_none()
     if existing is not None:
         return existing
-    sender = Sender(name=cleaned)
+    sender = Sender(household_id=household, name=cleaned)
     session.add(sender)
     await session.flush()
     return sender
@@ -167,7 +173,10 @@ async def match_existing_recipient(session: AsyncSession, name: str) -> Recipien
 
     return (
         await session.execute(
-            select(Recipient).where(func.lower(Recipient.name) == cleaned.lower())
+            select(Recipient).where(
+                Recipient.household_id == household_of(session),
+                func.lower(Recipient.name) == cleaned.lower(),
+            )
         )
     ).scalar_one_or_none()
 
@@ -188,7 +197,7 @@ async def upsert_recipient(session: AsyncSession, name: str) -> Recipient:
     existing = await match_existing_recipient(session, name)
     if existing is not None:
         return existing
-    recipient = Recipient(name=name.strip())
+    recipient = Recipient(household_id=household_of(session), name=name.strip())
     session.add(recipient)
     await session.flush()
     return recipient
@@ -260,10 +269,13 @@ async def resolve_recipient_hint(session: AsyncSession, addresses: list[str]) ->
 
 
 async def get_or_create_tag(session: AsyncSession, slug: str) -> Tag:
-    existing = (await session.execute(select(Tag).where(Tag.slug == slug))).scalar_one_or_none()
+    household = household_of(session)
+    existing = (
+        await session.execute(select(Tag).where(Tag.household_id == household, Tag.slug == slug))
+    ).scalar_one_or_none()
     if existing is not None:
         return existing
-    tag = Tag(slug=slug, name=slug.replace("-", " ").capitalize())
+    tag = Tag(household_id=household, slug=slug, name=slug.replace("-", " ").capitalize())
     session.add(tag)
     await session.flush()
     return tag
@@ -342,7 +354,11 @@ async def _apply_outcome(
 
     if settable("kind_id", metadata.kind_slug):
         kind = (
-            await session.execute(select(Kind).where(Kind.slug == metadata.kind_slug))
+            await session.execute(
+                select(Kind).where(
+                    Kind.household_id == document.household_id, Kind.slug == metadata.kind_slug
+                )
+            )
         ).scalar_one_or_none()
         if kind is not None:
             document.kind_id = kind.id
@@ -500,17 +516,25 @@ async def revalidate_document(
 
     Reads whatever the document's current values are, regardless of provenance.
     """
+    # The document's own kind and sender, so in the document's household: a
+    # query naming it rather than session.get, which has no household filter.
     kind_slug: str | None = None
     if document.kind_id is not None:
-        kind = await session.get(Kind, document.kind_id)
-        kind_slug = kind.slug if kind is not None else None
+        kind_slug = await session.scalar(
+            select(Kind.slug).where(
+                Kind.household_id == document.household_id, Kind.id == document.kind_id
+            )
+        )
     # Resolve the sender name for the generic_sender rule the same way as the
-    # kind slug: an explicit session.get, never the lazy relationship (which
-    # raises MissingGreenlet on an expired async instance).
+    # kind slug: an explicit query, never the lazy relationship (which raises
+    # MissingGreenlet on an expired async instance).
     sender_name: str | None = None
     if document.sender_id is not None:
-        sender = await session.get(Sender, document.sender_id)
-        sender_name = sender.name if sender is not None else None
+        sender_name = await session.scalar(
+            select(Sender.name).where(
+                Sender.household_id == document.household_id, Sender.id == document.sender_id
+            )
+        )
 
     findings = validate(
         document,

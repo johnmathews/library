@@ -583,12 +583,13 @@ def test_ask_structured_answers_provider_question(
         with engine.begin() as connection:
             sender_id = connection.execute(
                 text(
-                    "INSERT INTO senders (name) VALUES ('Vattenfall')"
-                    " ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id"
+                    "INSERT INTO senders (household_id, name) VALUES (1, 'Vattenfall')"
+                    " ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name"
+                    " RETURNING id"
                 )
             ).scalar_one()
             kind_id = connection.execute(
-                text("SELECT id FROM kinds WHERE slug = 'utility-bill'")
+                text("SELECT id FROM kinds WHERE household_id = 1 AND slug = 'utility-bill'")
             ).scalar_one()
             doc_id = connection.execute(
                 text(

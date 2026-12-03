@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import Facet, FacetValue, FacetValueAlias
+from library.tenancy import household_of
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,19 +122,32 @@ SEED_VOCABULARY: tuple[SeedFacet, ...] = (
 )
 
 
-async def seed_vocabulary(session: AsyncSession) -> int:
-    """Create any missing seed facets, values and aliases. Returns values created.
+async def seed_vocabulary(session: AsyncSession, *, household_id: int | None = None) -> int:
+    """Create any missing seed facets, values and aliases in a household. Returns values created.
 
     Additive and idempotent: it never updates or deletes, so a value the owner
     has renamed or a facet they have extended survives a re-seed untouched.
+
+    ``household_id`` defaults to the session's (``tenancy.household_of``).
+    Every lookup is limited to it and every row it creates names it, so it
+    seeds that household on any role, the system role included, and finds
+    another household's facet of the same key never.
     """
+    household = household_of(session) if household_id is None else household_id
     created = 0
     for seed_facet in SEED_VOCABULARY:
         facet_id = (
-            await session.execute(select(Facet.id).where(Facet.key == seed_facet.key))
+            await session.execute(
+                select(Facet.id).where(Facet.household_id == household, Facet.key == seed_facet.key)
+            )
         ).scalar_one_or_none()
         if facet_id is None:
-            facet = Facet(key=seed_facet.key, label=seed_facet.label, ordinal=seed_facet.ordinal)
+            facet = Facet(
+                household_id=household,
+                key=seed_facet.key,
+                label=seed_facet.label,
+                ordinal=seed_facet.ordinal,
+            )
             session.add(facet)
             await session.flush()
             facet_id = facet.id
@@ -141,18 +155,27 @@ async def seed_vocabulary(session: AsyncSession) -> int:
             value_id = (
                 await session.execute(
                     select(FacetValue.id).where(
-                        FacetValue.facet_id == facet_id, FacetValue.key == seed_value.key
+                        FacetValue.household_id == household,
+                        FacetValue.facet_id == facet_id,
+                        FacetValue.key == seed_value.key,
                     )
                 )
             ).scalar_one_or_none()
             if value_id is not None:
                 continue
             value = FacetValue(
-                facet_id=facet_id, key=seed_value.key, label=seed_value.label, ordinal=ordinal
+                household_id=household,
+                facet_id=facet_id,
+                key=seed_value.key,
+                label=seed_value.label,
+                ordinal=ordinal,
             )
             session.add(value)
             await session.flush()
             created += 1
             for alias in seed_value.aliases:
-                session.add(FacetValueAlias(facet_value_id=value.id, alias=alias))
+                session.add(
+                    FacetValueAlias(household_id=household, facet_value_id=value.id, alias=alias)
+                )
+    await session.flush()
     return created

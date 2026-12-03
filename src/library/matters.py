@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import Document, Matter, document_matters
+from library.tenancy import household_of
 
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
@@ -39,14 +40,21 @@ async def get_or_create_matter(session: AsyncSession, identifier: str) -> Matter
     """
     cleaned = identifier.strip()
     slug = slugify(cleaned)
+    household = household_of(session)
     existing = (
-        (await session.execute(select(Matter).where(Matter.slug.in_({cleaned, slug}))))
+        (
+            await session.execute(
+                select(Matter).where(
+                    Matter.household_id == household, Matter.slug.in_({cleaned, slug})
+                )
+            )
+        )
         .scalars()
         .first()
     )
     if existing is not None:
         return existing
-    matter = Matter(slug=slug, name=cleaned)
+    matter = Matter(household_id=household, slug=slug, name=cleaned)
     session.add(matter)
     await session.flush()
     return matter
@@ -66,11 +74,12 @@ class MatterCount:
 async def list_matters(
     session: AsyncSession, *, include_archived: bool = False
 ) -> list[MatterCount]:
-    """All matters ordered by name; counts exclude soft-deleted documents.
+    """The household's matters ordered by name; counts exclude soft-deleted documents.
 
     Zero-count matters are included. Archived matters are hidden unless
     ``include_archived`` is True.
     """
+    household = household_of(session)
     statement = (
         select(
             Matter.id,
@@ -82,9 +91,12 @@ async def list_matters(
         .join(document_matters, document_matters.c.matter_id == Matter.id, isouter=True)
         .join(
             Document,
-            (Document.id == document_matters.c.document_id) & Document.deleted_at.is_(None),
+            (Document.id == document_matters.c.document_id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Matter.household_id == household)
         .group_by(Matter.id)
         .order_by(Matter.name)
     )

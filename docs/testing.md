@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: a chart's name left twin pending; §1.4: the chart-name collisions left `ledger.py`, which holds 16; the payment probe reads the views once per household and is proved red against the views without their household predicates; §1.5: the payments, spending, spend-lines and admin currency routes and the facet counts left `RLS_ONLY`, which holds 58, and the bypass ledger 74; what the `bypass` pass proves). Earlier the same day: the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's twin-pending item, §1.4's ledger count, collision table and proving-red paragraph, and §1.5's `RLS_ONLY`, what-it-proves and `500` paragraphs. Read `ledger.py`, `ledger_bypass.py`, `corpus.py`, `recipes.py`, `recipes_money.py` and `test_proves_red.py`; ran the `bypass` pass with the 18 money and currency routes out of `RLS_ONLY` before the change (the corpus could not be built while chart names were unique; with the migration alone, 16 of them red, the chart-name collision red, and the facet counts red as no longer leaking) and after (green); counted the ledgers from the code; ran the `rls` pass and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1: `second_household` is seeded as a new household is; §1.2: households A and B are too; §1.3: the taxonomy names, slugs and keys left twin pending, which is now empty; §1.4: the taxonomy collisions and `matching.recipient` left `ledger.py`, which holds 6; §1.5: the taxonomy, projects, matters, facets and admin taxonomy routes and six MCP list tools left `RLS_ONLY`, `matching.recipient` joined it, and it holds 24, the bypass ledger 30; what the `bypass` pass proves). Earlier the same day: the money routes left `RLS_ONLY` and a chart's name left twin pending; the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.1's `second_household` paragraph, §1.2's households item, §1.3's twin-pending item, §1.4's ledger count and leak list, and §1.5's `RLS_ONLY` and what-it-proves paragraphs. Read `ledger.py`, `ledger_bypass.py`, `corpus.py` and `tests/conftest.py`; ran both passes with the ledgers changed and the app unchanged (with twin pending emptied the corpus could not be built while kind slugs were unique; with the suffixed corpus, the ten entries that left `ledger.py` red in the default pass as no longer leaking, and in the `bypass` pass nine of them and the 35 that left `RLS_ONLY`) and after the change, with the corpus completed (green); counted the ledgers from the code; ran the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -51,9 +51,11 @@ lifespan starts anyway.
 
 `create_user` and `seed_document` (in `tests/test_documents_api.py`) take an
 optional `household_id`, default 1, and look up or create taxonomy only in
-that household. A fixture that adds a household deletes only that
-household's rows afterwards; it never truncates a shared table
-(`second_household`).
+that household. `second_household` adds a household and seeds it as a new
+household is (`households.seed.seed_household`: the default kinds and the
+facet vocabulary), so it shares every kind slug and facet key with household
+1. A fixture that adds a household deletes only that household's rows
+afterwards; it never truncates a shared table.
 
 ## 1.2 The isolation harness
 
@@ -66,7 +68,7 @@ fixtures are package-scoped). The per-test truncation never touches it.
   fails instead of landing in household 1.
 - **Households.** Household 1 is a decoy: it keeps what the migrations seed,
   holds one decoy document, and no actor belongs to it. Households A and B
-  hold the corpus.
+  are seeded as a new household is (`seed_household`), and hold the corpus.
 - **Actors.** `a` owns A, `b` owns B, and `m` is a member of both with an API
   token bound to A. None is an operator. Actors call the API with bearer
   tokens.
@@ -74,8 +76,9 @@ fixtures are package-scoped). The per-test truncation never touches it.
   household-admin routes and the operator's. A probe of a household-admin
   route, or of creating a project or matter, holds it for its actors while it
   runs (`recipes.elevated`), and clears it after.
-- **The twin corpus** (`corpus.py`). B mirrors A row for row: the same sender,
-  recipient, tag and kind names, the same file bytes (so the same `sha256`,
+- **The twin corpus** (`corpus.py`). B mirrors A row for row: the same sender
+  and recipient names, the same tag, kind, project and matter slugs and facet
+  key, the same file bytes (so the same `sha256`,
   stored once under each household's root), the same money pair (amount,
   date and reference on a payment due and a payment made), and its own marker
   token in every title, OCR text, comment and note. A probe that confuses the
@@ -92,16 +95,12 @@ fixtures are package-scoped). The per-test truncation never touches it.
   a household. Each household holds one of its owner's and one of M's, so a
   probe as M can tell "M's own row" from "M's row in the household M is not
   working in".
-- **Twin pending.** Sender and recipient names, tag, kind, project and matter
-  slugs and facet keys are still unique across the whole
-  instance, so B cannot hold A's exact values yet. `TWIN_PENDING` in
-  `corpus.py` lists each such field once; B gets A's value with a suffix
-  until the entry is deleted, after the instance-wide uniques are dropped.
-  File hashes, paperless ids and an open hold's Message-ID have left it:
-  migration 0050 dropped their instance-wide uniques, so B's letter has A's
-  exact bytes, and the paperless-id and held-mail probes use A's exact
-  values. So has a chart's name: migration 0051 dropped its unique, and B's
-  chart has A's exact name.
+- **Twin pending.** `TWIN_PENDING` in `corpus.py` lists each field B
+  cannot share with A while an instance-wide unique stands behind it; B
+  would get A's value with a suffix. It is empty: migration 0050 dropped the
+  uniques on file hashes, paperless ids and an open hold's Message-ID, 0051
+  a chart's name's, and 0052 those on sender and recipient names, tag, kind,
+  project and matter slugs and facet keys. Every B value is A's exact value.
 - **The app** (`isolation_world`) is `create_app()` bound to the isolation
   database as the pass's role (§1.5), without the built frontend.
 
@@ -146,11 +145,13 @@ comments, held-mail, Ask and saved-views routers, 51 of the taxonomy,
 projects, matters, facets, payments, spending, settings and admin routers,
 and 16 of the 17 MCP tools. The storage purge left too: its probe passes in
 both passes (below). File-hash dedup and the MCP `ingest_document` tool left
-once dedup and storage became per household, and the two chart-name
-collisions once a chart's name became unique per household. It holds 16, and
-every one has a probe (`RECIPES_PENDING` is 0).
+once dedup and storage became per household, the two chart-name
+collisions once a chart's name became unique per household, and the ten
+taxonomy collisions (below) once the taxonomy's names, slugs and keys became
+unique per household. It holds 6, and every one has a probe
+(`RECIPES_PENDING` is 0).
 
-All 16 still leak under row-level security:
+All 6 still leak under row-level security:
 
 - `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
   filter. Another household's jobs show (task, status, document id; the
@@ -158,33 +159,24 @@ All 16 still leak under row-level security:
   `?document_id=` returns another household's job history where an unknown
   document returns `[]`.
 - `GET /api/jobs/task-names` lists every household's task names.
-- Every route that files a row under a name or slug still unique across the
-  instance, for the same reason. B naming a value only A holds is told it
-  exists:
-
-  | Route | Unique | B's reply for A's value |
-  | --- | --- | --- |
-  | `POST /api/kinds` | `kinds.slug` | `500` |
-  | `POST /api/projects` | `projects.slug` | `500` |
-  | `POST /api/matters` | `matters.slug` | `500` |
-  | `POST /api/facets` | `facets.key` | `409` |
-  | `POST /api/admin/senders`, `PATCH` (rename) | `senders.name` | `500` |
-  | `POST /api/admin/recipients`, `PATCH` (rename) | `recipients.name` | `500` |
-  | `PATCH /api/documents/{document_id}` (sender, recipient, tags) | `senders.name`, `recipients.name`, `tags.slug` | `500` |
-
-  With the instance-wide unique dropped, each of these probes passes: the
-  per-household uniques beside them are all the app needs.
 - `GET /api/events` and `sse`: the broker hands every payload to every open
   stream, so A's stream, M's and B's each receive the other households'
   document events (id, status and title).
 - `matching.user`: `users` has no household, so a username, display name or
   forwarding address resolves to another household's user, lowest id first.
   Email sender ownership resolves the same way.
-- `matching.recipient`: creating a recipient B already holds under that name,
-  or the recipient of a member of both households, hits the instance-wide
-  `recipients.name` unique.
 - `email.routing`: the email poll files every message in the one configured
   household, whatever plus-address it was sent to.
+
+The taxonomy collisions that left: `POST /api/kinds`, `/api/projects`,
+`/api/matters`, `/api/facets`, `/api/admin/senders` and
+`/api/admin/recipients`, the admin sender and recipient renames,
+`PATCH /api/documents/{document_id}` naming a sender, recipient or tag, and
+`matching.recipient`. Each refused, with a `409` or a `500`, a name, slug or
+key only another household held, because it was unique across the
+instance. Migration 0052 dropped those uniques; the per-household ones
+beside them (0047) still refuse a duplicate within a household, and
+`POST /api/facets` still answers that with the same `409` and message.
 
 **Probes.** A recipe acts as A, or as M bound to A, and reports two facts:
 the control (the actor reached its own household's twin) and the leak (it
@@ -363,28 +355,26 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 58 surfaces, grouped by router in the file: the held-mail,
-Ask and saved-views routes, every taxonomy, projects, matters, facets and
-admin taxonomy route `ledger.py` does not hold (a document's labels among
-them) but the facet counts, and the recent email skips. It also holds 14 MCP
-tools: every tool but `create_note`, `ingest_document` and `add_comment`
-reads through a session with no household predicate of its own
-(`money_query`'s total is filtered by household, but its sender and list
-answers are not yet). The Ask and saved-views routes filter by user but not
-by household, so only M's probes see them leak. This ledger holds 74: the 16
-of `ledger.py` and the 58.
+this one. It holds 24 surfaces, grouped by router in the file: the held-mail,
+Ask and saved-views routes and the recent email skips; 8 MCP tools, the
+document, search, statistics, library-context and money tools, which read
+through a session with no household predicate of their own (`money_query`'s
+total is filtered by household, but its sender and list answers are not
+yet); and `matching.recipient`, which finds a member's own recipient by user
+alone, so M's recipient in B is the one it has in A. The Ask and
+saved-views routes filter by user but not by household, so only M's probes
+see them leak. This ledger holds 30: the 6 of `ledger.py` and the 24.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 49
+pairing, a job's household and the catalog check (§1.4), that covers 93
 surfaces:
 
 - The 19 documents, notes and comments routes that read, write or list
   existing rows, all but the edit. They load their rows through
   `get_in_household`, and the document list and trash filter on the
   household ([architecture.md §1.5.2](architecture.md)). The edit,
-  `PATCH /api/documents/{document_id}`, refuses B's and the decoy's
-  documents here too, but stays in `ledger.py` for the names it files.
+  `PATCH /api/documents/{document_id}`, is counted with the taxonomy below.
 - `POST /api/documents`, `POST /api/notes` and the `create_note` tool stamp
   the caller's household on the new row.
 - The `add_comment` tool goes through the same service as the comments
@@ -403,6 +393,14 @@ surfaces:
 - The three admin currency routes: the currencies list, the FX status list
   and the rename count and rewrite only the household's documents.
 - `GET /api/facets/counts`, which counts over the money views.
+- The 38 taxonomy, projects, matters, facets and admin taxonomy routes (a
+  document's labels and the document edit among them, which file and read
+  the household's own taxonomy) and the six MCP list tools, which share
+  their services. Every select of a kind, sender, recipient, tag, project,
+  matter or facet names the household, a row by id loads through
+  `get_in_household`, and every insert names the household
+  ([architecture.md §1.5.2](architecture.md)). Names, slugs and keys are
+  unique per household (migration 0052), so B creates or renames to A's.
 
 In this pass a write on another household's document by a route still in
 `RLS_ONLY` often fails with a `500` instead of succeeding: the composite

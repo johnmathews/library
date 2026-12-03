@@ -3,15 +3,14 @@
 The same shapes as ``recipes_documents.py``, with three things particular:
 
 - **Slugs and keys.** Projects, matters, kinds and facets are addressed by a
-  slug or key, not an id. B's corpus twins carry a suffixed slug only while
-  it is twin pending, so the by-slug probes write throwaway rows whose slugs
-  only B (or the decoy) holds: they stay meaningful once B's slugs equal A's.
-- **Collisions** (``COLLISION``). Each name or slug unique across the
-  instance until the contract migration (``corpus.TWIN_PENDING``) has a
-  probe of B writing a value A holds (``recipes.probe_collision``): a sender
-  or recipient name, a kind, project or matter slug, a facet key. Renaming
-  one's own sender or recipient to A's name collides the same way, so the
-  rename probes check it too.
+  slug or key, not an id, and B's corpus twins have A's exact slugs and keys.
+  So the by-slug probes write throwaway rows whose slugs only B (or the
+  decoy) holds: a request by such a slug can only reach another household.
+- **Collisions** (``COLLISION``). Each name, slug or key that was unique
+  across the instance until migration 0052 has a probe of B writing a value
+  A holds (``recipes.probe_collision``): a sender or recipient name, a kind,
+  project or matter slug, a facet key. Renaming one's own sender or
+  recipient to A's name is probed the same way, in the rename probes.
 - **Today's admin bit.** The household-admin routes, and creating a project
   or matter, need ``users.is_admin`` until the operator and household roles
   exist. Those probes hold it for their actors while they run

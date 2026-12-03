@@ -1,7 +1,7 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.5, §1.2.6: the currency list, the rename and the FX status list count and rewrite only the household's documents). Earlier the same day, §1.1: the admin routes also need a household; and §1.2.2: a user created with `POST /api/admin/users` joins household 1. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the household sentences of §1.2.5 and §1.2.6. Read `currencies.py`, `fx_admin.py` and `api/admin/fx.py`; ran `tests/test_currency_admin.py`, `tests/test_fx_admin.py` and `tests/test_fx_api.py`, the currency isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.1's enforcement list and §1.2.2's `POST /api/admin/users` row. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.1, §1.2.3: projects, matters, recipients, senders and kinds belong to a household, their names and slugs are unique within it, and a new household starts with the default kinds and facet vocabulary; §1.2.2: the taxonomy and currency locks are per household). Earlier the same day (§1.2.5, §1.2.6: the currency list, the rename and the FX status list count and rewrite only the household's documents). Earlier the same day, §1.1: the admin routes also need a household; and §1.2.2: a user created with `POST /api/admin/users` joins household 1. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the household sentences of §1.2.1, §1.2.2 and §1.2.3. Read `taxonomy.py`, `projects.py`, `matters.py`, `api/projects.py`, `api/matters.py`, `api/admin/taxonomy.py`, `api/admin/_base.py`, `api/admin/fx.py` and `households/seed.py`; ran `tests/test_taxonomy_households.py`, `tests/test_household_seed.py`, `tests/test_admin_api.py`, the taxonomy and admin isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.2.5 and §1.2.6. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
@@ -49,8 +49,10 @@ prints a `warning:` with the reason and is saved anyway.
 
 ### 1.2.1 Project and matter mutations
 
-Projects and business **matters** (§1.2.7) are **global, shared** taxonomies, so
-changing them affects everyone.
+Projects and business **matters** (§1.2.7) belong to a household and are
+shared by its members, so changing one affects everyone in that household and
+no one outside it. A slug is unique within its household: two households can
+each have a project `renovation`, and each sees only its own.
 `POST`/`PATCH`/`DELETE /api/projects*` and `/api/matters*` require admin;
 `GET /api/projects*` and `GET /api/matters*`
 stay open to all authenticated users (they still filter and assign documents).
@@ -94,7 +96,11 @@ The system config view only exposes a curated, secret-free subset of settings �
 never API keys, passwords, or internal URLs. All reference-entity mutations
 (senders/kinds/recipients) and currency normalisation serialise on transaction-scoped
 advisory locks (kinds/senders/recipients share one; currency uses its own) so
-concurrent admin edits can't interleave.
+concurrent admin edits can't interleave. Both locks are per household: each
+is taken as the two-key form `pg_advisory_xact_lock(key, household_id)`, so
+two households' edits never wait on each other. The user-account mutations
+keep an instance-wide lock of their own, since accounts belong to no
+household.
 
 **Last-admin protection:** `PATCH` refuses (409) any change that would leave
 zero active admins, so an admin cannot lock everyone out. Deactivating a user
@@ -103,8 +109,17 @@ also revokes their sessions, API tokens and OAuth connected apps (same as
 
 ### 1.2.3 Recipient (metadata) management
 
-Recipients are a global, shared taxonomy, so curating them (fixing typos,
-folding duplicates, removing dead entries) is admin-only. Two endpoints back the
+Recipients, senders and kinds belong to a household and are shared by its
+members, so curating them (fixing typos, folding duplicates, removing dead
+entries) is admin-only. A recipient or sender name, and a kind slug, is unique
+within its household, not across the instance: a rename collides, or merges,
+only with a row of the same household, and a reassignment target must be in
+the same household too (another household's id or slug is answered as
+unknown). A new household starts with the default kinds (the fifteen
+`extraction/schema.py` lists) and the shipped facet vocabulary
+([facets.md](facets.md) §2), seeded by
+`library.households.seed.seed_household`; it starts with no senders,
+recipients, tags, projects or matters. Two endpoints back the
 **Metadata** admin tab (§1.3); the services live in `library/taxonomy.py` and own
 their own transaction (a single commit per call). Document counts here exclude
 soft-deleted documents (matching `GET /api/recipients`), but every reassignment
@@ -142,8 +157,8 @@ shared taxonomy cache so other views' recipient dropdowns/filters update.
 **Senders** (`POST/PATCH/DELETE /api/admin/senders`) are id-keyed and behave
 exactly like recipients (create/dedupe, rename-or-merge, reassign-then-delete;
 `Document.sender_id` is `ON DELETE SET NULL`). **Kinds**
-(`PATCH/DELETE /api/admin/kinds/{slug}`) are keyed by their stable, unique
-`slug`: rename edits the **display name only** (the slug never changes, and a
+(`PATCH/DELETE /api/admin/kinds/{slug}`) are keyed by their stable `slug`,
+unique within the household: rename edits the **display name only** (the slug never changes, and a
 name collision with another kind is refused — there is no kind merge), and
 delete reassigns documents to another kind **by slug**. Create for kinds stays on
 the public `POST /api/kinds`. Deleting any reference row never deletes documents

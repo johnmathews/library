@@ -162,7 +162,11 @@ async def apply_document_update(
     kind: Kind | None = None
     if provided.get("kind_slug") is not None:
         slug = provided["kind_slug"]
-        kind = (await session.execute(select(Kind).where(Kind.slug == slug))).scalar_one_or_none()
+        kind = (
+            await session.execute(
+                select(Kind).where(Kind.household_id == document.household_id, Kind.slug == slug)
+            )
+        ).scalar_one_or_none()
         if kind is None:
             raise DocumentEditError(f"unknown kind slug: {slug!r}")
     for list_field in ("tags", "projects", "matters"):

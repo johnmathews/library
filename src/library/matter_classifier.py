@@ -28,6 +28,7 @@ import logging
 
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
@@ -35,6 +36,7 @@ from library.extraction.apply import todays_spend_usd
 from library.extraction.extractor import estimate_cost_usd
 from library.matters import MatterCount, list_matters
 from library.models import Document, IngestionEvent, Matter, Sender
+from library.tenancy import get_in_household
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +143,11 @@ async def apply_matter_classification(
 
         sender_name: str | None = None
         if document.sender_id is not None:
-            sender = await session.get(Sender, document.sender_id)
-            if sender is not None:
-                sender_name = sender.name
+            sender_name = await session.scalar(
+                select(Sender.name).where(
+                    Sender.household_id == document.household_id, Sender.id == document.sender_id
+                )
+            )
 
         user_content = (
             f"Title: {document.title or '(none)'}\n"
@@ -185,7 +189,7 @@ async def apply_matter_classification(
 
     by_slug: dict[str, Matter] = {}
     for matter_count in vocabulary:
-        by_slug[matter_count.slug] = await session.get(Matter, matter_count.id)  # type: ignore[assignment]
+        by_slug[matter_count.slug] = await get_in_household(session, Matter, matter_count.id)  # type: ignore[assignment]
 
     # Predicted matters: dedup, keep only ones in the offered vocabulary.
     predicted: list[Matter] = []

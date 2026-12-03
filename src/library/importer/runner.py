@@ -53,7 +53,7 @@ from library.models import (
     Tag,
 )
 from library.money.statistics import analyze_money_tables
-from library.tenancy import require_household
+from library.tenancy import get_in_household, household_of, require_household
 
 logger = logging.getLogger(__name__)
 
@@ -119,10 +119,13 @@ def format_report(report: ImportReport) -> str:
 
 async def _get_or_create_tag(session: AsyncSession, slug: str, name: str) -> Tag:
     """Like extraction's get_or_create_tag, but keeps paperless display names."""
-    existing = (await session.execute(select(Tag).where(Tag.slug == slug))).scalar_one_or_none()
+    household = household_of(session)
+    existing = (
+        await session.execute(select(Tag).where(Tag.household_id == household, Tag.slug == slug))
+    ).scalar_one_or_none()
     if existing is not None:
         return existing
-    tag = Tag(slug=slug, name=name)
+    tag = Tag(household_id=household, slug=slug, name=name)
     session.add(tag)
     await session.flush()
     return tag
@@ -175,7 +178,11 @@ async def _apply_metadata(
             protected.append("currency")
     if mapped.kind_slug is not None:
         kind = (
-            await session.execute(select(Kind).where(Kind.slug == mapped.kind_slug))
+            await session.execute(
+                select(Kind).where(
+                    Kind.household_id == document.household_id, Kind.slug == mapped.kind_slug
+                )
+            )
         ).scalar_one_or_none()
         if kind is not None:
             document.kind_id = kind.id
@@ -373,7 +380,7 @@ async def _remap_linked_documents(
 ) -> None:
     """Second pass: rewrite documentlink custom fields to Library document ids."""
     for document_id, fields in links.copy():
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:  # pragma: no cover - imported moments ago
             continue
         resolved: dict[str, list[dict[str, Any]]] = {}

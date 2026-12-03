@@ -5,13 +5,14 @@ database refuses a row that points into another household, and names are
 unique per household. These tests make a second household directly, as the
 owner, inside a transaction that is rolled back.
 
-The old single-column foreign keys and most of the old instance-wide uniques
-are still in the database until the contract step. They mask some of what is
-tested here, so the tests that need the new constraint alone drop the old one
-inside the rolled-back transaction. Nothing outlives the test. Migration 0050
-already dropped the three on the dedup keys (``DROPPED_BY_0050``): a
+The old single-column foreign keys are still in the database until the
+contract step. They mask some of what is tested here, so the tests that need
+the new constraint alone drop the old one inside the rolled-back transaction.
+Nothing outlives the test. The old instance-wide uniques are all gone at head:
+migration 0050 dropped the three on the dedup keys (``DROPPED_BY_0050``): a
 document's ``sha256`` and ``paperless_id``, and an open hold's Message-ID.
-Migration 0051 dropped a chart's name (``DROPPED_BY_0051``).
+Migration 0051 dropped a chart's name (``DROPPED_BY_0051``), and 0052 the
+seven on taxonomy names, slugs and keys (``DROPPED_BY_0052``).
 """
 
 import asyncio
@@ -116,8 +117,21 @@ DROPPED_BY_0050: frozenset[str] = frozenset(
 #: The instance-wide unique migration 0051 dropped: a chart's name.
 DROPPED_BY_0051: frozenset[str] = frozenset({"uq_charts_name"})
 
+#: The instance-wide uniques migration 0052 dropped: taxonomy names, slugs and keys.
+DROPPED_BY_0052: frozenset[str] = frozenset(
+    {
+        "uq_senders_name",
+        "uq_recipients_name",
+        "uq_tags_slug",
+        "uq_kinds_slug",
+        "uq_projects_slug",
+        "uq_matters_slug",
+        "facets_key",
+    }
+)
+
 #: Every instance-wide unique of ``PER_HOUSEHOLD_UNIQUES`` gone at head.
-DROPPED_AT_HEAD: frozenset[str] = DROPPED_BY_0050 | DROPPED_BY_0051
+DROPPED_AT_HEAD: frozenset[str] = DROPPED_BY_0050 | DROPPED_BY_0051 | DROPPED_BY_0052
 
 #: Every relationship between two household-owned tables, by ``Class.attr``.
 #: A new one has to be added here, and so has to be pinned like the rest.
@@ -388,18 +402,11 @@ def test_every_per_household_unique_has_a_case() -> None:
 async def test_two_households_can_share_a_name_but_one_household_cannot_repeat_it(
     conn: AsyncConnection, name: str
 ) -> None:
-    """Where the old instance-wide unique still exists it would refuse the
-    second household's row by itself, so it is dropped inside this rolled-back
-    transaction, and what is left is the per-household one alone. Migrations
-    0050 and 0051 already dropped four of them."""
-    table, old, _ = PER_HOUSEHOLD_UNIQUES[name]
+    """At head the per-household unique is the only one: migrations 0050, 0051
+    and 0052 dropped every instance-wide unique it mirrors."""
+    _, old, _ = PER_HOUSEHOLD_UNIQUES[name]
     insert, value, allowed_twice = _UNIQUE_CASES[name]
-    if old in DROPPED_AT_HEAD:
-        pass
-    elif old.startswith("ix_"):
-        await conn.execute(text(f"DROP INDEX {old}"))
-    else:
-        await conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT {old}"))
+    assert old in DROPPED_AT_HEAD, old
     other = await _household(conn)
 
     await conn.execute(text(insert), {"h": 1, "v": value})
@@ -454,9 +461,9 @@ def test_each_per_household_unique_mirrors_the_instance_wide_one(
 def test_head_dropped_the_replaced_uniques_and_kept_their_replacements(
     tenancy_url: str, tenancy_url_at_0049: str
 ) -> None:
-    """At head the three instance-wide uniques on the dedup keys (0050) and the
-    chart name's (0051) are gone, every other one is still there, and every
-    per-household unique is exactly what it was at 0049."""
+    """At head every instance-wide unique is gone: the three on the dedup keys
+    (0050), the chart name's (0051) and the seven on taxonomy names, slugs and
+    keys (0052). Every per-household unique is exactly what it was at 0049."""
     head_definitions = _index_definitions(tenancy_url)
     before = _index_definitions(tenancy_url_at_0049)
     for name, (_, old, _) in PER_HOUSEHOLD_UNIQUES.items():

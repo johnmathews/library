@@ -3,8 +3,10 @@
 - **Household 1** is the decoy. It holds what the migrations seed (the kinds,
   the founder's recipient) and one decoy document, and no actor belongs to it.
   A row that lands there by default, or a read that reaches it, is a leak.
-- **Household A** and **household B** each hold the same corpus, row for row:
-  the same sender, recipient, tag and kind names, the same file bytes (stored
+- **Household A** and **household B** each start as a new household does,
+  with the default kinds and facet vocabulary (``seed_household``), and each
+  hold the same corpus, row for row: the same sender and recipient names, the
+  same tag, kind, project and matter slugs and facet key, the same file bytes (stored
   once under each household's root), the same paperless id on the letter, the
   same Message-ID on the held email, the same money pair (amount, date and
   reference), and their own marker token in every title, OCR text, comment and
@@ -25,12 +27,11 @@
   chart of all its spending split by sender, and an email selection trace,
   each carrying its marker where the row has text.
 
-**Twin pending.** Until the contract migration drops the instance-wide
-uniques, B cannot hold some of A's values in the same database. Those fields
-are listed once, in :data:`TWIN_PENDING`; for each, B's value is A's with
-:data:`TWIN_PENDING_SUFFIX` (bytes: a trailing line). Deleting a field's entry
-makes B's value identical to A's, which is how the contract migration
-completes the corpus.
+**Twin pending.** While an instance-wide unique stood behind a field, B could
+not hold A's value in the same database, and the field was listed in
+:data:`TWIN_PENDING`: B's value was A's with :data:`TWIN_PENDING_SUFFIX`.
+Every such unique is gone (migrations 0050, 0051 and 0052), so the list is
+empty and every B value is A's exact value.
 
 Seeded once per session, as the owner, with ``tenancy.STRICT`` on and no
 ``DEFAULT`` on any ``household_id`` column, so every row names its household.
@@ -50,6 +51,7 @@ from sqlalchemy.pool import NullPool
 
 from library.auth.passwords import hash_password
 from library.auth.service import API_TOKEN_PREFIX, sha256_hex
+from library.households.seed import seed_household
 from library.models import (
     AmountKind,
     ApiToken,
@@ -88,20 +90,12 @@ from library.storage import derived_dir, store
 from library.tenancy import household_context
 from library.thumbnails import THUMBNAIL_NAME
 
-#: Fields B cannot share with A until the contract migration drops the
-#: instance-wide unique behind each. One place, so the contract migration
-#: completes the corpus by emptying it. A document's ``sha256`` and
-#: ``paperless_id`` and an open hold's Message-ID left it with migration 0050,
-#: and a chart's name with migration 0051.
-TWIN_PENDING: dict[str, str] = {
-    "sender.name": "senders.name is unique across households until the contract migration",
-    "recipient.name": "recipients.name is unique across households until the contract migration",
-    "tag.slug": "tags.slug is unique across households until the contract migration",
-    "kind.slug": "kinds.slug is unique across households until the contract migration",
-    "project.slug": "projects.slug is unique across households until the contract migration",
-    "matter.slug": "matters.slug is unique across households until the contract migration",
-    "facet.key": "facets.key is unique across households until the contract migration",
-}
+#: Fields B cannot share with A while an instance-wide unique stands behind
+#: each. Empty: a document's ``sha256`` and ``paperless_id`` and an open hold's
+#: Message-ID left it with migration 0050, a chart's name with 0051, and the
+#: sender and recipient names, the tag, kind, project and matter slugs and the
+#: facet key with 0052.
+TWIN_PENDING: dict[str, str] = {}
 
 #: Appended to A's value to make B's, for a field in :data:`TWIN_PENDING`.
 TWIN_PENDING_SUFFIX: str = "-twin-pending"
@@ -605,6 +599,11 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
             session.add_all([household_a, household_b])
             await session.flush()
             a_id, b_id = household_a.id, household_b.id
+            # What a new household starts with. As the owner, whom row-level
+            # security does not bind, and with household 1 already seeded: the
+            # seed must name each household itself.
+            for household_id in (a_id, b_id):
+                await seed_household(session, household_id)
 
             actor_a = await _actor(session, "a", {a_id: HouseholdRole.OWNER}, None)
             actor_b = await _actor(session, "b", {b_id: HouseholdRole.OWNER}, None)

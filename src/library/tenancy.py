@@ -178,6 +178,32 @@ def household_of(session: AsyncSession | Session) -> int:
     return household_id if household_id is not None else require_household()
 
 
+#: ``pg_advisory_xact_lock(key, household)``: the two-key form, so a lock is
+#: per household. ``CAST``, not ``::integer``: ``text()`` leaves a
+#: ``:param::type`` unbound.
+_HOUSEHOLD_LOCK = text(
+    "SELECT pg_advisory_xact_lock(CAST(:key AS integer), CAST(:household_id AS integer))"
+)
+
+
+async def lock_in_household(
+    session: AsyncSession, key: int, *, household_id: int | None = None
+) -> None:
+    """Take the transaction-scoped advisory lock ``(key, household_id)``.
+
+    Work that must not interleave within one household (two merges into one
+    sender, two seeds of one household) takes it, and work in another
+    household is not held up. Postgres keeps the two-key locks apart from the
+    one-key ones, so ``(key, h)`` never waits on a one-key lock of the same
+    ``key``. Released at commit or rollback.
+
+    ``household_id`` defaults to the session's (:func:`household_of`). Both
+    ``key`` and the household must fit Postgres's ``integer``.
+    """
+    household = household_of(session) if household_id is None else household_id
+    await session.execute(_HOUSEHOLD_LOCK, {"key": key, "household_id": household})
+
+
 async def get_in_household[T](
     session: AsyncSession,
     model: type[T],

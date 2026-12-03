@@ -262,9 +262,12 @@ def test_dismissing_a_suggestion_removes_it_from_the_pending_list(
 
 
 def test_creating_a_duplicate_facet_key_is_409(api_client: TestClient) -> None:
+    """Refused by the per-household unique (the instance-wide one is gone since
+    migration 0052) with the same status and message as before."""
     key = _make_facet(api_client)
     response = api_client.post("/api/facets", json={"key": key, "label": "Api"})
     assert response.status_code == 409, response.text
+    assert response.json() == {"detail": f"facet already exists: {key!r}"}
 
 
 def test_creating_a_duplicate_value_key_is_409(api_client: TestClient) -> None:

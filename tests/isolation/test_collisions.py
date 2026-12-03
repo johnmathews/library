@@ -2,9 +2,9 @@
 
 The ``COLLISION`` recipes: B writes a value only A holds, and must be answered
 exactly as for a value no household holds, with A's row unchanged
-(``recipes.probe_collision``). Each name, slug and key still unique across
-the whole instance until the contract migration (``corpus.TWIN_PENDING``)
-fails that, and stays ledgered: ``test_still_leaks`` shows how it leaks.
+(``recipes.probe_collision``). A name, slug or key unique across the whole
+instance would fail that; none is any more (migrations 0050, 0051 and 0052),
+so every collision probe here runs as ``test_isolated``.
 
 - the file hash (``dedup.sha256``): B uploads bytes only A holds, and its
   twin letter's bytes, which both hold;
