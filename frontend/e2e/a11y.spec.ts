@@ -27,6 +27,11 @@ const SETTLE_MS = 600
 
 const PAGES = ['/', '/ask', '/charts', '/upload', '/vocabulary', '/jobs', '/settings', '/household']
 
+/** A page whose content loads after its heading: wait for that, not a placeholder. */
+const READY: Record<string, string> = {
+  '/household': '[data-testid^="member-row-"]',
+}
+
 requireStack()
 
 test.beforeEach(({}, testInfo) => {
@@ -76,6 +81,8 @@ for (const path of PAGES) {
     // Not 'networkidle': the app holds a live /api/events stream open, so the
     // network never goes idle. Wait for the page's own heading instead.
     await expect(page.locator('h1').first()).toBeVisible()
+    const ready = READY[path]
+    if (ready) await expect(page.locator(ready).first()).toBeVisible()
     await page.waitForTimeout(SETTLE_MS)
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(page, theme)

@@ -318,14 +318,17 @@ describe('authGuard', () => {
       expect(router.currentRoute.value.hash).toBe('#token=tok-1')
     })
 
-    it('keeps an invite link\'s token through the sign-in redirect', async () => {
+    it('keeps an invite link\'s token out of the sign-in URL, in this tab\'s storage', async () => {
       fetchMock.mockResolvedValue(jsonResponse({ detail: 'not authenticated' }, 401))
       const router = makeAppRouter()
 
       await router.push('/invite#token=tok-1')
 
       expect(router.currentRoute.value.name).toBe('login')
-      expect(router.currentRoute.value.query.redirect).toBe('/invite#token=tok-1')
+      expect(router.currentRoute.value.query.redirect).toBe('/invite')
+      // Nowhere in the URL a server, a proxy or a Referer header would see.
+      expect(router.currentRoute.value.fullPath).not.toContain('tok-1')
+      expect(sessionStorage.getItem('library:invite-token')).toBe('tok-1')
     })
 
     it('lets the operator in no household reach Admin', async () => {

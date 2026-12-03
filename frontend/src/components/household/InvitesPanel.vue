@@ -38,9 +38,11 @@ const formError = ref('')
 const creating = ref(false)
 
 /** The invite just made, with its one-time link. */
-const created = ref<{ id: number; email: string; url: string } | null>(null)
+const created = ref<{ id: number; email: string; url: string; local: boolean } | null>(null)
 const copyStatus = ref('')
 const linkInput = ref<HTMLInputElement | null>(null)
+
+const hostName = window.location.host
 
 const withdrawing = ref<Invite | null>(null)
 const pending = ref(new Set<number>())
@@ -91,9 +93,14 @@ async function submit(): Promise<void> {
   try {
     const invite = await createInvite(value, role.value as HouseholdRole)
     // The server sends a path when it has no public address set
-    // (LIBRARY_PUBLIC_BASE_URL); the link passed on must be whole.
-    const link = invite.url ?? `/invite#token=${invite.token ?? ''}`
-    created.value = { id: invite.id, email: invite.email, url: new URL(link, window.location.origin).href }
+    // (LIBRARY_PUBLIC_BASE_URL); the link passed on must be whole, and then
+    // only works where this page does (say, on the home network).
+    const link = invite.url ?? (invite.token ? `/invite#token=${invite.token}` : '')
+    const local = !/^https?:\/\//.test(link)
+    created.value = link
+      ? { id: invite.id, email: invite.email, url: new URL(link, window.location.origin).href, local }
+      : null
+    if (!link) formError.value = 'The invite link wasn’t created. Withdraw this invite and try again.'
     // The list never holds the token or the link.
     const listed: Invite = {
       id: invite.id,
@@ -217,6 +224,10 @@ async function confirmWithdraw(): Promise<void> {
             Copy link
           </AppButton>
         </div>
+        <p v-if="created.local" class="text-sm text-ink-secondary" data-testid="invite-link-local">
+          The link uses the address you opened Library with, {{ hostName }}. Someone who cannot reach that
+          address cannot open it.
+        </p>
         <p id="invite-copy-status" class="min-h-5 text-sm text-ink-secondary" role="status" data-testid="invite-copy-status">
           {{ copyStatus }}
         </p>

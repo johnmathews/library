@@ -123,6 +123,39 @@ function checkHousehold(response: Response): HouseholdCheck {
   return 'hold'
 }
 
+/**
+ * Contract C3 (docs/api.md, plan W41): every write names the household this
+ * page works in. When the session now works in another (another tab
+ * switched), the server refuses before doing anything: 409 with
+ * `code: "household_changed"`. Reads are not checked; their answers carry
+ * `X-Library-Household` instead (checkHousehold).
+ */
+export const EXPECTED_HOUSEHOLD_HEADER = 'X-Library-Expected-Household'
+export const HOUSEHOLD_CHANGED_CODE = 'household_changed'
+
+/** The value a write sends in EXPECTED_HOUSEHOLD_HEADER; null sends none. */
+export function expectedHouseholdHeader(): string | null {
+  return expectedHousehold === null ? null : String(expectedHousehold)
+}
+
+/** Whether an error body is C3's refusal. */
+export function isHouseholdChanged(status: number, body: Record<string, unknown> | null): boolean {
+  return status === 409 && body?.code === HOUSEHOLD_CHANGED_CODE
+}
+
+/**
+ * A write was refused as household_changed: reload on the dashboard, as for an
+ * answer from another household. Returns false, and reloads nothing, within
+ * the quiet time after a reload or while this tab switches (its own switch
+ * moves the page): the caller then reports the refusal.
+ */
+export function followHouseholdChange(): boolean {
+  if (holds > 0 || reloadedRecently()) return false
+  markReload()
+  hardNavigate('/')
+  return true
+}
+
 /** Read a cookie value by name; null when absent. */
 export function getCookie(name: string): string | null {
   for (const part of document.cookie.split(';')) {
@@ -155,6 +188,8 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   if (!SAFE_METHODS.has(method)) {
     const csrf = getCookie(CSRF_COOKIE)
     if (csrf) headers.set(CSRF_HEADER, csrf)
+    const expected = expectedHouseholdHeader()
+    if (expected !== null) headers.set(EXPECTED_HOUSEHOLD_HEADER, expected)
   }
 
   let body: BodyInit | undefined
@@ -188,6 +223,10 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   if (isLeaving()) return new Promise<T>(() => {})
   if (!response.ok) {
     const { detail, body } = await readError(response)
+    if (isHouseholdChanged(response.status, body)) {
+      if (followHouseholdChange()) return new Promise<T>(() => {})
+      throw new ApiError(409, STALE_TAB_DETAIL, body)
+    }
     throw new ApiError(response.status, detail, body)
   }
   let household = checkHousehold(response)

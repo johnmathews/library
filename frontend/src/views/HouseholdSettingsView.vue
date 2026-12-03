@@ -11,18 +11,20 @@
  *   - Taxonomy: admin and above (Admin's former Metadata tab, as it was).
  *   - Export and delete: owner.
  * A viewer may not list the members, so a viewer sees the household's name
- * and Leave only. Email-in joins in W35 part 2, once its API exists.
+ * and Leave only. (The Email triage API would answer a viewer too, but the
+ * view is about how mail is filed, which a viewer cannot act on; the
+ * decided mockup gives a viewer the name and Leave.) Email-in joins in W35 part 2, once its API exists.
  *
  * Every allowed tab is mounted, shown with `v-show`, and told when it shows
  * (`active`), so each loads its data the first time it is opened. `?tab=<id>`
  * opens a tab (the Ask page's budget banner links to AI usage). Tab selection
  * is otherwise local state, like Settings and Admin.
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { AppBanner, AppButton, PageHeader } from '@/components/app'
 import { getHousehold, roleLabel, type Household } from '@/api/households'
-import { useAuthStore, type HouseholdRole } from '@/stores/auth'
+import { atLeast, useAuthStore, type HouseholdRole } from '@/stores/auth'
 import MembersPanel from '@/components/household/MembersPanel.vue'
 import InvitesPanel from '@/components/household/InvitesPanel.vue'
 import AiUsagePanel from '@/components/household/AiUsagePanel.vue'
@@ -33,8 +35,6 @@ import RenameHouseholdDialog from '@/components/household/RenameHouseholdDialog.
 import AdminMetadataPanel from './admin/AdminMetadataPanel.vue'
 
 type Tab = 'members' | 'invites' | 'ai-usage' | 'email-triage' | 'taxonomy' | 'export'
-
-const RANK: Record<HouseholdRole, number> = { viewer: 0, member: 1, admin: 2, owner: 3 }
 
 /** Each tab and the least role that sees it. */
 const ALL_TABS: { id: Tab; label: string; least: HouseholdRole }[] = [
@@ -56,9 +56,9 @@ const renameOpen = ref(false)
 const tab = ref<Tab>('members')
 
 const role = computed<HouseholdRole>(() => household.value?.role ?? 'viewer')
-const tabs = computed(() => ALL_TABS.filter((t) => RANK[role.value] >= RANK[t.least]))
+const tabs = computed(() => ALL_TABS.filter((t) => atLeast(role.value, t.least)))
 const shown = computed(() => new Set(tabs.value.map((t) => t.id)))
-const canRename = computed(() => RANK[role.value] >= RANK.admin)
+const canRename = computed(() => atLeast(role.value, 'admin'))
 
 function pickTab(): void {
   const asked = route.query.tab
@@ -93,8 +93,15 @@ const yourRole = computed(() =>
 )
 
 onMounted(load)
+// A link to another tab while the page is open (the budget banner's, say).
+watch(
+  () => route.query.tab,
+  () => {
+    if (household.value) pickTab()
+  },
+)
 
-// Seven tabs are wider than a phone: the list scrolls sideways (SettingsView).
+// Six tabs are wider than a phone: the list scrolls sideways (SettingsView).
 const tabClass = (active: boolean): string =>
   [
     'shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium border-b-2 transition cursor-pointer',

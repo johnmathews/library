@@ -164,7 +164,7 @@ describe('InvitesPanel', () => {
     expect((w.get('[data-testid="invite-email"]').element as HTMLInputElement).value).toBe('')
   })
 
-  it('makes a whole link from a path, for a server with no public address set', async () => {
+  it('makes a whole link from a path, and says it only works where this page does', async () => {
     onWrite = () => jsonResponse({ ...JO_CREATED, url: '/invite#token=Zq4secret' }, 201)
     const w = await mountPanel()
 
@@ -172,6 +172,25 @@ describe('InvitesPanel', () => {
 
     const link = w.get('[data-testid="invite-link"]').element as HTMLInputElement
     expect(link.value).toBe(`${window.location.origin}/invite#token=Zq4secret`)
+    expect(w.get('[data-testid="invite-link-local"]').text()).toContain(window.location.host)
+  })
+
+  it('adds no such note when the server sent a whole link', async () => {
+    const w = await mountPanel()
+
+    await invite(w, 'jo@example.com')
+
+    expect(w.find('[data-testid="invite-link-local"]').exists()).toBe(false)
+  })
+
+  it('says the link was not made when the answer carries neither link nor token', async () => {
+    onWrite = () => jsonResponse({ ...JO_CREATED, url: undefined, token: undefined }, 201)
+    const w = await mountPanel()
+
+    await invite(w, 'jo@example.com')
+
+    expect(w.find('[data-testid="invite-link"]').exists()).toBe(false)
+    expect(w.get('[data-testid="invite-error"]').text()).toContain('The invite link wasn’t created')
   })
 
   it('sends the role chosen', async () => {

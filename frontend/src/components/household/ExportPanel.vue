@@ -81,6 +81,8 @@ const loading = ref(false)
 const loadError = ref<string | null>(null)
 const starting = ref(false)
 const startError = ref<string | null>(null)
+/** A refusal while polling (a 4xx other than 404): asking again cannot help, so polling stops. */
+const pollError = ref<string | null>(null)
 let requested = false
 let unmounted = false
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -96,7 +98,7 @@ function stopPolling(): void {
 
 function schedulePoll(): void {
   stopPolling()
-  if (unmounted || !props.active || unsettled.value.length === 0) return
+  if (unmounted || !props.active || pollError.value || unsettled.value.length === 0) return
   timer = setTimeout(() => void poll(), POLL_MS)
 }
 
@@ -115,8 +117,10 @@ async function poll(): Promise<void> {
     } else if (answer.reason instanceof ApiError && answer.reason.status === 404) {
       // Gone (expired and cleaned up): nothing left to show.
       exports.value = exports.value.filter((row) => row.id !== ids[i])
+    } else if (answer.reason instanceof ApiError && answer.reason.status >= 400 && answer.reason.status < 500) {
+      pollError.value = answer.reason.detail || "The export's progress didn't load. Reload the page."
     }
-    // Any other failure: try again on the next tick.
+    // Any other failure (network, 5xx): try again on the next tick.
   })
   schedulePoll()
 }
@@ -144,9 +148,9 @@ async function onStart(): Promise<void> {
     schedulePoll()
   } catch (error) {
     startError.value =
-      error instanceof ApiError
+      error instanceof ApiError && error.status < 500 && error.detail
         ? error.detail
-        : "The export didn't start. Check the connection, then try again."
+        : "The export didn't start. Try again."
   } finally {
     starting.value = false
   }
@@ -194,9 +198,9 @@ async function onErase(): Promise<void> {
     hardNavigate('/')
   } catch (error) {
     eraseError.value =
-      error instanceof ApiError
+      error instanceof ApiError && error.status < 500 && error.detail
         ? error.detail
-        : "The household wasn't deleted. Check the connection, then try again."
+        : "The household wasn't deleted. Try again."
     erasing.value = false
   }
 }
@@ -237,6 +241,8 @@ async function onErase(): Promise<void> {
       <p v-if="startError" data-testid="export-error" role="alert" class="text-sm text-error-ink">
         {{ startError }}
       </p>
+
+      <p v-if="pollError" data-testid="export-poll-error" role="alert" class="text-sm text-error-ink">{{ pollError }}</p>
 
       <p v-if="loading" data-testid="export-loading" class="text-sm text-ink-secondary">
         Loading exports…

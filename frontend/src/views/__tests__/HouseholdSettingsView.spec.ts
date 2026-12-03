@@ -142,6 +142,15 @@ describe('HouseholdSettingsView', () => {
     expect(w.find('[data-testid="household-tab-ai-usage-btn"]').attributes('aria-selected')).toBe('true')
   })
 
+  it('follows a link to another tab while the page is open', async () => {
+    const w = await mountAs('owner')
+
+    await router.push('/household?tab=invites')
+    await flushPromises()
+
+    expect(w.find('[data-testid="household-tab-invites-btn"]').attributes('aria-selected')).toBe('true')
+  })
+
   it('ignores a tab the role may not see', async () => {
     const w = await mountAs('member', '/household?tab=export')
 

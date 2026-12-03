@@ -276,3 +276,90 @@ describe('apiFetch and the household another tab switched to', () => {
     expect(hardNavigateMock).not.toHaveBeenCalled()
   })
 })
+
+describe('apiFetch and a write aimed at a household this session left (C3)', () => {
+  const fetchMock = vi.fn()
+  const CHANGED = {
+    detail: 'This session now works in another household. Reload the page.',
+    code: 'household_changed',
+  }
+
+  function sentHeaders(): Headers {
+    return (fetchMock.mock.calls[0]![1] as RequestInit).headers as Headers
+  }
+
+  async function settled<T>(promise: Promise<T>): Promise<T | 'pending'> {
+    const pending = new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 20))
+    return Promise.race([promise, pending])
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
+    hardNavigateMock.mockReset()
+    nav.leaving = false
+    sessionStorage.clear()
+    setExpectedHousehold(1)
+  })
+
+  afterEach(() => {
+    setExpectedHousehold(null)
+    vi.unstubAllGlobals()
+  })
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'] as const)('a %s names the household the page works in', async (method) => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+
+    await apiFetch('/api/household/members/7', { method })
+
+    expect(sentHeaders().get('X-Library-Expected-Household')).toBe('1')
+  })
+
+  it('a read names no household: only writes are checked', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}))
+
+    await apiFetch('/api/documents')
+
+    expect(sentHeaders().has('X-Library-Expected-Household')).toBe(false)
+  })
+
+  it('a write names no household while the page knows none', async () => {
+    setExpectedHousehold(null)
+    fetchMock.mockResolvedValue(jsonResponse({}))
+
+    await apiFetch('/api/households', { method: 'POST', body: { name: 'Home' } })
+
+    expect(sentHeaders().has('X-Library-Expected-Household')).toBe(false)
+  })
+
+  it('reloads on the dashboard when the server refuses a write as household_changed, and never settles', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(CHANGED, 409))
+
+    const result = await settled(apiFetch('/api/household/members/7', { method: 'DELETE' }))
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    expect(result).toBe('pending')
+  })
+
+  it('refuses instead of reloading again within the quiet time', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(CHANGED, 409))
+    void apiFetch('/api/household/members/7', { method: 'DELETE' })
+    await vi.waitFor(() => expect(hardNavigateMock).toHaveBeenCalledTimes(1))
+    nav.leaving = false
+
+    const error = await apiFetch('/api/household/members/7', { method: 'DELETE' }).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).status).toBe(409)
+    expect(hardNavigateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves any other 409 to the caller', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'You are already a member.' }, 409))
+
+    const error = await apiFetch('/api/invites/accept', { method: 'POST' }).catch((e: unknown) => e)
+
+    expect((error as ApiError).detail).toBe('You are already a member.')
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+})

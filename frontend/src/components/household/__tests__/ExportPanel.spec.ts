@@ -186,6 +186,36 @@ describe('ExportPanel', () => {
     expect(calls(fetchMock, 'GET /api/household/exports/12')).toBe(2)
   })
 
+  it('stops polling and says why when the server refuses (a 403 never clears by asking again)', async () => {
+    useClock(true)
+    routeFetch(fetchMock, {
+      'GET /api/household/exports': () => jsonResponse([exportRow({ status: 'running' })]),
+      'GET /api/household/exports/12': () => jsonResponse({ detail: 'Only an owner can export.' }, 403),
+    })
+    const w = await mountActive()
+
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(w.get('[data-testid="export-poll-error"]').text()).toBe('Only an owner can export.')
+
+    await vi.advanceTimersByTimeAsync(12000)
+    await flushPromises()
+    expect(calls(fetchMock, 'GET /api/household/exports/12')).toBe(1)
+  })
+
+  it('keeps a server fault\'s own words off the screen when starting fails', async () => {
+    routeFetch(fetchMock, {
+      'GET /api/household/exports': () => jsonResponse([]),
+      'POST /api/household/export': () => jsonResponse({ detail: 'Traceback (most recent call last)' }, 500),
+    })
+    const w = await mountActive()
+
+    await w.get('[data-testid="export-start"]').trigger('click')
+    await flushPromises()
+
+    expect(w.get('[data-testid="export-error"]').text()).toBe("The export didn't start. Try again.")
+  })
+
   it('resumes polling an export still running when the tab first shows', async () => {
     useClock(true)
     routeFetch(fetchMock, {

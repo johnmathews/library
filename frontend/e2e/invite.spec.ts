@@ -73,10 +73,15 @@ test('a second person joins through an invite link, and sees only the inviting h
   const path = `${link.pathname}${link.hash}`
   expect(path).toMatch(/^\/invite#token=/)
 
-  // Signed out: sign in, then back on the invite with its token.
+  // Signed out: the token never enters a URL a server sees (the sign-in
+  // page's query, a Referer); it waits in this tab's storage, and the
+  // invite page reads it back after sign-in.
+  const tokenValue = new URLSearchParams(link.hash.slice(1)).get('token')!
   await page.goto(path)
+  await expect(page).toHaveURL(/\/login\?redirect=(%2F|\/)invite$/)
+  expect(page.url()).not.toContain(tokenValue)
   await fillSignIn(page, inviteeName)
-  await expect(page).toHaveURL(new RegExp(`/invite${link.hash.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`))
+  await expect(page).toHaveURL(/\/invite$/)
   await expect(page.getByRole('heading', { name: `Join ${garden}?` })).toBeVisible()
   await expect(page.getByTestId('invite-signed-in-as')).toContainText(inviteeName)
   await expectNoHorizontalOverflow(page, 'invite page')
@@ -100,7 +105,7 @@ test('a second person joins through an invite link, and sees only the inviting h
   const csrf = (await page.context().cookies()).find((c) => c.name === 'library_csrftoken')
   const preview = await page.request.post('/api/invites/preview', {
     headers: { 'X-CSRF-Token': csrf?.value ?? '' },
-    data: { token: new URLSearchParams(link.hash.slice(1)).get('token') },
+    data: { token: tokenValue },
   })
   expect(preview.status()).toBe(410)
 })

@@ -28,20 +28,32 @@ export interface Rect {
 }
 
 /**
- * Fail when the document scrolls sideways.
+ * Fail when the page scrolls, or is cut off, sideways.
+ *
+ * Inside the app shell the document never scrolls: `#app-shell` is
+ * `overflow-hidden` and `#app-content` is `overflow-x-hidden`, so content too
+ * wide for a phone is clipped, not scrolled, and the document's own widths
+ * stay equal. So the scroller measured is `#app-content` when it exists, and
+ * the document on a page without the shell (sign-in, invite, create a
+ * household).
  *
  * `+1` absorbs sub-pixel rounding: a layout that is correct can still report a
  * scrollWidth one larger than clientWidth on a fractional device pixel ratio,
  * and a spec that flakes on that gets deleted rather than fixed.
  */
 export async function expectNoHorizontalOverflow(page: Page, label: string): Promise<void> {
-  const { scrollWidth, clientWidth } = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }))
+  const { scroller, scrollWidth, clientWidth } = await page.evaluate(() => {
+    const content = document.getElementById('app-content')
+    const el = content ?? document.documentElement
+    return {
+      scroller: content ? '#app-content' : 'the document',
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }
+  })
   expect(
     scrollWidth,
-    `${label}: scrollWidth ${scrollWidth} must not exceed clientWidth ${clientWidth} (+1 rounding)`,
+    `${label}: ${scroller} scrollWidth ${scrollWidth} must not exceed clientWidth ${clientWidth} (+1 rounding)`,
   ).toBeLessThanOrEqual(clientWidth + 1)
 }
 

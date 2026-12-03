@@ -42,16 +42,33 @@ async function checkPage(page: Page, label: string, chromium: boolean): Promise<
 
 const tabLabels = (page: Page) => page.locator('#household-page [role="tab"]').allInnerTexts()
 
+/**
+ * Each tab loads when it first shows. Checks of what a tab holds, and the
+ * axe and width scans, wait for the loaded state, never a placeholder.
+ */
+async function membersLoaded(page: Page): Promise<void> {
+  await expect(
+    page.locator('[data-testid^="member-row-"]').filter({ hasText: '· you' }),
+    'your own row in Members',
+  ).toBeVisible()
+}
+
+async function emailTriageLoaded(page: Page): Promise<void> {
+  await expect(
+    page.getByTestId('email-triage-config').or(page.getByTestId('email-triage-unconfigured')),
+  ).toBeVisible()
+}
+
 test('a member sees the household\'s read-only tabs, and no Rename', async ({ page }, testInfo) => {
   const chromium = testInfo.project.name === 'chromium'
   await signIn(page, MEMBER_USERNAME, MEMBER_PASSWORD)
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
 
   await page.goto('/household')
-  await expect(page.getByTestId('members-panel')).toBeVisible()
+  await membersLoaded(page)
   expect((await tabLabels(page)).map((t) => t.trim())).toEqual(['Members', 'AI usage', 'Email triage'])
   await expect(page.getByTestId('household-rename')).toHaveCount(0)
-  // Read-only: no role select and no Remove on any row.
+  // Read-only, checked on the loaded list: no role select and no Remove on any row.
   await expect(page.locator('#household-panel-members select')).toHaveCount(0)
   await expect(page.locator('[data-testid^="member-remove-"]')).toHaveCount(0)
   await checkPage(page, 'household page, Members, as a member', chromium)
@@ -61,7 +78,7 @@ test('a member sees the household\'s read-only tabs, and no Rename', async ({ pa
   await checkPage(page, 'household page, AI usage, as a member', chromium)
 
   await page.getByTestId('household-tab-email-triage-btn').click()
-  await expect(page.getByTestId('email-triage-panel')).toBeVisible()
+  await emailTriageLoaded(page)
   await checkPage(page, 'household page, Email triage, as a member', chromium)
 })
 
@@ -104,8 +121,9 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   await checkPage(page, 'empty dashboard', chromium)
 
   // The owner is not the operator: no Admin link, and /admin sends them home.
-  await expect(page.getByTestId('sidebar-admin-link')).toHaveCount(0)
+  // The Household link is checked first, so the sidebar is known to be there.
   await expect(page.getByTestId('sidebar-household-link')).toHaveCount(1)
+  await expect(page.getByTestId('sidebar-admin-link')).toHaveCount(0)
   await page.goto('/admin')
   await expect(page).toHaveURL(/\/(\?|$)/)
 
@@ -114,6 +132,8 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   await expect(page).toHaveURL(/\/household\?tab=invites$/)
   await expect(page.getByTestId('household-name')).toHaveText(householdName)
   await expect(page.getByTestId('household-tab-invites-btn')).toHaveAttribute('aria-selected', 'true')
+  // A new household has no invites waiting: the loaded list says so.
+  await expect(page.getByTestId('invites-empty')).toBeVisible()
   expect((await tabLabels(page)).map((t) => t.trim())).toEqual([
     'Members',
     'Invites',
@@ -124,7 +144,12 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   ])
   await checkPage(page, 'household page, Invites, as owner', chromium)
 
+  await page.getByTestId('household-tab-members-btn').click()
+  await membersLoaded(page)
+  await checkPage(page, 'household page, Members, as owner', chromium)
+
   await page.getByTestId('household-tab-export-btn').click()
-  await expect(page.getByTestId('household-tab-export')).toBeVisible()
+  await expect(page.getByTestId('export-loading')).toHaveCount(0)
+  await expect(page.getByTestId('export-start')).toBeEnabled()
   await checkPage(page, 'household page, Export and delete, as owner', chromium)
 })

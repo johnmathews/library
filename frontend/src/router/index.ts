@@ -9,6 +9,7 @@ import DocumentListView from '../views/DocumentListView.vue'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { safeRedirect } from '@/utils/hardNavigate'
+import { keepInviteToken, tokenFromHash } from '@/utils/inviteToken'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -165,8 +166,8 @@ export const routes: RouteRecordRaw[] = [
   {
     // An invite link, `/invite#token=...` (docs/api.md §1.26.3): the token is
     // in the fragment, which no server sees. Signed out, the guard keeps the
-    // fragment through sign-in. Open to a person in no household: it is how
-    // they join one.
+    // token in this tab's sessionStorage through sign-in, never in the URL.
+    // Open to a person in no household: it is how they join one.
     path: '/invite',
     name: 'invite',
     component: () => import('../views/InviteView.vue'),
@@ -196,6 +197,12 @@ export async function authGuard(to: RouteLocationNormalized) {
     return true
   }
   if (!user) {
+    // An invite's token must stay out of the query string (utils/inviteToken).
+    if (to.name === 'invite') {
+      const token = tokenFromHash(to.hash)
+      if (token) keepInviteToken(token)
+      return { name: 'login', query: { redirect: '/invite' } }
+    }
     return { name: 'login', query: { redirect: to.fullPath } }
   }
 

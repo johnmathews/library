@@ -53,7 +53,8 @@ export interface User {
   preferences: UserPreferences
 }
 
-function atLeast(role: HouseholdRole | null, minimum: HouseholdRole): boolean {
+/** Whether `role` is `minimum` or above (viewer < member < admin < owner). */
+export function atLeast(role: HouseholdRole | null, minimum: HouseholdRole): boolean {
   return role !== null && ROLE_ORDER.indexOf(role) >= ROLE_ORDER.indexOf(minimum)
 }
 

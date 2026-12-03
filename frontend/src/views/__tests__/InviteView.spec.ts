@@ -33,6 +33,7 @@ describe('InviteView', () => {
     fetchMock.mockReset()
     hardNavigateMock.mockReset()
     nav.leaving = false
+    sessionStorage.clear()
     useAuthStore().user = {
       id: 1,
       username: 'sam',
@@ -90,6 +91,52 @@ describe('InviteView', () => {
     const urls = fetchMock.mock.calls.map(([url]) => url)
     expect(urls).toEqual(['/api/invites/preview', '/api/invites/accept', '/api/auth/active-household'])
     expect(fetchMock.mock.calls[2]![1]!.body).toBe(JSON.stringify({ household_id: 7 }))
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+  })
+
+  it('reads the token kept through sign-in when the link\'s fragment is gone, and forgets it after joining', async () => {
+    sessionStorage.setItem('library:invite-token', 'tok-kept')
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(PREVIEW))
+      .mockResolvedValueOnce(jsonResponse({ id: 7, name: 'Garden club', role: 'member', active: false }))
+      .mockResolvedValueOnce(jsonResponse({ id: 1, username: 'sam' }))
+    const w = await open('')
+
+    expect((fetchMock.mock.calls[0] as [string, RequestInit])[1].body).toBe(JSON.stringify({ token: 'tok-kept' }))
+    await w.find('[data-testid="invite-join"]').trigger('click')
+    await flushPromises()
+
+    expect(sessionStorage.getItem('library:invite-token')).toBeNull()
+  })
+
+  it.each([404, 410])('forgets the kept token after a %s', async (status) => {
+    sessionStorage.setItem('library:invite-token', 'tok-kept')
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'No.' }, status))
+    await open('')
+
+    expect(sessionStorage.getItem('library:invite-token')).toBeNull()
+  })
+
+  it('after a join whose switch failed, trying again only switches', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(PREVIEW))
+      .mockResolvedValueOnce(jsonResponse({ id: 7, name: 'Garden club', role: 'member', active: false }))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ id: 1, username: 'sam' }))
+    const w = await open()
+
+    await w.find('[data-testid="invite-join"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="invite-join"]').trigger('click')
+    await flushPromises()
+
+    const urls = fetchMock.mock.calls.map(([url]) => url)
+    expect(urls).toEqual([
+      '/api/invites/preview',
+      '/api/invites/accept',
+      '/api/auth/active-household',
+      '/api/auth/active-household',
+    ])
     expect(hardNavigateMock).toHaveBeenCalledWith('/')
   })
 

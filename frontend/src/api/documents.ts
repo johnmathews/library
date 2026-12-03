@@ -6,7 +6,18 @@
  * string to preserve precision.
  */
 
-import { ApiError, apiFetch, getCookie, CSRF_COOKIE, CSRF_HEADER } from './client'
+import {
+  ApiError,
+  apiFetch,
+  getCookie,
+  CSRF_COOKIE,
+  CSRF_HEADER,
+  EXPECTED_HOUSEHOLD_HEADER,
+  STALE_TAB_DETAIL,
+  expectedHouseholdHeader,
+  followHouseholdChange,
+  isHouseholdChanged,
+} from './client'
 import { facetQueryParams } from './facets'
 
 export type DocumentLanguage = 'nld' | 'eng' | 'mixed' | 'unknown'
@@ -538,6 +549,9 @@ export function uploadDocument(
     xhr.setRequestHeader('Accept', 'application/json')
     const csrf = getCookie(CSRF_COOKIE)
     if (csrf) xhr.setRequestHeader(CSRF_HEADER, csrf)
+    // C3: never upload into a household this page does not show.
+    const expected = expectedHouseholdHeader()
+    if (expected !== null) xhr.setRequestHeader(EXPECTED_HOUSEHOLD_HEADER, expected)
 
     xhr.upload.addEventListener('progress', (event: ProgressEvent) => {
       if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total)
@@ -546,6 +560,12 @@ export function uploadDocument(
       if (xhr.status === 200 || xhr.status === 201) {
         onProgress?.(1)
         resolve(JSON.parse(xhr.responseText) as UploadResult)
+        return
+      }
+      const body = parseBody(xhr.responseText)
+      if (isHouseholdChanged(xhr.status, body)) {
+        if (followHouseholdChange()) return // the page is reloading; nothing settles
+        reject(new ApiError(409, STALE_TAB_DETAIL, body))
         return
       }
       reject(new ApiError(xhr.status, parseDetail(xhr.responseText, xhr.status)))
@@ -557,6 +577,15 @@ export function uploadDocument(
     form.append('file', file, file.name)
     xhr.send(form)
   })
+}
+
+function parseBody(text: string): Record<string, unknown> | null {
+  try {
+    const data: unknown = JSON.parse(text)
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
 }
 
 function parseDetail(text: string, status: number): string {

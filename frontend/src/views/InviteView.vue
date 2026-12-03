@@ -2,7 +2,8 @@
 /**
  * `/invite#token=...` (W35; docs/api.md §1.26.3): someone opened an invite
  * link. The token is in the fragment, which no server sees; the guard keeps
- * it through sign-in. The preview shows only the household's name and the
+ * it through sign-in in this tab's sessionStorage, never in the URL
+ * (utils/inviteToken), and this page forgets it once it is used or dead. The preview shows only the household's name and the
  * role. Joining adds the person, then switches to the household with a fresh
  * page (D13): joining does not switch on its own.
  */
@@ -12,6 +13,7 @@ import { AppButton } from '@/components/app'
 import AppLogo from '@/components/layout/AppLogo.vue'
 import { ApiError } from '@/api/client'
 import { acceptInvite, previewInvite, roleLabel, type InvitePreview } from '@/api/households'
+import { forgetInviteToken, inviteToken } from '@/utils/inviteToken'
 import { useAuthStore } from '@/stores/auth'
 
 type State = 'loading' | 'ready' | 'gone' | 'unknown' | 'load-error'
@@ -25,8 +27,10 @@ const preview = ref<InvitePreview | null>(null)
 const joining = ref(false)
 const joinError = ref('')
 
-/** `#token=<value>`; nothing else in the fragment counts. */
-const token = computed(() => new URLSearchParams(route.hash.replace(/^#/, '')).get('token') ?? '')
+/** The link's `#token=`, else the one kept through sign-in. Read once. */
+const token = inviteToken(route.hash)
+/** The household already joined, when the switch to it failed: a retry only switches. */
+const joinedId = ref<number | null>(null)
 
 const expires = computed(() =>
   preview.value
@@ -37,18 +41,19 @@ const roleWords = computed(() => (preview.value ? roleLabel(preview.value.role).
 const article = computed(() => (roleWords.value === 'admin' ? 'an' : 'a'))
 
 async function load(): Promise<void> {
-  if (!token.value) {
+  if (!token) {
     state.value = 'unknown'
     return
   }
   state.value = 'loading'
   try {
-    preview.value = await previewInvite(token.value)
+    preview.value = await previewInvite(token)
     state.value = 'ready'
   } catch (error: unknown) {
     if (error instanceof ApiError && error.status === 410) state.value = 'gone'
     else if (error instanceof ApiError && error.status === 404) state.value = 'unknown'
     else state.value = 'load-error'
+    if (state.value !== 'load-error') forgetInviteToken()
   }
 }
 
@@ -57,13 +62,19 @@ async function join(): Promise<void> {
   joining.value = true
   joinError.value = ''
   try {
-    const joined = await acceptInvite(token.value)
-    await auth.switchHousehold(joined.id)
+    joinedId.value ??= (await acceptInvite(token)).id
+    forgetInviteToken()
+    await auth.switchHousehold(joinedId.value)
   } catch (error: unknown) {
     joining.value = false
-    if (error instanceof ApiError && error.status === 410) state.value = 'gone'
-    else if (error instanceof ApiError && error.detail && [404, 409].includes(error.status)) joinError.value = error.detail
-    else joinError.value = 'The service did not answer. Try again.'
+    if (error instanceof ApiError && error.status === 410) {
+      state.value = 'gone'
+      forgetInviteToken()
+    } else if (error instanceof ApiError && error.detail && [404, 409].includes(error.status)) {
+      joinError.value = error.detail
+    } else {
+      joinError.value = 'The service did not answer. Try again.'
+    }
   }
 }
 
