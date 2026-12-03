@@ -244,4 +244,35 @@ describe('apiFetch and the household another tab switched to', () => {
     await settled(apiFetch('/api/documents'))
     expect(hardNavigateMock).toHaveBeenCalledWith('/')
   })
+
+  it('a refused switch settles what it held: the page reloads, since the household did change', async () => {
+    const release = holdHouseholdChecks()
+    fetchMock.mockResolvedValue(withHousehold('2', { id: 6 }))
+    const held = apiFetch('/api/documents')
+    expect(await settled(held)).toBe('pending')
+
+    release()
+    await settled(held)
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+  })
+
+  it('a refused switch settles what it held: refused as out of date right after a reload', async () => {
+    // A reload just happened (another tab's switch), so this one is not allowed another.
+    fetchMock.mockResolvedValue(withHousehold('2', {}))
+    await settled(apiFetch('/api/documents'))
+    nav.leaving = false
+    hardNavigateMock.mockReset()
+    const release = holdHouseholdChecks()
+    fetchMock.mockResolvedValue(withHousehold('3', { secret: 'household 3' }))
+    const held = apiFetch('/api/documents').catch((e: unknown) => e)
+    expect(await settled(held)).toBe('pending')
+
+    release()
+    const error = await held
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).status).toBe(409)
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
 })

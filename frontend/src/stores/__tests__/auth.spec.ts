@@ -3,10 +3,17 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore, type HouseholdRole, type User } from '../auth'
 import { apiFetch, setExpectedHousehold } from '@/api/client'
 
-const hardNavigateMock = vi.hoisted(() => vi.fn())
+// hardNavigate is faked, but keeps the real module's "leaving" bookkeeping:
+// once a page load starts, the page is on its way out.
+const nav = vi.hoisted(() => ({ leaving: false, hardNavigate: vi.fn() }))
+const hardNavigateMock = nav.hardNavigate
 vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
-  hardNavigate: hardNavigateMock,
+  hardNavigate: (url: string) => {
+    nav.leaving = true
+    nav.hardNavigate(url)
+  },
+  isLeaving: () => nav.leaving,
 }))
 
 const me: User = {
@@ -32,6 +39,7 @@ describe('useAuthStore', () => {
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
     hardNavigateMock.mockReset()
+    nav.leaving = false
     sessionStorage.clear()
     setExpectedHousehold(null)
     document.cookie = 'library_csrftoken=csrf-abc'
@@ -167,10 +175,36 @@ describe('useAuthStore', () => {
     const auth = useAuthStore()
 
     await auth.switchHousehold(2, '//example.com/')
+    nav.leaving = false // as on the freshly loaded page
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
     await auth.logout('https://example.com/')
 
     expect(hardNavigateMock.mock.calls).toEqual([['/'], ['/']])
+  })
+
+  it('an answer from the new household that arrives mid-switch does not replace the switch\'s destination', async () => {
+    setExpectedHousehold(1)
+    let commit!: (response: Response) => void
+    fetchMock
+      .mockReturnValueOnce(new Promise<Response>((resolve) => (commit = resolve)))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          headers: { 'Content-Type': 'application/json', 'X-Library-Household': '2' },
+        }),
+      )
+    const auth = useAuthStore()
+
+    const switching = auth.switchHousehold(2, '/documents/7')
+    // The sidebar refetches while the POST is in flight; the server already
+    // works in household 2.
+    void apiFetch('/api/saved-views')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+    commit(jsonResponse({ ...me, active_household: { id: 2, name: 'Cabin', role: 'member' } }))
+    await switching
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(hardNavigateMock.mock.calls).toEqual([['/documents/7']])
   })
 
   it('a refused switch stays on the page and says why', async () => {

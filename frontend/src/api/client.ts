@@ -68,6 +68,8 @@ function markReload(): void {
 
 /** Holds this tab's own switch has open (holdHouseholdChecks). */
 let holds = 0
+/** Answers held by a switch, each waiting to be checked again when it ends. */
+let held: Array<() => void> = []
 
 /**
  * While this tab switches household, an answer from the new household is
@@ -81,14 +83,24 @@ export function holdHouseholdChecks(): () => void {
     if (released) return
     released = true
     holds -= 1
+    if (holds > 0) return
+    // A refused switch must not leave what it held hanging: check each again.
+    const waiting = held
+    held = []
+    for (const recheck of waiting) recheck()
   }
+}
+
+/** Resolves when this tab's switch ends (every hold released). */
+function switchEnded(): Promise<void> {
+  return new Promise((resolve) => held.push(resolve))
 }
 
 /** Shown when a reload just happened and another household answers again. */
 export const STALE_TAB_DETAIL =
   'Another tab switched to a different household, so this tab is out of date. Reload the page.'
 
-type HouseholdCheck = 'ok' | 'hold' | 'stale'
+type HouseholdCheck = 'ok' | 'hold' | 'switching' | 'stale'
 
 /**
  * Whether the answer may reach the page. It may not when it came from another
@@ -97,13 +109,14 @@ type HouseholdCheck = 'ok' | 'hold' | 'stale'
  * switch elsewhere reloads the page on the dashboard (D13), because the page
  * it is on may belong to the old household; a second one within the quiet
  * time is refused instead, so a server that disagrees cannot loop the page.
+ * While this tab switches, a mismatch is 'switching': it waits for the switch.
  */
 function checkHousehold(response: Response): HouseholdCheck {
   // `?.`: hand-built test doubles of Response often carry no headers.
   const header = response.headers?.get(HOUSEHOLD_HEADER) ?? null
   if (header === null || expectedHousehold === null) return 'ok'
   if (header === String(expectedHousehold)) return 'ok'
-  if (holds > 0) return 'hold'
+  if (holds > 0) return 'switching'
   if (reloadedRecently()) return 'stale'
   markReload()
   hardNavigate('/')
@@ -177,9 +190,15 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     const { detail, body } = await readError(response)
     throw new ApiError(response.status, detail, body)
   }
-  const household = checkHousehold(response)
+  let household = checkHousehold(response)
+  if (household === 'switching') {
+    // This tab is switching: wait for the switch to end. After a success the
+    // page is leaving; after a refusal, the answer is checked again.
+    await switchEnded()
+    household = isLeaving() ? 'hold' : checkHousehold(response)
+  }
   // Never hand another household's data to a store or the screen.
-  if (household === 'hold') return new Promise<T>(() => {})
+  if (household === 'hold' || household === 'switching') return new Promise<T>(() => {})
   if (household === 'stale') throw new ApiError(409, STALE_TAB_DETAIL)
   if (response.status === 204) {
     return undefined as T

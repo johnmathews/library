@@ -415,7 +415,9 @@ Two guards stop answers that arrive while the page changes. Once
 `hardNavigate` has started a page load (`isLeaving()`), no answer settles at
 all. While this tab's own switch is under way (`holdHouseholdChecks()`, taken
 by `switchHousehold`), an answer from the new household neither settles nor
-starts a reload of its own, which would replace the switch's destination.
+starts a reload of its own, which would replace the switch's destination. If
+the switch is refused, each held answer is checked again when the hold is
+released, so none is left hanging.
 
 **The switcher** is option A of the mockup `261203-household-switcher`
 ([brand.md §4](brand.md)). Each time the user menu opens it loads
