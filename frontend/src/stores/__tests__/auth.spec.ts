@@ -113,6 +113,15 @@ describe('useAuthStore', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('logout forgets an invite token kept through sign-in, so the next person in this tab cannot use it', async () => {
+    sessionStorage.setItem('library:invite-token', 'tok-of-the-last-person')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    await useAuthStore().logout()
+
+    expect(sessionStorage.getItem('library:invite-token')).toBeNull()
+  })
+
   it('logout ends in a fresh page load of the sign-in page (D13)', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(me))
     const auth = useAuthStore()

@@ -117,6 +117,19 @@ describe('InviteView', () => {
     expect(sessionStorage.getItem('library:invite-token')).toBeNull()
   })
 
+  it('forgets the kept token when joining answers 404', async () => {
+    sessionStorage.setItem('library:invite-token', 'tok-kept')
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(PREVIEW))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'This invite does not exist.' }, 404))
+    const w = await open('')
+
+    await w.find('[data-testid="invite-join"]').trigger('click')
+    await flushPromises()
+
+    expect(sessionStorage.getItem('library:invite-token')).toBeNull()
+  })
+
   it('after a join whose switch failed, trying again only switches', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(PREVIEW))

@@ -19,7 +19,7 @@ import { AppBadge, AppBanner, AppButton, AppErrorSummary, AppFileUpload, PageHea
 import type { ErrorSummaryItem } from '@/components/app'
 import AppProgressBar from '@/components/AppProgressBar.vue'
 import { getDocument, uploadDocument } from '@/api/documents'
-import { ApiError } from '@/api/client'
+import { ApiError, isHouseholdChanged } from '@/api/client'
 
 const props = withDefaults(
   defineProps<{
@@ -149,6 +149,8 @@ function friendlyError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 413) return 'the file is too large'
     if (error.status === 415) return 'this file type is not supported — upload a PDF, image, or text/markdown file'
+    // A stale tab's refusal (contract C3) is a 409 too; its detail says so.
+    if (isHouseholdChanged(error.status, error.body)) return error.detail
     if (error.status === 409) return 'this file matches a deleted document'
     if (error.status === 0) return 'network problem — check your connection and try again'
     return error.detail

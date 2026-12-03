@@ -72,6 +72,7 @@ async function join(): Promise<void> {
       forgetInviteToken()
     } else if (error instanceof ApiError && error.detail && [404, 409].includes(error.status)) {
       joinError.value = error.detail
+      if (error.status === 404) forgetInviteToken()
     } else {
       joinError.value = 'The service did not answer. Try again.'
     }

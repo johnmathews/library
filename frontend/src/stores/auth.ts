@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { ApiError, apiFetch, holdHouseholdChecks, setExpectedHousehold } from '@/api/client'
 import { chooseActiveHousehold, listHouseholds, type Membership } from '@/api/households'
 import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
+import { forgetInviteToken } from '@/utils/inviteToken'
 import {
   DEFAULT_ASK_PROFILE,
   DEFAULT_BACKGROUND_TONE,
@@ -193,6 +194,9 @@ export const useAuthStore = defineStore('auth', () => {
    * path on this site; anything else lands on `/` (`safeRedirect`).
    */
   async function logout(to = '/login'): Promise<void> {
+    // An invite token kept through sign-in is this person's: the next person
+    // to sign in in this tab must not join with it (utils/inviteToken).
+    forgetInviteToken()
     await apiFetch<void>('/api/auth/logout', { method: 'POST' })
     setUser(null)
     mePromise = Promise.resolve(null)
