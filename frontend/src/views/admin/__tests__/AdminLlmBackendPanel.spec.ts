@@ -17,14 +17,18 @@ const BACKENDS = {
       label: 'Ask',
       description: 'The question-answering tool loop.',
       backend: 'api',
+      instance_backend: 'api',
       default: 'api',
       overridden: false,
+      model: 'claude-opus-4-8',
     },
   ],
   credentials_status: 'healthy',
   credentials_detail: 'access token valid (5.0h), refresh token present',
   api_key_configured: true,
   editable: true,
+  // The admin route answers the instance's view: no household, so null.
+  subscription_allowed: null,
 }
 
 describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
@@ -38,7 +42,7 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
       const key = `${method} ${url}`
       if (overrides[key]) return Promise.resolve(overrides[key]())
       if (url === '/api/kinds') return Promise.resolve(jsonResponse(KINDS))
-      if (url === '/api/settings/llm-backends') return Promise.resolve(jsonResponse(BACKENDS))
+      if (url === '/api/admin/llm-backends') return Promise.resolve(jsonResponse(BACKENDS))
       return Promise.resolve(jsonResponse({ dashboard_fields: ['kind'] }))
     })
   }
@@ -83,7 +87,38 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
     // Instance config nobody looks at on most visits, and the payload runs a
     // credential check — so it must not ride along with every Settings visit.
     const urls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(urls).not.toContain('/api/admin/llm-backends')
+  })
+
+  it('reads the instance view from the operator\'s route, never the household\'s', async () => {
+    routeFetch()
+    await openTab()
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]))
+    expect(urls).toContain('/api/admin/llm-backends')
+    // The household's read blanks the host's credentials for everyone but the
+    // operator, and answers a household's backend rather than the instance's.
     expect(urls).not.toContain('/api/settings/llm-backends')
+  })
+
+  it('shows the instance backend, not a household\'s, in each select', async () => {
+    routeFetch({
+      'GET /api/admin/llm-backends': () =>
+        jsonResponse({ ...BACKENDS, surfaces: [{ ...BACKENDS.surfaces[0], backend: 'subscription', instance_backend: 'subscription' }] }),
+    })
+    const wrapper = await openTab()
+    expect((wrapper.get('[data-testid="llm-backend-select-ask"]').element as HTMLSelectElement).value).toBe('subscription')
+  })
+
+  it('leaves the credential line out, without an error, when the answer has none', async () => {
+    routeFetch({
+      'GET /api/admin/llm-backends': () =>
+        jsonResponse({ ...BACKENDS, credentials_status: null, credentials_detail: null }),
+    })
+    const wrapper = await openTab()
+    expect(wrapper.find('[data-testid="llm-credentials-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="llm-credentials-detail"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="llm-backend-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="llm-api-key-status"]').exists()).toBe(true)
   })
 
   it('renders a row per surface with its current backend', async () => {
@@ -182,7 +217,7 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
 
   it('is read-only for a non-admin', async () => {
     routeFetch({
-      'GET /api/settings/llm-backends': () => jsonResponse({ ...BACKENDS, editable: false }),
+      'GET /api/admin/llm-backends': () => jsonResponse({ ...BACKENDS, editable: false }),
     })
     const wrapper = await openTab(false)
 
@@ -200,7 +235,7 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
       surfaces: [{ ...BACKENDS.surfaces[0], backend: 'subscription', overridden: true }],
     }
     routeFetch({
-      'GET /api/settings/llm-backends': () => jsonResponse(overridden),
+      'GET /api/admin/llm-backends': () => jsonResponse(overridden),
       'DELETE /api/settings/llm-backends/ask': () => jsonResponse(BACKENDS),
     })
     const wrapper = await openTab()
@@ -216,7 +251,7 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
 
   it('reports a load failure instead of rendering an empty tab', async () => {
     routeFetch({
-      'GET /api/settings/llm-backends': () => jsonResponse({ detail: 'boom' }, 500),
+      'GET /api/admin/llm-backends': () => jsonResponse({ detail: 'boom' }, 500),
     })
     const wrapper = await openTab()
 
@@ -226,7 +261,7 @@ describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
 
   it('colours the credential badge by severity, not just by text', async () => {
     routeFetch({
-      'GET /api/settings/llm-backends': () =>
+      'GET /api/admin/llm-backends': () =>
         jsonResponse({
           ...BACKENDS,
           credentials_status: 'unhealthy',

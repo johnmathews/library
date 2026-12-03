@@ -1,15 +1,18 @@
 <script setup lang="ts">
 /**
  * LLM backend: which model backend each AI feature uses, for the whole
- * server (GET/PUT/DELETE /api/settings/llm-backends). Moved from Settings to
- * the operator's Admin page (W35). The server still decides who may change
- * it (`editable`). Loaded the first time the tab shows (`active`).
+ * server, on the operator's Admin page. It reads the instance's view from
+ * `GET /api/admin/llm-backends` (docs/api.md §1.10.8): the household's read
+ * answers a household's backend and leaves the host's credential status out
+ * for everyone but the operator. `PUT`/`DELETE /api/settings/llm-backends/{surface}`
+ * change it and answer with the same instance view. Loaded the first time the
+ * tab shows (`active`).
  */
 import { computed, ref, watch } from 'vue'
 import { AppBadge, AppBanner, AppButton, AppErrorSummary } from '@/components/app'
 import { ApiError } from '@/api/client'
 import {
-  getLLMBackends,
+  getAdminLLMBackends,
   resetLLMBackend,
   updateLLMBackend,
   type LLMBackend,
@@ -33,7 +36,7 @@ async function loadLLMBackends(): Promise<void> {
   llmLoading.value = true
   llmError.value = null
   try {
-    llm.value = await getLLMBackends()
+    llm.value = await getAdminLLMBackends()
   } catch {
     llmError.value = 'The LLM backend settings didn\'t load. Try again.'
   } finally {
@@ -96,8 +99,9 @@ const llmCredentialColour = computed<'green' | 'yellow' | 'red'>(() => {
 })
 
 /** Sentence-case a raw status for display ("healthy" -> "Healthy"). */
-function titleCase(value: string): string {
-  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value
+function titleCase(value: string | null): string {
+  if (!value) return ''
+  return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
 /** The human label for a backend id, shared by the select and the reset button. */
@@ -153,15 +157,19 @@ watch(
           </AppBadge>
         </div>
 
-        <div class="mt-4 flex flex-wrap items-center gap-3">
-          <span :class="triageLabelClass">Subscription credentials</span>
-          <AppBadge :colour="llmCredentialColour" data-testid="llm-credentials-status">
-            {{ titleCase(llm.credentials_status) }}
-          </AppBadge>
-        </div>
-        <p class="mt-1 text-sm text-ink-secondary" data-testid="llm-credentials-detail">
-          {{ llm.credentials_detail }}
-        </p>
+        <!-- Absent when the answer has none (never on the operator's route
+             today, but the type allows it): nothing, rather than a red badge. -->
+        <template v-if="llm.credentials_status">
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <span :class="triageLabelClass">Subscription credentials</span>
+            <AppBadge :colour="llmCredentialColour" data-testid="llm-credentials-status">
+              {{ titleCase(llm.credentials_status) }}
+            </AppBadge>
+          </div>
+          <p class="mt-1 text-sm text-ink-secondary" data-testid="llm-credentials-detail">
+            {{ llm.credentials_detail }}
+          </p>
+        </template>
       </div>
 
       <div id="settings-card-llm-surfaces" :class="cardClass" data-testid="llm-surfaces">

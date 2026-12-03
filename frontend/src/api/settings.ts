@@ -380,7 +380,11 @@ export function getEmailTriageRecentSkips(): Promise<EmailTriageRecentSkips> {
   return apiFetch<EmailTriageRecentSkips>('/api/settings/email-triage/recent-skips')
 }
 
-// --- LLM backends (instance-wide; admin-editable) ---------------------------
+// --- LLM backends (instance-wide; the operator's to change) -------------------
+// docs/api.md §1.10.8. Two reads of one shape: the household's
+// (`/api/settings/llm-backends`, any member: what answers in this household,
+// with the host's details null) and the operator's (`/api/admin/llm-backends`:
+// the instance's view, which the PUT and DELETE also answer with).
 
 /** Which transport a surface uses to reach Claude. */
 export type LLMBackend = 'api' | 'subscription'
@@ -391,8 +395,10 @@ export interface LLMSurface {
   surface: string
   label: string
   description: string
-  /** The backend in force right now. */
+  /** What answers: in the household's read, the household's; in the operator's, the instance's. */
   backend: LLMBackend
+  /** What the operator set for the instance. Null for anyone but the operator. */
+  instance_backend?: LLMBackend | null
   /** What the deployed environment would give with no override stored. */
   default: LLMBackend
   /** True when an admin has overridden the deployed default. */
@@ -408,20 +414,31 @@ export interface LLMSurface {
  */
 export interface LLMBackends {
   surfaces: LLMSurface[]
-  /** `healthy` | `degraded` | `unhealthy` — anything but healthy needs a human. */
-  credentials_status: string
-  credentials_detail: string
+  /** `healthy` | `degraded` | `unhealthy` — anything but healthy needs a human. Null for anyone but the operator. */
+  credentials_status: string | null
+  credentials_detail: string | null
   /** Whether an Anthropic API key is configured. Never the key itself. */
   api_key_configured: boolean
   editable: boolean
+  /**
+   * Whether the household may use the operator's subscription; null on the
+   * operator's route and for no household.
+   */
+  subscription_allowed?: boolean | null
 }
 
+/** The household's read: what answers here (the Ask composer's chip). */
 export function getLLMBackends(): Promise<LLMBackends> {
   return apiFetch<LLMBackends>('/api/settings/llm-backends')
 }
 
+/** The operator's read: the instance's view, with the credential status (Admin). */
+export function getAdminLLMBackends(): Promise<LLMBackends> {
+  return apiFetch<LLMBackends>('/api/admin/llm-backends')
+}
+
 /**
- * Switch one surface's backend. Takes effect on the next request — no restart.
+ * Switch one surface's backend (operator only; answers the instance view). Takes effect on the next request — no restart.
  * Rejects with 409 when the chosen backend cannot authenticate (e.g. the
  * subscription selected with no Claude credentials provisioned).
  */

@@ -168,6 +168,24 @@ describe('AskView', () => {
     expect(w.get('[data-testid="ask-model-chip"]').text()).toBe('Opus 4.8 · Subscription')
   })
 
+  it('shows a member the household\'s backend, with the host\'s details blank', async () => {
+    // A member's read (docs/api.md §1.10.8): the credential status and the
+    // instance backend are null, and the household answers on the API even
+    // where the instance uses the subscription.
+    const memberView = backends()
+    memberView.surfaces[0] = { ...memberView.surfaces[0]!, backend: 'api', instance_backend: null }
+    vi.mocked(getLLMBackends).mockResolvedValue({
+      ...memberView,
+      credentials_status: null,
+      credentials_detail: null,
+      subscription_allowed: false,
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="ask-model-chip"]').text()).toBe('Opus 4.8 · API')
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('still works when the model cannot be loaded — the chip is simply absent', async () => {
     vi.mocked(getLLMBackends).mockRejectedValue(new ApiError(500, 'boom'))
     const w = mountView()
