@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_subscription_gate.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-03 (§1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1330,7 +1330,10 @@ two backends, the per-call harness cost, and provisioning — is in
 
 Secret-free by construction: it reports *whether* an API key is configured,
 never the key, and the subscription credential status without the tokens
-behind it.
+behind it. How the operator's host is set up is the operator's alone: for
+anyone else `credentials_status`, `credentials_detail` and each surface's
+`instance_backend` are `null`, so a household's members learn which backend
+answers them and nothing about the host.
 
 ```json
 {
@@ -1357,20 +1360,21 @@ behind it.
 `backend` is one of `api` (metered Anthropic Messages API) or `subscription`
 (Claude Code CLI against a Claude subscription): what the surface uses in the
 household the request works in. `instance_backend` is what the operator set
-for the instance. They differ only where `subscription_allowed` is `false`:
-there the subscription becomes `api` ([llm-backends.md §2.1](llm-backends.md)).
-`subscription_allowed` is `null` for the operator working in no household,
-and then `backend` is the instance's. `default` is what the
+for the instance (`null` but to the operator). They differ only where
+`subscription_allowed` is `false`: there the subscription becomes `api`
+([llm-backends.md §2.1](llm-backends.md)). `default` is what the
 deployed environment supplies when no override is stored, and `overridden`
 says whether the operator has changed it — so the UI can distinguish deployed
 config from a person's decision. `model` is the model the surface answers with
 (`SURFACE_MODELS` in `llm/backends.py` maps each surface to its setting); the
 Ask composer shows it with the backend, e.g. `Opus 4.8 · Subscription`.
 
-`GET /api/admin/llm-backends` answers the operator with the same body. It is
-an operator's route, so it also reaches an operator who works in no
-household, whom the household's read above refuses; the Admin view reads
-`instance_backend` from it, the value its controls change.
+`GET /api/admin/llm-backends` answers the operator with the instance's view
+in the same shape: `backend` is the instance's wherever the operator works,
+and `subscription_allowed` is `null`. It is an operator's route, so it also
+reaches an operator who works in no household, whom the household's read
+above refuses. The `PUT` and `DELETE` below answer with the same instance
+view, which is what the Admin view shows and changes.
 
 ### 1.10.9 `PUT /api/settings/llm-backends/{surface}`
 
@@ -1468,9 +1472,10 @@ followed by the cap's message. It carries no citations, and the thread can go
 on. No title is generated for a new thread then; it keeps its placeholder.
 
 **503** — Ask cannot reach a model. Two causes, distinguished by the `detail`:
-the `api` backend with no `LIBRARY_ANTHROPIC_API_KEY` configured (which is every
-household the operator has not allowed the subscription, when the instance runs
-on it: [llm-backends.md §2.1](llm-backends.md)), or the
+the `api` backend with no `LIBRARY_ANTHROPIC_API_KEY` configured, an empty or
+blank value included (every household the operator has not allowed the
+subscription gets the `api` backend when the instance runs on the
+subscription: [llm-backends.md §2.1](llm-backends.md)), or the
 `subscription` backend that cannot authenticate. The latter names the command
 to run on the host, because the alternative is a bare `500` with the reason
 buried in a container log (see [llm-backends.md](llm-backends.md) §5.2).

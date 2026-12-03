@@ -208,7 +208,9 @@ def test_get_reports_every_surface(api_client: TestClient, with_api_key: None) -
     assert surfaces["ask"]["overridden"] is False
     assert surfaces["ask"]["label"]
     assert surfaces["ask"]["description"]
-    assert body["credentials_status"] in {"healthy", "degraded", "unhealthy"}
+    # How the operator's host is set up is the operator's (this user is not).
+    assert body["credentials_status"] is None
+    assert body["credentials_detail"] is None
 
 
 def test_get_names_the_model_each_surface_answers_with(

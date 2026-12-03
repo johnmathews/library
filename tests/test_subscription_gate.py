@@ -102,6 +102,7 @@ def no_subscription_call(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("Ask reached the subscription")
 
     monkeypatch.setattr(subscription, "tool_loop", _refuse)
+    monkeypatch.setattr(subscription, "text_call", _refuse)
 
 
 # ------------------------------------------------------------------ resolving
@@ -159,12 +160,19 @@ async def test_a_household_that_does_not_exist_is_refused_the_subscription(
 # ------------------------------------------------------------------ Ask
 
 
+@pytest.mark.parametrize("key", [None, ""])
 def test_ask_in_a_household_without_it_and_no_api_key_is_unavailable(
     client_for: OpenClient,
     api_database_url: str,
     on_the_subscription: None,
     no_subscription_call: None,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str | None,
 ) -> None:
+    """No key at all, or the empty one compose passes for an unset variable."""
+    if key is not None:
+        monkeypatch.setenv("LIBRARY_ANTHROPIC_API_KEY", key)
+        get_settings.cache_clear()
     user = create_user(api_database_url)
     other = _household(api_database_url, user)
     client = client_for(user)
@@ -236,7 +244,7 @@ def test_the_settings_view_says_what_this_household_uses(
     in_household_1 = client.get("/api/settings/llm-backends").json()
     assert in_household_1["subscription_allowed"] is True
     [ask] = in_household_1["surfaces"]
-    assert (ask["backend"], ask["instance_backend"]) == ("subscription", "subscription")
+    assert (ask["backend"], ask["instance_backend"]) == ("subscription", None)
 
     assert client.post("/api/auth/active-household", json={"household_id": other}).status_code == (
         200
@@ -244,7 +252,7 @@ def test_the_settings_view_says_what_this_household_uses(
     elsewhere = client.get("/api/settings/llm-backends").json()
     assert elsewhere["subscription_allowed"] is False
     [ask] = elsewhere["surfaces"]
-    assert (ask["backend"], ask["instance_backend"]) == ("api", "subscription")
+    assert (ask["backend"], ask["instance_backend"]) == ("api", None)
 
 
 def test_the_operator_in_no_household_sees_the_instance_setting(
@@ -265,6 +273,49 @@ def test_the_operator_in_no_household_sees_the_instance_setting(
         assert body["subscription_allowed"] is None
         [ask] = body["surfaces"]
         assert (ask["backend"], ask["instance_backend"]) == ("subscription", "subscription")
+
+
+def test_the_operator_route_reports_the_instance_from_a_household_without_it(
+    client_for: OpenClient, api_database_url: str, on_the_subscription: None
+) -> None:
+    """The Admin view sets the instance's backend, so it shows the instance's, even
+    to an operator working in a household that may not use the subscription."""
+    operator = create_user(api_database_url, is_admin=True)
+    execute(api_database_url, "DELETE FROM household_memberships WHERE user_id = :u", u=operator.id)
+    _household(api_database_url, operator)
+    client = client_for(operator)
+
+    household_view = client.get("/api/settings/llm-backends").json()
+    [ask] = household_view["surfaces"]
+    assert ask["backend"] == "api"
+
+    for response in (
+        client.get("/api/admin/llm-backends"),
+        client.delete("/api/settings/llm-backends/ask"),
+    ):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        [ask] = body["surfaces"]
+        assert (ask["backend"], ask["instance_backend"]) == ("subscription", "subscription")
+        assert body["subscription_allowed"] is None
+        assert body["credentials_status"] is not None
+
+
+def test_a_household_member_is_not_shown_how_the_operator_s_host_is_set_up(
+    client_for: OpenClient, api_database_url: str, on_the_subscription: None
+) -> None:
+    """A stranger's household reads which backend it uses, and nothing of the
+    operator's credentials or the instance's own setting."""
+    user = create_user(api_database_url)
+    execute(api_database_url, "DELETE FROM household_memberships WHERE user_id = :u", u=user.id)
+    _household(api_database_url, user)
+    body = client_for(user).get("/api/settings/llm-backends").json()
+
+    assert body["credentials_status"] is None
+    assert body["credentials_detail"] is None
+    [ask] = body["surfaces"]
+    assert ask["backend"] == "api"
+    assert ask["instance_backend"] is None
 
 
 def test_the_operator_route_refuses_an_owner_who_is_not_the_operator(

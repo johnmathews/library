@@ -2147,12 +2147,28 @@ def test_a_cap_reached_part_way_ends_the_turn_with_an_answer_that_says_so(
     """The first call read the archive; the cap refused the second. The turn stands,
     paid for, with an answer that says why it stops, and the thread goes on."""
     question = f"Which invoices are open? {uuid.uuid4().hex[:6]}"
+    # A document the first call reads, which a finished answer would cite.
+    _seed_document_with_chunk(
+        api_database_url,
+        marker=f"capped-{uuid.uuid4().hex}",
+        ocr_text="An open invoice.",
+        chunk_text="An open invoice, due next month.",
+    )
+
+    async def fake_embed_query(
+        text_value: str, *, settings: Any, client: Any = None
+    ) -> list[float]:
+        return _unit_vector(0)
+
+    monkeypatch.setattr(ask_engine, "embed_query", fake_embed_query)
     _install_anthropic(
         monkeypatch,
         [
             _Response(
                 stop_reason="tool_use",
-                content=[_ToolUseBlock(name="query_documents", input={}, id="t1")],
+                content=[
+                    _ToolUseBlock(name="semantic_search", input={"query": "open invoice"}, id="t1")
+                ],
                 usage=_Usage(1000, 50),
             ),
             _capped(),
@@ -2192,8 +2208,17 @@ def test_a_cap_reached_part_way_ends_the_turn_with_an_answer_that_says_so(
 def test_a_cap_reached_part_way_skips_the_title_call(
     api_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The title call would be refused too, so it is not made."""
+    """The title call would be refused too, so it is not made; the turn counts as
+    stopped by the cap in the metrics."""
     called: list[str] = []
+    outcomes: list[str] = []
+    real_record_turn = ask_module.telemetry.record_turn
+
+    def _record_turn(**kwargs: Any) -> None:
+        outcomes.append(kwargs["outcome"])
+        real_record_turn(**kwargs)
+
+    monkeypatch.setattr(ask_module.telemetry, "record_turn", _record_turn)
 
     async def _title(client: Any, **kwargs: Any) -> Any:
         called.append("title")
@@ -2214,6 +2239,7 @@ def test_a_cap_reached_part_way_skips_the_title_call(
     response = api_client.post("/api/ask", json={"question": "Which bills are due?"})
     assert response.status_code == 200, response.text
     assert called == []
+    assert outcomes == ["budget_stopped"]
 
 
 def test_a_cap_reached_before_the_first_call_is_a_429_and_saves_nothing(

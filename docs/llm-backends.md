@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-03 (new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §2.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
+**Status:** active. **Last updated:** 2026-12-03 (§2.1 and §4.1: the backend tab is the operator's, in Admin, and a household reads only which backend answers it; an empty API key counts as none. Earlier the same day: new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §2.1, §4.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -55,9 +55,10 @@ else it uses `api`, the instance's API key (`resolve_backend` in
 
 - A household without it, on an instance with no API key, gets Ask's `503`
   (api.md §1.11). It never falls back to the subscription.
-- Settings → LLM backend shows what the household uses (`backend`) beside
-  what the operator set (`instance_backend`), and whether the household may
-  use the subscription (api.md §1.10.8).
+- A household's members read which backend answers them and whether their
+  household may use the subscription (`GET /api/settings/llm-backends`); the
+  operator's Admin → LLM backend shows the instance's setting (api.md
+  §1.10.8).
 
 There were two until 2026-08-31: `series_insight` (`LIBRARY_SERIES_INSIGHT_LLM_BACKEND`,
 defaulting to `api`) generated the one-line description shown above a legacy
@@ -72,7 +73,7 @@ Whichever backend answers, the call is metered the same way and counts
 against the household's monthly cap (§9).
 
 That value is a **default**, not the control. An admin changes the live value in
-**Settings → LLM backend** (§4), which takes effect on the next request without
+**Admin → LLM backend** (§4), which takes effect on the next request without
 a restart. Nothing may read `settings.ask_llm_backend` to decide a live request
 — call `library.llm.backends.resolve_backend` instead.
 
@@ -224,7 +225,7 @@ refuse to switch a surface onto a backend that cannot authenticate.
    right.
 
 3. **Nothing else is needed to *enable* it** — `ask` ships defaulting to
-   `subscription`. To change a surface later, use Settings → LLM backend (§4.1)
+   `subscription`. To change a surface later, use Admin → LLM backend (§4.1)
    rather than editing `.env`; a stored override wins over the environment.
 
 4. **Verify** — `/healthz` reports credential status whenever a surface uses
@@ -237,18 +238,20 @@ refuse to switch a surface onto a backend that cannot authenticate.
    `claude_credentials: "healthy"` means the next call will authenticate. Then
    ask a real question, because health checks the credentials, not the path.
 
-### 4.1 Changing a backend later (Settings → LLM backend)
+### 4.1 Changing a backend later (Admin → LLM backend)
 
 The live value is an admin-editable instance setting, stored in
 `instance_settings` and resolved per request — so a change applies to the next
 question with no restart and no redeploy.
 
-**Settings → LLM backend** shows, for each switchable surface, the backend in
+**Admin → LLM backend** shows, for each switchable surface, the backend in
 force, whether it overrides the deployed default, and what that default is. It
 also shows whether an API key is configured and the subscription credential
 status, so you can tell *before* switching whether the target backend would
-work. Any signed-in user can read the tab — it explains why Ask behaves as it
-does; only an admin sees editable controls.
+work. The tab is in the Admin view and reads `GET /api/admin/llm-backends`,
+the instance's setting, which only the operator may read or change. A
+household's members read which backend answers *them* (the Ask composer shows
+it), without the credential status or the instance's setting.
 
 - Changing a surface: pick a backend from its dropdown. If the chosen backend
   cannot authenticate the API returns `409` and the tab shows the reason (e.g.

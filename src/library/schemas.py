@@ -938,8 +938,9 @@ class LLMSurfaceOut(BaseModel):
     backend: Literal["api", "subscription"]
     #: What the operator set for the instance (the override, else the
     #: environment). ``backend`` is ``api`` instead wherever the household may
-    #: not use the subscription (docs/llm-backends.md §2.1).
-    instance_backend: Literal["api", "subscription"]
+    #: not use the subscription (docs/llm-backends.md §2.1). ``None`` for
+    #: anyone but the operator.
+    instance_backend: Literal["api", "subscription"] | None
     # What the environment would give if the override row were deleted, so the
     # UI can show "overridden" rather than leaving the admin guessing whether a
     # value is deployed config or something a person changed.
@@ -962,8 +963,9 @@ class LLMBackendsOut(BaseModel):
     # "healthy" / "degraded" / "unhealthy" plus a human-readable reason. Present
     # regardless of the current backend so an admin can tell *before* switching
     # whether the subscription would work.
-    credentials_status: str
-    credentials_detail: str
+    # ``None`` for anyone but the operator: how the host is set up is theirs.
+    credentials_status: str | None
+    credentials_detail: str | None
     api_key_configured: bool
     editable: bool
     #: Whether the household the request works in may use the operator's

@@ -13,6 +13,8 @@ key, whatever the instance's backend setting says
   ``library household subscription``.
 * **Household 1, the operator's own, keeps it**: ``true`` there, so the
   deployment that ran Ask on the subscription before this goes on doing so.
+  On a database without household 1 the flag is set nowhere, so no household
+  gets the subscription until the operator allows one: it fails closed.
 
 The upgrade refuses when the column already exists, and changes nothing.
 Adding a column with a constant default rewrites no table, and the previous

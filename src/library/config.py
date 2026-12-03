@@ -474,6 +474,21 @@ class Settings(BaseSettings):
             return [str(item).strip() for item in value if str(item).strip()]
         return value
 
+    @field_validator("anthropic_api_key", mode="before")
+    @classmethod
+    def _blank_api_key_is_no_key(cls, value: object) -> object:
+        """An empty or blank key is no key.
+
+        Compose passes an unset ``${LIBRARY_ANTHROPIC_API_KEY:-}`` through as an
+        empty string; read as a key, every ``is None`` check would pass and the
+        call would fail at Anthropic instead of being refused here.
+        """
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @model_validator(mode="after")
     def _default_role_urls_to_the_database_url(self) -> "Settings":
         """Fill an unset or empty system or migrate URL with ``database_url``.

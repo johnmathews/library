@@ -329,26 +329,37 @@ _SURFACE_COPY: dict[str, tuple[str, str]] = {
 }
 
 
-async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
-    """Build the LLM backend section for ``user``, in the household the request works in.
+async def _llm_backends_payload(
+    db: AsyncSession, user: User, *, instance: bool = False
+) -> LLMBackendsOut:
+    """Build the LLM backend section for ``user``.
 
-    ``backend`` is what that household uses; ``instance_backend`` is what the
-    operator set for the instance. They differ where the household may not use
-    the subscription. The operator's own routes may work in no household: then
-    both are the instance's and ``subscription_allowed`` is ``None``.
+    In the household the request works in, ``backend`` is what that household
+    uses. With ``instance`` (the operator's routes) it is what the operator set
+    for the instance, and ``subscription_allowed`` is ``None``.
+
+    How the operator's host is set up (the credential status and its detail,
+    and ``instance_backend``) is shown to the operator only: a household's
+    members learn which backend answers them, nothing more.
     """
     settings = get_app_settings()
-    try:
-        household_id: int | None = household_of(db)
-    except NoHouseholdError:
-        household_id = None
+    household_id: int | None = None
+    if not instance:
+        try:
+            household_id = household_of(db)
+        except NoHouseholdError:
+            household_id = None
+    operator = user.is_operator
     resolved = await llm_backends.get_backends(db, settings, household_id=household_id)
     configured = await llm_backends.get_backends(db, settings, household_id=None)
     allowed = (
         None if household_id is None else await llm_backends.subscription_allowed(db, household_id)
     )
     overrides = {row.key for row in await llm_backends.list_overrides(db)}
-    status, detail = await llm_backends.credential_health(settings)
+    status: str | None = None
+    detail: str | None = None
+    if operator:
+        status, detail = await llm_backends.credential_health(settings)
 
     surfaces = []
     for surface, backend in resolved.items():
@@ -359,7 +370,7 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
                 label=label,
                 description=description,
                 backend=backend,
-                instance_backend=configured[surface],
+                instance_backend=configured[surface] if operator else None,
                 default=llm_backends.config_default(surface, settings),
                 overridden=f"llm_backend.{surface}" in overrides,
                 model=getattr(settings, llm_backends.SURFACE_MODELS[surface]),
@@ -405,14 +416,15 @@ async def get_llm_backends_for_operator(
     db: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(current_user)],
 ) -> LLMBackendsOut:
-    """The same body as ``GET /api/settings/llm-backends``, on an operator's route.
+    """The instance's backends, for the operator's Admin view.
 
-    That one is a household's read, so an operator who works in no household
-    is refused it; this one reaches them (``household_for_route``), and then
-    ``backend`` is the instance's and ``subscription_allowed`` is ``None``. The
-    Admin view reads ``instance_backend``, what the operator sets.
+    ``GET /api/settings/llm-backends`` is a household's read, so an operator
+    who works in no household is refused it; this one reaches them
+    (``household_for_route``). Wherever the operator works, ``backend`` here is
+    the instance's, the value the Admin view's controls change, and
+    ``subscription_allowed`` is ``None``.
     """
-    return await _llm_backends_payload(db, user)
+    return await _llm_backends_payload(db, user, instance=True)
 
 
 @router.put(
@@ -443,7 +455,7 @@ async def put_llm_backend(
         # 409, not 400: the request is well-formed and the value is legal — the
         # server just isn't in a state where it can be honoured yet.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return await _llm_backends_payload(db, user)
+    return await _llm_backends_payload(db, user, instance=True)
 
 
 @router.delete(
@@ -461,4 +473,4 @@ async def delete_llm_backend(
         await llm_backends.clear_backend(db, surface)
     except llm_backends.UnknownSurfaceError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return await _llm_backends_payload(db, user)
+    return await _llm_backends_payload(db, user, instance=True)
