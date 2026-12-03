@@ -52,6 +52,8 @@ class Access(enum.StrEnum):
     MEMBER = "member"
     #: An admin or owner of the household.
     HOUSEHOLD_ADMIN = "household_admin"
+    #: An owner of the household: exporting and erasing it.
+    HOUSEHOLD_OWNER = "household_owner"
     #: The operator (``users.is_admin``), whatever their household role.
     OPERATOR = "operator"
 
@@ -62,6 +64,7 @@ HOUSEHOLD_MINIMUM: Final[MappingProxyType[Access, HouseholdRole]] = MappingProxy
         Access.VIEWER: HouseholdRole.VIEWER,
         Access.MEMBER: HouseholdRole.MEMBER,
         Access.HOUSEHOLD_ADMIN: HouseholdRole.ADMIN,
+        Access.HOUSEHOLD_OWNER: HouseholdRole.OWNER,
     }
 )
 
@@ -70,6 +73,7 @@ S = Access.SELF
 V = Access.VIEWER
 M = Access.MEMBER
 HA = Access.HOUSEHOLD_ADMIN
+HO = Access.HOUSEHOLD_OWNER
 OP = Access.OPERATOR
 
 _POLICY: dict[tuple[str, str], Access] = {
@@ -93,6 +97,9 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("POST", "/api/auth/login"): P,
     ("POST", "/api/auth/logout"): S,
     ("GET", "/api/auth/me"): S,
+    # Deleting your own account; the route refuses the last owner of a
+    # household with other members, and the last operator.
+    ("DELETE", "/api/auth/me"): S,
     ("GET", "/api/auth/tokens"): S,
     ("POST", "/api/auth/tokens"): S,
     ("DELETE", "/api/auth/tokens/{token_id}"): S,
@@ -120,6 +127,13 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("GET", "/api/household/invites"): HA,
     ("POST", "/api/household/invites"): HA,
     ("DELETE", "/api/household/invites/{invite_id}"): HA,
+    # Only an owner exports the household or erases it, and an export is only
+    # its exporter's (docs/admin.md §1.1.5).
+    ("POST", "/api/household/export"): HO,
+    ("GET", "/api/household/exports"): HO,
+    ("GET", "/api/household/exports/{export_id}"): HO,
+    ("GET", "/api/household/exports/{export_id}/download"): HO,
+    ("DELETE", "/api/household"): HO,
     # ---- documents
     ("POST", "/api/documents"): M,
     ("GET", "/api/documents"): V,

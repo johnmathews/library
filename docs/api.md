@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -25,6 +25,7 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | POST   | `/api/auth/login` | Log in; sets session + CSRF cookies (no auth required) |
 | POST   | `/api/auth/logout` | Log out; revokes the session, clears cookies |
 | GET    | `/api/auth/me` | The authenticated user |
+| DELETE | `/api/auth/me` | Delete your own account; needs your password (§1.9.7) |
 | GET    | `/api/auth/tokens` | List your API tokens (never their secrets) |
 | POST   | `/api/auth/tokens` | Create an API token; secret shown **once** |
 | DELETE | `/api/auth/tokens/{id}` | Revoke one of your API tokens |
@@ -47,6 +48,11 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/household/invites` | Pending invites (household admin) |
 | POST   | `/api/household/invites` | Invite someone; the link is shown **once** (household admin) |
 | DELETE | `/api/household/invites/{id}` | Withdraw an invite (household admin) |
+| DELETE | `/api/household` | Erase the household for good; type its name to confirm (owner; §1.26.5) |
+| POST   | `/api/household/export` | Start an export of the household (owner; §1.26.4) |
+| GET    | `/api/household/exports` | Your exports of the household (owner) |
+| GET    | `/api/household/exports/{id}` | One of your exports: its state (owner) |
+| GET    | `/api/household/exports/{id}/download` | Download a finished export, a zip file (owner) |
 | POST   | `/api/ask` | Ask a natural-language question; cited answer |
 | GET    | `/api/ask/threads` | List your Ask conversations |
 | GET    | `/api/ask/threads/{id}` | Full thread detail (all turns) |
@@ -972,6 +978,11 @@ Two errors, both with a `detail` that says what to do:
 `/api/auth/*` keeps working in both cases, so the user can still see who
 they are and sign out.
 
+A household that is being erased (§1.26.5) is no longer one the user
+belongs to, from the moment an owner asks: it leaves `GET /api/households`,
+a session working in it falls back as if the user had left it, switching to
+it is refused (`403`), and a token bound to it gets the `403` above.
+
 ### 1.9.6 Roles and their refusals
 
 Which role each route needs is one table, `auth/route_policy.py`, listed in
@@ -1001,6 +1012,25 @@ belongs to no household gets §1.9.5's `403` on every household route. The
 operator's own routes need no household: an operator in none reaches them,
 and sees no household's rows there (the system page counts no documents,
 for instance). An operator who is in a household works in it there too.
+
+### 1.9.7 Deleting your own account — `DELETE /api/auth/me`
+
+Body `{"password": "<your password>"}`: the password is asked again, so a
+browser left signed in cannot delete its owner. Any signed-in caller, with a
+session or a token.
+
+| Status | When |
+|--------|------|
+| `204` | Deleted. The session and CSRF cookies are cleared. |
+| `403` | The password is wrong: `{"detail": "That is not your password, so your account was not deleted."}` |
+| `409` | You are the only owner of a household that has other members, named in `detail`: make one of them an owner, or remove them, first. Also when you are the last active operator: make someone else the operator first. |
+| `422` | No body, or a field it does not know. |
+
+What goes and what stays is in [admin.md §1.1.5](admin.md): each household
+where you are the only member is erased (§1.26.5), your Ask conversations,
+saved views, exports, sessions, tokens, MCP connections and memberships go
+everywhere, and in the households that remain your documents, notes and
+comments stay with no author.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
@@ -2170,11 +2200,17 @@ groups:
 | GET | `/api/household/invites` | admin and above | | the pending invites, newest first: `[{id, email, role, created_at, expires_at, invited_by_user_id}]`. Never a token |
 | POST | `/api/household/invites` | admin and above | `{email, role}` (`role` defaults to `member`) | `201`: an invite as listed, plus `token` and `url`, shown this once. `422` for an address that is not one, or `role: "owner"` |
 | DELETE | `/api/household/invites/{id}` | admin and above | | `204`, also for one already withdrawn or expired. `404` an id not in this household, `409` already accepted |
+| POST | `/api/household/export` | owner | | `202`: an export, `status: "pending"` (§1.26.4). `409` when one of yours is still pending or running |
+| GET | `/api/household/exports` | owner | | your exports of this household that have not expired, newest first |
+| GET | `/api/household/exports/{id}` | owner | | one export. `404` for one that is not yours or not in this household |
+| GET | `/api/household/exports/{id}/download` | owner | | `200` `application/zip`, as an attachment. `404` as above, `409` not ready, `410` expired |
+| DELETE | `/api/household` | owner | `{name}`, the household's exact name | `202` `{id, erasing_at}`: the erasure has started (§1.26.5). `422` when the name does not match, `409` for household 1 while legacy files remain |
 | POST | `/api/invites/preview` | anyone signed in | `{token}` | `{household_name, role, expires_at}`: nothing else of the household. `404` unknown token, `410` used, withdrawn or expired |
 | POST | `/api/invites/accept` | anyone signed in | `{token}` | `{id, name, role, active}`: you joined, with the invite's role and your recipient there. `404`, `410` as above, `409` already a member |
 
 Every body refuses fields it does not know (`422`). Each `detail` says what
-to do next.
+to do next. "Owner" routes need the `owner` role in the household the request
+works in; an admin gets the role refusal of §1.9.6.
 
 ### 1.26.1 Switching
 
@@ -2220,3 +2256,57 @@ never the path, and the preview answers with the household's name and the
 role only. Accepting will need a verified account email equal to the
 invite's once accounts have one; until then, holding the token is what
 admits the invitee.
+
+### 1.26.4 Exports
+
+`POST /api/household/export` starts a background job and answers at once
+with the export:
+
+```json
+{"id": 12, "status": "pending", "created_at": "2026-12-03T10:00:00Z",
+ "finished_at": null, "expires_at": "2026-12-10T10:00:00Z",
+ "size_bytes": null, "error": null}
+```
+
+`status` moves from `pending` to `running`, then to `ready` (with
+`finished_at`, `size_bytes`, and `expires_at` seven days after it finished)
+or `failed` (with `error`, the kind of failure and nothing of the data).
+Poll `GET /api/household/exports/{id}`; then download it from
+`GET /api/household/exports/{id}/download`, which serves
+`library-household-<h>-export-<id>.zip`. An export is the exporter's alone:
+another owner of the household gets `404` for it, as for an id no export has.
+After `expires_at` the download is `410`, and a daily job deletes the file and
+the row.
+
+The zip holds:
+
+| Path | What |
+|------|------|
+| `manifest.json` | `format` (1), `household_id`, `exported_at`, `exported_by_user_id`, the row count of each table, the file count, and what was left out |
+| `household.json` | `{id, name, created_at}` |
+| `members.json` | `[{user_id, username, display_name, role, joined_at}]` |
+| `data/<table>.jsonl` | one JSON object per row of each of the household's tables, every column by name. Dates and times are ISO 8601, amounts strings |
+| `files/originals/...`, `files/derived/...` | the household's stored originals and derived files, by the paths they have under its storage root |
+
+Left out: other members' Ask conversations and saved views (only the
+exporter's are in), embeddings and full-text search vectors (derived, and
+rebuilt on import), invite tokens' hashes, and the list of exports.
+
+### 1.26.5 Erasing a household
+
+`DELETE /api/household` with `{"name": "<the household's name>"}`, exactly
+as `GET /api/household` gives it, erases the household the request works in.
+A name that does not match is a `422`, `{"detail": "The name you typed does
+not match this household's name, so nothing was erased. Type it exactly as
+it is shown."}`.
+
+The answer is `202 {"id": 7, "erasing_at": "..."}`. From then on the
+household is gone for its members (§1.9.5): it is not listed, it cannot be
+worked in or switched to, and an invite to it cannot be accepted. A
+background job deletes its jobs, rows, files, memberships and the household
+itself, and revokes its members' tokens and MCP connections for it
+([admin.md §1.1.5](admin.md) has the steps). It cannot be undone.
+
+For household 1, while files from before households had storage roots remain
+(`library storage adopt-legacy --check` fails), the answer is `409` and
+nothing changes.

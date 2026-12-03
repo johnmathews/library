@@ -1345,8 +1345,9 @@ def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None
     }
     definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
 
-    # 0055's household_invites references households the same way.
-    for table in (*_TENANT_COLUMN_TABLES, "household_invites"):
+    # 0055's household_invites and 0056's household_exports reference households
+    # the same way.
+    for table in (*_TENANT_COLUMN_TABLES, "household_invites", "household_exports"):
         assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
     for table in _HOUSEHOLD_PARENTS:
         name = f"uq_{table}_household_id_id"
@@ -1463,7 +1464,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
     }
     # Tables made after row-level security (0049) carry their own policy.
     assert (
-        set(_TENANT_COLUMN_TABLES) | {"household_settings", "household_invites"}
+        set(_TENANT_COLUMN_TABLES)
+        | {"household_settings", "household_invites", "household_exports"}
         == models.TENANT_TABLES
     )
     for table in models.TENANT_TABLES:
@@ -1713,3 +1715,80 @@ def test_0055_refuses_a_lookup_function_it_did_not_create(admin_database_url: st
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0054",)]
     assert fetch_all(url, "SELECT to_regclass('public.household_invites')") == [(None,)]
+
+
+# --- Household erasure and exports (0056) -------------------------------------
+
+#: ``household_exports`` as the catalog has it, as ``_INVITES_STATE``.
+_EXPORTS_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid)
+FROM pg_class c WHERE c.oid = to_regclass('public.household_exports')
+"""
+
+#: Whether ``households.erasing_at`` exists, and what deleting a user does to their Ask threads.
+_ERASURE_STATE = """
+SELECT
+  EXISTS (SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'households' AND column_name = 'erasing_at'),
+  (SELECT CAST(confdeltype AS text) FROM pg_constraint
+   WHERE conname = 'fk_ask_threads_user_id_users')
+"""
+
+
+def test_0056_round_trip_adds_and_removes_the_erasure_state_and_exports(
+    admin_database_url: str,
+) -> None:
+    """0056 -> 0055 -> 0056, twice. The upgrade adds ``households.erasing_at``,
+    the exports table forced under the household policy, and makes a user's
+    Ask threads go with the user; the downgrade puts all three back."""
+    url = create_database(admin_database_url, "library_erasure_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0055")
+    assert fetch_all(url, _EXPORTS_STATE) == []
+    assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_household_exports_status",
+                "fk_household_exports_household_id_households",
+                "fk_household_exports_requested_by_user_id_users",
+                "pk_household_exports",
+            ],
+        )
+    ]
+    for _ in range(2):
+        command.upgrade(config, "0056")
+        assert fetch_all(url, _EXPORTS_STATE) == table
+        assert fetch_all(url, _ERASURE_STATE) == [(True, "c")]
+        grants = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'household_exports', "
+            "'SELECT, INSERT, UPDATE, DELETE')",
+            role=APP_ROLE,
+        )
+        assert grants == [(True,)]
+        command.downgrade(config, "0055")
+        assert fetch_all(url, _EXPORTS_STATE) == []
+        assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+
+def test_0056_refuses_an_exports_table_it_did_not_create(admin_database_url: str) -> None:
+    """A table of that name already there may be anyone's: the upgrade refuses,
+    names it, and changes nothing."""
+    url = create_database(admin_database_url, "library_erasure_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0055")
+    asyncio.run(_execute(url, ["CREATE TABLE household_exports (id bigint)"]))
+
+    with pytest.raises(RuntimeError, match="the table household_exports already exists"):
+        command.upgrade(config, "0056")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0055",)]
+    assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]

@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -112,7 +112,7 @@ restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
 ### 1.2.3 Periodic tasks and households
 
 Each document job runs in its document's household (see
-[ingestion.md](ingestion.md), "Households in jobs"). The four periodic tasks
+[ingestion.md](ingestion.md), "Households in jobs"). The six periodic tasks
 work across every household, so none of them runs in one:
 
 1. `purge_deleted_documents` and `backfill_budget_skipped` read and write
@@ -129,6 +129,20 @@ work across every household, so none of them runs in one:
 3. `sweep_stalled_jobs` opens no database session of its own. It asks
    Procrastinate for stalled `process_document` jobs and retries them, and a
    retried job keeps its arguments, its household among them.
+4. `purge_expired_exports` (daily) and `resume_household_erasures` (hourly)
+   read through a system session too. The first deletes household exports
+   past their expiry, row and file, and export files whose row is gone. The
+   second queues `erase_household` again for each household marked for
+   erasure more than ten minutes ago that has no erasure job queued or
+   running, so an erasure whose job was lost still finishes.
+
+Two household jobs come from the household routes, not from documents:
+`export_household` (one export's zip file) and `erase_household` (one
+household's erasure). Both name their household; `erase_household` carries
+a lock per household, so two erasures of one household never run at once,
+and requeues itself 30 seconds later while the household still has running
+jobs ([architecture.md §1.3.3](architecture.md)). A job of any kind refuses
+to start work in a household that is being erased.
 
 When `LIBRARY_SYSTEM_DATABASE_URL` is unset it takes the value of
 `LIBRARY_DATABASE_URL`, so these tasks then connect as the rest of the worker
@@ -305,7 +319,9 @@ network blip — an Anthropic rate limit, a restarting embedder, a Postgres
 failover — with no second attempt.
 
 Tasks that depend on a network service now carry `retry=TRANSIENT_RETRY`
-(`library.jobs`): five attempts with exponential backoff (~4s, 8s, 16s, 32s, so
+(`library.jobs`), and so do `export_household` and `erase_household`, which
+are idempotent and would otherwise lose their work to a dropped database
+connection: five attempts with exponential backoff (~4s, 8s, 16s, 32s, so
 roughly a minute in total), which covers a container restart or a failover
 window without keeping a genuinely broken job alive for hours.
 
@@ -331,9 +347,10 @@ Two groups do not retry:
 - **`generate_thumbnail`** — a deterministic render of one file. A failure means
   a bad file, not bad luck, so retrying repeats the same outcome. It is
   best-effort by design.
-- **The four `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
-  `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`) —
-  the next scheduled tick *is* the retry. `poll_email_inbox` additionally carries
+- **The six `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
+  `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`,
+  `purge_expired_exports`, `resume_household_erasures`) — the next scheduled
+  tick *is* the retry. `poll_email_inbox` additionally carries
   both `queueing_lock` and `lock`, so a retry would be a second recovery
   mechanism racing the schedule for no gain.
 

@@ -57,6 +57,7 @@ from library.extraction.eval import (
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import JudgeResult, judge
 from library.extraction.validation import derive_review_status, findings_to_payload, validate
+from library.households.erase import ErasureRefused, ResetReport, reset_household
 from library.households.service import AlreadyMemberError, add_member, create_household
 from library.importer.client import PaperlessClient
 from library.importer.runner import ImportReport, format_report, run_import
@@ -96,7 +97,7 @@ from library.storage import (
     remove,
     store,
 )
-from library.tenancy import household_context
+from library.tenancy import HouseholdErasingError, household_context
 
 app: typer.Typer = typer.Typer(
     no_args_is_help=True, help="Library administration (accounts, imports)."
@@ -484,6 +485,9 @@ def household_add_member(
         except AlreadyMemberError:
             typer.echo(f"error: {username} is already a member of household {target}")
             raise typer.Exit(code=1) from None
+        except HouseholdErasingError:
+            typer.echo(f"error: household {target} is being erased, so no one can join it")
+            raise typer.Exit(code=1) from None
         await session.commit()
         return target
 
@@ -516,6 +520,39 @@ def household_list() -> None:
             f"{household_id}\t{name}\t{members} member{'' if members == 1 else 's'}"
             f"\towners: {', '.join(owners) or '-'}"
         )
+
+
+@household_app.command("reset")
+def household_reset(
+    household: int = typer.Option(..., "--household", min=1, help="The household to reset, by id."),
+    confirm: str = typer.Option(
+        ..., "--confirm", help="The household's exact name, to confirm which one."
+    ),
+) -> None:
+    """Delete a household's content and seed it again; keep it and its members.
+
+    Its documents, notes, stored files, vocabulary, charts, held mail, Ask
+    conversations, saved views and exports go; the household, its members,
+    their credentials, its invites and its settings stay. Then it gets the
+    default kinds, the facet vocabulary and each member's recipient again
+    (docs/admin.md §1.1.5). Refused while a job of the household runs.
+    """
+
+    async def operation(session: AsyncSession) -> ResetReport:
+        await _require_household(session, household)
+        try:
+            return await reset_household(session, household, confirm=confirm)
+        except ErasureRefused as error:
+            await session.rollback()
+            typer.echo(f"error: {error}")
+            raise typer.Exit(code=1) from None
+
+    report = _run_system(operation)
+    typer.echo(
+        f"reset household {household}: deleted {sum(report.rows.values())} rows, "
+        f"{report.documents} documents' files; seeded it again for {report.members} "
+        f"member{'' if report.members == 1 else 's'}"
+    )
 
 
 @import_app.command("paperless")

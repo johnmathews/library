@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -820,6 +820,32 @@ could not serve them anyway. Migration `0050`'s downgrade recreates the
 instance-wide uniques, which fails once two households hold the same file,
 paperless id or open Message-ID; past that point, roll back by restoring a
 backup.
+
+### 1.7.5 Household exports, erasure and reset on the host
+
+- **Exports** are zip files under `/data/households/<h>/exports/`, inside the
+  `/data` volume, so the volume backup (§1.6) carries them while they live.
+  The worker writes them, the api serves them. A daily job removes each one
+  seven days after it finished, and any whose database row is gone.
+- **Erasure** removes `/data/households/<h>/` and nothing else
+  ([admin.md §1.1.5](admin.md)). Backups and snapshots taken before it still
+  hold the household's files and rows until they expire: an erasure
+  requested for privacy reasons is complete only once the oldest backup
+  holding it is gone, so keep backup retention as short as recovery allows.
+  Each erasure logs one line, `household erased: household_id=<h> ...`, with
+  counts and no names, in the worker's log.
+- **Household 1** cannot be erased while files remain in the legacy layout
+  (§1.7.4): run `library storage adopt-legacy` first. Reset does not need
+  that: it removes each reset document's files wherever they are.
+- **Reset** of a demonstration household runs on the host, through the
+  system role like the other operator commands:
+
+  ```console
+  docker compose exec api library household reset --household 7 --confirm "Example household"
+  ```
+
+  It refuses while one of the household's jobs is running; run it again
+  when the worker is idle.
 
 ## 1.8 Troubleshooting
 

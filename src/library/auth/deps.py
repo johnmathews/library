@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.auth.route_policy import HOUSEHOLD_MINIMUM, ROUTE_POLICY, Access
 from library.auth.service import validate_api_token_record, validate_session_record
 from library.db import get_session
-from library.models import ApiToken, HouseholdMembership, HouseholdRole, User
+from library.models import ApiToken, Household, HouseholdMembership, HouseholdRole, User
 from library.models import Session as SessionModel
 from library.tenancy import apply_household
 
@@ -102,11 +102,16 @@ async def current_user(
 
 
 async def memberships_of(db: AsyncSession, user_id: int) -> dict[int, HouseholdRole]:
-    """The households ``user_id`` belongs to, each with their role in it."""
+    """The households ``user_id`` belongs to, each with their role in it.
+
+    A household being erased (``households.erasing_at`` set) is left out: from
+    the moment an owner erases it, no one works in it, switches to it or
+    lists it (docs/architecture.md §1.3.3).
+    """
     rows = await db.execute(
-        select(HouseholdMembership.household_id, HouseholdMembership.role).where(
-            HouseholdMembership.user_id == user_id
-        )
+        select(HouseholdMembership.household_id, HouseholdMembership.role)
+        .join(Household, Household.id == HouseholdMembership.household_id)
+        .where(HouseholdMembership.user_id == user_id, Household.erasing_at.is_(None))
     )
     return {household_id: HouseholdRole(role) for household_id, role in rows.all()}
 

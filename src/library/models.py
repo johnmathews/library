@@ -314,6 +314,7 @@ TENANT_TABLES: frozenset[str] = frozenset(
         "saved_views",
         "household_settings",
         "household_invites",
+        "household_exports",
     }
 )
 
@@ -425,6 +426,10 @@ class Household(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     name: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    #: When an owner asked for it to be erased (migration 0056). From then on
+    #: no one works in it, and the erasure job deletes it
+    #: (``library.households.erase``).
+    erasing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class HouseholdMembership(Base):
@@ -507,6 +512,51 @@ class HouseholdInvite(Base):
         ForeignKey("users.id", ondelete="SET NULL")
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExportStatus(enum.StrEnum):
+    """Where a household export is (``household_exports.status``)."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class HouseholdExport(Base):
+    """One export of a household into a zip file, by one of its owners (migration 0056).
+
+    The file is under the household's own storage root
+    (``storage.exports_dir``). Only the owner who asked may read or download
+    it, until ``expires_at`` (``library.households.export``).
+    """
+
+    __tablename__ = "household_exports"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ({})".format(", ".join(f"'{status.value}'" for status in ExportStatus)),
+            name="status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+        index=True,
+    )
+    requested_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(
+        Text, default=ExportStatus.PENDING.value, server_default=text("'pending'")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    #: The kind of failure (an exception's class name): never the data.
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class User(Base):
@@ -1511,8 +1561,9 @@ class AskThread(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # CASCADE since 0056: a user's conversations go with their account.
     user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), index=True
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     title: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

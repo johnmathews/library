@@ -44,7 +44,7 @@ from library.auth.service import revoke_household_credentials
 from library.extraction.apply import get_or_create_user_recipient
 from library.households.seed import seed_household
 from library.models import Household, HouseholdMembership, HouseholdRole, User
-from library.tenancy import lock_in_household, transaction_in_household
+from library.tenancy import HouseholdErasingError, lock_in_household, transaction_in_household
 
 #: The advisory-lock key every change of a household's owners takes, with the
 #: household: ``pg_advisory_xact_lock(MEMBERSHIP_LOCK_KEY, household_id)``.
@@ -151,9 +151,16 @@ async def add_member(
 ) -> HouseholdMembership:
     """Make ``user`` a member of ``household_id`` with ``role``, and their recipient there.
 
-    Raises :class:`AlreadyMemberError` when they are one already. Flushes;
-    does not commit.
+    Raises :class:`AlreadyMemberError` when they are one already, and
+    :class:`~library.tenancy.HouseholdErasingError` when the household is
+    being erased: no one joins it, by invite, by the operator or otherwise.
+    Flushes; does not commit.
     """
+    erasing_at = (
+        await session.execute(select(Household.erasing_at).where(Household.id == household_id))
+    ).scalar_one_or_none()
+    if erasing_at is not None:
+        raise HouseholdErasingError(household_id)
     if await membership(session, household_id, user.id) is not None:
         raise AlreadyMemberError(f"{user.username} is already a member of this household.")
     member = HouseholdMembership(household_id=household_id, user_id=user.id, role=role)

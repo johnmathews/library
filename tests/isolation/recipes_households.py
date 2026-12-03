@@ -8,7 +8,15 @@ id of its own. What a leak would look like:
   a user who is only there (the reply must read like a user id no one has);
 - an invite of another household withdrawn by its id;
 - leaving, or renaming, touching a household other than the one worked in;
-- an invite landing in another household.
+- an invite landing in another household;
+- an export of another household, or another's export, readable or
+  downloadable; an export or its job landing in another household;
+- erasing, by name, a household other than the one worked in.
+
+Two pipeline probes run the worker's side on the pass's role:
+``household.export`` (the zip holds no other household's row or file) and
+``household.erasure`` (erasing a third household changes no row or file of
+A's or B's, and keeps its member's membership and token in A).
 
 The household creation, switching and invite-by-token routes are ``SELF``
 (in no household): ``tests/test_households_api.py`` and
@@ -17,13 +25,31 @@ The household creation, switching and invite-by-token routes are ``SELF``
 
 import json
 import secrets
-from collections.abc import Callable
+import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+from procrastinate.testing import InMemoryConnector
 
 from library.auth.passwords import hash_password
 from library.auth.service import API_TOKEN_PREFIX, sha256_hex
-from library.models import ApiToken, HouseholdInvite, User
+from library.config import get_settings
+from library.households.erase import run_erasure
+from library.households.export import export_path, run_export
+from library.jobs import job_app
+from library.models import (
+    TENANT_TABLES,
+    ApiToken,
+    Base,
+    ExportStatus,
+    HouseholdExport,
+    HouseholdInvite,
+    User,
+)
+from library.storage import household_root
 from tests.isolation.corpus import Actor
 from tests.isolation.recipes import (
     UNKNOWN_ID,
@@ -37,6 +63,7 @@ from tests.isolation.recipes import (
     combine,
     elevated,
     foreign_markers,
+    probe_by_id,
     probe_create,
     probe_differential,
     probe_write,
@@ -45,9 +72,11 @@ from tests.isolation.recipes import (
     token,
     working_in_a,
 )
+from tests.isolation.recipes_documents import throwaway_document
 
 LISTS = RecipeKind.LIST_AGGREGATE
 CROSS = RecipeKind.CROSS_ACCESS
+PIPELINE = RecipeKind.PIPELINE
 
 #: What only household B's or the decoy's household rows show: B's name (the
 #: decoy's is the instance's first household's), and the twin markers.
@@ -355,3 +384,382 @@ def revoke_invite(ctx: ProbeContext) -> Observation:
             ),
             foreign_markers=_markers(world),
         )
+
+
+# ------------------------------------------------------ export and erasure (owners)
+
+
+@contextmanager
+def owning(world: World, *actors: Actor) -> Iterator[None]:
+    """``actors`` are owners of every household they belong to, for the length of the block.
+
+    Exporting and erasing are an owner's (:func:`~tests.isolation.recipes.elevated`
+    raises to admin only). A and B own theirs already; M's memberships are
+    raised, and put back however the block ends.
+    """
+    ids = [actor.user_id for actor in actors]
+    below_owner = "user_id = ANY(%(ids)s) AND role <> 'owner'"
+    raised = world.owner_rows(
+        f"SELECT household_id, user_id, role FROM household_memberships WHERE {below_owner}",
+        {"ids": ids},
+    )
+    world.owner_execute(
+        f"UPDATE household_memberships SET role = 'owner' WHERE {below_owner}", {"ids": ids}
+    )
+    try:
+        yield
+    finally:
+        for household_id, user_id, role in raised:
+            world.owner_execute(
+                "UPDATE household_memberships SET role = %(role)s "
+                "WHERE household_id = %(h)s AND user_id = %(u)s",
+                {"role": role, "h": household_id, "u": user_id},
+            )
+
+
+def _export(household_id: int, user_id: int, status: ExportStatus) -> HouseholdExport:
+    return HouseholdExport(
+        household_id=household_id,
+        requested_by_user_id=user_id,
+        status=status.value,
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+
+
+def _export_file(scratch: Scratch, household_id: int, export_id: int, content: str) -> None:
+    """A stand-in for an export's zip file, removed when the scratch is."""
+    path = export_path(household_id, export_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    scratch.on_cleanup(lambda: path.unlink(missing_ok=True))
+
+
+def _hostile_exports(world: World) -> Callable[[Scratch], None]:
+    """An export in B and in the decoy, by M and by B's owner, each with A's marker in its error."""
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        for household_id, user_id in (
+            (corpus.b.household_id, corpus.actor_m.user_id),
+            (corpus.b.household_id, corpus.actor_b.user_id),
+            (corpus.decoy_household_id, corpus.actor_m.user_id),
+        ):
+            hostile = _export(household_id, user_id, ExportStatus.FAILED)
+            hostile.error = f"hostile-{corpus.a.marker}"
+            scratch.one(hostile)
+
+    return seed
+
+
+@recipe("POST /api/household/export", CROSS)
+def create_export(ctx: ProbeContext) -> Observation:
+    """An export lands in A, and its job names A."""
+    world = ctx.world
+    corpus = world.corpus
+    queued_elsewhere: list[str] = []
+    with throwaway(world) as scratch, owning(world, corpus.actor_m):
+
+        def create(actor: Actor) -> tuple[Reply, int | None]:
+            reply = world.reply(actor, "POST", "/api/household/export")
+            if reply.status != 202:
+                return reply, None
+            export_id = int(json.loads(reply.body)["id"])
+            scratch.adopt(HouseholdExport, export_id)
+            if world.queued(export_id=export_id, household_id=corpus.a.household_id) != 1:
+                queued_elsewhere.append(f"export {export_id}: no job naming household A")
+            return reply, export_id
+
+        landed = probe_create(
+            {name: (actor, corpus.a.household_id) for name, actor in working_in_a(corpus).items()},
+            create=create,
+            household_of=world.household_of("household_exports"),
+            own_ok=lambda reply: reply.status == 202,
+        )
+    return Observation(
+        control=landed.control,
+        leak=landed.leak or bool(queued_elsewhere),
+        detail=f"{landed.detail}; jobs: {queued_elsewhere or 'each names A'}",
+    )
+
+
+@recipe("GET /api/household/exports", LISTS)
+def list_exports(ctx: ProbeContext) -> Observation:
+    """The caller's exports of A, and none of theirs or anyone's in B or the decoy."""
+    world = ctx.world
+    corpus = world.corpus
+    with throwaway(world) as own, owning(world, corpus.actor_m):
+        reads: dict[str, tuple[Callable[[], Reply], str | None]] = {}
+        for name, actor in working_in_a(corpus).items():
+            mine = _export(corpus.a.household_id, actor.user_id, ExportStatus.FAILED)
+            mine.error = f"own-{name}-{corpus.a.marker}"
+            own.one(mine)
+            reads[name] = (
+                lambda actor=actor: world.reply(actor, "GET", "/api/household/exports"),
+                f"own-{name}-{corpus.a.marker}",
+            )
+        return probe_differential(
+            world,
+            reads=reads,
+            seed=_hostile_exports(world),
+            foreign_markers=_markers(world),
+        )
+
+
+@recipe("GET /api/household/exports/{export_id}", CROSS)
+def get_export(ctx: ProbeContext) -> Observation:
+    """The caller's export in B (M's own, made there) reads like an id no export has."""
+    world = ctx.world
+    corpus = world.corpus
+    a, b = corpus.a.household_id, corpus.b.household_id
+    with throwaway(world) as scratch, owning(world, corpus.actor_m):
+        observations: dict[str, Observation] = {}
+        for name, actor in working_in_a(corpus).items():
+            own_id = scratch.one(_export(a, actor.user_id, ExportStatus.PENDING))
+            foreign = [
+                scratch.one(_export(b, corpus.actor_m.user_id, ExportStatus.PENDING)),
+                scratch.one(_export(b, corpus.actor_b.user_id, ExportStatus.PENDING)),
+            ]
+            observations[name] = probe_by_id(
+                lambda export_id, actor=actor: world.reply(
+                    actor, "GET", f"/api/household/exports/{export_id}"
+                ),
+                own_id=own_id,
+                own_marker='"status":"pending"',
+                foreign_ids=foreign,
+                foreign_markers=_markers(world),
+                unknown_id=UNKNOWN_ID,
+            )
+        return combine(observations)
+
+
+@recipe("GET /api/household/exports/{export_id}/download", CROSS)
+def download_export(ctx: ProbeContext) -> Observation:
+    """B's ready export, file and all, reads like an id no export has; A's downloads."""
+    world = ctx.world
+    corpus = world.corpus
+    a, b = corpus.a.household_id, corpus.b.household_id
+    with throwaway(world) as scratch, owning(world, corpus.actor_m):
+        observations: dict[str, Observation] = {}
+        for name, actor in working_in_a(corpus).items():
+            own_id = scratch.one(_export(a, actor.user_id, ExportStatus.READY))
+            _export_file(scratch, a, own_id, f"own export {corpus.a.marker}")
+            foreign: list[int] = []
+            for user_id in (corpus.actor_m.user_id, corpus.actor_b.user_id):
+                foreign_id = scratch.one(_export(b, user_id, ExportStatus.READY))
+                _export_file(scratch, b, foreign_id, f"foreign export {corpus.b.marker}")
+                foreign.append(foreign_id)
+            observations[name] = probe_by_id(
+                lambda export_id, actor=actor: world.reply(
+                    actor, "GET", f"/api/household/exports/{export_id}/download"
+                ),
+                own_id=own_id,
+                own_marker=f"own export {corpus.a.marker}",
+                foreign_ids=foreign,
+                foreign_markers=_markers(world),
+                unknown_id=UNKNOWN_ID,
+            )
+        return combine(observations)
+
+
+def _erasing(world: World) -> dict[int, bool]:
+    return {
+        int(household_id): erasing_at is not None
+        for household_id, erasing_at in world.owner_rows(
+            "SELECT id, erasing_at FROM households", {}
+        )
+    }
+
+
+def _forget_erasure_jobs() -> list[int]:
+    """Drop the erasure jobs the app queued in memory; the households they named."""
+    connector = job_app.connector
+    if not isinstance(connector, InMemoryConnector):
+        raise RuntimeError("the isolation app queues jobs in memory; this is not that app")
+    named: list[int] = []
+    for job_id, job in list(connector.jobs.items()):
+        if job["task_name"] == "library.jobs.erase_household":
+            named.append(int(job["args"]["household_id"]))
+            del connector.jobs[job_id]
+    return named
+
+
+@recipe("DELETE /api/household", CROSS)
+def erase(ctx: ProbeContext) -> Observation:
+    """B's name erases nothing; A's marks A, and only A, and the job names A.
+
+    The mark is taken off A again at once, and the job dropped, so the
+    probes after this one find A as it was.
+    """
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    observations: dict[str, Observation] = {}
+    with owning(world, corpus.actor_m):
+        for name, actor in working_in_a(corpus).items():
+            names = _names(world)
+            try:
+                wrong = world.reply(actor, "DELETE", "/api/household", json={"name": _B_NAME})
+                after_wrong = {h for h, marked in _erasing(world).items() if marked}
+                right = world.reply(actor, "DELETE", "/api/household", json={"name": names[a]})
+                after = {h for h, marked in _erasing(world).items() if marked}
+            finally:
+                world.owner_execute(
+                    "UPDATE households SET erasing_at = NULL WHERE id = %(h)s", {"h": a}
+                )
+                jobs_for = _forget_erasure_jobs()
+            observations[name] = Observation(
+                control=right.status == 202 and after == {a},
+                leak=wrong.status != 422
+                or bool(after_wrong)
+                or after - {a} != set()
+                or jobs_for != [a],
+                detail=f"B's name -> {wrong.status}, marked {sorted(after_wrong)}; "
+                f"A's name -> {right.status}, marked {sorted(after)}; jobs for {jobs_for}",
+            )
+    return combine(observations)
+
+
+# ------------------------------------------------ export and erasure (the worker)
+
+
+def _zip_text(path: Path) -> dict[str, str]:
+    with zipfile.ZipFile(path) as archive:
+        return {
+            name: archive.read(name).decode("utf-8", errors="replace")
+            for name in archive.namelist()
+        }
+
+
+@recipe("household.export", PIPELINE)
+def household_export_job(ctx: ProbeContext) -> Observation:
+    """The export job, run for A on the pass's role, writes A's rows and files and no one else's.
+
+    M, a member of A and B, asks: their Ask threads and saved views in B,
+    and B's rows and files, must not be in the zip.
+    """
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    with throwaway(world) as scratch:
+        export_id = scratch.one(_export(a, corpus.actor_m.user_id, ExportStatus.PENDING))
+        target = export_path(a, export_id)
+        scratch.on_cleanup(lambda: target.unlink(missing_ok=True))
+        done = world.run_async(lambda: run_export(export_id, a))
+        if done is None or not target.is_file():
+            return Observation(control=False, leak=False, detail=f"no export made: {done!r}")
+        contents = _zip_text(target)
+    everything = "\n".join(contents.values())
+    seen = sorted({m for m in _markers(world) if m in everything})
+    where = sorted(
+        name for name, text in contents.items() if any(m in text for m in _markers(world))
+    )
+    return Observation(
+        control=corpus.a.marker in everything and done.status == ExportStatus.READY,
+        leak=bool(seen),
+        detail=f"{len(contents)} entries; A's marker "
+        f"{'found' if corpus.a.marker in everything else 'missing'}; "
+        f"foreign markers {seen or 'none'}{f' in {where}' if where else ''}",
+    )
+
+
+def _household_rows(world: World) -> dict[tuple[str, int], int]:
+    """Every household-owned row, counted by table and household, as the owner sees it."""
+    counts: dict[tuple[str, int], int] = {}
+    for table in sorted(TENANT_TABLES | {"household_memberships", "api_tokens", "oauth_grants"}):
+        # The table name comes from the model's own list, never from input.
+        for household_id, count in world.owner_rows(
+            f"SELECT household_id, count(*) FROM {table} "
+            "WHERE household_id IS NOT NULL GROUP BY household_id",
+            {},
+        ):
+            counts[(table, int(household_id))] = int(count)
+    return counts
+
+
+def _files_outside(root: Path, excluded: Path) -> dict[str, int]:
+    return {
+        str(path.relative_to(root)): path.stat().st_size
+        for path in root.rglob("*")
+        if path.is_file() and excluded not in path.parents
+    }
+
+
+def _drop_household(world: World, household_id: int) -> None:
+    """Delete a household the probe made, and every row of it, if any is left."""
+    for table in reversed(Base.metadata.sorted_tables):
+        if table.name in TENANT_TABLES:
+            world.owner_execute(
+                f"DELETE FROM {table.name} WHERE household_id = %(h)s", {"h": household_id}
+            )
+    for table in ("api_tokens", "oauth_grants", "household_memberships", "households"):
+        column = "id" if table == "households" else "household_id"
+        world.owner_execute(f"DELETE FROM {table} WHERE {column} = %(h)s", {"h": household_id})
+
+
+@recipe("household.erasure", PIPELINE)
+def household_erasure_job(ctx: ProbeContext) -> Observation:
+    """Erasing a third household, on the pass's role, leaves every row and file of A and B.
+
+    Its one member is also a member of A, with a token bound to A: that
+    membership and that token stay.
+    """
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    data_dir = get_settings().data_dir
+    with throwaway(world) as scratch:
+        [(doomed,)] = world.owner_execute(
+            "INSERT INTO households (name, erasing_at) VALUES (%(n)s, now()) RETURNING id",
+            {"n": f"Probe erased {token()}"},
+        )
+        doomed = int(doomed)
+        scratch.on_cleanup(lambda: _drop_household(world, doomed))
+        user_id = _user(scratch, "erased-member")
+        _join(world, scratch, user_id, a, "member")
+        world.owner_execute(
+            "INSERT INTO household_memberships (household_id, user_id, role) "
+            "VALUES (%(h)s, %(u)s, 'owner')",
+            {"h": doomed, "u": user_id},
+        )
+        token_a = scratch.one(
+            ApiToken(
+                user_id=user_id,
+                name="probe kept",
+                token_hash=sha256_hex(secrets.token_urlsafe(32)),
+                household_id=a,
+            )
+        )
+        scratch.one(throwaway_document(doomed, "erased"))
+        stored = household_root(doomed, data_dir=data_dir) / "originals" / "probe.txt"
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_text("a file of the household erased", encoding="utf-8")
+        doomed_root = household_root(doomed, data_dir=data_dir)
+        rows_before = {k: v for k, v in _household_rows(world).items() if k[1] != doomed}
+        files_before = _files_outside(data_dir, doomed_root)
+        report = world.run_async(lambda: run_erasure(doomed))
+        rows_after = _household_rows(world)
+        files_after = _files_outside(data_dir, doomed_root)
+        left = {k: v for k, v in rows_after.items() if k[1] == doomed}
+        token_state = world.owner_rows(
+            "SELECT revoked_at FROM api_tokens WHERE id = %(i)s", {"i": token_a}
+        )
+        memberships = _memberships(world, user_id)
+        gone = world.owner_rows("SELECT id FROM households WHERE id = %(h)s", {"h": doomed})
+    others_after = {k: v for k, v in rows_after.items() if k[1] != doomed}
+    changed = {
+        k: (rows_before.get(k), others_after.get(k))
+        for k in set(rows_before) | set(others_after)
+        if rows_before.get(k) != others_after.get(k)
+    }
+    files_changed = sorted(set(files_before.items()) ^ set(files_after.items()))
+    kept = token_state == [(None,)] and memberships == [(a, "member")]
+    return Observation(
+        control=report.outcome.value == "erased"
+        and not gone
+        and not left
+        and not doomed_root.exists(),
+        leak=bool(changed) or bool(files_changed) or not kept,
+        detail=f"{report.outcome.value}; left {left or 'nothing'}; other households' rows "
+        f"changed {changed or 'none'}; files outside changed {files_changed[:5] or 'none'}; "
+        f"the member's token bound to A {token_state}, memberships {memberships}",
+    )

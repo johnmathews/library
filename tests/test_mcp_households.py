@@ -265,6 +265,32 @@ async def test_a_token_bound_to_a_household_the_user_left_is_a_tool_error(
     assert await _document_count(api_database_url) == 0
 
 
+async def test_an_mcp_call_in_a_household_being_erased_is_refused(
+    connect: Connector, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """From the mark on, a token bound to the household reads as one for a household left."""
+    await _join(api_database_url, auth_user.id, second_household)
+    token = await _token(api_database_url, auth_user.id, second_household)
+    await _execute_sql(
+        api_database_url,
+        "UPDATE households SET erasing_at = now() WHERE id = :h",
+        h=second_household,
+    )
+
+    async with connect(token) as session:
+        result = await session.call_tool(
+            "create_note", {"title": "Late", "body_markdown": "Filed while erasing."}
+        )
+
+    assert error_text(result) == LEFT_HOUSEHOLD
+    documents = await _households(
+        api_database_url,
+        "SELECT count(*) FROM documents WHERE household_id = :h",
+        h=second_household,
+    )
+    assert documents == [0]
+
+
 def test_a_tool_session_outside_a_tool_call_has_no_household_to_fall_back_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

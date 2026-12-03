@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -423,6 +423,88 @@ moves the legacy files into household 1's root
 ([deployment.md §1.7.4](deployment.md)); once its `--check` passes on the
 host, the fallback can go.
 
+### 1.3.3 Exporting and erasing a household
+
+**Export** (`households/export.py`). A job on the app role, in the
+household (`tenancy.household_session`), reads every table in
+`TENANT_TABLES` with an explicit `household_id` predicate on top of
+row-level security, so two layers keep another household's rows out (§1.5.3).
+It writes one JSON object per row into a zip with the household's stored
+files and its member list. Rows that belong to one user (Ask threads and
+turns, saved views) are only the exporter's. The zip is written under the
+household's own root, `households/<h>/exports/`, as a `.part` file renamed
+when complete. The export's row (`household_exports`, a household table under
+the policy) records who asked, its state and its expiry, seven days after it
+finished; the download route serves it only to that owner. A daily job
+(`purge_expired_exports`) deletes expired exports, and export files whose row
+is gone (their exporter's account was deleted).
+
+**The erasing state.** `households.erasing_at` is set when an owner erases
+the household, or when its last member deletes their account. From then on
+nothing new lands in it, because every entry point stops at one of these:
+
+- `auth.deps.memberships_of`, which every household request, switch and
+  household list reads, leaves it out, so for its members it is as if they
+  had left it;
+- the MCP server's household choice leaves it out the same way;
+- `households.service.add_member` refuses it, so neither an invite nor
+  `library household add-member` joins it;
+- the email poll skips a mailbox that files into it;
+- a job refuses to start work in it (`jobs._in_household_of`), and fails at
+  once.
+
+**Erasure** (`households/erase.py`, job `erase_household`). It runs on the
+app role in the household, like the export, and each step is idempotent, so
+a job that dies is run again and finishes. An hourly job
+(`resume_household_erasures`) requeues an erasure that has no job. The steps:
+delete the household's queued jobs and wait for its running ones (up to 30
+minutes after the erasure was asked for, then go on); revoke each member's
+credentials for it (`auth.service.revoke_household_credentials`); delete
+each household table's rows, children first; remove the storage root; then,
+in one transaction that locks the household's row `FOR UPDATE`, delete
+whatever rows arrived meanwhile, the tokens and grants bound to it, the
+memberships and the household. That lock conflicts with the `FOR KEY SHARE`
+lock every insert's foreign key takes on its household, so a write that got
+past the erasing check before it was set either commits first and is
+deleted, or waits and then fails on the missing household. The storage root
+is removed again after that commit, in case a straggler wrote a file. Then
+one log line with the household's id and counts, nothing else.
+
+The storage root is removed by `storage.remove_household_root`: the one path
+`{data_dir}/households/<h>`, never a link, never the legacy layout. Household
+1's legacy files cannot be told from a stray file in a shared tree, so
+erasure refuses household 1 while any remain. Reset does not: it removes
+each reset document's files by hash through `storage.remove`, which finds
+them in the root or the legacy layout.
+
+**Which tables.** `TENANT_TABLES` is the one list: erasure deletes those
+tables' rows (in the order `Base.metadata.sorted_tables` gives, reversed),
+then the three tables that tie a user or a credential to a household
+(`api_tokens`, `oauth_grants`, `household_memberships`). Rows of a table in
+`erase.SURVIVES_ERASURE` stay; it is empty until the AI spend ledger
+adds its table, whose rows keep the household id with no foreign key.
+`tests/test_household_erasure.py` reads every base table with a
+`household_id` column from `information_schema` and fails when one is in none
+of those three sets, so a new household table cannot be forgotten; another of
+its tests erases a household that has a row in every one of them and checks
+each is empty afterwards and every other household's rows and files are
+unchanged.
+
+**Reset** (`library household reset`) deletes the same content tables except
+invites and settings, in one transaction holding the household's row, then
+seeds the household again and keeps its members.
+
+**Deleting an account** (`DELETE /api/auth/me`, `erase.delete_account`).
+Under each household's membership lock it refuses when the user is the only
+owner of a household with other members; otherwise it marks each household
+where they are the only member for erasure, deletes the user, and queues
+those erasures. Deleting the user row does the rest through foreign keys,
+whose actions Postgres runs without row-level security, so they reach every
+household: sessions, tokens, grants, devices, memberships, saved views,
+exports and, since migration 0056, Ask threads cascade; documents' uploader,
+comments' author, held mail's owner and a recipient's user are set to `NULL`,
+leaving the household's content in the household.
+
 ## 1.4 Interfaces
 
 - **REST API** (`/api`) — versioned, cookie- or bearer-authenticated,
@@ -698,7 +780,7 @@ After a transaction that set the household commits, the same pooled
 connection reads the setting back as `''`, and `''::bigint` is an error.
 With `nullif` the function returns `NULL` instead.
 
-**The policy.** Every table in `TENANT_TABLES` (`models.py`, 30 tables) has
+**The policy.** Every table in `TENANT_TABLES` (`models.py`, 32 tables) has
 row-level security enabled and forced, and one policy:
 
 ```sql
@@ -825,7 +907,7 @@ top-level modules.
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
-| `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. |
+| `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. `export.py`: exporting a household into a zip file, and deleting expired exports. `erase.py`: erasing a household, resetting one, deleting an account, and the tables erasure covers (§1.3.3). |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
 | `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |

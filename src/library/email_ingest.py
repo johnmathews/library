@@ -1916,16 +1916,23 @@ async def poll_mailbox_async(
     trace, notifications and label pass) runs in the household
     ``settings.email_household_id`` names. When no household has that id the
     poll logs why and returns an empty summary without connecting, so no
-    message is moved.
+    message is moved; so it does while that household is being erased.
     """
     household_id = settings.email_household_id
     async with session_factory() as session:
-        household_exists = await session.get(Household, household_id) is not None
-    if not household_exists:
+        household = await session.get(Household, household_id)
+    if household is None:
         logger.error(
             "email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is %s, and there is no household %s. "
             "Set it to the id of an existing household.",
             household_id,
+            household_id,
+        )
+        return EmailPollSummary()
+    if household.erasing_at is not None:
+        logger.error(
+            "email poll skipped: household %s, which LIBRARY_EMAIL_HOUSEHOLD_ID names, is being "
+            "erased. Point it at another household.",
             household_id,
         )
         return EmailPollSummary()

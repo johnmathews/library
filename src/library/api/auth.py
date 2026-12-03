@@ -1,4 +1,4 @@
-"""Auth endpoints: login/logout, current user, API-token management.
+"""Auth endpoints: login/logout, current user, deleting your account, API-token management.
 
 Two routers: ``login_router`` is mounted without the auth gate (it IS the
 way in); ``router`` carries everything else and is included in the
@@ -10,9 +10,11 @@ import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.api.admin._base import _ADMIN_MUTATION_LOCK_KEY
 from library.auth.deps import (
     CSRF_COOKIE,
     SESSION_COOKIE,
@@ -21,6 +23,7 @@ from library.auth.deps import (
     current_user,
     memberships_of,
 )
+from library.auth.passwords import verify_password
 from library.auth.ratelimit import begin_login_attempt, client_key, forget_login_attempt
 from library.auth.service import (
     DEVICE_COOKIE,
@@ -35,6 +38,8 @@ from library.auth.service import (
 )
 from library.config import get_settings
 from library.db import get_session
+from library.households import erase as erase_service
+from library.jobs import defer_erasure
 from library.models import ApiToken, Household, User
 from library.models import Session as SessionModel
 from library.schemas import (
@@ -179,11 +184,7 @@ async def logout(
     raw = request.cookies.get(SESSION_COOKIE)
     if raw:
         await revoke_session(db, raw)
-    settings = get_settings()
-    response.delete_cookie(
-        SESSION_COOKIE, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax"
-    )
-    response.delete_cookie(CSRF_COOKIE, path="/", secure=settings.cookie_secure, samesite="lax")
+    _clear_cookies(response)
 
 
 @router.get("/auth/me", response_model=UserOut, summary="The authenticated user")
@@ -197,6 +198,76 @@ async def me(
     Also with no household to work in: ``active_household`` is then null.
     """
     return await user_out(db, user, getattr(request.state, "credential", None))
+
+
+class AccountDeleteIn(BaseModel):
+    """Body of DELETE /api/auth/me: your password again, so a browser left open cannot do it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=1024)
+
+
+def _clear_cookies(response: Response) -> None:
+    settings = get_settings()
+    response.delete_cookie(
+        SESSION_COOKIE, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax"
+    )
+    response.delete_cookie(CSRF_COOKIE, path="/", secure=settings.cookie_secure, samesite="lax")
+
+
+@router.delete(
+    "/auth/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete your account",
+    responses={
+        403: {"description": "The password is wrong"},
+        409: {
+            "description": "You are the only owner of a household with other members, or "
+            "the last active operator"
+        },
+    },
+)
+async def delete_me(
+    payload: AccountDeleteIn,
+    response: Response,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Delete your account for good (docs/api.md §1.9.7, docs/admin.md §1.1.5).
+
+    Each household you are the only member of is erased; your Ask
+    conversations, saved views, exports, sessions, tokens, MCP connections and
+    memberships go everywhere; in the households that remain, what you filed
+    stays, with no author.
+    """
+    if not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="That is not your password, so your account was not deleted.",
+        )
+    if user.is_admin and user.is_active:
+        # The operator's mutations take this lock (api/admin/users.py), so two
+        # operators cannot both step down at once.
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMIN_MUTATION_LOCK_KEY}
+        )
+        if await erase_service.active_operator_count(db) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You are the only operator of this Library, so your account was not "
+                "deleted. Make someone else the operator first.",
+            )
+    try:
+        erased = await erase_service.delete_account(db, user.id)
+    except erase_service.AccountDeletionRefused as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    except erase_service.ErasureRefused as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    await db.commit()
+    for household_id in erased:
+        await defer_erasure(household_id)
+    _clear_cookies(response)
 
 
 @router.post(

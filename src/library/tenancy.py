@@ -66,6 +66,21 @@ class NoHouseholdError(RuntimeError):
     """Work that needs a household found none set."""
 
 
+class HouseholdErasingError(RuntimeError):
+    """Work asked for in a household that is being erased (``households.erasing_at`` is set).
+
+    Raised before anything is written: by a job about to start in it, and by
+    adding a member to it. Never on the transient allowlist: the household is
+    not coming back.
+    """
+
+    def __init__(self, household_id: int) -> None:
+        super().__init__(
+            f"household {household_id} is being erased, so nothing new can be done in it"
+        )
+        self.household_id = household_id
+
+
 def _session_household(session: Session) -> int | None:
     if session.info.get("system"):
         return None

@@ -42,6 +42,7 @@ from library.email_ingest import EmailPollSummary, poll_mailbox_async
 from library.jobs import job_app
 from library.models import Document, DocumentSource, Sender
 from tests.conftest import _fetch_all, fetch_all
+from tests.test_auth import _execute_sql
 from tests.test_cli import _unstyled
 from tests.test_email_ingest import (
     FakeMailBox,
@@ -563,6 +564,33 @@ async def test_the_email_poll_leaves_the_mailbox_alone_without_its_household(
     assert (
         f"email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is {MISSING_HOUSEHOLD}, and there is "
         f"no household {MISSING_HOUSEHOLD}. Set it to the id of an existing household."
+    ) in caplog.messages
+
+
+async def test_the_email_poll_leaves_the_mailbox_alone_while_its_household_is_erased(
+    api_database_url: str,
+    second_household: int,
+    system_factory: async_sessionmaker[AsyncSession],
+    mail_data_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mail stops filing into a household from the moment it is marked for erasure."""
+    await _execute_sql(
+        api_database_url,
+        "UPDATE households SET erasing_at = now() WHERE id = :h",
+        h=second_household,
+    )
+    mailbox, _ = _mailbox()
+
+    with caplog.at_level(logging.ERROR, logger="library.email_ingest"):
+        summary = await _poll(second_household, system_factory, mailbox)
+
+    assert summary == EmailPollSummary()
+    assert mailbox.moved == []
+    assert await _fetch_all(api_database_url, "SELECT id FROM documents") == []
+    assert (
+        f"email poll skipped: household {second_household}, which LIBRARY_EMAIL_HOUSEHOLD_ID "
+        "names, is being erased. Point it at another household."
     ) in caplog.messages
 
 

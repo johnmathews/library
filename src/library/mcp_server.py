@@ -154,6 +154,7 @@ from library.models import (
     DocumentLanguage,
     DocumentSource,
     DocumentStatus,
+    Household,
     HouseholdMembership,
     HouseholdRole,
     IngestionEvent,
@@ -757,10 +758,11 @@ async def _household_for_call() -> tuple[int, HouseholdRole]:
     if user_id is None:
         raise ToolError(NO_USER_ERROR)
     async with _auth_session() as session:
+        # A household being erased is no one's to work in (``auth.deps.memberships_of``).
         rows = await session.execute(
-            select(HouseholdMembership.household_id, HouseholdMembership.role).where(
-                HouseholdMembership.user_id == user_id
-            )
+            select(HouseholdMembership.household_id, HouseholdMembership.role)
+            .join(Household, Household.id == HouseholdMembership.household_id)
+            .where(HouseholdMembership.user_id == user_id, Household.erasing_at.is_(None))
         )
         members = {household_id: HouseholdRole(role) for household_id, role in rows.all()}
     bound = _bound_household(claims)

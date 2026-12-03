@@ -394,10 +394,18 @@ async def create_user(
                 detail="Say which household the user joins: household_id for an existing "
                 "one, or new_household_name for a new one.",
             )
-        if await session.scalar(select(Household.id).where(Household.id == household_id)) is None:
+        found = (
+            await session.execute(select(Household.erasing_at).where(Household.id == household_id))
+        ).one_or_none()
+        if found is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"There is no household {household_id}.",
+            )
+        if found.erasing_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Household {household_id} is being erased, so no one can join it.",
             )
     existing = (
         await session.execute(select(User).where(User.username == payload.username))

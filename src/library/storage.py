@@ -48,6 +48,10 @@ HOUSEHOLDS_DIR: str = "households"
 #: The two trees of a storage root, in the legacy layout and in each household's.
 TREES: tuple[str, ...] = ("originals", "derived")
 
+#: The directory under a household's root that holds its exports
+#: (``library.households.export``).
+EXPORTS_DIR: str = "exports"
+
 #: How many bytes to hash at a time when comparing two files.
 _HASH_CHUNK: int = 1024 * 1024
 
@@ -85,6 +89,39 @@ def household_root(household_id: int, *, data_dir: Path | None = None) -> Path:
     """The storage root of one household (whether or not it exists)."""
     root = _resolve_data_dir(data_dir)
     return root / HOUSEHOLDS_DIR / str(_validate_household(household_id))
+
+
+def exports_dir(household_id: int, *, data_dir: Path | None = None) -> Path:
+    """Where a household's export files are kept (whether or not it exists)."""
+    return household_root(household_id, data_dir=data_dir) / EXPORTS_DIR
+
+
+class UnsafeRootError(RuntimeError):
+    """A household's storage root is not a plain directory where it should be."""
+
+
+def remove_household_root(household_id: int, *, data_dir: Path | None = None) -> int:
+    """Delete one household's storage root and everything under it; how many files went.
+
+    Only ``{data_dir}/households/<household_id>``: never the legacy layout,
+    never another household's root. Refuses (:class:`UnsafeRootError`) a root
+    that is a symbolic link or not a directory, or whose parent is not
+    ``{data_dir}/households``, rather than follow it somewhere else. A root
+    that does not exist is already removed: ``0``. Idempotent.
+    """
+    base = _resolve_data_dir(data_dir) / HOUSEHOLDS_DIR
+    root = household_root(household_id, data_dir=data_dir)
+    if root.is_symlink():
+        raise UnsafeRootError(f"{root} is a symbolic link; Library does not follow it to delete")
+    if not root.exists():
+        return 0
+    if not root.is_dir():
+        raise UnsafeRootError(f"{root} is not a directory")
+    if root.resolve().parent != base.resolve():
+        raise UnsafeRootError(f"{root} is not directly under {base}")
+    files = sum(1 for path in root.rglob("*") if path.is_file() or path.is_symlink())
+    shutil.rmtree(root)
+    return files
 
 
 def original_path(sha256: str, *, household_id: int, data_dir: Path | None = None) -> Path:

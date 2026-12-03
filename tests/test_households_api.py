@@ -9,21 +9,16 @@ operator's routes and sees no household's rows.
 
 import asyncio
 import uuid
-from collections.abc import Callable, Iterator
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from procrastinate import PsycopgConnector
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from library.auth.deps import HOUSEHOLD_HEADER, NO_HOUSEHOLD_DETAIL
 from library.households import service
 from library.households.service import LastOwnerError, management_refusal
-from library.jobs import job_app, procrastinate_conninfo
 from library.models import HouseholdRole
-from tests.conftest import AuthUser, create_user, fetch_all, login
+from tests.conftest import AuthUser, OpenClient, create_user, fetch_all
 from tests.test_tenancy_context import bearer, execute, make_token
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("created_households")]
@@ -36,32 +31,8 @@ OWNER, ADMIN, MEMBER, VIEWER = (
 )
 
 
-#: Opens a browser client signed in as the user.
-OpenClient = Callable[[AuthUser | None], TestClient]
-
-
 def _name(prefix: str = "Household") -> str:
     return f"{prefix} {uuid.uuid4().hex[:8]}"
-
-
-@pytest.fixture
-def client_for(api_app: FastAPI, app_database_url: str) -> Iterator[OpenClient]:
-    """Opens a browser client signed in as the user (``None``: signed out); closed after."""
-    opened: list[TestClient] = []
-    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
-
-    def open_client(user: AuthUser | None) -> TestClient:
-        client = TestClient(api_app)
-        client.__enter__()
-        opened.append(client)
-        if user is not None:
-            login(client, user)
-        return client
-
-    with job_app.replace_connector(connector):
-        yield open_client
-        for client in opened:
-            client.__exit__(None, None, None)
 
 
 def _household_with(database_url: str, roles: dict[AuthUser, HouseholdRole]) -> int:

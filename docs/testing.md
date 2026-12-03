@@ -1,6 +1,6 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2: `recipes.elevated` raises memberships to `admin` and `recipes.as_operator` sets the operator flag; §1.3: the route classes are derived from `auth/route_policy.py`, `HOUSEHOLD` 84 and `HOUSEHOLD_ADMIN` 17, and `test_route_policy.py` calls every route as six callers; §1.4: the household admin role is not the operator flag). Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: the counts with household export, erasure and deleting an account: `SELF` 22, `HOUSEHOLD` 87, `HOUSEHOLD_ADMIN` 28, 160 keys; `household_owner` routes are `HOUSEHOLD_ADMIN`; §1.4: the `household.export` and `household.erasure` pipeline surfaces). Earlier the same day (§1.2: `recipes.elevated` raises memberships to `admin` and `recipes.as_operator` sets the operator flag; §1.3: the route classes are derived from `auth/route_policy.py`, `HOUSEHOLD` 84 and `HOUSEHOLD_ADMIN` 17, and `test_route_policy.py` calls every route as six callers; §1.4: the household admin role is not the operator flag). Earlier entries are in this file's history.
 **Last verified:** 2026-12-03 — method: partial, scoped to §1.2's roles bullet, §1.3 and §1.4's operator paragraph. Read `route_classes.py`, `recipes.py`, `test_self_and_operator.py` and `test_route_policy.py`; ran the inverted operator test and the role matrix against the previous code (both red) and the new, the isolation harness in both passes and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** tests/conftest.py, tests/isolation/
 
@@ -115,19 +115,19 @@ fixtures are package-scoped). The per-test truncation never touches it.
 derives the classes from the app's own route policy
 (`src/library/auth/route_policy.py`, [admin.md §1.1.3](admin.md)), so the two
 cannot drift: `PUBLIC` and `SELF` are the policy's own, `viewer` and `member`
-routes are `HOUSEHOLD`, `household_admin` routes `HOUSEHOLD_ADMIN` and
-`operator` routes `OPERATOR`.
+routes are `HOUSEHOLD`, `household_admin` and `household_owner` routes
+`HOUSEHOLD_ADMIN`, and `operator` routes `OPERATOR`.
 
 | Class | Meaning | Routes |
 | --- | --- | --- |
 | `PUBLIC` | No sign-in; holds no household's data | 13 |
-| `SELF` | The signed-in user's own account: who am I, sign out, tokens, OAuth consent, display preferences | 16 |
-| `HOUSEHOLD` | One household's data, for any member (some routes only for members who are not viewers) | 84 |
-| `HOUSEHOLD_ADMIN` | One household's data, for its admins and owners: rename, merge and delete of shared taxonomy, permanent delete, currencies | 17 |
+| `SELF` | The signed-in user's own account: who am I, sign out, deleting it, tokens, OAuth consent, display preferences, its households and invites | 22 |
+| `HOUSEHOLD` | One household's data, for any member (some routes only for members who are not viewers) | 87 |
+| `HOUSEHOLD_ADMIN` | One household's data, for its admins and owners: members and invites, rename, merge and delete of shared taxonomy, permanent delete, currencies; or for its owners only: export and erasure | 28 |
 | `OPERATOR` | The instance: system pages, accounts, LLM backends, FX rate writes | 10 |
 
 A route key is `"<METHOD> <path>"`, or `"MOUNT <path>"` for a mounted app.
-The 140 keys are the 127 `/api` method and path pairs, `/healthz`,
+The 160 keys are the 147 `/api` method and path pairs, `/healthz`,
 `/metrics`, the four OpenAPI pages, the six OAuth discovery routes under
 `/.well-known/` (the isolation app runs with OAuth on) and the MCP mount.
 
@@ -153,7 +153,8 @@ assumed to let one household reach another's data. A surface is a
 `HOUSEHOLD` or `HOUSEHOLD_ADMIN` route key, an MCP tool, or a path no route
 reaches on its own (`NON_HTTP_SURFACES`: the event stream's fan-out, recipient
 and user matching, payment pairing, file-hash dedup, the storage purge, email
-routing, a job's household, and the row-level security catalog). It started
+routing, a job's household, the row-level security catalog, and the household
+export and erasure jobs). It started
 with 124 of the 126 surfaces. Row-level security took out the catalog check
 and, as probes were written for them, 36 routes of the documents, notes,
 comments, held-mail, Ask and saved-views routers, 51 of the taxonomy,

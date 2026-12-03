@@ -7,7 +7,8 @@ A route's class says whose data it serves, and so what isolation means for it:
   OAuth consent, display preferences). Per user, not per household.
 - ``HOUSEHOLD``: one household's data, for any member.
 - ``HOUSEHOLD_ADMIN``: one household's data, for its admins only (rename,
-  merge, delete of shared taxonomy, permanent delete, currencies).
+  merge, delete of shared taxonomy, permanent delete, currencies), or for
+  its owners only (export and erasure).
 - ``OPERATOR``: the instance itself (system pages, user accounts, LLM
   backends, FX rates). For the operator, never a household member as such.
 
@@ -57,6 +58,7 @@ CLASS_OF_ACCESS: dict[Access, RouteClass] = {
     Access.VIEWER: H,
     Access.MEMBER: H,
     Access.HOUSEHOLD_ADMIN: HA,
+    Access.HOUSEHOLD_OWNER: HA,
     Access.OPERATOR: OP,
 }
 
@@ -77,6 +79,8 @@ NON_HTTP_SURFACES: dict[str, str] = {
     "email.routing": "the email poll choosing which household a message files into",
     "worker.context": "a job working in its document's household and refusing another",
     "rls.catalog": "row-level security forced, with a policy, on every tenant table",
+    "household.export": "the export job reading a household's rows and files into one zip",
+    "household.erasure": "the erasure job deleting one household's rows, files and members",
 }
 
 #: The MCP server's tools, each a surface of its own. Checked against the

@@ -13,12 +13,16 @@ Two routers:
 
 Switching the household a browser session works in is ``POST
 /api/auth/active-household`` (``api/auth.py``).
+
+Exporting the household and erasing it are an owner's
+(``households.export``, ``households.erase``, docs/api.md §1.26.4 and §1.26.5).
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +36,8 @@ from library.auth.deps import (
 )
 from library.config import get_settings
 from library.db import get_session
+from library.households import erase as erase_service
+from library.households import export as export_service
 from library.households import invites as invite_service
 from library.households.service import (
     MAX_HOUSEHOLD_NAME,
@@ -46,7 +52,17 @@ from library.households.service import (
     remove_member,
     set_role,
 )
-from library.models import INVITE_ROLES, Household, HouseholdInvite, HouseholdRole, User
+from library.jobs import defer_erasure, defer_in_household, export_household
+from library.models import (
+    INVITE_ROLES,
+    ExportStatus,
+    Household,
+    HouseholdExport,
+    HouseholdInvite,
+    HouseholdRole,
+    User,
+)
+from library.tenancy import HouseholdErasingError
 
 account_router: APIRouter = APIRouter(tags=["households"])
 router: APIRouter = APIRouter(tags=["households"])
@@ -177,7 +193,49 @@ class InvitePreviewOut(BaseModel):
     expires_at: datetime
 
 
+class HouseholdEraseIn(BaseModel):
+    """Body of DELETE /api/household: the household's name, typed exactly, to confirm."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(max_length=MAX_HOUSEHOLD_NAME)]
+
+
+class HouseholdErasingOut(BaseModel):
+    """A household whose erasure has started."""
+
+    id: int
+    erasing_at: datetime
+
+
+class ExportOut(BaseModel):
+    """One export of the household, as the owner who asked for it sees it."""
+
+    id: int
+    status: ExportStatus
+    created_at: datetime
+    finished_at: datetime | None
+    expires_at: datetime = Field(description="After this it cannot be downloaded (410).")
+    size_bytes: int | None
+    error: str | None = Field(description="On failure, the kind of failure; never the data.")
+
+
 # ------------------------------------------------------------------ helpers
+
+
+def _export_out(export: HouseholdExport) -> ExportOut:
+    return ExportOut(
+        id=export.id,
+        status=ExportStatus(export.status),
+        created_at=export.created_at,
+        finished_at=export.finished_at,
+        expires_at=export.expires_at,
+        size_bytes=export.size_bytes,
+        error=export.error,
+    )
+
+
+_EXPORT_NOT_FOUND = "No export of yours in this household has that id."
 
 
 def _member_out(member: Member) -> MemberOut:
@@ -338,7 +396,10 @@ async def preview_invite(
         403: {"description": "The invite is for another email address"},
         404: {"description": "No invite has this token"},
         409: {"description": "You are already a member of that household"},
-        410: {"description": "The invite was used or withdrawn, or has expired"},
+        410: {
+            "description": "The invite was used or withdrawn, or has expired, or its "
+            "household is being erased"
+        },
     },
 )
 async def accept_invite(
@@ -358,6 +419,11 @@ async def accept_invite(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from None
     except AlreadyMemberError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    except HouseholdErasingError:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="The household this invite is for is being erased, so it cannot be joined.",
+        ) from None
     household_id = member.household_id
     await db.commit()
     joined = [
@@ -579,3 +645,148 @@ async def revoke_invite(
             detail="That invite has already been accepted. To undo it, remove the member.",
         ) from None
     await db.commit()
+
+
+# --------------------------------------------------- export and erasure (owners)
+
+
+@router.post(
+    "/household/export",
+    response_model=ExportOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Export the household",
+    responses={409: {"description": "An export of yours is still being made"}},
+)
+async def create_export(
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> ExportOut:
+    """Start making a zip file of the household; poll it, then download it, for seven days.
+
+    It holds every row of the household, its stored files and its members,
+    and of Ask conversations and saved views only yours (docs/api.md §1.26.4).
+    """
+    try:
+        export = await export_service.request_export(db, access.household_id, user.id)
+    except export_service.ExportInProgressError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    await db.commit()
+    await defer_in_household(
+        export_household, household_id=access.household_id, export_id=export.id
+    )
+    return _export_out(export)
+
+
+@router.get("/household/exports", response_model=list[ExportOut], summary="List your exports")
+async def list_exports(
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> list[ExportOut]:
+    """Your exports of this household that have not expired, newest first."""
+    return [
+        _export_out(export)
+        for export in await export_service.exports_of(db, access.household_id, user.id)
+    ]
+
+
+async def _own_export(db: AsyncSession, export_id: int, user: User) -> HouseholdExport:
+    found = await export_service.export_of(db, export_id, user.id)
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_EXPORT_NOT_FOUND)
+    return found
+
+
+@router.get(
+    "/household/exports/{export_id}",
+    response_model=ExportOut,
+    summary="One of your exports",
+    responses={404: {"description": "No export of yours in this household has that id"}},
+)
+async def get_export(
+    export_id: int,
+    user: Annotated[User, Depends(current_user)],
+    _access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> ExportOut:
+    """Its state; ``ready`` when it can be downloaded."""
+    return _export_out(await _own_export(db, export_id, user))
+
+
+@router.get(
+    "/household/exports/{export_id}/download",
+    summary="Download one of your exports",
+    response_class=FileResponse,
+    responses={
+        200: {"content": {"application/zip": {}}, "description": "The zip file"},
+        404: {"description": "No export of yours in this household has that id"},
+        409: {"description": "It is not ready"},
+        410: {"description": "It has expired"},
+    },
+)
+async def download_export(
+    export_id: int,
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> FileResponse:
+    """The zip file, as an attachment."""
+    export = await _own_export(db, export_id, user)
+    gone = HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="This export has expired and its file is gone. Ask for a new one.",
+    )
+    if export.expires_at <= datetime.now(UTC):
+        raise gone
+    if export.status != ExportStatus.READY:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This export is {export.status}, not ready to download yet."
+            if export.status != ExportStatus.FAILED
+            else "This export failed. Ask for a new one.",
+        )
+    path = export_service.export_path(access.household_id, export.id)
+    if not path.is_file():
+        raise gone
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=export_service.download_name(access.household_id, export.id),
+    )
+
+
+@router.delete(
+    "/household",
+    response_model=HouseholdErasingOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Erase the household",
+    responses={
+        409: {"description": "Household 1 still has files in the legacy layout"},
+        422: {"description": "The name typed is not the household's"},
+    },
+)
+async def delete_household(
+    payload: HouseholdEraseIn,
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdErasingOut:
+    """Erase the household for good: every row, file, membership, and the household itself.
+
+    From this answer on no one works in it; a background job deletes it
+    (docs/api.md §1.26.5). It cannot be undone.
+    """
+    household = await _household(db, access.household_id)
+    if payload.name != household.name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="The name you typed does not match this household's name, so nothing was "
+            "erased. Type it exactly as it is shown.",
+        )
+    try:
+        erasing_at = await erase_service.mark_for_erasure(db, access.household_id)
+    except erase_service.ErasureRefused as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    await db.commit()
+    await defer_erasure(access.household_id)
+    return HouseholdErasingOut(id=access.household_id, erasing_at=erasing_at)

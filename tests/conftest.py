@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -684,6 +684,45 @@ def created_households(api_database_url: str, _api_truncate_connection: Any) -> 
         cursor.execute("SELECT id FROM households WHERE id > %s AND id <> 1", (baseline,))
         created = [int(found[0]) for found in cursor.fetchall()]
     delete_households(_api_truncate_connection, created)
+
+
+@pytest.fixture
+def cleanup_households(_api_truncate_connection: Any) -> Iterator[list[int]]:
+    """Households the test appends here are deleted with their rows after it, if any remain.
+
+    For a test that makes households as the owner, or erases some (an erased
+    one is simply gone). Household 1 is never deleted.
+    """
+    created: list[int] = []
+    yield created
+    delete_households(_api_truncate_connection, [h for h in created if h != 1])
+
+
+#: Opens a browser client signed in as the user (``None``: signed out).
+OpenClient = Callable[["AuthUser | None"], TestClient]
+
+
+@pytest.fixture
+def client_for(api_app: FastAPI, app_database_url: str) -> Iterator[OpenClient]:
+    """Opens a browser client signed in as the user (``None``: signed out); closed after.
+
+    Deferred jobs land in the test database's ``procrastinate_jobs``.
+    """
+    opened: list[TestClient] = []
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
+
+    def open_client(user: "AuthUser | None") -> TestClient:
+        client = TestClient(api_app)
+        client.__enter__()
+        opened.append(client)
+        if user is not None:
+            login(client, user)
+        return client
+
+    with job_app.replace_connector(connector):
+        yield open_client
+        for client in opened:
+            client.__exit__(None, None, None)
 
 
 @pytest.fixture

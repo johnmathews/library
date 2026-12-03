@@ -140,6 +140,8 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
     "library.jobs.classify_document_matters": (True, "Anthropic call; prompt-version guarded"),
     "library.jobs.embed_document": (True, "embedder HTTP; deletes and re-inserts chunks"),
     "library.jobs.ingest_held_email": (True, "human-triggered override; losing it is visible"),
+    "library.jobs.export_household": (True, "idempotent: rewrites the zip; DB blips only"),
+    "library.jobs.erase_household": (True, "idempotent and resumable; DB blips only"),
     # No retry, deliberately.
     "library.jobs.generate_thumbnail": (
         False,
@@ -150,6 +152,8 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
     "library.jobs.sweep_stalled_jobs": (False, "periodic: the next tick is the retry"),
     "library.jobs.backfill_budget_skipped": (False, "periodic: the next tick is the retry"),
     "library.jobs.purge_deleted_documents": (False, "periodic: the next tick is the retry"),
+    "library.jobs.purge_expired_exports": (False, "periodic: the next tick is the retry"),
+    "library.jobs.resume_household_erasures": (False, "periodic: the next tick is the retry"),
     "library.jobs.poll_email_inbox": (
         False,
         "periodic: the next tick is the retry. Also the one task carrying both "

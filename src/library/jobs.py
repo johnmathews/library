@@ -23,7 +23,7 @@ Which tasks retry, and why not the rest, is pinned by
 every task in this module, so a new task cannot be added without an explicit
 decision. Two groups deliberately do not retry: ``generate_thumbnail`` (a
 deterministic render of one file; a failure is a bad file, not bad luck, and the
-thumbnail is best-effort) and the four ``@job_app.periodic`` tasks, where the
+thumbnail is best-effort) and the six ``@job_app.periodic`` tasks, where the
 next scheduled tick *is* the retry and adding a second recovery mechanism would
 race the schedule.
 
@@ -36,7 +36,9 @@ belongs to. A job whose household is not its document's fails closed with
 :class:`HouseholdMismatchError`. Jobs are queued only through
 :func:`defer_for_document` and :func:`defer_in_household`, which put the
 household into the arguments. The periodic tasks work across households on
-system sessions (``docs/jobs-and-notifications.md`` §1.2.3).
+system sessions (``docs/jobs-and-notifications.md`` §1.2.3). No job starts work
+in a household that is being erased (:class:`~library.tenancy.HouseholdErasingError`),
+except the erasure itself.
 """
 
 import asyncio
@@ -50,6 +52,7 @@ from typing import Any
 import anthropic
 import httpx
 from procrastinate import App, PsycopgConnector, RetryStrategy
+from procrastinate.exceptions import AlreadyEnqueued
 from procrastinate.tasks import Task
 from sqlalchemy import Select, delete, select
 from sqlalchemy import text as sql_text
@@ -64,6 +67,8 @@ from library.embedding import EmbeddingError, embed_texts
 from library.embedding.chunker import chunker_for_mime
 from library.extraction.apply import apply_extraction, flag_textless_document
 from library.extraction.repair import maybe_repair_extraction
+from library.households import erase as household_erase
+from library.households import export as household_export
 from library.markdown.apply import apply_markdown
 from library.matter_classifier import PROMPT_VERSION as MATTER_CLASSIFIER_PROMPT_VERSION
 from library.matter_classifier import apply_matter_classification
@@ -72,6 +77,8 @@ from library.models import (
     DocumentChunk,
     DocumentStatus,
     HeldEmail,
+    Household,
+    HouseholdExport,
     IngestionEvent,
     ReviewStatus,
 )
@@ -84,6 +91,7 @@ from library.schemas import NotificationEvent
 from library.storage import derived_dir, path_for
 from library.storage import remove as remove_stored_files
 from library.tenancy import (
+    HouseholdErasingError,
     current_household,
     household_context,
     system_session,
@@ -183,18 +191,25 @@ class HouseholdMismatchError(RuntimeError):
 
 
 async def defer_in_household(
-    task: Task[Any, Any, Any], *, household_id: int | None, **task_kwargs: Any
+    task: Task[Any, Any, Any],
+    *,
+    household_id: int | None,
+    options: dict[str, Any] | None = None,
+    **task_kwargs: Any,
 ) -> int:
     """Queue ``task`` with ``household_id`` among its arguments; the job id.
 
     The one place a job is queued, so every job that acts on a household's
     data names it. ``None`` leaves the argument out: the job then reads the
     household from its row when it runs, as a job queued before households
-    did. :func:`defer_for_document` is the usual way in.
+    did. ``options`` are Procrastinate's ``configure`` options (a lock, a
+    queueing lock, a delay). :func:`defer_for_document` is the usual way in.
     """
     if household_id is not None:
         task_kwargs["household_id"] = household_id
-    return await task.defer_async(**task_kwargs)
+    # Without options, the task's own ``defer_async``, which tests replace to make queueing fail.
+    deferrer = task.configure(**options) if options else task
+    return await deferrer.defer_async(**task_kwargs)
 
 
 async def _household_of(statement: Select[tuple[int]], session: AsyncSession | None) -> int | None:
@@ -243,13 +258,24 @@ async def _in_household_of(
 ) -> AsyncIterator[None]:
     """Run a job's body in the household of the row it acts on.
 
-    One lookup on the system role reads the row's household. A job queued
-    without one (before households were job arguments) takes it from there. A
-    job that names another household raises :class:`HouseholdMismatchError`
-    before doing anything. A row that is gone leaves the body to fail or skip
-    as it always has, in the job's household if it names one.
+    One system-role session reads the row's household. A job queued without
+    one (before households were job arguments) takes it from there. A job
+    that names another household raises :class:`HouseholdMismatchError`, and
+    one whose household is being erased raises
+    :class:`~library.tenancy.HouseholdErasingError`, before doing anything. A
+    row that is gone leaves the body to fail or skip as it always has, in the
+    job's household if it names one.
     """
-    actual = await _household_of(statement, None)
+    async with system_session() as system:
+        actual = await _household_of(statement, system)
+        effective = household_id if household_id is not None else actual
+        erasing = (
+            effective is not None
+            and (
+                await system.execute(select(Household.erasing_at).where(Household.id == effective))
+            ).scalar_one_or_none()
+            is not None
+        )
     if household_id is not None and actual is not None and household_id != actual:
         logger.error(
             "%s: job for %s %s names household %s, but it belongs to household %s; not processing",
@@ -262,7 +288,13 @@ async def _in_household_of(
         raise HouseholdMismatchError(
             f"{what} {row_id} belongs to household {actual}, not {household_id}"
         )
-    with household_context(household_id if household_id is not None else actual):
+    if erasing:
+        assert effective is not None
+        logger.warning(
+            "%s: household %s is being erased; not processing %s %s", task, effective, what, row_id
+        )
+        raise HouseholdErasingError(effective)
+    with household_context(effective):
         yield
 
 
@@ -1140,3 +1172,128 @@ async def ingest_held_email(
         await ingest_held_email_async(
             settings, get_sessionmaker(), held_email_id, resolved_by_id=resolved_by_id
         )
+
+
+# ------------------------------------------------------- household export and erasure
+
+
+@job_app.task(name="library.jobs.export_household", retry=TRANSIENT_RETRY)
+async def export_household(export_id: int, *, household_id: int | None = None) -> None:
+    """On-demand task: make one household export's zip file (docs/api.md §1.26.4).
+
+    Deferred by ``POST /api/household/export``. Runs in the export's
+    household, and not at all in one being erased. Idempotent: an export
+    already made or failed is left alone, and one interrupted is made again.
+    """
+    async with _in_household_of(
+        "export_household",
+        "household export",
+        export_id,
+        select(HouseholdExport.household_id).where(HouseholdExport.id == export_id),
+        household_id,
+    ):
+        effective = current_household.get()
+        assert effective is not None
+        await household_export.run_export(export_id, effective)
+
+
+#: How long an erasure waiting for the household's running jobs waits before looking again.
+ERASURE_RECHECK_SECONDS: int = 30
+
+#: How long after a household is marked the hourly sweep treats its erasure as lost.
+ERASURE_RESUME_AFTER: timedelta = timedelta(minutes=10)
+
+
+def _erasure_lock(household_id: int) -> str:
+    return f"erase-household-{household_id}"
+
+
+async def defer_erasure(household_id: int, *, schedule_in: int | None = None) -> bool:
+    """Queue the erasure of ``household_id``; ``False`` when one is queued already.
+
+    One lock per household, so two erasures of it never run at once, and one
+    queueing lock, so it is queued at most once.
+    """
+    lock = _erasure_lock(household_id)
+    options: dict[str, Any] = {"lock": lock, "queueing_lock": lock}
+    if schedule_in is not None:
+        options["schedule_in"] = {"seconds": schedule_in}
+    try:
+        await defer_in_household(erase_household, household_id=household_id, options=options)
+    except AlreadyEnqueued:
+        return False
+    return True
+
+
+@job_app.task(name="library.jobs.erase_household", retry=TRANSIENT_RETRY)
+async def erase_household(*, household_id: int) -> None:
+    """On-demand task: erase one household marked for erasure (docs/architecture.md §1.3.3).
+
+    Deferred by ``DELETE /api/household`` and by deleting the last member's
+    account. While a job of the household is running it queues itself again
+    :data:`ERASURE_RECHECK_SECONDS` later. Idempotent and resumable.
+    """
+    report = await household_erase.run_erasure(household_id)
+    if report.outcome is household_erase.ErasureOutcome.WAITING:
+        logger.info(
+            "erase_household: household %s has a running job; looking again in %ss",
+            household_id,
+            ERASURE_RECHECK_SECONDS,
+        )
+        await defer_erasure(household_id, schedule_in=ERASURE_RECHECK_SECONDS)
+
+
+@job_app.periodic(cron="53 3 * * *")
+@job_app.task(name="library.jobs.purge_expired_exports")
+async def purge_expired_exports(timestamp: int) -> None:
+    """Daily task: delete household exports past their expiry, and export files with no row.
+
+    Across every household, on a system session (docs/jobs-and-notifications.md §1.2.3).
+    """
+    rows, files = await household_export.purge_expired_exports()
+    if rows or files:
+        logger.info(
+            "purge_expired_exports (scheduled for %s): deleted %s export(s) and %s file(s)",
+            timestamp,
+            rows,
+            files,
+        )
+
+
+#: The households marked for erasure long enough ago that have no erasure job
+#: queued or running. ``CAST``, not ``::type``.
+_LOST_ERASURES = sql_text(
+    """
+    SELECT h.id FROM households h
+    WHERE h.erasing_at IS NOT NULL AND h.erasing_at < :cutoff
+      AND NOT EXISTS (
+        SELECT 1 FROM procrastinate_jobs j
+        WHERE j.task_name = 'library.jobs.erase_household'
+          AND j.status IN ('todo', 'doing')
+          AND j.args ->> 'household_id' = CAST(h.id AS text)
+      )
+    ORDER BY h.id
+    """
+)
+
+
+@job_app.periodic(cron="23 * * * *")
+@job_app.task(name="library.jobs.resume_household_erasures")
+async def resume_household_erasures(timestamp: int) -> None:
+    """Hourly task: queue the erasure again of each household whose erasure job was lost.
+
+    A household marked for erasure more than :data:`ERASURE_RESUME_AFTER` ago,
+    with no erasure job queued or running: the queueing after the mark failed,
+    or the job failed for good. Across every household, on a system session.
+    """
+    cutoff = datetime.now(UTC) - ERASURE_RESUME_AFTER
+    async with system_session() as session:
+        lost = list((await session.execute(_LOST_ERASURES, {"cutoff": cutoff})).scalars().all())
+    for household_id in lost:
+        if await defer_erasure(int(household_id)):
+            logger.warning(
+                "resume_household_erasures (scheduled for %s): queued the erasure of household %s "
+                "again",
+                timestamp,
+                household_id,
+            )
