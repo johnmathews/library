@@ -1345,9 +1345,14 @@ def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None
     }
     definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
 
-    # 0055's household_invites and 0056's household_exports reference households
-    # the same way.
-    for table in (*_TENANT_COLUMN_TABLES, "household_invites", "household_exports"):
+    # 0055's household_invites, 0056's household_exports and 0059's
+    # household_pdf_passwords reference households the same way.
+    for table in (
+        *_TENANT_COLUMN_TABLES,
+        "household_invites",
+        "household_exports",
+        "household_pdf_passwords",
+    ):
         assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
     for table in _HOUSEHOLD_PARENTS:
         name = f"uq_{table}_household_id_id"
@@ -1466,7 +1471,12 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
     # Tables made after row-level security (0049) carry their own policy.
     assert (
         set(_TENANT_COLUMN_TABLES)
-        | {"household_settings", "household_invites", "household_exports"}
+        | {
+            "household_settings",
+            "household_invites",
+            "household_exports",
+            "household_pdf_passwords",
+        }
         == models.TENANT_TABLES
     )
     for table in models.TENANT_TABLES:
@@ -1986,3 +1996,50 @@ def test_0058_refuses_a_column_it_did_not_create(admin_database_url: str) -> Non
         command.upgrade(config, "0058")
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0057",)]
+
+
+# --- Each household's PDF passwords (0059) ------------------------------------
+
+_PDF_PASSWORDS_POLICY: str = (
+    "SELECT c.relrowsecurity, c.relforcerowsecurity, "
+    "(SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid "
+    "AND p.polname = 'household_isolation') "
+    "FROM pg_class c WHERE c.relname = 'household_pdf_passwords'"
+)
+
+
+def test_0059_round_trip_makes_the_table_under_its_policy(admin_database_url: str) -> None:
+    """0059 -> 0058 -> 0059, twice: the table, its row-level security and its one
+    policy come and go together."""
+    url = create_database(admin_database_url, "library_pdf_passwords_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0058")
+    assert fetch_all(url, _PDF_PASSWORDS_POLICY) == []
+
+    for _ in range(2):
+        command.upgrade(config, "0059")
+        assert fetch_all(url, _PDF_PASSWORDS_POLICY) == [(True, True, 1)]
+        asyncio.run(
+            _execute(
+                url,
+                [
+                    "INSERT INTO household_pdf_passwords (ciphertext, position) "
+                    "VALUES ('fixture-ciphertext', 0)"
+                ],
+            )
+        )
+        assert fetch_all(url, "SELECT household_id FROM household_pdf_passwords") == [(1,)]
+        command.downgrade(config, "0058")
+        assert fetch_all(url, _PDF_PASSWORDS_POLICY) == []
+
+
+def test_0059_refuses_a_table_it_did_not_create(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_pdf_passwords_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0058")
+    asyncio.run(_execute(url, ["CREATE TABLE household_pdf_passwords (id int)"]))
+
+    with pytest.raises(RuntimeError, match="household_pdf_passwords: the table already exists"):
+        command.upgrade(config, "0059")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0058",)]

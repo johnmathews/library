@@ -75,6 +75,9 @@ async def test_an_export_holds_only_the_household_and_the_exporters_own_rows(
     assert {row["id"] for row in _jsonl(archive, "documents")} == set(twins.a.document_ids)
     # Derived, secret, or about exports themselves: left out.
     assert "data/household_exports.jsonl" not in names
+    # The twins hold a PDF password: neither its row nor its ciphertext leaves.
+    assert "data/household_pdf_passwords.jsonl" not in names
+    assert b"fixture-ciphertext" not in everything
     assert all("token_hash" not in row for row in _jsonl(archive, "household_invites"))
     assert all("embedding" not in row for row in _jsonl(archive, "document_chunks"))
     assert all("search_vector_nl" not in row for row in _jsonl(archive, "documents"))

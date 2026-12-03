@@ -35,6 +35,7 @@ from sqlalchemy import BigInteger, Select, cast, exists, func, or_, select, upda
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from library import secret_box
 from library.ask.disclosure_eval import DisclosureVerdict, score
 from library.ask.disclosure_scenarios import SCENARIOS, Scenario
 from library.ask.engine import _tool_result_payloads, run_ask
@@ -43,7 +44,7 @@ from library.ask.recall_scenarios import CASES, CORPUS
 from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
-from library.config import get_settings
+from library.config import Settings, get_settings
 from library.db import DbRole, connected_role, system_role_problem
 from library.embedding.client import embed_query
 from library.extraction.eval import (
@@ -56,6 +57,7 @@ from library.extraction.eval import (
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import JudgeResult, judge
 from library.extraction.validation import derive_review_status, findings_to_payload, validate
+from library.households import pdf_passwords
 from library.households.erase import ErasureRefused, ResetReport, reset_household
 from library.households.service import AlreadyMemberError, add_member, create_household
 from library.importer.client import PaperlessClient
@@ -95,6 +97,7 @@ from library.models import (
 )
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.search import DocumentFilters, semantic_search
+from library.secret_box import SecretKeyMissing
 from library.storage import (
     CrossDeviceError,
     adopt_legacy,
@@ -590,6 +593,44 @@ def household_subscription(
 
     _run_system(operation)
     typer.echo(f"household {household} {'may' if allow else 'may not'} run Ask on the subscription")
+
+
+@household_app.command("import-pdf-passwords")
+def household_import_pdf_passwords(
+    household: int = typer.Option(..., "--household", min=1, help="The household, by id."),
+) -> None:
+    """Add LIBRARY_PDF_UNLOCK_PASSWORDS to one household's own PDF passwords.
+
+    The env list was the whole instance's; it now counts only for household 1,
+    and only until the next release. Run this once for household 1 (the
+    household it was for), then unset the variable. Run again, it adds nothing.
+    Needs LIBRARY_SECRET_KEY. The passwords are never printed.
+    """
+    settings = get_settings()
+
+    async def operation(session: AsyncSession) -> tuple[int, int]:
+        await _require_household(session, household)
+        added, total = await pdf_passwords.import_env_passwords(session, household, settings)
+        await session.commit()
+        return added, total
+
+    try:
+        added, total = _run_system(operation)
+    except (SecretKeyMissing, pdf_passwords.StoredPasswordUnreadable) as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(code=1) from None
+    offered = len(settings.pdf_unlock_passwords)
+    typer.echo(f"added {added} of {offered} password(s) to household {household}; it has {total}")
+
+
+@app.command("secret-key")
+def secret_key() -> None:
+    """Print a new LIBRARY_SECRET_KEY, for the server's environment.
+
+    It encrypts the secrets kept for each household (their PDF passwords).
+    Set it once and keep it: with another key the stored secrets cannot be read.
+    """
+    typer.echo(secret_box.new_key())
 
 
 @import_app.command("paperless")
@@ -1282,6 +1323,22 @@ def _classify_pdf(content: bytes, passwords: list[str]) -> tuple[str, bytes | No
     return "unlockable", unlocked
 
 
+class _HouseholdPasswords:
+    """Each household's PDF passwords, read once per household for one sweep."""
+
+    def __init__(self, session: AsyncSession, settings: Settings) -> None:
+        self._session = session
+        self._settings = settings
+        self._by_household: dict[int, list[str]] = {}
+
+    async def of(self, household_id: int) -> list[str]:
+        if household_id not in self._by_household:
+            self._by_household[household_id] = await pdf_passwords.passwords_for(
+                self._session, household_id, self._settings
+            )
+        return self._by_household[household_id]
+
+
 @app.command("sweep-encrypted")
 def sweep_encrypted(
     apply: bool = typer.Option(
@@ -1298,7 +1355,8 @@ def sweep_encrypted(
     """Find (and with --apply, unlock in place) encrypted PDF documents.
 
     Candidates are non-deleted ``application/pdf`` documents stuck in ``failed``
-    whose stored original is encrypted. Each is tested against the configured
+    whose stored original is encrypted. Each is tested against its own
+    household's PDF passwords, and for household 1 also against
     ``LIBRARY_PDF_UNLOCK_PASSWORDS`` (the empty password is always tried). The
     default is a DRY RUN that only lists the encrypted candidates and whether
     each is ``unlockable`` or ``locked`` — nothing is written, and passwords are
@@ -1314,7 +1372,6 @@ def sweep_encrypted(
     and reported. The worker must be running for the re-queued jobs to run.
     """
     settings = get_settings()
-    passwords = settings.pdf_unlock_passwords
 
     if apply and not ids:
         typer.echo(
@@ -1331,6 +1388,7 @@ def sweep_encrypted(
         async def list_operation(session: AsyncSession) -> tuple[int, list[tuple[Document, str]]]:
             documents = (await session.execute(_encrypted_candidates_statement())).scalars().all()
             candidates: list[tuple[Document, str]] = []
+            passwords = _HouseholdPasswords(session, settings)
             for document in documents:
                 try:
                     content = path_for(
@@ -1339,7 +1397,7 @@ def sweep_encrypted(
                 except FileNotFoundError:
                     candidates.append((document, "missing-file"))
                     continue
-                label, _ = _classify_pdf(content, passwords)
+                label, _ = _classify_pdf(content, await passwords.of(document.household_id))
                 if label != "skip":
                     candidates.append((document, label))
             return len(documents), candidates
@@ -1380,6 +1438,7 @@ def sweep_encrypted(
         decrypted: dict[int, bytes] = {}
         missing = [i for i in target_ids if i not in documents]
         refused: list[int] = []
+        passwords = _HouseholdPasswords(session, settings)
         for document_id in target_ids:
             document = documents.get(document_id)
             if document is None:
@@ -1396,7 +1455,7 @@ def sweep_encrypted(
             except FileNotFoundError:
                 refused.append(document_id)
                 continue
-            label, unlocked = _classify_pdf(content, passwords)
+            label, unlocked = _classify_pdf(content, await passwords.of(document.household_id))
             if label != "unlockable" or unlocked is None:
                 refused.append(document_id)
                 continue

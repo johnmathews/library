@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 ("Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -206,11 +206,23 @@ so the **decrypted PDF becomes the source of truth** — dedup, OCR, thumbnails,
 the viewer, and the *Download original* link all see a normal unlocked file.
 This is safe because the library app is itself behind authentication.
 
-The passwords tried come from `LIBRARY_PDF_UNLOCK_PASSWORDS`
-(`Settings.pdf_unlock_passwords`, comma-separated, **case-sensitive**, **empty
-by default** — so on a stock install a genuinely password-protected PDF is
-rejected at ingest until you configure one). The **empty password is always
-tried first**, covering PDFs with
+The passwords tried are those of the **household the document is filed
+into**, and no other household's (`library.households.pdf_passwords`). A
+household admin sets them (`PUT /api/household/pdf-passwords`,
+[api.md §1.26.7](api.md)); they are stored in `household_pdf_passwords`
+(migration 0059, under row-level security), each encrypted with
+`LIBRARY_SECRET_KEY` (`library.secret_box`), and tried in the order given.
+They are **case-sensitive** and none are set by default, so a genuinely
+password-protected PDF stays locked until its household adds one. A stored
+password that does not decrypt (no key, or another key) is logged and left
+out, never an error.
+
+For one release, `LIBRARY_PDF_UNLOCK_PASSWORDS` (the instance-wide list from
+before, comma-separated) is still tried after household 1's own passwords,
+and for household 1 alone. `library household import-pdf-passwords
+--household 1` moves it into household 1's list; then unset it.
+
+The **empty password is always tried first**, covering PDFs with
 only an owner password or an empty user password. `unlock_pdf` uses `pikepdf`
 (already in the tree via OCRmyPDF) and:
 
@@ -229,8 +241,8 @@ When no password unlocks the file, ingest stores the **encrypted original** as
 usual and the pipeline runs; the OCR router (`library.ocr.router._route_pdf`)
 detects the still-encrypted PDF and raises `EncryptedPdfError`, which the worker
 turns into a `failed` document with a clear reason — **visible and retryable**
-in the app. Adding the right password to `LIBRARY_PDF_UNLOCK_PASSWORDS` and
-re-processing then unlocks it on retry.
+in the app. Adding the right password to the household's list and running
+`library sweep-encrypted` then unlocks it in place.
 
 ## Ingestion service (`library.ingest`)
 
@@ -2037,11 +2049,12 @@ Ingest-time [PDF unlock](#pdf-unlock-librarypdf_unlock) only helps documents
 uploaded *after* the feature shipped. `library sweep-encrypted` is the backfill
 for encrypted PDFs already filed: an encrypted PDF cannot be OCR'd (pypdfium2
 cannot read it without the password), so it always landed in `failed`. The
-command re-examines those with the configured `LIBRARY_PDF_UNLOCK_PASSWORDS`.
+command re-examines each with its own household's PDF passwords (and, for
+household 1, `LIBRARY_PDF_UNLOCK_PASSWORDS`).
 
 Candidates are non-deleted `application/pdf` documents in `failed` whose stored
-original is encrypted; each is classified `unlockable` (a configured password
-opens it) or `locked` (none do). Passwords are never printed.
+original is encrypted; each is classified `unlockable` (one of its household's
+passwords opens it) or `locked` (none do). Passwords are never printed.
 
 ```sh
 library sweep-encrypted                     # DRY RUN: list encrypted candidates + totals
@@ -2308,7 +2321,8 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | --- | --- | --- |
 | `LIBRARY_DATA_DIR` | `/data` | Root of `originals/` and `derived/` |
 | `LIBRARY_MAX_UPLOAD_BYTES` | `104857600` (100 MB) | Upload size cap |
-| `LIBRARY_PDF_UNLOCK_PASSWORDS` | *(empty)* | Comma-separated passwords tried when unlocking an encrypted PDF. Empty by default, so an encrypted PDF is rejected at ingest until one is configured |
+| `LIBRARY_PDF_UNLOCK_PASSWORDS` | *(empty)* | Comma-separated passwords tried, after household 1's own, on household 1's encrypted PDFs, for one more release; move them with `library household import-pdf-passwords --household 1` |
+| `LIBRARY_SECRET_KEY` | *(unset)* | The Fernet key that encrypts each household's PDF passwords; make one with `library secret-key`. Unset: no household can store a password ([deployment.md §1.7.6](deployment.md)) |
 | `LIBRARY_DATABASE_URL` | (see `config.py`) | Database + job queue (translated for psycopg) |
 | `LIBRARY_OCR_LANGUAGES` | `nld+eng` | Tesseract language pack(s) (`-l` value) |
 | `LIBRARY_OCR_CONFIDENCE_THRESHOLD` | `65.0` | Below this mean word confidence, retry via the photo path |

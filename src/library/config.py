@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     pdf_unlock_passwords: Annotated[list[str], NoDecode] = []
     # Claude metadata extraction (see docs/ingestion.md, "Extraction" section).
     anthropic_api_key: SecretStr | None = None
+    # The Fernet key that encrypts the secrets kept for a household, such as
+    # its PDF passwords (library.secret_box). Made with `library secret-key`.
+    secret_key: SecretStr | None = None
     # Where the Claude CLI's OAuth credentials are mounted, for any surface whose
     # backend is "subscription". Must be writable: refreshed tokens are written
     # back, and a read-only mount silently degrades to re-refreshing every call
@@ -472,6 +475,27 @@ class Settings(BaseSettings):
             value = value.split(",")
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
+        return value
+
+    @field_validator("secret_key", mode="before")
+    @classmethod
+    def _secret_key_is_a_fernet_key(cls, value: object) -> object:
+        """An empty key is no key; any other must be a Fernet key, or start-up stops."""
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, str):
+            from cryptography.fernet import Fernet
+
+            try:
+                Fernet(value.strip().encode())
+            except ValueError:
+                raise ValueError(
+                    "secret_key: LIBRARY_SECRET_KEY is not a Fernet key (32 bytes, URL-safe "
+                    "base64). Make one with `library secret-key`."
+                ) from None
+            return value.strip()
         return value
 
     @field_validator("anthropic_api_key", mode="before")

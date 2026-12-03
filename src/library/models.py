@@ -315,6 +315,7 @@ TENANT_TABLES: frozenset[str] = frozenset(
         "household_settings",
         "household_invites",
         "household_exports",
+        "household_pdf_passwords",
     }
 )
 
@@ -532,6 +533,33 @@ class ExportStatus(enum.StrEnum):
     RUNNING = "running"
     READY = "ready"
     FAILED = "failed"
+
+
+class HouseholdPdfPassword(Base):
+    """One of a household's PDF passwords, encrypted (migration 0059).
+
+    ``ciphertext`` is the password encrypted with ``LIBRARY_SECRET_KEY``
+    (``library.secret_box``); ingest tries the household's passwords in
+    ``position`` order (``library.households.pdf_passwords``).
+    """
+
+    __tablename__ = "household_pdf_passwords"
+    __table_args__ = (
+        UniqueConstraint(
+            "household_id", "position", name="uq_household_pdf_passwords_household_id"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+    )
+    ciphertext: Mapped[str] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class HouseholdExport(Base):

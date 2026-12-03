@@ -34,12 +34,12 @@ CLASS_COUNTS: dict[RouteClass, int] = {
     RouteClass.PUBLIC: 13,
     RouteClass.SELF: 22,
     RouteClass.HOUSEHOLD: 88,
-    RouteClass.HOUSEHOLD_ADMIN: 28,
+    RouteClass.HOUSEHOLD_ADMIN: 30,
     RouteClass.OPERATOR: 13,
 }
 
 #: The ``/api`` method and path pairs, as the evaluation counted them.
-API_ROUTE_PAIRS: int = 151
+API_ROUTE_PAIRS: int = 153
 
 
 def ratchet_failure(count: int, baseline: int, what: str, where: str) -> str | None:

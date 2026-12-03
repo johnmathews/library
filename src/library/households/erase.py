@@ -76,7 +76,9 @@ ACCOUNT_TABLES: frozenset[str] = frozenset({"household_memberships", "api_tokens
 SURVIVES_ERASURE: frozenset[str] = frozenset({"llm_spend"})
 
 #: The household tables a reset keeps: who is invited and how it is set up.
-RESET_KEEPS: frozenset[str] = frozenset({"household_invites", "household_settings"})
+RESET_KEEPS: frozenset[str] = frozenset(
+    {"household_invites", "household_settings", "household_pdf_passwords"}
+)
 
 #: How long an erasure waits for the household's running jobs before going on.
 RUNNING_JOB_GRACE: timedelta = timedelta(minutes=30)

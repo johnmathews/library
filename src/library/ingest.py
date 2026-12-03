@@ -24,6 +24,7 @@ from library.extraction.validation import (
     email_findings,
     findings_to_payload,
 )
+from library.households.pdf_passwords import passwords_for
 from library.images import CONVERTED_JPEG_NAME, HEIC_MIME_TYPES, normalize_image
 from library.jobs import defer_for_document, process_document
 from library.models import Document, DocumentSource, HouseholdMembership, IngestionEvent, User
@@ -254,6 +255,14 @@ async def ingest_file(
     if detected not in ALLOWED_MIME_TYPES:
         raise UnsupportedMimeTypeError(detected)
 
+    # The household the document is filed into. Its PDF passwords, and only
+    # its, are tried on an encrypted PDF; dedup looks only there; and the file
+    # is stored under its root: the same bytes in another household are
+    # another document, and saying otherwise would tell this household what
+    # another holds. Explicit rather than left to row-level security: the
+    # email poll runs on the system role, which sees every household.
+    household_id = household_id_default()
+
     # Unlock a password-protected PDF before hashing/storing so the decrypted
     # file becomes the source of truth (dedup, OCR, thumbnails, viewer, and
     # download all see a normal unlocked PDF). Safe: the app is behind auth. A
@@ -263,7 +272,8 @@ async def ingest_file(
     pdf_unlocked = False
     if detected == "application/pdf":
         try:
-            unlocked = unlock_pdf(content, get_settings().pdf_unlock_passwords)
+            passwords = await passwords_for(session, household_id, get_settings())
+            unlocked = unlock_pdf(content, passwords)
         except PdfLockedError as exc:
             logger.info("%s; storing the encrypted original for sha check", exc)
         else:
@@ -272,12 +282,6 @@ async def ingest_file(
                 pdf_unlocked = True
 
     sha256 = hashlib.sha256(content).hexdigest()
-    # The household the document is filed into. Dedup looks only there, and
-    # the file is stored under its root: the same bytes in another household
-    # are another document, and saying otherwise would tell this household
-    # what another holds. Explicit rather than left to row-level security:
-    # the email poll runs on the system role, which sees every household.
-    household_id = household_id_default()
 
     existing = await _same_content(session, household_id, sha256)
     if existing is not None:

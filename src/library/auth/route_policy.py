@@ -136,6 +136,9 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("DELETE", "/api/household"): HO,
     # The household's AI spend this month: any member but a viewer reads it.
     ("GET", "/api/household/ai-usage"): M,
+    # The household's PDF passwords: an admin replaces them and sees how many.
+    ("GET", "/api/household/pdf-passwords"): HA,
+    ("PUT", "/api/household/pdf-passwords"): HA,
     # ---- documents
     ("POST", "/api/documents"): M,
     ("GET", "/api/documents"): V,

@@ -48,6 +48,7 @@ from library.models import (
     Household,
     HouseholdExport,
     HouseholdInvite,
+    HouseholdPdfPassword,
     HouseholdRole,
     HouseholdSetting,
     IngestionEvent,
@@ -143,6 +144,9 @@ async def _every_other_table(
                     doc_b=max(corpus.due_document_id, corpus.made_document_id),
                 ),
                 HouseholdSetting(household_id=household_id),
+                HouseholdPdfPassword(
+                    household_id=household_id, ciphertext="fixture-ciphertext", position=0
+                ),
                 HouseholdInvite(
                     household_id=household_id,
                     email=f"invitee-{corpus.letter}@example.com",
@@ -737,10 +741,17 @@ def test_reset_empties_the_content_and_keeps_the_members(
     cleanup_households.append(int(fresh))
     asyncio.run(seed_new_household(api_database_url, int(fresh)))
     seeded = {t: n for t, n in _counts(api_database_url, int(fresh)).items() if n}
-    kept = {"household_invites", "household_settings", "recipients", *seeded}
+    kept = {
+        "household_invites",
+        "household_settings",
+        "household_pdf_passwords",
+        "recipients",
+        *seeded,
+    }
     emptied = {t: n for t, n in after.items() if t not in kept and n}
     assert emptied == {}, f"reset left content in {emptied}"
     assert after["household_invites"] == 1 and after["household_settings"] == 1
+    assert after["household_pdf_passwords"] == 1
     assert {t: after[t] for t in seeded} == seeded
     assert seeded["kinds"] == 15
     recipients = _fetch(

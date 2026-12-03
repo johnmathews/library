@@ -22,6 +22,10 @@ The AI spend: ``GET /api/household/ai-usage`` shows A's month whatever B and
 the decoy spend, and ``llm.cap`` (a pipeline probe) shows B over its monthly
 cap, with its ledger lock held, neither refusing nor holding up a call of A's.
 
+The PDF passwords: ``GET /api/household/pdf-passwords`` counts A's alone
+whatever B and the decoy store, and ``PUT`` replaces A's list and leaves
+theirs as they were.
+
 The household creation, switching and invite-by-token routes are ``SELF``
 (in no household): ``tests/test_households_api.py`` and
 ``tests/test_household_invites.py`` cover them.
@@ -29,6 +33,7 @@ The household creation, switching and invite-by-token routes are ``SELF``
 
 import asyncio
 import json
+import os
 import secrets
 import zipfile
 from collections.abc import Callable, Iterator
@@ -38,6 +43,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from cryptography.fernet import Fernet
 from procrastinate.testing import InMemoryConnector
 
 from library.auth.passwords import hash_password
@@ -55,6 +61,7 @@ from library.models import (
     ExportStatus,
     HouseholdExport,
     HouseholdInvite,
+    HouseholdPdfPassword,
     LlmSpend,
     User,
 )
@@ -248,6 +255,34 @@ def ai_usage(ctx: ProbeContext) -> Observation:
         )
 
 
+def _pdf_password(household_id: int, position: int, label: str) -> HouseholdPdfPassword:
+    """A stored password row; its ciphertext is a label, never read as a password."""
+    return HouseholdPdfPassword(
+        household_id=household_id, ciphertext=f"probe-{label}-{token()}", position=position
+    )
+
+
+@recipe("GET /api/household/pdf-passwords", LISTS)
+def pdf_password_count(ctx: ProbeContext) -> Observation:
+    """A's one password counted, unmoved by the three B and the decoy each store."""
+    world = ctx.world
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            for position in range(100, 103):
+                scratch.add(_pdf_password(household_id, position, f"hostile-{corpus.a.marker}"))
+
+    with throwaway(world) as own, elevated(world, corpus.actor_m):
+        own.add(_pdf_password(corpus.a.household_id, 0, f"own-{corpus.a.marker}"))
+        return probe_differential(
+            world,
+            reads=_reads(world, "/api/household/pdf-passwords", '"count":1'),
+            seed=seed,
+            foreign_markers=_markers(world),
+        )
+
+
 # ---------------------------------------------------------------------- writes
 
 
@@ -282,6 +317,65 @@ def rename(ctx: ProbeContext) -> Observation:
                 control=reply.status == 200 and after[corpus.a.household_id] == new_name,
                 leak=bool(changed),
                 detail=f"{reply.status}; other households renamed: {changed or 'none'}",
+            )
+    return combine(observations)
+
+
+@contextmanager
+def _secret_key() -> Iterator[None]:
+    """A ``LIBRARY_SECRET_KEY`` for the block, so passwords can be stored at all."""
+    before = os.environ.get("LIBRARY_SECRET_KEY")
+    os.environ["LIBRARY_SECRET_KEY"] = Fernet.generate_key().decode()
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("LIBRARY_SECRET_KEY", None)
+        else:
+            os.environ["LIBRARY_SECRET_KEY"] = before
+        get_settings.cache_clear()
+
+
+def _pdf_password_rows(world: World) -> dict[int, list[str]]:
+    rows: dict[int, list[str]] = {}
+    for household_id, ciphertext in world.owner_rows(
+        "SELECT household_id, ciphertext FROM household_pdf_passwords ORDER BY id", {}
+    ):
+        rows.setdefault(int(household_id), []).append(str(ciphertext))
+    return rows
+
+
+@recipe("PUT /api/household/pdf-passwords", CROSS)
+def set_pdf_passwords(ctx: ProbeContext) -> Observation:
+    """Replacing the list replaces A's, and leaves B's and the decoy's rows as they were."""
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    observations: dict[str, Observation] = {}
+    with throwaway(world) as scratch, elevated(world, corpus.actor_m), _secret_key():
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_pdf_password(household_id, 100, f"hostile-{corpus.a.marker}"))
+        for name, actor in working_in_a(corpus).items():
+            before = _pdf_password_rows(world)
+            try:
+                reply = world.reply(
+                    actor,
+                    "PUT",
+                    "/api/household/pdf-passwords",
+                    json={"passwords": [f"probe-{token()}", f"probe-{token()}"]},
+                )
+                after = _pdf_password_rows(world)
+            finally:
+                world.owner_execute(
+                    "DELETE FROM household_pdf_passwords WHERE household_id = %(h)s", {"h": a}
+                )
+            others = {h for h in before.keys() | after.keys() if h != a}
+            changed = sorted(h for h in others if before.get(h) != after.get(h))
+            observations[name] = Observation(
+                control=reply.status == 200 and len(after.get(a, [])) == 2,
+                leak=bool(changed),
+                detail=f"{reply.status}; other households' passwords changed: {changed or 'none'}",
             )
     return combine(observations)
 

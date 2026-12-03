@@ -64,8 +64,9 @@ EXPORT_TTL: timedelta = timedelta(days=7)
 #: The zip's layout version, in its manifest.
 FORMAT: int = 1
 
-#: Household tables not exported at all: the list of exports itself.
-NOT_EXPORTED: frozenset[str] = frozenset({"household_exports"})
+#: Household tables not exported at all: the list of exports itself, and the
+#: PDF passwords, which are secret (and useless without the instance's key).
+NOT_EXPORTED: frozenset[str] = frozenset({"household_exports", "household_pdf_passwords"})
 
 #: Columns left out, by table: secrets.
 SECRET_COLUMNS: dict[str, frozenset[str]] = {"household_invites": frozenset({"token_hash"})}

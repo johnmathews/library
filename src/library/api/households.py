@@ -44,6 +44,7 @@ from library.db import get_session
 from library.households import erase as erase_service
 from library.households import export as export_service
 from library.households import invites as invite_service
+from library.households import pdf_passwords
 from library.households.service import (
     MAX_HOUSEHOLD_NAME,
     AlreadyMemberError,
@@ -68,6 +69,7 @@ from library.models import (
     HouseholdRole,
     User,
 )
+from library.secret_box import SecretKeyMissing
 from library.tenancy import HouseholdErasingError, system_session
 
 account_router: APIRouter = APIRouter(tags=["households"])
@@ -842,6 +844,66 @@ class AdminAiUsageOut(BaseModel):
     default_cap_usd: float
     households: list[AdminHouseholdAiUsageOut]
     eval_usd: float
+
+
+#: One PDF password: as typed (spaces count), never blank.
+PdfPassword = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=pdf_passwords.MAX_LENGTH, pattern=r"\S"),
+]
+
+
+class PdfPasswordsIn(BaseModel):
+    """The household's whole list of PDF passwords, in the order to try them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    passwords: list[PdfPassword] = Field(max_length=pdf_passwords.MAX_PASSWORDS)
+
+
+class PdfPasswordsOut(BaseModel):
+    """How many PDF passwords the household has. The passwords are never read back."""
+
+    count: int
+
+
+@router.get(
+    "/household/pdf-passwords",
+    response_model=PdfPasswordsOut,
+    summary="How many PDF passwords the household has",
+)
+async def get_pdf_passwords(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> PdfPasswordsOut:
+    """The count only: a password, once stored, is never shown again."""
+    return PdfPasswordsOut(count=await pdf_passwords.count_passwords(db, access.household_id))
+
+
+@router.put(
+    "/household/pdf-passwords",
+    response_model=PdfPasswordsOut,
+    summary="Replace the household's PDF passwords",
+    responses={503: {"description": "LIBRARY_SECRET_KEY is not set, so none can be stored"}},
+)
+async def put_pdf_passwords(
+    payload: PdfPasswordsIn,
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> PdfPasswordsOut:
+    """Make these the household's whole list; ``[]`` clears it.
+
+    Ingest tries them, in this order, on the household's encrypted PDFs, and
+    no other household's. A password given twice is stored once.
+    """
+    try:
+        count = await pdf_passwords.replace_passwords(
+            db, access.household_id, payload.passwords, get_settings()
+        )
+    except SecretKeyMissing as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
+    await db.commit()
+    return PdfPasswordsOut(count=count)
 
 
 class AiCapIn(BaseModel):

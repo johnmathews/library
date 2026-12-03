@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -855,6 +855,36 @@ backup.
   It refuses while one of the household's jobs is running; run it again
   when the worker is idle.
 
+### 1.7.6 The secret key
+
+`LIBRARY_SECRET_KEY` encrypts the secrets Library keeps for a household:
+today, its PDF passwords. Make one once and keep it with the other secrets
+(the vault behind the `.env`):
+
+```console
+docker compose exec api library secret-key
+```
+
+The api and the worker both read it. The database holds only ciphertext, so
+a dump or a backup alone does not give the passwords away; keep the key out
+of the backups of the database it protects.
+
+- **Unset:** Library starts, every household's list stays empty
+  (`PUT /api/household/pdf-passwords` answers `503`), and ingest still tries
+  `LIBRARY_PDF_UNLOCK_PASSWORDS` for household 1.
+- **Malformed** (not 32 URL-safe base64 bytes): Library refuses to start,
+  naming `LIBRARY_SECRET_KEY`.
+- **Changed:** the passwords stored under the old key no longer decrypt.
+  Ingest logs "a stored secret was not read" and tries the rest; nothing
+  fails. `library household import-pdf-passwords` refuses to rewrite such a
+  list. To rotate the key, each household admin sets the list again after
+  the new key is in place (the old key cannot be used alongside the new
+  one).
+
+Upgrading to the release with per-household passwords: set the key, deploy,
+then run `library household import-pdf-passwords --household 1` and remove
+`LIBRARY_PDF_UNLOCK_PASSWORDS` from the `.env`.
+
 ## 1.8 Troubleshooting
 
 - **Document stuck in `received`/`ocr`** — check the queue:
@@ -871,9 +901,10 @@ backup.
   benchmark are in [ingestion.md](ingestion.md) and
   [benchmarks/260610-ocr-benchmark.md](benchmarks/260610-ocr-benchmark.md).
 - **Password-protected PDF failed** — an encrypted PDF whose password is
-  not in `LIBRARY_PDF_UNLOCK_PASSWORDS` (**empty by default**, so out of the
-  box every encrypted PDF fails this way) fails at OCR. Add
-  the password to that setting; new uploads unlock at ingest, and existing
+  not in its household's PDF passwords (none by default, so out of the box
+  every encrypted PDF fails this way) fails at OCR. A household admin adds
+  the password (`PUT /api/household/pdf-passwords`, which needs
+  `LIBRARY_SECRET_KEY`, §1.7.6); new uploads unlock at ingest, and existing
   failures are unlocked in place by `library sweep-encrypted` (dry-run
   first — [ingestion.md](ingestion.md), "Unlocking encrypted PDFs").
 - **Extraction skipped** — the document's audit trail says why:
