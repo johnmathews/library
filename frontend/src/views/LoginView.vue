@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { AppButton, AppErrorSummary, AppInput } from '@/components/app'
 import AppLogo from '@/components/layout/AppLogo.vue'
 import type { ErrorSummaryItem } from '@/components/app'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
 
 const route = useRoute()
-const router = useRouter()
 const auth = useAuthStore()
 
 const username = ref('')
@@ -42,8 +42,9 @@ async function onSubmit(): Promise<void> {
   try {
     await auth.login(username.value.trim(), password.value)
     summaryErrors.value = []
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await router.push(redirect)
+    // A fresh page load, not a router push (D13): this page may have run as
+    // someone else before, and their data may still sit in a store.
+    hardNavigate(safeRedirect(route.query.redirect))
   } catch (error: unknown) {
     if (error instanceof ApiError && error.status === 401) {
       summaryErrors.value = [

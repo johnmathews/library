@@ -4,6 +4,12 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import LoginView from '../LoginView.vue'
 
+const hardNavigateMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: hardNavigateMock,
+}))
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -22,6 +28,7 @@ describe('LoginView', () => {
   beforeEach(async () => {
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
+    hardNavigateMock.mockReset()
     pinia = createPinia()
     setActivePinia(pinia)
     router = createRouter({
@@ -97,6 +104,22 @@ describe('LoginView', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
 
-    expect(router.currentRoute.value.fullPath).toBe('/?page=3')
+    // A fresh page load (D13): nothing a previous person left in memory survives.
+    expect(hardNavigateMock).toHaveBeenCalledWith('/?page=3')
+  })
+
+  it('never follows a redirect off the site after signing in', async () => {
+    await router.push('/login?redirect=https://example.com/')
+    fetchMock.mockResolvedValue(
+      jsonResponse({ id: 1, username: 'anna', display_name: 'Anna', preferences: { dashboard_fields: [] } }),
+    )
+    const w = mountView()
+
+    await w.find('#username').setValue('anna')
+    await w.find('#password').setValue('hunter2')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
   })
 })

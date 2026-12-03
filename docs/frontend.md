@@ -1,8 +1,8 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-03 (roles: the sidebar Admin link, the `AdminView`, `ProjectsListView`, `MattersListView` and `RecentlyDeletedView` rows and the auth store's role getters follow the operator and household roles). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, the `VocabularyView` row re-read against `FacetsPanel.vue` after a value's colour swatch became an image to assistive technology (`role="img"` beside its `aria-label`), with `FacetsPanel.spec.ts` and the full unit suite passing. Earlier, 2026-12-03: partial, the sidebar Admin link and the `AdminView`, `ProjectsListView`, `MattersListView` and `RecentlyDeletedView` rows re-read against those views, `stores/auth.ts`, `router/index.ts` and their specs in the working tree, with the unit suite run. The rest of the file carries its earlier verifications forward (in this file's history).
-**Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts
+**Status:** active. **Last updated:** 2026-12-03 (§1.3.1: the household switcher, the Choose a household page and the reload rule; the `AppHeader`, `LoginView`, `OAuthConsentView` and `ChooseHouseholdView` rows). Earlier the same day: roles (the sidebar Admin link and the role getters). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3.1 and those rows checked by running `e2e/household-switch.spec.ts` on chromium, mobile-webkit and tablet-webkit against the compose stack, with the unit suite and `npm run type-check`. The rest of the file carries its earlier verifications forward (in this file's history).
+**Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/e2e/household-switch.spec.ts
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
 shared with Family Finances ([brand.md](brand.md)). Tailwind 4 with utilities
@@ -328,8 +328,9 @@ Sticky top header. Props `{ sidebarOpen }`, emits `toggle-sidebar` and
 `open-search`. Contains: the mobile **hamburger** (`aria-controls="sidebar"`),
 the **page title**, a **search trigger** button (`data-testid="header-search-button"`, one of the
 modal's entry points), the **`ThemeToggle`**, and a **user menu** showing
-`auth.user?.display_name || username` with **Settings** and **Sign Out** (calls
-`auth.logout()` then routes to `login`).
+`auth.user?.display_name || username`: the name and username, the **Household**
+section (§1.3.1), then **Settings** and **Sign out** (`header-sign-out`; `auth.logout()`
+loads `/login` fresh).
 
 **The page title lives here**, not at the top of the page body. It renders as the
 page's one `<h1>` (`[data-testid="app-bar-title"]`) immediately right of the
@@ -375,6 +376,68 @@ button sits mid-cluster (search/theme/user-menu are to its right), the dropdown
 **pins to the viewport's right edge below `sm`** (`fixed` + `max-w-[calc(100vw-1rem)]`)
 so it can't overflow the screen on a phone, and reverts to the under-button
 `absolute` anchor at `sm`+.
+
+### 1.3.1 Households: the switcher and the reload rule
+
+**The reload rule (D13).** The setup stores keep private closure state (caches,
+in-flight promises, the event stream) that no store reset reaches. So whenever
+the household or the person changes, the page is loaded again from the server
+with `hardNavigate(url)` (`src/utils/hardNavigate.ts`, `window.location.assign`):
+
+| Trigger | Where | Lands on |
+| --- | --- | --- |
+| Switching household | `auth.switchHousehold(id, to = '/')` | the dashboard, or `to` |
+| Signing out | `auth.logout(to = '/login')` | the sign-in page |
+| Signing in | `LoginView` | `?redirect=`, else `/` |
+| A `?household=<id>` link | the auth guard | the same URL without the parameter |
+| Another tab switched | `api/client.ts` | the dashboard |
+
+A `?redirect=` that a hard navigation follows goes through `safeRedirect()`,
+which resolves it with the browser's URL parser and keeps it only when it stays
+on this origin; anything else becomes `/`.
+
+**Another tab.** Tabs share the session cookie, so a switch in one tab moves
+them all. Every successful household JSON response carries the household's id in
+`X-Library-Household` ([api.md §1.9.5](api.md)). `apiFetch` compares it with the
+id `/api/auth/me` gave (`setExpectedHousehold`, called by the auth store). When
+they differ, it reloads on the dashboard, and that request never settles, so the
+other household's data never reaches a store or the screen. A `sessionStorage`
+mark allows one such reload per 10 seconds, so a server that disagrees with
+itself cannot loop the page.
+
+**The switcher** is option A of the mockup `261203-household-switcher`
+([brand.md §4](brand.md)). Each time the user menu opens it loads
+`GET /api/households` and lists the households with `HouseholdList`
+(`components/households/`): the name and the role, a 264px menu with 36px rows.
+The one in use (`household-current`) has the sidebar's active look and a check,
+and is not a button. Any other row (`household-option-<id>`) switches in one
+press. A refused switch shows the API's `detail` in `household-switch-error`.
+*Create household* (`household-create`) opens `CreateHouseholdDialog`: a `Name`
+field, then `POST /api/households` and a switch to the new household (the API
+does not switch for you). The dialog is a native `<dialog>`, centred, and a
+drawer from the bottom below 640px (`.app-form-dialog`).
+
+**Choosing.** A person in several households starts each session with none
+chosen (`active_household: null`). The guard then asks `GET /api/households` and,
+when it lists any, sends them to `/households/choose` (§1.5). Routes with
+`meta.ownHouseholdChoice` (that page and the OAuth consent page) are exempt.
+
+**Deep links.** `?household=<id>` on any signed-in route switches, then loads
+the same URL without the parameter. The household in use, a malformed id or a
+`403` (not a member) only drops the parameter. The parameter survives the
+sign-in redirect.
+
+**Tests.** `utils/__tests__/hardNavigate.spec.ts`, `api/__tests__/client.spec.ts`,
+`stores/__tests__/auth.spec.ts`, `router/__tests__/guard.spec.ts`,
+`components/households/__tests__/`, `ChooseHouseholdView.spec.ts`, and
+`e2e/household-switch.spec.ts` on all three projects. The e2e plants a note, a
+tag and a pinned saved view in each household and checks that after a switch,
+a `?household=` link, another tab's switch, and a sign-out followed by another
+person's sign-in, none of the other household's markers show on the dashboard,
+in the sidebar, in the Tag filter or in search. Each absence is paired with the
+same check finding the household's own marker. It also runs axe on the choose
+page, the open menu and the create dialog (chromium), and checks the menu and
+the dialog fit a 375px screen.
 
 ### `src/components/layout/ThemeToggle.vue`
 
@@ -450,8 +513,9 @@ several entry points (see "Search modal" below).
 | `JobsView` | `/jobs` (`jobs`) | Background-jobs dashboard: a **single ordered table** — active (queued/running) rows sort to the top and carry a spinner, finished rows follow in the server's order — one row per document (the server collapses a document's jobs to its latest — [api.md §1.8](api.md)). **Document-less system rows** (e.g. the email poll) render a grey **`System` chip** + humanised task name in the Document cell (`[data-testid="jobs-system-label"]`) instead of empty em-dashes. A **filter bar** (`[data-testid="jobs-filter-bar"]`) rides in the `PageHeader` **`#controls`** slot, sharing one toolbar row with **Show system tasks** and **Columns** rather than opening a band of its own. It offers a **task-type** `<select>` (`[data-testid="jobs-task-filter"]`, options from `GET /api/jobs/task-names`) and a **document typeahead** (`#jobs-document-filter` / `[data-testid="jobs-document-filter"]`, searches `GET /api/documents?q=`, guidance in its placeholder). Both are raw `.form-select` / `.form-input` + `.filter-label` rather than `AppSelect`/`AppInput`: those carry the stacked-form label, which would clash with the header's own controls now that they share a row ([frontend-view-principles.md §5.1](frontend-view-principles.md)). Choosing a document switches the server to **history mode** (every job for it, newest first — the heading becomes **History**) and shows a removable chip (`[data-testid="jobs-document-chip"]`). Both filters live in the **URL query** (`?task=&document_id=`), so `/jobs?document_id=<id>` deep-links a document's history (the detail page's **View job history** link). A **Columns** menu toggles per-column visibility (persisted to `localStorage`). **Live updates:** the view watches `jobsStore.lastEvent` and refetches on *every* document event (catching intra-pipeline stage changes that leave `activeCount` unchanged); while **Show system tasks** is on it also polls every 10 s, since system tasks emit no SSE event. |
 | `HeldEmailsView` | `/held-emails` (`held-emails`) | The **hold-for-review queue**: emails the ingest pipeline held instead of filing (semantics in [ingestion.md](ingestion.md), "Held for review"; endpoints in [api.md §1.21](api.md)). A status filter (`[data-testid="held-emails-status-filter"]`: Held *(default)* / Ingested / Dismissed / All) over rows (`held-email-row`) showing sender/subject/date, a **verdict chip** (`held-email-verdict`) + reason line, and a lazy-expanded **structured per-item decision trace** (loaded via GET detail; parallel markup to `DocumentHistoryTimeline`'s "Email triage" breakdown — one line per item: `filename ?? '<body>'` → stage → verdict (reason), plus From/Subject chips). Row actions: **Ingest anyway** (queues the override task; the row shows a queued state while the `heldEmails` store polls it to resolution) and **Dismiss** (DB-only, immediate). Resolved rows show the outcome, links to any created documents, and `last_error`. Fed by `src/api/heldEmails.ts` + `stores/heldEmails.ts`. Reached from the dashboard's held-emails affordance (below) or directly. |
 | `AdminView` | `/admin` (`admin`, `meta.adminOnly`) | **For the operator and household admins** (the `authGuard` redirects anyone else to `/`; the sidebar link is hidden unless `auth.canAdminister`). A `role="tablist"` page with up to five tabs, each user seeing only the ones they may use: **Metadata** for a household admin, the other four for the operator ([admin.md §1.3](admin.md)); a tab not shown is not mounted. Tabs (`[data-testid="admin-tab-<id>-btn"]` / panels `admin-tab-<id>`), each backed by an `/api/admin/*` endpoint ([api.md §1.18](api.md)): **System** (version + git sha, deployment topology, redacted config table, DB stats), **Architecture** (`architecture.md`/`ingestion.md` rendered through the shared `marked` + DOMPurify pipeline), **Coverage** (backend/frontend % vs gate, or an "unavailable" banner), **Users** (table with role/active badges + per-row promote/demote/activate and a create-user form; the current user's self-actions are hidden, and the last-operator 409 surfaces inline), and **Metadata** (reference-taxonomy management, grouped into **Senders**, **Recipients**, **Kinds** and **Currencies** cards, each loaded when the tab is first active, including when it opens selected; the FX-rate seeding controls show only for the operator). Senders and recipients share the id-keyed **create / rename-with-merge-on-409 / delete-with-reassign** UI; kinds are slug-keyed with a **name-only rename** (a collision is a row error — no merge) and reassign-by-slug delete; the **Currencies** card lists codes-in-use with counts and a **normalise** form (from-select + to-input) behind a confirm step, surfacing the row count and an FX-missing warning (there is no longer a conflict case — the rename writes only `documents`; see [admin.md §1.2.5](admin.md)). After any mutation it reloads the list and refreshes the shared taxonomy cache so other views' dropdowns update; all names render via text interpolation (no `v-html`). See [admin.md §1.2.3](admin.md). |
-| `OAuthConsentView` | `/oauth/consent` (`oauth-consent`, `meta.bare`) | The MCP OAuth consent page ([mcp.md §1.2](mcp.md), API in [api.md §1.9.4](api.md)). `/mcp/authorize` sends the browser here with `?request=<id>`; the route is **not** public, so a signed-out visitor goes to `/login?redirect=/oauth/consent?request=…` and comes back with the query intact (pinned by `router/__tests__/guard.spec.ts` against the real route table). Bypasses the shell like `LoginView`: one centred `max-w-lg` card (`#oauth-consent-card`). States, one at a time: loading; **ready** (`consent-request`) — the app name (the redirect host when `client_name` is null), the redirect host in monospace on a `bg-tile` panel (`consent-redirect-host`, the security-relevant fact), *Connect as* the signed-in user (`consent-account`) with *Not you?* (`consent-switch-account`: logs out, then `/login` with this URL as `redirect`), the household the app will work in, what the app can do in it (`consent-access`), and **Deny** / **Approve** (`consent-deny`/`consent-approve`) in a two-column grid at every width. The household comes from the request's `households`: with one, it is named (`consent-household`) and Approve sends no body; with several, an `AppRadios` group *Connect it to* (`consent-household-choice`, nothing preselected) replaces it, Approve with none picked shows *Choose the household to connect it to.* on the group without calling the API, and with one picked sends `{"household_id": n}`; with none, `consent-no-household` says why, the access list is hidden and only Deny shows. A `403` or `422` on approve (a household the user is not in, or none chosen) shows the API's `detail` in `consent-submit-error` and leaves the buttons enabled, since the request is still pending; **expired** (`consent-expired`, from `expired: true` or a `410` on approve) — only *Return to <app>* (`consent-expired-return`), which denies so the app gets an answer; **not-found** (`consent-not-found`, a `404`, or no `request` in the URL) — the API's `detail` sentence-cased, which already says to start again from the app; **load-error** (`consent-load-error`) with *Try again*. Approve and Deny call `api/oauth.ts` and then `window.location.assign(redirect_to)`; both buttons disable on the first click and stay disabled after a success (the request is consumed and the browser is leaving), and re-enable after an error (`consent-submit-error`). |
-| `LoginView` | `/login` (`login`, `meta.public`) | **Bypasses the shell** — a centred `w-full max-w-md` `.card` on `bg-canvas`, with `AppLogo` above the "Sign in" heading; `AppInput` + `AppButton` + `AppErrorSummary`. |
+| `OAuthConsentView` | `/oauth/consent` (`oauth-consent`, `meta.bare`) | The MCP OAuth consent page ([mcp.md §1.2](mcp.md), API in [api.md §1.9.4](api.md)). `/mcp/authorize` sends the browser here with `?request=<id>`; the route is **not** public, so a signed-out visitor goes to `/login?redirect=/oauth/consent?request=…` and comes back with the query intact (pinned by `router/__tests__/guard.spec.ts` against the real route table). Bypasses the shell like `LoginView`: one centred `max-w-lg` card (`#oauth-consent-card`). States, one at a time: loading; **ready** (`consent-request`) — the app name (the redirect host when `client_name` is null), the redirect host in monospace on a `bg-tile` panel (`consent-redirect-host`, the security-relevant fact), *Connect as* the signed-in user (`consent-account`) with *Not you?* (`consent-switch-account`: `auth.logout()` loads `/login` fresh with this URL as `redirect`, §1.3.1), the household the app will work in, what the app can do in it (`consent-access`), and **Deny** / **Approve** (`consent-deny`/`consent-approve`) in a two-column grid at every width. The household comes from the request's `households`: with one, it is named (`consent-household`) and Approve sends no body; with several, an `AppRadios` group *Connect it to* (`consent-household-choice`, nothing preselected) replaces it, listed as the user menu lists them: by name, each with the person's role as the radio's hint, read from `GET /api/households` (without it, by name and no roles), Approve with none picked shows *Choose the household to connect it to.* on the group without calling the API, and with one picked sends `{"household_id": n}`; with none, `consent-no-household` says why, the access list is hidden and only Deny shows. A `403` or `422` on approve (a household the user is not in, or none chosen) shows the API's `detail` in `consent-submit-error` and leaves the buttons enabled, since the request is still pending; **expired** (`consent-expired`, from `expired: true` or a `410` on approve) — only *Return to <app>* (`consent-expired-return`), which denies so the app gets an answer; **not-found** (`consent-not-found`, a `404`, or no `request` in the URL) — the API's `detail` sentence-cased, which already says to start again from the app; **load-error** (`consent-load-error`) with *Try again*. Approve and Deny call `api/oauth.ts` and then `window.location.assign(redirect_to)`; both buttons disable on the first click and stay disabled after a success (the request is consumed and the browser is leaving), and re-enable after an error (`consent-submit-error`). |
+| `LoginView` | `/login` (`login`, `meta.public`) | **Bypasses the shell** — a centred `w-full max-w-md` `.card` on `bg-canvas`, with `AppLogo` above the "Sign in" heading; `AppInput` + `AppButton` + `AppErrorSummary`. Signing in loads the `redirect` target fresh, kept only when it is a path on this origin (`safeRedirect`, §1.3.1). |
+| `ChooseHouseholdView` | `/households/choose` (`choose-household`, `meta.bare`) | For a person in several households whose session has not chosen one (every household route answers `409` until it does, [api.md §1.9.5](api.md)). The guard sends them here with `?redirect=`. Bypasses the shell like `LoginView`: one `max-w-lg` card with `AppLogo`, *Choose a household*, and the user menu's `HouseholdList` rows (`roomy`) plus *Create household*. Choosing switches and loads the `redirect` target fresh (§1.3.1). |
 
 ### Search modal (`src/components/SearchModal.vue`)
 

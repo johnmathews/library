@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, apiFetch } from '@/api/client'
+import { ApiError, apiFetch, setExpectedHousehold } from '@/api/client'
+import { chooseActiveHousehold } from '@/api/households'
+import { hardNavigate } from '@/utils/hardNavigate'
 import {
   DEFAULT_ASK_PROFILE,
   DEFAULT_BACKGROUND_TONE,
@@ -134,6 +136,12 @@ export const useAuthStore = defineStore('auth', () => {
 
   let mePromise: Promise<User | null> | null = null
 
+  /** Hold the user, and tell the API client which household the page works in. */
+  function setUser(next: User | null): void {
+    user.value = next
+    setExpectedHousehold(next?.active_household?.id ?? null)
+  }
+
   /**
    * Resolve the current user, calling GET /api/auth/me at most once
    * (subsequent calls reuse the cached result until login/logout).
@@ -141,12 +149,12 @@ export const useAuthStore = defineStore('auth', () => {
   function ensureLoaded(): Promise<User | null> {
     mePromise ??= apiFetch<User>('/api/auth/me')
       .then((me) => {
-        user.value = me
+        setUser(me)
         return me
       })
       .catch((error: unknown) => {
         if (error instanceof ApiError && error.status === 401) {
-          user.value = null
+          setUser(null)
           return null
         }
         mePromise = null // network or server error: retry next navigation
@@ -160,15 +168,30 @@ export const useAuthStore = defineStore('auth', () => {
       method: 'POST',
       body: { username, password },
     })
-    user.value = me
+    setUser(me)
     mePromise = Promise.resolve(me)
     return me
   }
 
-  async function logout(): Promise<void> {
+  /**
+   * Sign out, then load `to` as a fresh page (D13): the stores' closures still
+   * hold this person's data, and only a page load drops it.
+   */
+  async function logout(to = '/login'): Promise<void> {
     await apiFetch<void>('/api/auth/logout', { method: 'POST' })
-    user.value = null
+    setUser(null)
     mePromise = Promise.resolve(null)
+    hardNavigate(to)
+  }
+
+  /**
+   * Work in another household, then load `to` as a fresh page (D13), so
+   * nothing of the previous household stays in memory or on screen. Rejects
+   * with the API's error (403: not a member) and stays on the page.
+   */
+  async function switchHousehold(householdId: number, to = '/'): Promise<void> {
+    await chooseActiveHousehold(householdId)
+    hardNavigate(to)
   }
 
   return {
@@ -192,5 +215,6 @@ export const useAuthStore = defineStore('auth', () => {
     ensureLoaded,
     login,
     logout,
+    switchHousehold,
   }
 })

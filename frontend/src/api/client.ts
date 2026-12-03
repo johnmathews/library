@@ -6,6 +6,8 @@
  * readable `library_csrftoken` cookie in an `X-CSRF-Token` header.
  */
 
+import { hardNavigate } from '@/utils/hardNavigate'
+
 export class ApiError extends Error {
   readonly status: number
   readonly detail: string
@@ -28,6 +30,58 @@ export class ApiError extends Error {
 export const CSRF_COOKIE = 'library_csrftoken'
 export const CSRF_HEADER = 'X-CSRF-Token'
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * The household a successful JSON response worked in (docs/api.md §1.9.5).
+ * Auth routes, errors, files and event streams do not carry it.
+ */
+export const HOUSEHOLD_HEADER = 'X-Library-Household'
+
+/** The household this page loaded for; null until /api/auth/me names one. */
+let expectedHousehold: number | null = null
+
+/** Called by the auth store whenever it learns the household the page works in. */
+export function setExpectedHousehold(id: number | null): void {
+  expectedHousehold = id
+}
+
+const RELOAD_MARK = 'library:household-reload-at'
+/** A second mismatch this soon after a reload is the server disagreeing, not a switch. */
+const RELOAD_QUIET_MS = 10_000
+
+function reloadedRecently(): boolean {
+  try {
+    const at = Number(sessionStorage.getItem(RELOAD_MARK))
+    return Number.isFinite(at) && Date.now() - at < RELOAD_QUIET_MS
+  } catch {
+    return false
+  }
+}
+
+function markReload(): void {
+  try {
+    sessionStorage.setItem(RELOAD_MARK, String(Date.now()))
+  } catch {
+    // Storage refused (private mode): reload anyway, unguarded.
+  }
+}
+
+/**
+ * True when the response came from another household than the page loaded
+ * for: another tab of this browser session switched (sessions are shared by
+ * the cookie). The page then reloads on the dashboard (D13), because the
+ * page it is on may belong to the old household.
+ */
+function switchedElsewhere(response: Response): boolean {
+  // `?.`: hand-built test doubles of Response often carry no headers.
+  const header = response.headers?.get(HOUSEHOLD_HEADER) ?? null
+  if (header === null || expectedHousehold === null) return false
+  if (header === String(expectedHousehold)) return false
+  if (reloadedRecently()) return false
+  markReload()
+  hardNavigate('/')
+  return true
+}
 
 /** Read a cookie value by name; null when absent. */
 export function getCookie(name: string): string | null {
@@ -92,6 +146,11 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   if (!response.ok) {
     const { detail, body } = await readError(response)
     throw new ApiError(response.status, detail, body)
+  }
+  if (switchedElsewhere(response)) {
+    // The page is leaving. Never hand the other household's data to a store
+    // or the screen: this request simply never settles.
+    return new Promise<T>(() => {})
   }
   if (response.status === 204) {
     return undefined as T

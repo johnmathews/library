@@ -1,11 +1,15 @@
 import {
   createRouter,
   createWebHistory,
+  stringifyQuery,
   type RouteLocationNormalized,
   type RouteRecordRaw,
 } from 'vue-router'
 import DocumentListView from '../views/DocumentListView.vue'
+import { ApiError } from '@/api/client'
+import { listHouseholds } from '@/api/households'
 import { useAuthStore } from '@/stores/auth'
+import { safeRedirect } from '@/utils/hardNavigate'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -131,7 +135,16 @@ export const routes: RouteRecordRaw[] = [
     path: '/oauth/consent',
     name: 'oauth-consent',
     component: () => import('../views/OAuthConsentView.vue'),
-    meta: { bare: true },
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // A user in several households whose session has not chosen one: every
+    // household route answers 409 until they do (docs/api.md §1.9.5). The
+    // guard sends them here with `?redirect=`; picking one reloads there.
+    path: '/households/choose',
+    name: 'choose-household',
+    component: () => import('../views/ChooseHouseholdView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
   },
   {
     path: '/login',
@@ -159,6 +172,21 @@ export async function authGuard(to: RouteLocationNormalized) {
   if (!user) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
+
+  if (to.query.household !== undefined) {
+    return followHouseholdLink(to, user.active_household?.id ?? null)
+  }
+  if (to.name === 'choose-household' && user.active_household) {
+    return safeRedirect(to.query.redirect)
+  }
+  // `null`, not absent: an older server that does not name a household
+  // leaves the field out, and nothing changes for it.
+  if (user.active_household === null && !to.meta.ownHouseholdChoice) {
+    const households = await listHouseholds().catch(() => [])
+    if (households.length) {
+      return { name: 'choose-household', query: { redirect: to.fullPath } }
+    }
+  }
   // Admin routes are for the operator and for an admin or owner of the
   // household being worked in (docs/admin.md §1.3); everyone else is bounced
   // back to the documents dashboard.
@@ -166,6 +194,28 @@ export async function authGuard(to: RouteLocationNormalized) {
     return { name: 'documents' }
   }
   return true
+}
+
+/**
+ * A `?household=<id>` link: switch to that household, then load the same page
+ * without the parameter as a fresh page (D13). The household already in use,
+ * a malformed id or one the user is not a member of only drops the parameter.
+ */
+async function followHouseholdLink(to: RouteLocationNormalized, activeId: number | null) {
+  const { household: raw, ...rest } = to.query
+  const query = stringifyQuery(rest)
+  const target = `${to.path}${query ? `?${query}` : ''}${to.hash}`
+  const id = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : null
+  if (id === null || id === activeId) {
+    return { path: to.path, query: rest, hash: to.hash, replace: true }
+  }
+  try {
+    await useAuthStore().switchHousehold(id, target)
+    return false // the page is reloading
+  } catch (error: unknown) {
+    if (!(error instanceof ApiError)) throw error
+    return { path: to.path, query: rest, hash: to.hash, replace: true }
+  }
 }
 
 const router = createRouter({

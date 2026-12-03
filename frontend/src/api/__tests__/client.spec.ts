@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiFetch, getCookie } from '../client'
+import { ApiError, apiFetch, getCookie, setExpectedHousehold } from '../client'
+
+const hardNavigateMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/hardNavigate', () => ({ hardNavigate: hardNavigateMock }))
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -101,5 +104,77 @@ describe('apiFetch', () => {
   it('returns undefined for 204 responses', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
     await expect(apiFetch<void>('/api/x', { method: 'DELETE' })).resolves.toBeUndefined()
+  })
+})
+
+describe('apiFetch and the household another tab switched to', () => {
+  const fetchMock = vi.fn()
+
+  function withHousehold(id: string | null, body: unknown = { ok: true }): Response {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (id !== null) headers.set('X-Library-Household', id)
+    return new Response(JSON.stringify(body), { status: 200, headers })
+  }
+
+  /** Settles to 'pending' when the promise has not settled after a few ticks. */
+  async function settled<T>(promise: Promise<T>): Promise<T | 'pending'> {
+    const pending = new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 20))
+    return Promise.race([promise, pending])
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
+    hardNavigateMock.mockReset()
+    sessionStorage.clear()
+    setExpectedHousehold(1)
+  })
+
+  afterEach(() => {
+    setExpectedHousehold(null)
+    vi.unstubAllGlobals()
+  })
+
+  it('answers as usual when the response works in the expected household', async () => {
+    fetchMock.mockResolvedValue(withHousehold('1', { id: 5 }))
+
+    await expect(apiFetch('/api/documents')).resolves.toEqual({ id: 5 })
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('answers as usual for a response without the header (auth routes, files)', async () => {
+    fetchMock.mockResolvedValue(withHousehold(null, { id: 1 }))
+
+    await expect(apiFetch('/api/auth/me')).resolves.toEqual({ id: 1 })
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('reloads on the dashboard, and never hands over the data, when another household answered', async () => {
+    fetchMock.mockResolvedValue(withHousehold('2', { items: ['from household 2'] }))
+
+    const result = await settled(apiFetch('/api/documents'))
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    // The other household's rows never reach a store or the screen.
+    expect(result).toBe('pending')
+  })
+
+  it('does not reload while no household is known yet', async () => {
+    setExpectedHousehold(null)
+    fetchMock.mockResolvedValue(withHousehold('2', { id: 1 }))
+
+    await expect(apiFetch('/api/documents')).resolves.toEqual({ id: 1 })
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('reloads at most once in a short time, so a server that disagrees cannot loop the page', async () => {
+    fetchMock.mockResolvedValue(withHousehold('2', { id: 1 }))
+    await settled(apiFetch('/api/documents'))
+    expect(hardNavigateMock).toHaveBeenCalledTimes(1)
+
+    // The reloaded page learns household 1 again (say /me disagrees with the routes).
+    fetchMock.mockResolvedValue(withHousehold('2', { id: 1 }))
+    await expect(apiFetch('/api/documents')).resolves.toEqual({ id: 1 })
+    expect(hardNavigateMock).toHaveBeenCalledTimes(1)
   })
 })

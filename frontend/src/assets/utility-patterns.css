@@ -449,6 +449,27 @@ input[type='search']::-webkit-search-results-decoration {
 }
 
 /*
+ * A dialog with a form (CreateHouseholdDialog.vue). Centred like
+ * .app-confirm-dialog on a wide screen. Below 640px it is a drawer from the
+ * bottom, full width with its top corners rounded, as the design system's
+ * Dialog card asks for a dialog with a form on a phone.
+ */
+.app-form-dialog {
+  margin: auto;
+  border: none;
+  border-radius: var(--radius-lg);
+}
+
+@media (max-width: 639px) {
+  .app-form-dialog {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+}
+
+/*
  * Drill-through panel (SpendingDrillPanel.vue, spec §4.6/§4.13). Same native
  * <dialog> + showModal() story as the two rules above, but this dialog is
  * never centred: it pins to an edge of the viewport in one of two fixed

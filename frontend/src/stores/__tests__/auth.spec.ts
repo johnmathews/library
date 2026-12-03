@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore, type HouseholdRole, type User } from '../auth'
+import { apiFetch, setExpectedHousehold } from '@/api/client'
+
+const hardNavigateMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/hardNavigate', () => ({ hardNavigate: hardNavigateMock }))
 
 const me: User = {
   id: 1,
@@ -24,6 +28,9 @@ describe('useAuthStore', () => {
     setActivePinia(createPinia())
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
+    hardNavigateMock.mockReset()
+    sessionStorage.clear()
+    setExpectedHousehold(null)
     document.cookie = 'library_csrftoken=csrf-abc'
   })
 
@@ -93,6 +100,84 @@ describe('useAuthStore', () => {
     // and the cached "me" now resolves null without another request
     await expect(auth.ensureLoaded()).resolves.toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('logout ends in a fresh page load of the sign-in page (D13)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+    await auth.login('anna', 'hunter2')
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await auth.logout()
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/login')
+  })
+
+  it('logout can land somewhere else, such as the sign-in page with a way back', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const auth = useAuthStore()
+
+    await auth.logout('/login?redirect=%2Foauth%2Fconsent')
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/login?redirect=%2Foauth%2Fconsent')
+  })
+
+  it('a failed logout keeps the user and does not leave the page', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+    await auth.login('anna', 'hunter2')
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'boom' }, 500))
+    await expect(auth.logout()).rejects.toMatchObject({ status: 500 })
+
+    expect(auth.user).toEqual(me)
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('switchHousehold records the choice, then loads the dashboard fresh', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ...me, active_household: { id: 2, name: 'Cabin', role: 'member' } }),
+    )
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2)
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/auth/active-household')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(JSON.stringify({ household_id: 2 }))
+    expect((init.headers as Headers).get('X-CSRF-Token')).toBe('csrf-abc')
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+  })
+
+  it('switchHousehold can land on a given page', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2, '/documents/7')
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/documents/7')
+  })
+
+  it('a refused switch stays on the page and says why', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'You are not a member of that household.' }, 403))
+    const auth = useAuthStore()
+
+    await expect(auth.switchHousehold(9)).rejects.toMatchObject({ status: 403 })
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('remembers the household it loaded, so an answer from another household reloads the page', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ...me, active_household: { id: 1, name: 'Home', role: 'owner' } }),
+    )
+    const auth = useAuthStore()
+    await auth.ensureLoaded()
+
+    const headers = new Headers({ 'Content-Type': 'application/json', 'X-Library-Household': '2' })
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200, headers }))
+    void apiFetch('/api/documents')
+    await vi.waitFor(() => expect(hardNavigateMock).toHaveBeenCalledWith('/'))
   })
 
   it('exposes dashboardFields from the loaded user', async () => {

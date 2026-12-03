@@ -1,0 +1,461 @@
+<title>How a person picks the household they work in</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  The question: how a person sees which household they work in, switches to another, and chooses
+  one when they must. What stays: the header bar, the popover's Settings and Sign out items, and
+  the rest of the consent page.
+
+  The stages are drawn once each by the script at the bottom (desk(), phone(), choose(), consent(),
+  dialog()) and placed in both the light and the dark pane. Stages are at real size: the desktop
+  crop is the main column at a 1280px window (1064px), phones are 375px. A stage wider than its pane
+  scales down to fit (only on a narrow window); it is never drawn smaller on purpose.
+
+  Styles: the component cards' style blocks (AppShell, Button, Card, Choice, Dialog, TextField),
+  copied whole with their phone-width rules, then the menu rows this question adds (.hh-*).
+  Every value is a token; the two proposed sizes are --candidate-* on each option.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) 64px;
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option > .option-head h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option > p { margin: 0; max-width: 80ch; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .stage-label { margin: var(--space-4, 16px) 0 0; }
+  .stage-note { color: var(--ink-secondary); margin: 0; }
+  /* The same stage in light and in dark, side by side; stacked on a phone. Each pane is a
+     data-theme subtree, so the system's own tokens switch inside it. */
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4, 16px); }
+  .panes.stack { grid-template-columns: 1fr; }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 12px); padding: var(--space-4, 16px); overflow: hidden; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 8px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* A stage at real size, scaled down only when its pane is narrower (the script sets it). */
+  .fit { overflow: hidden; }
+  .fit-in { width: max-content; transform-origin: 0 0; }
+
+  /* ---------- From the cards (AppShell, Button, Card, Choice, Dialog, TextField) ---------- */
+  .stage { font-size: 14px; line-height: 21px; color: var(--ink); }
+  .lb-i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .stage :focus-visible, .stage .is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+  /* Buttons */
+  .lb-btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; cursor: pointer; text-decoration: none; box-sizing: border-box; }
+  .lb-btn:hover, .lb-btn.is-hover { background: var(--tile); }
+  .lb-btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .lb-btn.primary:hover, .lb-btn.primary.is-hover { filter: brightness(1.1); }
+  .lb-btn.ghost { border-color: transparent; background: transparent; color: var(--brand); }
+  .lb-btn.icon { width: 34px; padding: 0; justify-content: center; }
+  .lb-btn.round { border-radius: var(--radius-full); }
+  .lb-btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+
+  /* Card */
+  .lb-card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: var(--space-5) 22px; display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .lb-card h2, .lb-h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .lb-sub { margin: -10px 0 0; color: var(--ink-secondary); font-size: 13px; line-height: 18px; }
+  .lb-lead { margin: 0; color: var(--ink-secondary); font-size: 15px; line-height: 22px; }
+  @media (max-width: 640px) { .lb-card { padding: var(--space-4); } }
+
+  /* App icon: the brand-fill square with the mark in on-brand. */
+  .lb-icon { display: block; flex: none; }
+  .lb-icon .sq { fill: var(--brand-fill); }
+  .lb-icon .mark { color: var(--on-brand); }
+  .lb-icon .knock { fill: var(--brand-fill); stroke: var(--brand-fill); }
+  .lb-icon .ring { fill: var(--brand-fill); stroke: currentColor; }
+  .lb-logo { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
+  .lb-logo .name { font-size: 18px; line-height: 24px; font-weight: 650; letter-spacing: -0.015em; }
+
+  /* Shell: the header (desktop) and the phone bar */
+  .lb-top { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 32px; border-bottom: 1px solid var(--line); position: relative; }
+  .lb-top .t { margin: 0 auto 0 0; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -0.015em; }
+  .lb-content { padding: 24px 32px; display: grid; gap: 16px; }
+
+  /* Choice */
+  .lb-set { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+  .lb-set legend { padding: 0; margin-bottom: 4px; font-size: 13px; line-height: 18px; font-weight: 600; }
+  .lb-opt { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .lb-box { width: 16px; height: 16px; box-sizing: border-box; flex: none; border: 1.5px solid var(--control-border); background: var(--panel); border-radius: 4px; display: grid; place-items: center; color: var(--on-brand); }
+  .lb-box.radio { border-radius: 50%; }
+  .lb-box.on { background: var(--brand-fill); border-color: var(--brand-fill); }
+  .lb-box.radio.on::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--on-brand); }
+
+  /* Dialog */
+  .lb-scrim { background: var(--tile); padding: var(--space-6) var(--space-4); display: grid; grid-template-columns: minmax(0, 420px); justify-content: center; border-radius: var(--radius-md); }
+  .lb-dialog { width: 100%; box-sizing: border-box; background: var(--panel); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: var(--space-6); display: grid; gap: 10px; }
+  .lb-dialog h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .lb-dialog p { margin: 0; color: var(--ink-secondary); }
+  .lb-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  @media (max-width: 640px) { .lb-dialog { padding: var(--space-5); } }
+
+  /* Fields */
+  .lb-field { display: grid; gap: 6px; min-width: 0; }
+  .lb-label { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+  .lb-hint { font-size: 13px; line-height: 18px; color: var(--ink-secondary); margin: 0; }
+  .lb-input { font: 400 14px/20px var(--font-sans); height: 36px; padding: 0 12px; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  .lb-input::placeholder { color: var(--ink-secondary); opacity: 1; }
+  @media (pointer: coarse) { .lb-input { font-size: 16px; } }
+
+  /* A text link, as on the consent page ("Not you? Sign in as someone else"). */
+  .lb-link { color: var(--brand); font-weight: 500; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  .lb-link:hover { text-decoration: underline; }
+
+  /* ---------- The screens around the change, as the product draws them ---------- */
+  .desk { width: 1064px; background: var(--canvas); position: relative; min-height: 440px; }
+  .hdr-r { display: flex; align-items: center; gap: 12px; position: relative; }
+  .hbtn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-full); background: var(--panel); color: var(--ink-secondary); }
+  .tbtn { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-full); color: var(--ink-secondary); }
+  .ubtn { display: inline-flex; align-items: center; gap: 4px; font: 500 14px/20px var(--font-sans); color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; }
+  .ubtn .chev { width: 12px; height: 12px; color: var(--ink-secondary); }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+  .dtile { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); overflow: hidden; }
+  .dtile .th { height: 120px; background: var(--tile); }
+  .dtile .tx { padding: 14px 16px 16px; display: grid; gap: 4px; }
+  .dtile .tt { font-size: 15px; line-height: 20px; font-weight: 600; }
+  .dtile .ln { font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+
+  .phone { width: 375px; height: 640px; border-radius: 28px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); background: var(--canvas); position: relative; }
+  .pbar { display: flex; align-items: center; justify-content: space-between; height: 64px; padding: 0 16px; background: var(--panel); box-shadow: var(--shadow-card); position: relative; z-index: 1; }
+  .pbar .l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .pbar .t { font-size: 18px; line-height: 24px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pbar .menu { width: 24px; height: 24px; color: var(--ink-secondary); }
+  .pmain { padding: 14px 16px 20px; display: grid; gap: 12px; }
+  .phone .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .phone .dtile .th { height: 96px; }
+  .phone .dtile .tx { padding: 10px 10px 12px; }
+  .phone .dtile .tt { font-size: 14px; line-height: 18px; }
+  .phone .lb-content { padding: 14px 16px 20px; }
+
+  /* The dialog with a form opens as a drawer from the bottom on a phone (Dialog README). */
+  .phone-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--ink) 40%, transparent); z-index: 2; }
+  /* "Over a dark scrim" (Dialog README): in dark, ink is light, so the scrim darkens with canvas instead. */
+  [data-theme="dark"] .phone-scrim { background: color-mix(in srgb, var(--canvas) 70%, transparent); }
+  .drawer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding: var(--space-5) var(--space-5) 28px; }
+
+  /* The sign-in-style page: a card on canvas, the logo at its top. */
+  .gate { width: 512px; box-sizing: border-box; background: var(--canvas); padding: 32px 0; display: grid; justify-items: center; }
+  .gate .lb-card { width: 100%; box-sizing: border-box; padding: 32px; gap: 0; }
+  .gate.narrow { width: 448px; }
+  .gate h1 { margin: 24px 0 8px; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -0.015em; }
+  .gate .say { margin: 0; color: var(--ink-secondary); font-size: 14px; line-height: 21px; }
+  .gate dl { margin: 24px 0 0; display: grid; gap: 20px; }
+  .gate dt { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink-secondary); }
+  .gate dd { margin: 4px 0 0; }
+  .gate .host { border-radius: var(--radius-md); background: var(--tile); padding: 12px 16px; }
+  .gate .host .v { display: block; font: 650 16px/24px var(--font-mono); }
+  .gate .acc { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+  .gate .grid2 { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .gate .grid2 .lb-btn { justify-content: center; }
+  .gate .rows { margin-top: 20px; }
+  .gate .one { margin-top: 24px; }
+  .gate .one .lb-btn { width: 100%; justify-content: center; }
+
+  /* ---------- The change: household rows in the user menu ---------- */
+  #a, #a [data-theme] { --candidate-menu-width: 264px; --candidate-row-height: 36px; }
+  #b, #b [data-theme] { --candidate-menu-width: 232px; --candidate-row-height: 36px; }
+
+  /* The popover: AppPopover's panel, under the user button, right-aligned. */
+  .pop { position: absolute; top: calc(100% + 4px); right: 0; width: var(--candidate-menu-width); box-sizing: border-box; z-index: 4;
+         background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: 6px 0; text-align: left; }
+  .pop ul { list-style: none; margin: 0; padding: 0; }
+  .who { padding: 2px 12px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .who .n { font-weight: 500; }
+  .who .u { font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+  .who .in { margin-top: 6px; font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+  .who .in b { color: var(--ink); font-weight: 600; }
+  .sec { padding: 6px 12px 4px; color: var(--ink-secondary); }
+  /* A household row: inset like a sidebar item, a 16px mark slot, the name, the role on the right. */
+  .hh { display: flex; align-items: center; gap: 8px; min-height: var(--candidate-row-height); box-sizing: border-box; margin: 0 6px; padding: 6px;
+        border-radius: var(--radius-sm); color: var(--ink); font: 500 14px/20px var(--font-sans); width: calc(100% - 12px);
+        background: none; border: 0; text-align: left; cursor: pointer; text-decoration: none; }
+  .hh:hover, .hh.is-hover { background: var(--tile); }
+  .hh .mk { width: 16px; height: 16px; flex: none; }
+  .hh .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hh .role { margin-left: auto; padding-left: 12px; font-weight: 400; color: var(--ink-secondary); white-space: nowrap; }
+  .hh[aria-current] { background: var(--brand-tint); color: var(--brand-on-tint); font-weight: 650; cursor: default; }
+  .hh[aria-current] .role { color: var(--brand-on-tint); }
+  .hh.create { color: var(--brand); }
+  .hh.create .mk { color: var(--brand); }
+  .links { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+  .links a { display: flex; align-items: center; padding: 4px 12px; color: var(--brand); font: 500 14px/20px var(--font-sans); text-decoration: none; }
+  .links a:hover { text-decoration: underline; }
+  /* On the choose page the rows sit straight in the card. */
+  .gate .hh { margin: 0; width: 100%; padding: 8px 10px; min-height: 40px; }
+  .gate .rows li + li { margin-top: 2px; }
+
+  /* Radios whose label carries the role as a caption under the name. */
+  .lb-opt.two { align-items: flex-start; }
+  .lb-opt.two .lb-box { margin-top: 2.5px; }
+  .lb-opt .cap { display: block; font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+  .lb-set .lb-hint { margin: -4px 0 4px; }
+  .lb-set + .lb-link { margin-top: 12px; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="type-caption mockup-meta">Mockup · 2026-12-03 · Library</p>
+    <h1 class="type-title-1">How a person picks the household they work in</h1>
+    <p class="type-lead">How does a person see which household they work in, switch to another, and choose one when they must?</p>
+    <p class="type-body mockup-meta">What stays as it is: the header bar, the popover’s Settings and Sign out items, and the rest of the consent page. Sam Example belongs to 3 households: Home (owner), Parents’ flat (member) and Garden club (admin). Switching reloads the page. Creating a household makes Sam its owner and switches to it.</p>
+  </header>
+
+  <section class="option" id="a" data-recommended aria-labelledby="a-h">
+    <div class="option-head">
+      <h2 class="type-title-2" id="a-h">A. Households in the menu under the name</h2>
+      <span class="type-label option-tag">Option A</span>
+    </div>
+    <p class="type-body">The menu under Sam’s name keeps its name and username, then a “Household” section lists every membership: the name in <code>ink</code>, the role in <code>ink-secondary</code> on the right. The one Sam works in is marked like the sidebar’s active item (<code>brand-tint</code>, <code>brand-on-tint</code> at 650) with a check, and is not a button. One press on another row switches. “Create household” follows, then Settings and Sign out as today. The menu grows to <code>--candidate-menu-width: 264px</code>, rows <code>36px</code> high.</p>
+    <p class="type-body">The same rows make the “Choose a household” page after a fresh sign-in, and the consent page lists the households in the same order with the same words. One list, learned once. Recommended: switching is one press from any page, and the current household is visible whenever the menu is open.</p>
+
+    <h3 class="type-label stage-label">At desktop: the menu open under the name (main column at a 1280px window)</h3>
+    <div class="panes stack" data-stage="desk-a"></div>
+
+    <h3 class="type-label stage-label">On a phone, 375px: the full header bar, menu open</h3>
+    <div class="panes" data-stage="phone-a"></div>
+
+    <h3 class="type-label stage-label">Signed in fresh with several households: Choose a household</h3>
+    <p class="type-caption stage-note">Nothing is chosen yet, so no row is marked. The first row shows the keyboard focus ring.</p>
+    <div class="panes" data-stage="choose-a"></div>
+
+    <h3 class="type-label stage-label">Connecting an app: the consent page’s choice, still radios</h3>
+    <p class="type-caption stage-note">Same order and words as the menu. Nothing is preselected, as today.</p>
+    <div class="panes" data-stage="consent-a"></div>
+
+    <h3 class="type-label stage-label">Create household opens this dialog (B uses the same one)</h3>
+    <div class="panes" data-stage="create"></div>
+
+    <ul class="measures type-caption">
+      <li data-fg="var(--brand-on-tint)" data-bg="var(--brand-tint)" data-min="4.5">Current household (brand-on-tint on brand-tint)</li>
+      <li data-fg="var(--ink-secondary)" data-bg="var(--panel)" data-min="5">“Household” label and role (ink-secondary on panel)</li>
+      <li data-fg="var(--ink)" data-bg="var(--tile)" data-min="5">Row on hover (ink on tile)</li>
+      <li data-fg="var(--ink-secondary)" data-bg="var(--tile)" data-min="5">Role on hover (ink-secondary on tile)</li>
+      <li data-fg="var(--brand)" data-bg="var(--panel)" data-min="4.5">Create household (brand on panel)</li>
+      <li data-fg="var(--focus)" data-bg="var(--panel)" data-min="3">Focus ring (focus on panel)</li>
+      <li data-fg="var(--control-border)" data-bg="var(--panel)" data-min="3">Radio edge (control-border on panel)</li>
+    </ul>
+  </section>
+
+  <section class="option" id="b" aria-labelledby="b-h">
+    <div class="option-head">
+      <h2 class="type-title-2" id="b-h">B. One line in the menu, and a Switch dialog</h2>
+      <span class="type-label option-tag">Option B</span>
+    </div>
+    <p class="type-body">The menu says where Sam works under the username (“Working in <b>Home</b>”) and adds one row, “Switch household”. That row opens a dialog of radios, each the name with the role as a caption, with “Create household” as a text link under them. The choose page and the consent page use the identical radio list. Switching takes two presses and a dialog, and the menu stays narrow (<code>--candidate-menu-width: 232px</code>). Create household opens the dialog shown under A.</p>
+
+    <h3 class="type-label stage-label">At desktop: the menu open under the name</h3>
+    <div class="panes stack" data-stage="desk-b"></div>
+
+    <h3 class="type-label stage-label">Switch household opens a dialog (desktop)</h3>
+    <p class="type-caption stage-note">Parents’ flat is picked. Home is where Sam works now.</p>
+    <div class="panes" data-stage="switch-b"></div>
+
+    <h3 class="type-label stage-label">The same dialog on a phone, 375px: a drawer from the bottom</h3>
+    <div class="panes" data-stage="drawer-b"></div>
+
+    <h3 class="type-label stage-label">Signed in fresh with several households: Choose a household</h3>
+    <div class="panes" data-stage="choose-b"></div>
+
+    <h3 class="type-label stage-label">Connecting an app: the consent page’s choice, the same radios</h3>
+    <div class="panes" data-stage="consent-b"></div>
+
+    <ul class="measures type-caption">
+      <li data-fg="var(--ink)" data-bg="var(--panel)" data-min="5">“Home” in Working in Home (ink on panel)</li>
+      <li data-fg="var(--ink-secondary)" data-bg="var(--panel)" data-min="5">“Working in” and roles (ink-secondary on panel)</li>
+      <li data-fg="var(--brand)" data-bg="var(--panel)" data-min="4.5">Switch household and Create household (brand on panel)</li>
+      <li data-fg="var(--on-brand)" data-bg="var(--brand-fill)" data-min="4.5">Switch (on-brand on brand-fill)</li>
+      <li data-fg="var(--control-border)" data-bg="var(--panel)" data-min="3">Radio edge (control-border on panel)</li>
+      <li data-fg="var(--focus)" data-bg="var(--panel)" data-min="3">Focus ring (focus on panel)</li>
+    </ul>
+  </section>
+</main>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="lb-mark" viewBox="0 0 32 32">
+    <g transform="translate(-1 -1)" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 5 H17 L22 10 V24 A2 2 0 0 1 20 26 H9 A2 2 0 0 1 7 24 V7 A2 2 0 0 1 9 5 Z"/>
+      <polyline points="17,5 17,10 22,10"/>
+      <line x1="11" y1="14" x2="17" y2="14"/>
+      <line x1="11" y1="18" x2="14.5" y2="18"/>
+      <circle class="knock" cx="22" cy="22" r="6.75"/>
+      <circle class="ring" cx="22" cy="22" r="4.5"/>
+      <line x1="25.5" y1="25.5" x2="28" y2="28" stroke-width="3"/>
+    </g>
+  </symbol>
+</svg>
+
+<script>
+  // The stages, drawn once each and placed in the light and the dark pane.
+  (() => {
+    const HH = [
+      { name: 'Home', role: 'Owner' },
+      { name: 'Parents’ flat', role: 'Member' },
+      { name: 'Garden club', role: 'Admin' },
+    ]
+    const CURRENT = 'Home'
+    const icon = (d, cls = 'lb-i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`
+    const CHECK = icon('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'lb-i mk')
+    const PLUS = icon('<path d="M12 5v14M5 12h14"/>', 'lb-i mk')
+    const SEARCH = icon('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')
+    const SUN = icon('<circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1"/>')
+    const MENU = icon('<path d="M4 6h16M4 12h16M4 18h16"/>', 'lb-i menu')
+    const CHEV = icon('<path d="M6 9l6 6 6-6"/>', 'lb-i chev')
+    const LOGO = (s = 32) => `<span class="lb-logo"><svg class="lb-icon" width="${s}" height="${s}" viewBox="0 0 32 32" aria-hidden="true"><rect class="sq" width="32" height="32" rx="7"/><use class="mark" href="#lb-mark"/></svg><span class="name">Library</span></span>`
+
+    // ---- The household rows (option A): the menu, and the choose page. ----
+    const rowA = (h, { focus = false, current = CURRENT } = {}) => h.name === current
+      ? `<li><span class="hh" aria-current="true">${CHECK}<span class="nm">${h.name}</span><span class="role type-caption">${h.role}</span></span></li>`
+      : `<li><button class="hh${focus ? ' is-focus' : ''}" type="button"><span class="mk"></span><span class="nm">${h.name}</span><span class="role type-caption">${h.role}</span></button></li>`
+    const createRow = `<li><button class="hh create" type="button">${PLUS}<span class="nm">Create household</span></button></li>`
+    const who = (extra = '') => `<div class="who"><div class="n">Sam Example</div><div class="u">sam</div>${extra}</div>`
+    const links = `<ul class="links"><li><a href="#">Settings</a></li><li><a href="#">Sign out</a></li></ul>`
+
+    const popA = `<div class="pop" role="menu" aria-label="Sam Example">${who()}
+      <p class="sec type-label" id="hh-sec">Household</p>
+      <ul aria-labelledby="hh-sec">${HH.map((h) => rowA(h)).join('')}${createRow}</ul>${links}</div>`
+    const popB = `<div class="pop" role="menu" aria-label="Sam Example">${who(`<div class="in">Working in <b>${CURRENT}</b></div>`)}
+      <ul class="links" style="border-top:0;margin-top:0;padding-top:0"><li><a href="#">Switch household</a></li></ul>${links}</div>`
+
+    // ---- The header bar, desktop and phone, as AppHeader draws it. ----
+    const userBtn = `<button class="ubtn" aria-haspopup="true" aria-expanded="true">Sam Example ${CHEV}</button>`
+    const tiles = (n) => `<div class="tiles">${[
+      ['Annual energy statement 2026', 'Example Energy · 14 Nov 2026'],
+      ['Home insurance renewal', 'Example Insurance · 2 Nov 2026'],
+      ['Garden shed receipt', 'Example DIY · 28 Oct 2026'],
+      ['Water bill, autumn', 'Example Water · 21 Oct 2026'],
+    ].slice(0, n).map(([t, l]) => `<div class="dtile"><div class="th"></div><div class="tx"><span class="tt">${t}</span><span class="ln">${l}</span></div></div>`).join('')}</div>`
+    const desk = (pop) => `<div class="desk stage">
+      <div class="lb-top"><span class="t">Documents</span>
+        <div class="hdr-r"><span class="hbtn" aria-label="Search">${SEARCH}</span><span class="tbtn" aria-label="Dark mode">${SUN}</span>${userBtn}${pop}</div></div>
+      <div class="lb-content"><p class="lb-lead">312 documents. 3 need review.</p>${tiles(3)}</div></div>`
+    const phoneBar = (pop = '') => `<div class="pbar"><div class="l">${MENU}<span class="t">Documents</span></div>
+      <div class="hdr-r"><span class="hbtn" aria-label="Search">${SEARCH}</span><span class="hbtn" aria-label="Dark mode">${SUN}</span>${userBtn}${pop}</div></div>`
+    const phone = (pop, overlay = '') => `<div class="phone stage">${phoneBar(pop)}
+      <div class="pmain"><p class="lb-lead">312 documents. 3 need review.</p>${tiles(4)}</div>${overlay}</div>`
+
+    // ---- Radios whose label is the name with the role as a caption (Choice card). ----
+    const radios = ({ legend, hint = '', checked = '', note = {} , id }) => `<fieldset class="lb-set" ${hint ? `aria-describedby="${id}-hint"` : ''}>
+      <legend>${legend}</legend>${hint ? `<p class="lb-hint" id="${id}-hint">${hint}</p>` : ''}
+      ${HH.map((h) => `<label class="lb-opt two"><span class="lb-box radio${h.name === checked ? ' on' : ''}"></span><span>${h.name}<span class="cap">${h.role}${note[h.name] ? ` · ${note[h.name]}` : ''}</span></span></label>`).join('')}
+    </fieldset>`
+
+    // ---- The choose page: login-card style. ----
+    const SAY = 'You belong to more than one household. Choose the one to work in. You can switch later from the menu under your name.'
+    const chooseA = () => `<div class="gate narrow stage"><main class="lb-card">${LOGO()}
+      <h1>Choose a household</h1><p class="say">${SAY}</p>
+      <ul class="rows" style="list-style:none;margin:20px 0 0;padding:0">${HH.map((h, i) => rowA(h, { focus: i === 0, current: null })).join('')}${createRow}</ul></main></div>`
+    const chooseB = () => `<div class="gate narrow stage"><main class="lb-card">${LOGO()}
+      <h1>Choose a household</h1><p class="say">${SAY}</p>
+      <div class="rows">${radios({ legend: 'Work in', id: 'cb' })}</div>
+      <a class="lb-link" href="#" style="margin-top:12px">${icon('<path d="M12 5v14M5 12h14"/>')}Create household</a>
+      <div class="one"><button class="lb-btn primary">Open household</button></div></main></div>`
+
+    // ---- The consent page: everything as today except the choice. ----
+    const consent = (id) => `<div class="gate stage"><main class="lb-card">${LOGO()}
+      <h1>Connect Example Assistant to the Library?</h1><p class="say">Approve only if you started connecting it just now.</p>
+      <dl>
+        <div class="host"><dt>Sends you back to</dt><dd><span class="v">assistant.example</span><span class="say">Check this is the app you started from.</span></dd></div>
+        <div><dt>Connect as</dt><dd><span style="display:block;font-size:16px;line-height:24px;font-weight:500">Sam Example (sam)</span><a class="lb-link" href="#">Not you? Sign in as someone else</a></dd></div>
+        <div><dt>Example Assistant will be able to</dt><dd><ul class="acc">
+          <li>Search and read every document in the household you choose, including ones others added</li>
+          <li>Download document files</li><li>Add new documents</li><li>Change document details and add comments</li></ul>
+          <p class="say" style="margin-top:12px">Everything it adds or changes is recorded as Sam Example. Disconnect it at any time in Settings, under Connected apps.</p></dd></div>
+      </dl>
+      <div style="margin-top:24px">${radios({ legend: 'Connect it to', hint: 'It works in one household. To use another, connect it again later.', id })}</div>
+      <div class="grid2"><button class="lb-btn">Deny</button><button class="lb-btn primary">Approve</button></div></main></div>`
+
+    // ---- Dialogs (Dialog card). ----
+    const createDialog = (cls = '') => `<div class="lb-dialog ${cls}" role="dialog" aria-modal="true" aria-labelledby="cr-t">
+      <h2 id="cr-t">Create a household</h2>
+      <div class="lb-field" style="margin-top:4px"><label class="lb-label" for="cr-n">Name</label>
+        <input id="cr-n" class="lb-input is-focus" value="Holiday house" aria-describedby="cr-h"><p class="lb-hint" id="cr-h">You will be its owner. You can rename it later.</p></div>
+      <div class="lb-acts"><button class="lb-btn">Cancel</button><button class="lb-btn primary">Create household</button></div></div>`
+    const switchDialog = (cls = '') => `<div class="lb-dialog ${cls}" role="dialog" aria-modal="true" aria-labelledby="sw-t">
+      <h2 id="sw-t">Switch household?</h2><p>The page reloads in the household you choose.</p>
+      <div style="margin-top:6px">${radios({ legend: 'Household', checked: 'Parents’ flat', note: { [CURRENT]: 'working in it now' }, id: 'sw' })}</div>
+      <a class="lb-link" href="#">${icon('<path d="M12 5v14M5 12h14"/>')}Create household</a>
+      <div class="lb-acts"><button class="lb-btn">Cancel</button><button class="lb-btn primary">Switch</button></div></div>`
+    const scrim = (inner) => `<div class="lb-scrim stage" style="width:420px;box-sizing:content-box">${inner}</div>`
+
+    const STAGES = {
+      'desk-a': () => desk(popA),
+      'phone-a': () => phone(popA),
+      'choose-a': chooseA,
+      'consent-a': () => consent('ca'),
+      create: () => scrim(createDialog()),
+      'desk-b': () => desk(popB),
+      'switch-b': () => scrim(switchDialog()),
+      'drawer-b': () => phone('', `<div class="phone-scrim"></div>${switchDialog('drawer')}`),
+      'choose-b': chooseB,
+      'consent-b': () => consent('cb2'),
+    }
+    for (const host of document.querySelectorAll('[data-stage]')) {
+      const draw = STAGES[host.dataset.stage]
+      host.innerHTML = ['light', 'dark'].map((theme) =>
+        `<div class="pane" data-theme="${theme}"><p class="type-label pane-label">${theme === 'light' ? 'Light' : 'Dark'}</p><div class="fit"><div class="fit-in">${draw()}</div></div></div>`).join('')
+    }
+    // Ids repeat across the two panes: suffix the dark pane's so labels and hints stay unique.
+    for (const pane of document.querySelectorAll('.pane[data-theme="dark"]')) {
+      for (const el of pane.querySelectorAll('[id]')) el.id += '-dark'
+      for (const attr of ['for', 'aria-describedby', 'aria-labelledby']) {
+        for (const el of pane.querySelectorAll(`[${attr}]`)) el.setAttribute(attr, el.getAttribute(attr).split(' ').map((x) => x + '-dark').join(' '))
+      }
+    }
+    // Real size; scaled down only when the pane is narrower than the stage.
+    const fit = () => {
+      for (const box of document.querySelectorAll('.fit')) {
+        const inner = box.firstElementChild
+        inner.style.transform = ''
+        const s = Math.min(1, box.clientWidth / inner.offsetWidth)
+        inner.style.transform = s < 1 ? `scale(${s})` : ''
+        box.style.height = `${Math.ceil(inner.offsetHeight * s)}px`
+      }
+    }
+    fit()
+    addEventListener('resize', fit)
+    document.fonts?.ready.then(fit)
+  })();
+
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

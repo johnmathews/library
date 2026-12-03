@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
 import ThemeToggle from './ThemeToggle.vue'
 import { AppPopover } from '@/components/app'
+import CreateHouseholdDialog from '@/components/households/CreateHouseholdDialog.vue'
+import HouseholdList from '@/components/households/HouseholdList.vue'
+import { ApiError } from '@/api/client'
+import { listHouseholds, type Membership } from '@/api/households'
 import { usePageTitle } from '@/composables/usePageTitle'
 import { useAuthStore } from '@/stores/auth'
 import { useJobsStore } from '@/stores/jobs'
@@ -21,9 +24,52 @@ const jobsStore = useJobsStore()
 // The page title lives here now, not at the top of the page body — see
 // composables/usePageTitle.ts. Views claim it through PageHeader.
 const { pageTitle, pageTitleId } = usePageTitle()
-const router = useRouter()
 const userMenuOpen = ref(false)
 const jobsMenuOpen = ref(false)
+
+// The household part of the user menu (mockup 261203-household-switcher, A).
+// Loaded each time the menu opens, so a household made or left in another
+// tab shows up. Switching reloads the page (D13), so nothing here is reset.
+const households = ref<Membership[]>([])
+const householdsFailed = ref(false)
+const switching = ref(false)
+const switchError = ref('')
+const createOpen = ref(false)
+
+async function loadHouseholds(): Promise<void> {
+  householdsFailed.value = false
+  try {
+    households.value = await listHouseholds()
+  } catch {
+    householdsFailed.value = true
+  }
+}
+
+watch(userMenuOpen, (open) => {
+  if (!open) return
+  switchError.value = ''
+  void loadHouseholds()
+})
+
+async function switchTo(id: number): Promise<void> {
+  if (switching.value) return
+  switching.value = true
+  switchError.value = ''
+  try {
+    await authStore.switchHousehold(id)
+  } catch (error: unknown) {
+    switching.value = false
+    switchError.value =
+      error instanceof ApiError && error.status === 403 && error.detail
+        ? error.detail
+        : 'Sorry, switching did not work. Try again.'
+  }
+}
+
+function openCreate(): void {
+  userMenuOpen.value = false
+  createOpen.value = true
+}
 
 const displayName = computed(
   () => authStore.user?.display_name || authStore.user?.username || 'User',
@@ -41,10 +87,10 @@ function stageLabel(status: string): string {
   return STAGE_LABELS[status] ?? status
 }
 
+/** Signing out loads the sign-in page fresh (D13); the store does it. */
 async function handleSignOut() {
   userMenuOpen.value = false
   await authStore.logout()
-  router.push({ name: 'login' })
 }
 </script>
 
@@ -227,7 +273,7 @@ async function handleSignOut() {
               :open="userMenuOpen"
               align="right"
               :panel-attrs="{ id: 'header-user-menu-dropdown' }"
-              panel-class="origin-top-right absolute top-full min-w-44 mt-1 py-1.5 overflow-hidden"
+              panel-class="origin-top-right absolute top-full w-66 max-w-[calc(100vw-2rem)] mt-1 py-1.5 overflow-hidden"
               @update:open="userMenuOpen = $event"
             >
               <template #trigger="{ open, toggle, triggerRef }">
@@ -264,7 +310,35 @@ async function handleSignOut() {
                   {{ authStore.user?.username }}
                 </div>
               </div>
-              <ul>
+              <div data-testid="header-households">
+                <div class="px-3 pt-1.5 pb-1 text-[13px] font-semibold text-ink-secondary">
+                  Household
+                </div>
+                <p
+                  v-if="householdsFailed"
+                  class="px-3 py-1 text-sm text-ink-secondary"
+                  data-testid="household-load-error"
+                >
+                  Your households could not be loaded.
+                </p>
+                <HouseholdList
+                  v-else
+                  :households="households"
+                  can-create
+                  :busy="switching"
+                  @choose="switchTo"
+                  @create="openCreate"
+                />
+                <p
+                  v-if="switchError"
+                  role="alert"
+                  class="px-3 pt-1 text-sm text-error-ink"
+                  data-testid="household-switch-error"
+                >
+                  {{ switchError }}
+                </p>
+              </div>
+              <ul class="mt-1.5 border-t border-line pt-1">
                 <li>
                   <RouterLink
                     class="font-medium text-sm text-brand hover:text-brand flex items-center py-1 px-3"
@@ -277,9 +351,10 @@ async function handleSignOut() {
                 <li>
                   <button
                     class="font-medium text-sm text-brand hover:text-brand flex items-center py-1 px-3 w-full text-left"
+                    data-testid="header-sign-out"
                     @click="handleSignOut"
                   >
-                    Sign Out
+                    Sign out
                   </button>
                 </li>
               </ul>
@@ -288,5 +363,6 @@ async function handleSignOut() {
         </div>
       </div>
     </div>
+    <CreateHouseholdDialog :open="createOpen" @close="createOpen = false" />
   </header>
 </template>

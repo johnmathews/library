@@ -18,12 +18,18 @@
  * sends no choice. With several, the user picks one (nothing is preselected)
  * and approving sends it. With none, there is nothing to approve: the page
  * says why and offers only Deny.
+ *
+ * The choice lists the households as the user menu does (mockup
+ * 261203-household-switcher): by name, each with the person's role there,
+ * read from GET /api/households. Without the roles it still lists by name.
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AppBanner, AppButton, AppErrorSummary, AppRadios } from '@/components/app'
 import AppLogo from '@/components/layout/AppLogo.vue'
 import { ApiError } from '@/api/client'
+import { listHouseholds, roleLabel } from '@/api/households'
+import type { HouseholdRole } from '@/stores/auth'
 import {
   approveAuthorizationRequest,
   denyAuthorizationRequest,
@@ -60,9 +66,25 @@ const choiceError = ref('')
 const households = computed(() => request.value?.households ?? [])
 const onlyHousehold = computed(() => (households.value.length === 1 ? households.value[0] : null))
 const choosing = computed(() => households.value.length > 1)
+/** The person's role in each household, by id; empty until (or unless) loaded. */
+const roles = ref<Map<number, HouseholdRole>>(new Map())
 const householdItems = computed(() =>
-  households.value.map((household) => ({ value: String(household.id), text: household.name })),
+  [...households.value]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((household) => {
+      const role = roles.value.get(household.id)
+      return { value: String(household.id), text: household.name, hint: role ? roleLabel(role) : undefined }
+    }),
 )
+
+/** Roles are a caption only: a failure leaves the list without them. */
+async function loadRoles(): Promise<void> {
+  try {
+    roles.value = new Map((await listHouseholds()).map((m) => [m.id, m.role]))
+  } catch {
+    roles.value = new Map()
+  }
+}
 /** Where the access list says the app reads. */
 const accessScope = computed(() =>
   onlyHousehold.value ? onlyHousehold.value.name : 'the household you choose',
@@ -106,6 +128,7 @@ async function load(): Promise<void> {
   try {
     request.value = await getAuthorizationRequest(requestId.value)
     state.value = request.value.expired ? 'expired' : 'ready'
+    if (choosing.value) void loadRoles()
   } catch (error: unknown) {
     if (error instanceof ApiError && error.status === 404) showNotFound(error.detail)
     else state.value = 'load-error'
@@ -153,11 +176,10 @@ async function switchAccount(): Promise<void> {
   if (submitting.value) return
   submitting.value = true
   try {
-    await auth.logout()
-    await router.push({ name: 'login', query: { redirect: route.fullPath } })
+    // Loads the sign-in page fresh (D13), with the way back to this request.
+    await auth.logout(router.resolve({ name: 'login', query: { redirect: route.fullPath } }).href)
   } catch {
     submitError.value = 'Sorry, signing out did not work. Try again.'
-  } finally {
     submitting.value = false
   }
 }

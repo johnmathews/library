@@ -3,6 +3,12 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { authGuard, routes } from '../index'
 
+const hardNavigateMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/hardNavigate', () => ({
+  hardNavigate: hardNavigateMock,
+  safeRedirect: (value: unknown) => (typeof value === 'string' ? value : '/'),
+}))
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -32,6 +38,7 @@ describe('authGuard', () => {
     setActivePinia(createPinia())
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
+    hardNavigateMock.mockReset()
   })
 
   it('redirects unauthenticated users to /login preserving the target', async () => {
@@ -145,6 +152,143 @@ describe('authGuard', () => {
 
       expect(router.currentRoute.value.name).toBe('oauth-consent')
       expect(router.currentRoute.value.query.request).toBe('req_Ab-9')
+    })
+  })
+
+  describe('households', () => {
+    function makeAppRouter(): Router {
+      const router = createRouter({ history: createMemoryHistory(), routes })
+      router.beforeEach(authGuard)
+      return router
+    }
+
+    function meIn(active: { id: number; name: string; role: string } | null): Response {
+      return jsonResponse({
+        id: 1,
+        username: 'anna',
+        display_name: 'Anna',
+        is_operator: false,
+        is_admin: false,
+        active_household: active,
+        preferences: { dashboard_fields: [] },
+      })
+    }
+
+    /** Answer each request by "METHOD path"; anything else is a test failure. */
+    function answer(table: Record<string, () => Response>): void {
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const key = `${init?.method ?? 'GET'} ${url}`
+        const make = table[key]
+        if (!make) throw new Error(`unexpected request ${key}`)
+        return Promise.resolve(make())
+      })
+    }
+
+    const HOME = { id: 1, name: 'Home', role: 'owner' }
+
+    it('a link with ?household= for another household switches, then loads the page fresh without it', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(HOME),
+        'POST /api/auth/active-household': () => meIn({ id: 2, name: 'Cabin', role: 'member' }),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/documents/7?household=2&tab=notes')
+
+      const switchCall = fetchMock.mock.calls.find(([url]) => url === '/api/auth/active-household')
+      expect(switchCall?.[1]?.body).toBe(JSON.stringify({ household_id: 2 }))
+      expect(hardNavigateMock).toHaveBeenCalledWith('/documents/7?tab=notes')
+    })
+
+    it('a link with ?household= for the household already in use only drops the parameter', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(HOME) })
+      const router = makeAppRouter()
+
+      await router.push('/deleted?household=1')
+
+      expect(router.currentRoute.value.fullPath).toBe('/deleted')
+      expect(hardNavigateMock).not.toHaveBeenCalled()
+    })
+
+    it('a link for a household the user is not in drops the parameter and stays in the current one', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(HOME),
+        'POST /api/auth/active-household': () =>
+          jsonResponse({ detail: 'You are not a member of that household.' }, 403),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/?household=9')
+
+      expect(router.currentRoute.value.fullPath).toBe('/')
+      expect(hardNavigateMock).not.toHaveBeenCalled()
+    })
+
+    it('a malformed ?household= is dropped without asking the server', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(HOME) })
+      const router = makeAppRouter()
+
+      await router.push('/?household=abc')
+
+      expect(router.currentRoute.value.fullPath).toBe('/')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps ?household= through the sign-in redirect', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ detail: 'not authenticated' }, 401))
+      const router = makeAppRouter()
+
+      await router.push('/documents/7?household=2')
+
+      expect(router.currentRoute.value.name).toBe('login')
+      expect(router.currentRoute.value.query.redirect).toBe('/documents/7?household=2')
+    })
+
+    it('sends a user in several households who has not chosen one to the choose page', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(null),
+        'GET /api/households': () =>
+          jsonResponse([
+            { id: 2, name: 'Cabin', role: 'member', active: false },
+            { id: 1, name: 'Home', role: 'owner', active: false },
+          ]),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/documents/7')
+
+      expect(router.currentRoute.value.name).toBe('choose-household')
+      expect(router.currentRoute.value.query.redirect).toBe('/documents/7')
+    })
+
+    it('lets a user in no household through, so the page can say why it is empty', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(null),
+        'GET /api/households': () => jsonResponse([]),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/')
+
+      expect(router.currentRoute.value.name).toBe('documents')
+    })
+
+    it('does not send the consent page to the choose page: it asks for a household itself', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(null) })
+      const router = makeAppRouter()
+
+      await router.push('/oauth/consent?request=req_1')
+
+      expect(router.currentRoute.value.name).toBe('oauth-consent')
+    })
+
+    it('sends someone who already works in a household away from the choose page', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(HOME) })
+      const router = makeAppRouter()
+
+      await router.push('/households/choose?redirect=/deleted')
+
+      expect(router.currentRoute.value.fullPath).toBe('/deleted')
     })
   })
 })
