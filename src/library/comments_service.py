@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.jobs import defer_for_document, embed_document
 from library.models import Document, DocumentComment, IngestionEvent
 from library.schemas import CommentIn
+from library.tenancy import get_in_household
 
 
 class CommentError(ValueError):
@@ -24,7 +25,7 @@ class CommentError(ValueError):
 
 
 class CommentDocumentNotFoundError(CommentError):
-    """The document does not exist or is in the trash."""
+    """The document does not exist, is in another household, or is in the trash."""
 
 
 async def add_comment(
@@ -42,7 +43,8 @@ async def add_comment(
         body = CommentIn(body=body).body
     except ValidationError as exc:
         raise CommentError("comment body must not be blank") from exc
-    document = await session.get(Document, document_id)
+    # Another household's document reads like a missing one.
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         raise CommentDocumentNotFoundError(f"document {document_id} not found")
 

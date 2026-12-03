@@ -31,13 +31,14 @@ writes rows sets one; :data:`STRICT` turns the fallback into an error.
 """
 
 import logging
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
-from sqlalchemy import Connection, event, text
+from sqlalchemy import Connection, event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import Session, SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction, class_mapper
+from sqlalchemy.sql.base import ExecutableOption
 
 from library.db import get_sessionmaker, get_system_engine, get_system_sessionmaker
 
@@ -162,6 +163,55 @@ def require_household() -> int:
             "household_session() or apply_household()"
         )
     return household_id
+
+
+async def get_in_household[T](
+    session: AsyncSession,
+    model: type[T],
+    ident: int,
+    *,
+    options: Sequence[ExecutableOption] = (),
+    with_for_update: bool = False,
+) -> T | None:
+    """The ``model`` row with primary key ``ident``, if it is in the household worked in.
+
+    App code loads a household's row by id with this, never with
+    ``session.get``, which has no household filter: row-level security is
+    the floor, and this is the app's own filter on top of it. Another
+    household's row comes back as ``None``, exactly like an id no row has,
+    so a route's 404 does not tell the two apart.
+
+    The household is the session's own (``session.info["household_id"]``,
+    set by :func:`apply_household`), else :data:`current_household`. With
+    neither it raises :class:`NoHouseholdError` rather than load unfiltered.
+
+    Unlike ``session.get`` it always queries, even when the row is already
+    in the session's identity map. ``options`` (loader options such as
+    ``selectinload``) and ``with_for_update`` work as they do for
+    ``session.get``.
+
+    Raises ``TypeError`` for a model with no ``household_id`` column or a
+    primary key of more than one column: calling it on one is a mistake in
+    the caller, not a row to miss.
+    """
+    mapper = class_mapper(model)
+    household_column = mapper.columns.get("household_id")
+    if household_column is None:
+        raise TypeError(f"{model.__name__} has no household_id column")
+    if len(mapper.primary_key) != 1:
+        raise TypeError(f"{model.__name__} has a composite primary key; load it with a query")
+    household_id: int | None = session.info.get("household_id")
+    if household_id is None:
+        household_id = require_household()
+    statement = (
+        select(model)
+        .where(mapper.primary_key[0] == ident, household_column == household_id)
+        .options(*options)
+    )
+    if with_for_update:
+        statement = statement.with_for_update()
+    result = await session.execute(statement)
+    return result.scalar_one_or_none()
 
 
 def household_id_default() -> int:

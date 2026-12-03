@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; `TWIN_PENDING` holds only taxonomy names; `dedup.sha256` and `mcp.ingest_document` left both ledgers, which hold 18 and 115, `RLS_ONLY` still 97; the purge, paperless-id and held-mail probes assert the isolated outcome). Earlier the same day: the isolation sweep of the MCP tools, the live event stream and the work the worker does, the sweep of the taxonomy, money, settings and admin routes, the sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's twin corpus and twin-pending bullets, the ledger counts and the purge, paperless-id and held-mail paragraphs. Read `tests/isolation/` (`corpus.py`, both ledgers, `recipes_documents.py`, `recipes_mcp.py`, `recipes_pipeline.py`, `test_collisions.py`, `test_pipeline_isolation.py`); ran `pytest tests/isolation` in both passes and the full backend suite; saw `dedup.sha256`, `storage.purge`, `test_paperless_id` and `test_held_mail_dedup` go red with the household filter of ingest, `storage.remove`, the importer and the held-mail check each taken out in turn. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4, §1.5: the documents, notes and comments routes load their rows through `get_in_household` and left `RLS_ONLY`, and the `add_comment` tool with them; `RLS_ONLY` holds 77 and the bypass ledger 95; what the `bypass` pass proves; the guard test on `session.get`). Earlier the same day: the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B, the isolation sweeps of the MCP tools, the event stream, the worker and every router, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's proving-red paragraph and §1.5's `RLS_ONLY`, what-it-proves and `500` paragraphs. Read `ledger_bypass.py`, `recipes_documents.py`, `verdicts.py` and the cross-access and list modules; ran the `bypass` pass with the 19 routes out of `RLS_ONLY` before the change (19 red) and after (green, `mcp.add_comment` then red as no longer leaking, and out too); counted the ledgers and the surfaces in neither from the code; ran the `rls` pass and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -325,9 +325,9 @@ uv run pytest tests/isolation --ledger-gate -m ledger_gate
 ```
 
 **Proving the probes red.** `test_proves_red.py` shows each probe can fail.
-The app's routes have no household filter of their own to break yet; instead
-the documents probe is run over a hand-written query with no household
-predicate and over the same query scoped to A, and must tell them apart. A
+Rather than break a route's own filter, it runs the documents probe over a
+hand-written query with no household predicate and over the same query
+scoped to A, and the probe must tell them apart. A
 pytest subprocess then runs the scoped case with
 `LIBRARY_TEST_SABOTAGE=documents`, which drops that predicate, and must fail.
 The payment probe must see a payment paired across households once the
@@ -339,7 +339,11 @@ too); and the catalog probe must report each table that loses its
 protection, by not forcing it, disabling it or dropping its policy (rolled
 back too). The probes of every route and MCP tool in `RLS_ONLY` (§1.5), by
 id, writes and lists, are seen leaking in the `bypass` pass, where nothing
-but row-level security isolates them.
+but row-level security isolates them. The documents, notes and comments
+routes were seen leaking there too until they loaded their rows through
+`get_in_household` ([architecture.md §1.5.2](architecture.md)), and
+`tests/test_household_loads_guard.py` fails if one of their modules goes
+back to `session.get` on a household table.
 
 ## 1.5 Running the two passes
 
@@ -355,29 +359,41 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 97 surfaces, grouped by router in the file: every documents
-route that takes an id except the edit (which `ledger.py` holds), the
-document list and trash, the notes, comments, held-mail, Ask and saved-views
-routes, every taxonomy, projects, matters, facets, payments, spending,
-spend-lines and admin currency route `ledger.py` does not hold, and the
-recent email skips. It also holds 15 MCP tools: every tool but `create_note`
-and `ingest_document` reads through a session with no household predicate of
-its own. The Ask and saved-views routes filter by user but not by
-household, so only M's probes see them leak. This ledger holds 115: the 18
-of `ledger.py` and the 97. Seven surfaces probed are isolated by the app
-itself and are in neither ledger: `POST /api/documents`, `POST /api/notes`
-and the `create_note` tool stamp the caller's household on the new row;
-file-hash dedup (`dedup.sha256`) and the `ingest_document` tool look for a
-duplicate only in the caller's household; and
-`GET /api/settings/email-triage` and `GET /api/settings/llm-backends` read
-instance-wide configuration that holds no household's rows. The storage
-purge is in neither ledger either: each household's files are under its own
-root.
+this one. It holds 77 surfaces, grouped by router in the file: the held-mail,
+Ask and saved-views routes, every taxonomy, projects, matters, facets,
+payments, spending, spend-lines and admin currency route `ledger.py` does
+not hold (a document's labels, payment and spend lines among them), and the
+recent email skips. It also holds 14 MCP tools: every tool but
+`create_note`, `ingest_document` and `add_comment` reads through a session
+with no household predicate of its own. The Ask and saved-views routes
+filter by user but not by household, so only M's probes see them leak.
+This ledger holds 95: the 18 of `ledger.py` and the 77.
 
-In this pass a write on another household's document often fails with a
-`500` instead of succeeding: the composite household keys refuse the child
-row it writes (an audit event, a comment, a note version) in the caller's
-household. The probe counts that as a leak, since an unknown id gets a
+**What this pass proves.** A surface in neither ledger is isolated by the
+app's own filters, with row-level security out of the way. Besides payment
+pairing, a job's household and the catalog check (§1.4), that covers 28
+surfaces:
+
+- The 19 documents, notes and comments routes that read, write or list
+  existing rows, all but the edit. They load their rows through
+  `get_in_household`, and the document list and trash filter on the
+  household ([architecture.md §1.5.2](architecture.md)). The edit,
+  `PATCH /api/documents/{document_id}`, refuses B's and the decoy's
+  documents here too, but stays in `ledger.py` for the names it files.
+- `POST /api/documents`, `POST /api/notes` and the `create_note` tool stamp
+  the caller's household on the new row.
+- The `add_comment` tool goes through the same service as the comments
+  route.
+- File-hash dedup (`dedup.sha256`) and the `ingest_document` tool look for a
+  duplicate only in the caller's household.
+- `GET /api/settings/email-triage` and `GET /api/settings/llm-backends`
+  read instance-wide configuration that holds no household's rows.
+- The storage purge: each household's files are under its own root.
+
+In this pass a write on another household's document by a route still in
+`RLS_ONLY` often fails with a `500` instead of succeeding: the composite
+household keys refuse the child row it writes (a label, a spend line, a
+payment override) in the caller's household. The probe counts that as a leak, since an unknown id gets a
 `404`.
 
 The api refuses to start as a `BYPASSRLS` role

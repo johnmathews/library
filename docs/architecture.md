@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.3.2: files are stored under one root per household, and dedup by file hash, paperless id and held Message-ID looks only in the household; the legacy layout and `storage adopt-legacy`; the instance-wide uniques 0050 dropped). Earlier the same day, new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's first step, §1.3.2, the uniques paragraph and the CLI bullet. Read `storage.py`, `ingest_file` in `ingest.py`, `_persist_held_email` in `email_ingest.py`, `_existing_by_paperless_id` in `importer/runner.py`, the purge job and route, and migration `0050_household_dedup_keys.py`; ran `tests/test_storage.py`, `tests/test_cli_storage.py`, `tests/test_tenancy_schema.py`, both isolation passes and the full backend suite. The covered `tenancy.py` and `auth/deps.py` are unchanged. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: `get_in_household` loads a household's row by id; the documents, notes and comments routers and their services use it in place of `session.get` and filter their lists by household, so they isolate on their own, and a guard test keeps them that way). Earlier the same day, new §1.3.2: files are stored under one root per household, and dedup by file hash, paperless id and held Message-ID looks only in the household; and new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2. Read `tenancy.py` and the documents, notes and comments routers and services; ran `tests/test_get_in_household.py`, `tests/test_household_loads_guard.py` (seen red with one `session.get` put back), both isolation passes and the full backend suite; counted the statements of the document detail, comments, list and trash routes before and after (unchanged). The covered `auth/deps.py` is unchanged. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -533,6 +533,36 @@ leaves it alone. `household_context(h)` sets the context variable for a
 block of work without opening a session, and `system_sessionmaker()` is a
 factory of system sessions for code that opens its own.
 `require_household()` returns the current household or raises.
+
+**Loading a household's row by id.** Row-level security (§1.5.3) is the
+floor; the app filters by household on top of it, so that a query is
+isolated even on a role that bypasses the policies. `session.get(Model, id)`
+loads by primary key alone, so app code loads a household's row with
+`get_in_household(session, Model, id)` instead:
+
+- It returns the row only when its `household_id` is the session's
+  household (`session.info["household_id"]`, else the `current_household`
+  context variable), and `None` otherwise. A route answers that `None` with
+  the same 404 as an id no row has, so a caller cannot tell another
+  household's row from a missing one.
+- It always queries. `session.get` answers from the session's identity map
+  without a query when the row is already loaded, whatever its household.
+- With no household set, it raises `NoHouseholdError` rather than load
+  unfiltered. A model without a `household_id` column, or with a composite
+  primary key, is a programming error and raises `TypeError`.
+- It takes loader `options` and `with_for_update`, as `session.get` does. It
+  costs one more condition on the primary-key lookup and no extra statement.
+
+The documents, notes and comments routers and the services behind them
+(`documents_service`, `notes_service`, `comments_service`, `document_reads`)
+load household rows only this way, and their lists (the document list, the
+trash, a note's versions, a document's comments) carry an explicit
+`household_id` condition or go through a document already loaded this way.
+`tests/test_household_loads_guard.py` fails on any `session.get` on a
+household table in those modules; its list of modules grows as the other
+routers get filters of their own. Until then those routers rely on
+row-level security alone. The isolation suite's `bypass` pass shows which
+([testing.md §1.5](testing.md)).
 
 **Jobs.** A job that works on one household's data carries `household_id`
 in its arguments and runs its whole body inside `household_context(h)`, so

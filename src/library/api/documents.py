@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, func, inspect, select
+from sqlalchemy import and_, delete, func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.auth.deps import current_user
@@ -58,6 +58,7 @@ from library.search import (
 from library.spend_lines import AllocationError
 from library.storage import derived_file, path_for
 from library.storage import remove as remove_stored_files
+from library.tenancy import get_in_household, require_household
 from library.thumbnails import THUMBNAIL_NAME
 
 router: APIRouter = APIRouter(tags=["documents"])
@@ -272,8 +273,10 @@ async def list_documents(
         ),
     )
 
-    total = (await session.execute(query.count)).scalar_one()
-    result = await session.execute(query.statement.limit(limit).offset(offset))
+    # The household is the route's own filter; row-level security is the floor under it.
+    in_household = Document.household_id == require_household()
+    total = (await session.execute(query.count.where(in_household))).scalar_one()
+    result = await session.execute(query.statement.where(in_household).limit(limit).offset(offset))
 
     if query.has_rank:
         items = [
@@ -306,7 +309,7 @@ async def list_deleted_documents(
     retention_days = get_settings().deleted_retention_days
     now = datetime.now(UTC)
 
-    condition = Document.deleted_at.is_not(None)
+    condition = and_(Document.household_id == require_household(), Document.deleted_at.is_not(None))
     total = (
         await session.execute(select(func.count()).select_from(Document).where(condition))
     ).scalar_one()
@@ -497,7 +500,9 @@ async def purge_document(
     # Core bulk delete (not session.delete) so children cascade at the DB level,
     # exactly like the purge job — and so it never triggers an ORM lazy-load of a
     # lazy="raise" relationship (e.g. comments) on the way out.
-    await session.execute(delete(Document).where(Document.id == document.id))
+    await session.execute(
+        delete(Document).where(Document.id == document.id, Document.household_id == household_id)
+    )
     await session.commit()
     # Only this household's copy: another household with the same bytes keeps its own.
     remove_stored_files(sha256, household_id=household_id)
@@ -644,24 +649,24 @@ async def get_thumbnail(
 async def _get_document_or_404(
     session: AsyncSession, document_id: int, *, include_deleted: bool = False
 ) -> Document:
-    """The document, or 404 if it does not exist.
+    """The document, or 404 if it does not exist or is in another household.
 
     Soft-deleted documents also 404 unless ``include_deleted`` is set — the
     opt-in used by the Recently-Deleted read path to view a trashed document.
     """
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or (document.deleted_at is not None and not include_deleted):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
     return document
 
 
 async def _get_deleted_document_or_404(session: AsyncSession, document_id: int) -> Document:
-    """The document, or 404 unless it exists and is *currently* soft-deleted.
+    """The document, or 404 unless it exists in this household and is *currently* soft-deleted.
 
     The inverse of ``_get_document_or_404``: used by restore, where a live (or
     unknown) document is not a valid target.
     """
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="deleted document not found"

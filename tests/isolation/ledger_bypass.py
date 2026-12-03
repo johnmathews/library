@@ -19,30 +19,10 @@ from tests.isolation import ledger
 #: when the app filters it itself, and its probe then passes here too.
 RLS_ONLY: frozenset[str] = frozenset(
     {
-        # documents: each by-id route loads the row with session.get(Document, id),
-        # and the lists filter on nothing but deletion.
-        "GET /api/documents",
-        "GET /api/documents/deleted",
-        "GET /api/documents/{document_id}",
-        "GET /api/documents/{document_id}/markdown",
-        "GET /api/documents/{document_id}/original",
-        "GET /api/documents/{document_id}/searchable.pdf",
-        "GET /api/documents/{document_id}/thumbnail",
-        # PATCH /api/documents/{document_id} is back in ledger.UNSCOPED: the
-        # names an edit files collide with A's under the instance-wide uniques.
-        "DELETE /api/documents/{document_id}",
-        "POST /api/documents/{document_id}/restore",
-        "DELETE /api/documents/{document_id}/permanent",
-        "POST /api/documents/{document_id}/extract",
-        "POST /api/documents/{document_id}/verify",
-        # notes and comments: the same session.get lookups.
-        "GET /api/notes/{document_id}/versions",
-        "PATCH /api/notes/{document_id}",
-        "POST /api/notes/{document_id}/versions/{version_no}/restore",
-        "GET /api/documents/{document_id}/comments",
-        "POST /api/documents/{document_id}/comments",
-        "PATCH /api/documents/{document_id}/comments/{comment_id}",
-        "DELETE /api/documents/{document_id}/comments/{comment_id}",
+        # PATCH /api/documents/{document_id} is in ledger.UNSCOPED: the names an
+        # edit files collide with A's under the instance-wide uniques. The
+        # other documents, notes and comments routes load their rows through
+        # tenancy.get_in_household and filter their lists by household.
         # held mail: no filter at all.
         "GET /api/held-emails",
         "GET /api/held-emails/{held_email_id}",
@@ -123,11 +103,12 @@ RLS_ONLY: frozenset[str] = frozenset(
         # MCP: every tool session reads with no household predicate of its own;
         # the documents by id with session.get, the lists, searches, statistics,
         # library context and money_query over every row the role can see.
-        # create_note stamps the call's household and is isolated here too.
+        # create_note stamps the call's household and is isolated here too, and
+        # add_comment goes through comments_service, which loads the document
+        # with tenancy.get_in_household.
         "mcp.get_document",
         "mcp.get_document_file",
         "mcp.update_document_metadata",
-        "mcp.add_comment",
         "mcp.search_documents",
         "mcp.semantic_search",
         "mcp.library_stats",
@@ -149,7 +130,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 115
+LEDGER_BASELINE: int = 95
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING
