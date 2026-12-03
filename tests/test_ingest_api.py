@@ -328,8 +328,10 @@ def test_jobs_endpoint_collapses_to_one_row_per_document(
 
 
 def test_jobs_endpoint_hides_system_tasks_by_default(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    # System tasks belong to no household: the operator alone sees them.
+    api_client = admin_client
     # A routine (succeeded) email-poll heartbeat carries no document_id...
     ok_poll = _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
     # ...but a failed system job must still surface so a broken poller is visible.
@@ -351,8 +353,9 @@ def test_jobs_endpoint_hides_system_tasks_by_default(
 
 
 def test_jobs_endpoint_surfaces_started_and_finished_timestamps(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # a system task: the operator's to see
     # A document-less system task with a recorded run window: started at, then
     # succeeded a minute later. The endpoint should surface both timestamps so
     # the UI can show a "when" and compute a duration.
@@ -394,8 +397,9 @@ def test_jobs_endpoint_document_filter_returns_full_history(
 
 
 def test_jobs_endpoint_task_name_filter_surfaces_system_tasks(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # a system task: the operator's to see
     # A succeeded poll heartbeat is hidden by default; filtering to its task must
     # surface it even without include_system.
     ok_poll = _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
@@ -431,8 +435,9 @@ def test_jobs_endpoint_task_name_filter_matches_documents_by_task(
 
 
 def test_jobs_task_names_endpoint_lists_distinct_tasks(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # the operator: the poll's name is listed too
     _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
     upload(api_client, b"%PDF-1.4 names " + b"z" * 32, filename="names.pdf")  # process_document
 
@@ -681,7 +686,7 @@ def test_the_same_bytes_in_two_households_are_two_documents(
 
     notified: list[tuple[int, object]] = []
 
-    async def record(document: Any, event: object, **kwargs: object) -> None:
+    async def record(session: Any, document: Any, event: object, **kwargs: object) -> None:
         notified.append((document.id, event))
 
     monkeypatch.setattr(ingest, "dispatch_loaded_document_notification", record)

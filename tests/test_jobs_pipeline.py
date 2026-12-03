@@ -1093,8 +1093,12 @@ async def test_pipeline_runs_markdown_stage_between_extract_and_embed(
 
 
 async def _make_owner(session_factory: async_sessionmaker[AsyncSession], *events: str) -> int:
-    """Insert a user opted into ``events`` with valid Pushover credentials."""
-    from library.models import User
+    """Insert a user opted into ``events`` with valid Pushover credentials.
+
+    A member of household 1, as every user is: a push goes only to a member of
+    the document's household.
+    """
+    from library.models import HouseholdMembership, HouseholdRole, User
 
     async with session_factory() as session:
         user = User(
@@ -1110,6 +1114,8 @@ async def _make_owner(session_factory: async_sessionmaker[AsyncSession], *events
             },
         )
         session.add(user)
+        await session.flush()
+        session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
         await session.commit()
         return user.id
 

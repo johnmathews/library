@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.2: the purge removes the files under the row's household's root, which only that row references). Earlier the same day, new §1.2.3: the periodic tasks run on system-role sessions with no household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.2's purge paragraph. Read `purge_deleted_documents` in `jobs.py`; ran `tests/test_jobs_pipeline.py` and the `storage.purge` isolation probe in both passes, seen red with the job removing the wrong household's copy. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -30,7 +30,10 @@ worker→api bridge see [architecture.md](architecture.md) §1.4.1.
    **Show system tasks** checkbox (`include_system`), a **Task type** filter
    (options from `GET /api/jobs/task-names`) and a **Document** filter, which
    switches the server into that document's uncollapsed history. Both filters
-   are URL-query-backed, so a filtered view is deep-linkable. The table has a
+   are URL-query-backed, so a filtered view is deep-linkable. The view lists
+   the jobs of the household worked in only (§1.2.4); system tasks belong to
+   no household, so **Show system tasks** lists them for the operator alone.
+   The table has a
    **Columns** visibility menu (`[data-testid="jobs-columns-button"]`) —
    toggling a column persists to `localStorage['library:jobs-columns']` (merged
    over defaults, so new columns keep their default visibility); widths are
@@ -45,15 +48,18 @@ worker→api bridge see [architecture.md](architecture.md) §1.4.1.
 
 1. **Emit (worker).** Each pipeline transition and failure emits a Postgres
    `NOTIFY` on `library_doc_events` (`library.jobs.notify_document_event`),
-   best-effort so a notify failure never fails the job.
+   best-effort so a notify failure never fails the job. The payload names the
+   document's household (`household_id`).
 2. **Stream (api).** A single process-wide `EventsBroker`
    (`library.events_broker`) holds *one* asyncpg `LISTEN` connection for the
-   whole process lifetime and fans each notification out to an in-process queue
-   per connected client. `GET /api/events` (`library.api.events`) registers a
-   queue on connect, relays each fanned-out payload as an SSE `document` event,
-   and unregisters on disconnect — no per-client Postgres connection.
-   Authenticated by the session cookie (a GET is CSRF-safe), with ~15 s
-   keep-alive pings and `X-Accel-Buffering: no` to defeat proxy buffering.
+   whole process lifetime and hands each notification to the in-process queue
+   of every connected client **in the event's household** (§1.2.4).
+   `GET /api/events` (`library.api.events`) registers a queue on connect for
+   the request's household, relays each payload it receives as an SSE
+   `document` event, and unregisters on disconnect — no per-client Postgres
+   connection. Authenticated by the session cookie (a GET is CSRF-safe), with
+   ~15 s keep-alive pings and `X-Accel-Buffering: no` to defeat proxy
+   buffering.
 3. **Consume (frontend).** The `jobs` Pinia store
    (`frontend/src/stores/jobs.ts`) opens one `EventSource`, seeds an initial
    snapshot from `GET /api/jobs`, tracks in-flight documents, reconnects with
@@ -128,6 +134,54 @@ When `LIBRARY_SYSTEM_DATABASE_URL` is unset it takes the value of
 `LIBRARY_DATABASE_URL`, so these tasks then connect as the rest of the worker
 does.
 
+### 1.2.4 Households: the stream, the Jobs view and held mail
+
+Postgres delivers a `NOTIFY` to every listener, and row-level security does
+not filter it, so the api does the filtering itself:
+
+1. **The event stream.** The broker keeps each open stream under the
+   household its request worked in and gives an event only to the streams
+   of the household its payload names. A payload with no household, such as
+   one a worker from before this change sends while a deploy rolls over, or
+   one that is not JSON, goes to no stream: the broker drops it and logs a
+   warning that names neither the document nor its title. The browser's
+   snapshot fetch covers the gap.
+2. **Switching household.** A stream keeps the household it was opened in.
+   A member who switches household gets the new household's events from the
+   next stream they open, since every connect resolves the household afresh.
+3. **Removed members.** Every 30 s each stream checks that its user is still
+   a member of its household, and ends when not. The browser then
+   reconnects, and the request is refused if the user belongs to no
+   household it could use.
+4. **Streams per user.** A user holds at most 5 open streams. A sixth ends
+   that user's oldest, so a fresh tab always connects while stale streams
+   from closed tabs cannot pile up.
+5. **The Jobs view.** Procrastinate's tables have no household column and no
+   row-level security, so `GET /api/jobs` and `GET /api/jobs/task-names`
+   filter on the household each job names in its arguments
+   (`args->>'household_id'`). A document job queued before jobs carried a
+   household is shown in its document's household. A system task (the email
+   poll, the stalled-job sweep, the purge, the budget backfill) names no
+   household and no document; only the operator (`users.is_admin`) sees those,
+   with **Show system tasks** or a task filter. A document of another
+   household, or one that does not exist, gives the same empty history.
+   Nothing prunes Procrastinate's jobs, and the periodic tasks alone add about
+   430 a day, so the table is not small. There is still no index on the
+   household argument: the list reads every job to collapse them per document
+   either way, and on 172,000 jobs (150,000 system tasks, 4,400 documents) an
+   expression index on `args->>'household_id'` made the planner choose a
+   slower plan (a member's list 667 ms against 120 ms without it). The filter
+   itself made a member's list faster than the unfiltered one was (120 ms
+   against 1,114 ms), since it drops the system tasks before the per-job
+   work; the operator's list, which keeps them, took 773 ms.
+6. **Held mail and skip traces.** `GET /api/held-emails`, its detail, ingest
+   and dismiss, and the recent skips of the email-triage settings
+   (`GET /api/settings/email-triage/recent-skips`) read only the household
+   worked in; another household's held email answers `404` like an unknown
+   one. The email poll works on system sessions, which row-level security does
+   not bind, so it names the household itself in every held-mail and
+   skip-trace read and write.
+
 ## 1.3 Scope & non-goals
 
 1. Toasts fire for document processing only — manual re-extract/embed/markdown,
@@ -173,7 +227,11 @@ Five opt-in event kinds: `document_success`, `processing_error`, `needs_review`
 (processed but extraction flagged it low-confidence), `duplicate`, and
 `email_held` (an inbound email was held for review instead of filed). A
 notification is sent to the **document's owner** (`uploader_id`) only — so for a
-family deployment, each person hears about their own documents. A document with
+family deployment, each person hears about their own documents — and only while
+the owner is still a **member of the document's household**: someone who has
+left it, or been removed, is told nothing about its documents again. The
+document-less pushes (attachments dropped, email held) follow the same rule for
+the household the email was filed into. A document with
 no owner notifies no one — but the consume folder and the paperless importer are
 **not** examples of that: both attribute an owner from
 `LIBRARY_IMPORT_DEFAULT_OWNER` when it is set (and only leave documents ownerless

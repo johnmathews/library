@@ -5,12 +5,17 @@ queues) is exercised directly against the test database via ``EventsBroker``
 and ``document_event_stream``; the route's auth gate and lifespan wiring are
 checked through the app. Driving the open-ended stream through httpx's
 ASGITransport is unreliable (it buffers infinite responses), so we test the
-generator and broker directly.
+generator and broker directly, and the route through its ASGI interface.
+
+Every payload names a household, and a stream receives its own household's
+alone; ``tests/isolation/test_sse_isolation.py`` probes that across the
+isolation corpus too.
 """
 
 import asyncio
 import contextlib
 import json
+import uuid
 
 import asyncpg
 import httpx
@@ -18,12 +23,18 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport
 from procrastinate import PsycopgConnector
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 from starlette.testclient import TestClient
 
 from library import events_broker
-from library.api.events import document_event_stream
-from library.events_broker import EventsBroker
+from library.api import events as events_api
+from library.api.events import document_event_stream, membership_check
+from library.events_broker import MAX_STREAMS_PER_USER, EventsBroker
 from library.jobs import EVENTS_CHANNEL, job_app, procrastinate_conninfo
+from library.models import HouseholdMembership, HouseholdRole, User
+from tests.conftest import create_user
 
 pytestmark = pytest.mark.integration
 
@@ -52,13 +63,14 @@ async def _emit(api_database_url: str, payload: dict[str, object]) -> None:
 async def test_document_event_stream_relays_notify(api_database_url: str) -> None:
     payload = {
         "document_id": 7,
+        "household_id": 1,
         "event": "status_changed",
         "status": "ocr",
         "title": "Energierekening",
     }
     broker = EventsBroker(procrastinate_conninfo(api_database_url))
     await broker.start()
-    stream = document_event_stream(broker)
+    stream = document_event_stream(broker, household_id=1)
     # Starting the first __anext__ registers the client queue, then blocks on
     # it. Once registered, the emitted NOTIFY fans out and resolves the event.
     first = asyncio.ensure_future(stream.__anext__())
@@ -82,7 +94,13 @@ async def test_single_connection_serves_many_clients(
     to prove the broker opens it once regardless of client count, and that a
     single NOTIFY fans out to every registered client.
     """
-    payload = {"document_id": 1, "event": "status_changed", "status": "ocr", "title": "x"}
+    payload = {
+        "document_id": 1,
+        "household_id": 1,
+        "event": "status_changed",
+        "status": "ocr",
+        "title": "x",
+    }
     connect_calls = 0
     real_connect = asyncpg.connect
 
@@ -95,7 +113,7 @@ async def test_single_connection_serves_many_clients(
 
     broker = EventsBroker(procrastinate_conninfo(api_database_url))
     await broker.start()
-    streams = [document_event_stream(broker) for _ in range(3)]
+    streams = [document_event_stream(broker, household_id=1) for _ in range(3)]
     firsts = [asyncio.ensure_future(s.__anext__()) for s in streams]
     try:
         await asyncio.sleep(0.2)  # let all three register their queues
@@ -119,8 +137,8 @@ async def test_disconnect_unregisters_without_closing_shared_connection(
     """A client disconnect drops only its queue; the shared connection lives on."""
     broker = EventsBroker(procrastinate_conninfo(api_database_url))
     await broker.start()
-    s1 = document_event_stream(broker)
-    s2 = document_event_stream(broker)
+    s1 = document_event_stream(broker, household_id=1)
+    s2 = document_event_stream(broker, household_id=1)
     f1 = asyncio.ensure_future(s1.__anext__())
     f2 = asyncio.ensure_future(s2.__anext__())
     try:
@@ -133,7 +151,13 @@ async def test_disconnect_unregisters_without_closing_shared_connection(
         assert broker.running  # shared LISTEN connection is NOT closed
 
         # The surviving client still receives fanned-out events.
-        payload = {"document_id": 2, "event": "status_changed", "status": "embed", "title": "y"}
+        payload = {
+            "document_id": 2,
+            "household_id": 1,
+            "event": "status_changed",
+            "status": "embed",
+            "title": "y",
+        }
         await _emit(api_database_url, payload)
         event = await asyncio.wait_for(asyncio.shield(f2), timeout=5.0)
         assert event == {"event": "document", "data": json.dumps(payload)}
@@ -149,7 +173,7 @@ async def test_document_event_stream_ignores_other_channels(
     """A NOTIFY on an unrelated channel must not surface as a document event."""
     broker = EventsBroker(procrastinate_conninfo(api_database_url))
     await broker.start()
-    stream = document_event_stream(broker)
+    stream = document_event_stream(broker, household_id=1)
     first = asyncio.ensure_future(stream.__anext__())
     try:
         await asyncio.sleep(0.2)
@@ -182,3 +206,286 @@ async def test_events_requires_authentication(api_app: FastAPI) -> None:
     ) as client:
         response = await asyncio.wait_for(client.get("/api/events"), timeout=5.0)
         assert response.status_code == 401
+
+
+# --- Households: each stream receives its own household's events alone ---
+
+
+def _payload(document_id: int, household_id: object = 1, **extra: object) -> dict[str, object]:
+    return {
+        "document_id": document_id,
+        "household_id": household_id,
+        "event": "status_changed",
+        "status": "ocr",
+        "title": f"Document {document_id}",
+        **extra,
+    }
+
+
+def _drain(queue: "asyncio.Queue[str | None]") -> list[str | None]:
+    found: list[str | None] = []
+    while not queue.empty():
+        found.append(queue.get_nowait())
+    return found
+
+
+def test_broker_hands_each_event_to_its_households_streams_only() -> None:
+    broker = EventsBroker("postgresql://unused")
+    in_one = broker.register(household_id=1, user_id=10)
+    also_one = broker.register(household_id=1, user_id=11)
+    in_two = broker.register(household_id=2, user_id=12)
+
+    one, two = json.dumps(_payload(1, 1)), json.dumps(_payload(2, 2))
+    broker._on_notify(None, 0, EVENTS_CHANNEL, one)
+    broker._on_notify(None, 0, EVENTS_CHANNEL, two)
+
+    # The positive control: every stream gets its own household's event.
+    assert _drain(in_one) == [one]
+    assert _drain(also_one) == [one]
+    assert _drain(in_two) == [two]
+    assert broker.subscriber_count_in(1) == 2
+    assert broker.subscriber_count_in(2) == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # What a worker from before payloads named a household still sends
+        # while a deploy rolls over.
+        json.dumps({"document_id": 1, "event": "status_changed", "status": "ocr", "title": "x"}),
+        json.dumps(_payload(1, None)),
+        json.dumps(_payload(1, "1")),
+        json.dumps(_payload(1, True)),
+        json.dumps([1, 2]),
+        "not json at all",
+    ],
+    ids=["old-shape", "null", "string", "boolean", "array", "not-json"],
+)
+def test_a_payload_naming_no_household_reaches_no_one_and_is_logged(
+    payload: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = EventsBroker("postgresql://unused")
+    streams = [broker.register(household_id=h, user_id=h) for h in (1, 2)]
+
+    with caplog.at_level("WARNING", logger="library.events_broker"):
+        broker._on_notify(None, 0, EVENTS_CHANNEL, payload)
+
+    assert all(stream.empty() for stream in streams)
+    assert "names no household" in caplog.text
+    assert "Document" not in caplog.text  # nothing of the payload is logged
+    # The broker carries on: the next event with a household is delivered.
+    good = json.dumps(_payload(2, 2))
+    broker._on_notify(None, 0, EVENTS_CHANNEL, good)
+    assert [_drain(s) for s in streams] == [[], [good]]
+
+
+async def test_a_real_notify_reaches_its_household_and_an_old_payload_no_one(
+    api_database_url: str,
+) -> None:
+    """Over a real LISTEN connection: B's and an old-shape event first, then A's.
+
+    Postgres delivers in commit order and each queue is first in, first out,
+    so had either earlier event reached A's stream it would come before A's.
+    """
+    broker = EventsBroker(procrastinate_conninfo(api_database_url))
+    await broker.start()
+    in_a = document_event_stream(broker, household_id=1)
+    in_b = document_event_stream(broker, household_id=2)
+    first_a = asyncio.ensure_future(in_a.__anext__())
+    first_b = asyncio.ensure_future(in_b.__anext__())
+    try:
+        await asyncio.sleep(0.2)
+        await _emit(api_database_url, _payload(20, 2))
+        # No household, as a worker from before this change sends: dropped.
+        await _emit(api_database_url, {"document_id": 30, "event": "failed", "status": "failed"})
+        await _emit(api_database_url, _payload(10, 1))
+        got_a = await asyncio.wait_for(asyncio.shield(first_a), timeout=5.0)
+        got_b = await asyncio.wait_for(asyncio.shield(first_b), timeout=5.0)
+        assert json.loads(got_a["data"])["document_id"] == 10
+        assert json.loads(got_b["data"])["document_id"] == 20
+    finally:
+        await _shutdown(first_a, in_a)
+        await _shutdown(first_b, in_b)
+        await broker.stop()
+
+
+def test_a_user_holds_at_most_five_streams_and_a_sixth_ends_the_oldest() -> None:
+    broker = EventsBroker("postgresql://unused")
+    other = broker.register(household_id=1, user_id=2)
+    mine = [broker.register(household_id=1, user_id=1) for _ in range(MAX_STREAMS_PER_USER)]
+    assert broker.subscriber_count == MAX_STREAMS_PER_USER + 1
+    assert all(queue.empty() for queue in mine)
+
+    newest = broker.register(household_id=1, user_id=1)
+
+    assert _drain(mine[0]) == [None]  # the oldest is told to end
+    assert all(queue.empty() for queue in [*mine[1:], newest, other])
+    assert broker.subscriber_count == MAX_STREAMS_PER_USER + 1
+    payload = json.dumps(_payload(1))
+    broker._on_notify(None, 0, EVENTS_CHANNEL, payload)
+    assert _drain(mine[0]) == []  # no longer registered
+    survivors = [*mine[1:], newest, other]
+    assert [_drain(q) for q in survivors] == [[payload]] * len(survivors)
+
+
+async def test_an_evicted_stream_ends() -> None:
+    broker = EventsBroker("postgresql://unused")
+    oldest = document_event_stream(broker, household_id=1, user_id=1)
+    pending = asyncio.ensure_future(oldest.__anext__())
+    await asyncio.sleep(0)  # registers, then waits on its queue
+    others = [broker.register(household_id=1, user_id=1) for _ in range(MAX_STREAMS_PER_USER)]
+
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, timeout=2.0)
+    assert broker.subscriber_count == len(others)
+
+
+async def test_a_stream_ends_once_its_user_is_no_longer_a_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(events_api, "MEMBERSHIP_RECHECK_SECONDS", 0.05)
+    broker = EventsBroker("postgresql://unused")
+    member = True
+    checks = 0
+
+    async def still_member() -> bool:
+        nonlocal checks
+        checks += 1
+        return member
+
+    stream = document_event_stream(broker, household_id=1, user_id=1, still_member=still_member)
+    pending = asyncio.ensure_future(stream.__anext__())
+    await asyncio.sleep(0.2)
+    # The control: while a member, the stream lives through its checks and relays.
+    assert checks >= 2 and not pending.done()
+    payload = json.dumps(_payload(1))
+    broker._on_notify(None, 0, EVENTS_CHANNEL, payload)
+    assert (await asyncio.wait_for(pending, timeout=2.0))["data"] == payload
+
+    member = False
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(stream.__anext__(), timeout=2.0)
+    assert broker.subscriber_count == 0
+
+
+async def test_the_membership_check_reads_the_household_it_was_given(
+    session: AsyncSession, worker_database: None, second_household: int
+) -> None:
+    user = User(username=f"member-{uuid.uuid4().hex[:10]}", password_hash="x")
+    session.add(user)
+    await session.flush()
+    session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
+    await session.commit()
+
+    assert await membership_check(user.id, 1)() is True
+    assert await membership_check(user.id, second_household)() is False
+
+
+async def _open_route_stream(
+    app: FastAPI, cookie: str, households: list[int]
+) -> tuple[int, dict[int, int]]:
+    """``GET /api/events`` with a session cookie, straight through the ASGI interface.
+
+    Returns the status and how many streams the broker held in each of
+    ``households`` while the stream was open; then disconnects.
+    """
+    broker: EventsBroker = app.state.events_broker
+    closed = asyncio.Event()
+    statuses: list[int] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/events",
+        "raw_path": b"/api/events",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"accept", b"text/event-stream"),
+            (b"cookie", cookie.encode()),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    requested = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await closed.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(int(message["status"]))  # type: ignore[call-overload]
+
+    task = asyncio.ensure_future(app(scope, receive, send))  # type: ignore[arg-type]
+    try:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while broker.subscriber_count == 0 and not task.done():
+            if asyncio.get_running_loop().time() > deadline:
+                break
+            await asyncio.sleep(0.01)
+        held = {h: broker.subscriber_count_in(h) for h in households}
+    finally:
+        closed.set()
+        await asyncio.wait_for(task, timeout=5.0)
+    assert broker.subscriber_count == 0
+    return (statuses[0] if statuses else 0), held
+
+
+def test_a_member_who_switches_household_streams_the_new_one_on_reconnect(
+    api_app: FastAPI,
+    api_database_url: str,
+    second_household: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = create_user(api_database_url)
+    _execute(
+        api_database_url,
+        "INSERT INTO household_memberships (household_id, user_id, role) VALUES (:h, :u, 'member')",
+        h=second_household,
+        u=user.id,
+    )
+    # No lifespan runs (TestClient is not entered), so a broker that is not
+    # connected stands in: registering needs no connection.
+    monkeypatch.setattr(
+        api_app.state, "events_broker", EventsBroker("postgresql://unused"), raising=False
+    )
+    client = TestClient(api_app)
+    response = client.post(
+        "/api/auth/login", json={"username": user.username, "password": user.password}
+    )
+    assert response.status_code == 200, response.text
+    cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+    households = [1, second_household]
+
+    choose = "UPDATE sessions SET active_household_id = :h WHERE user_id = :u"
+    _execute(api_database_url, choose, h=1, u=user.id)
+    assert asyncio.run(_open_route_stream(api_app, cookie, households)) == (
+        200,
+        {1: 1, second_household: 0},
+    )
+    _execute(api_database_url, choose, h=second_household, u=user.id)
+    assert asyncio.run(_open_route_stream(api_app, cookie, households)) == (
+        200,
+        {1: 0, second_household: 1},
+    )
+
+
+def _execute(database_url: str, statement: str, **params: object) -> None:
+    async def run() -> None:
+        engine = create_async_engine(database_url, poolclass=NullPool)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(text(statement), params)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())

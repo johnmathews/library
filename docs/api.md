@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.9.3: an API token is created for the household worked in and lists it; §1.9.4: the consent request lists the user's households, approving ties the connection to one, choosing another revokes the earlier tokens, and a grant lists its household; §1.9.5: a token with no household is tied to the user's only household at first use, and one for a user in several is a `409` that says what to do). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.9.3 to §1.9.5 re-read against `api/auth.py`, `api/oauth.py`, `auth/oauth_service.py`, `auth/service.py`, `auth/deps.py` and `schemas.py` (`TokenCreatedResponse`, `TokenInfo`, `OAuthRequestOut`, `OAuthApproveIn`, `OAuthGrantOut`) in the working tree, with `test_auth.py`, `test_tenancy_context.py`, `test_mcp_oauth.py` and `test_oauth_provider.py` run on them. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.8 and §1.8.1: the jobs list and its task names show the household's jobs, and system tasks to the operator only; §1.8.5: the event stream carries the household's events only, ends for a removed member, and holds at most 5 streams per user; §1.10.7 and §1.21: the recent skips and held mail are the household's). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.8, §1.8.1, §1.8.5, §1.10.7 and §1.21 re-read against `api/jobs.py`, `api/events.py`, `events_broker.py`, `api/settings.py` and `api/held_emails.py` in the working tree, with `test_events_sse.py`, `test_jobs_households.py`, `test_held_emails_api.py` and the isolation harness run on them in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -469,6 +469,13 @@ triggers a download instead.
 Most recent document-processing work (newest first) from the Procrastinate
 queue, enriched with each document's pipeline state. `limit` 1–500, default 50.
 
+**The household's jobs only.** Procrastinate's tables have no row-level
+security, so the route filters on the household each job names in its
+arguments. A document job queued before jobs carried a household counts as its
+document's household's. System tasks, which name no household and no
+document, are listed only for the operator (`users.is_admin`); for anyone else
+`include_system` and a system task filter add nothing.
+
 **One row per document.** A document spawns several jobs (`process_document`,
 `generate_thumbnail`, and the per-document backfill tasks); the endpoint
 collapses them to a single row — the document's **most recent** job — so the
@@ -492,7 +499,8 @@ document; system jobs are not deduplicated, having no document to group by).
 - `document_id=<id>` — **history mode**: returns *every* job for that one
   document (uncollapsed), newest first, so a document's full processing history
   can be traced. The per-document collapse and the hide-system default do not
-  apply in this mode.
+  apply in this mode. Another household's document gives `[]`, exactly as an
+  id no document has.
 
 Each row:
 
@@ -521,8 +529,8 @@ changes, use `GET /api/events` (§1.8.5) rather than polling this endpoint.
 
 ## 1.8.1 Job task names — `GET /api/jobs/task-names`
 
-A plain JSON array of the distinct `task_name` values present in the queue,
-ordered alphabetically — e.g. `["library.jobs.poll_email_inbox",
+A plain JSON array of the distinct `task_name` values among the jobs the
+household's list can show (§1.8), ordered alphabetically — e.g. `["library.jobs.poll_email_inbox",
 "library.jobs.process_document", …]`. Used to populate the Jobs view's
 task-type filter dropdown without the client inferring the set from a partial
 result window.
@@ -617,16 +625,25 @@ Jobs view polls for them while "Show system tasks" is on.)
   channel each time a document changes pipeline stage (`status_changed`) or fails
   (`failed`). The api process runs a single process-wide events broker
   (`library.events_broker`) that holds *one* `LISTEN` connection for its whole
-  lifetime and fans each notification out in-process to every connected client;
-  this endpoint just drains a per-client queue. SSE Postgres usage is therefore
+  lifetime and hands each notification, in-process, to every connected client
+  of the household the notification names; this endpoint just drains a
+  per-client queue. SSE Postgres usage is therefore
   capped at one connection per process, not one per open tab. The worker→api hop
   crosses processes via Postgres itself, so both must point at the same database
   (they do in the standard compose deployment).
 - **Auth.** Same session cookie as the rest of `/api` (§1.9). A GET is CSRF-safe,
   so a browser `EventSource` — which cannot send headers — authenticates with the
   cookie alone. Unauthenticated requests get `401` before the stream opens.
+- **Households.** A stream carries the events of the household its request
+  works in, and nothing of another's. It keeps that household until it closes:
+  a member who switches household gets the new one's events on the next
+  connect. Every 30 s the stream checks its user is still a member of the
+  household and ends when not. A user holds at most 5 streams; opening a
+  sixth ends that user's oldest. A notification that names no household is
+  dropped (see [jobs-and-notifications.md](jobs-and-notifications.md) §1.2.4).
 - **Wire format.** Named SSE events:
-  - `event: document` — `data` is JSON `{document_id, event, status, title}`,
+  - `event: document` — `data` is JSON
+    `{document_id, household_id, event, status, title}`,
     where `status` is the stage the document just entered. A document enters at
     `received`, so the stages actually emitted are `ocr`→`extract`→`markdown`→
     `embed`→`indexed`, plus `failed` on a terminal error.
@@ -1144,7 +1161,7 @@ logs. Backed by the `email_selection_traces` table (one row per email with any
 filtered/dropped item; see [runbooks/email-triage.md](runbooks/email-triage.md)
 §6). A sibling of the config snapshot above — these are DB rows that change per
 poll, not configuration. Backs the "Recently skipped items" card on the same
-Settings tab. Read-only; any authenticated user.
+Settings tab. Read-only; any member, and only the household's own emails.
 
 ```json
 {
@@ -1722,7 +1739,10 @@ folder) until a human resolves them. The hold triggers, the row-before-move
 contract, and the override/dismiss semantics live in
 [ingestion.md](ingestion.md), "Held for review" — this section only documents
 the HTTP surface (`library.api.held_emails`). Auth + CSRF apply as elsewhere
-(§1.9). Backs the web app's `/held-emails` view.
+(§1.9). Backs the web app's `/held-emails` view. Every route works in the
+household of the request: the list counts and shows its held emails only, and
+another household's held email answers `404` on read, ingest and dismiss,
+exactly like an id no row has. Any member may ingest or dismiss.
 
 | Method | Path | Notes |
 |--------|------|-------|

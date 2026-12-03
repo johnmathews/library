@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2: M also holds an OAuth connection tied to A, and every MCP probe runs as it too; §1.3: the six OAuth discovery routes join `PUBLIC`, which holds 13 of 140 keys; §1.5: the MCP `get_document`, `get_document_file`, `update_document_metadata`, `library_stats` and `money_query` tools left `RLS_ONLY`, which holds 5, the bypass ledger 10, and what the `bypass` pass proves covers 113 surfaces). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's actors, §1.3's counts and §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `corpus.py`, `conftest.py`, `recipes.py`, `recipes_mcp.py`, `route_classes.py` and `ledger_bypass.py`; ran the `bypass` pass with the five MCP entries taken out and the app unchanged (all five red) and after the change (green); broke `m_oauth`'s token resource and saw all 17 MCP probes go red; counted the ledgers and route classes from the code. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: the jobs routes, `GET /api/events` and `sse` left the ledger, which holds 1, `email.routing`; §1.5: the four held-mail routes and the recent email skips left `RLS_ONLY`, which is empty, the bypass ledger holds 1, and what the `bypass` pass proves covers 122 surfaces). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's ledger paragraphs and §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `ledger.py`, `ledger_bypass.py`, `recipes_activity.py` and `recipes_events.py`; ran both passes with the nine entries taken out and the app unchanged (the `rls` pass red on the jobs routes, `GET /api/events` and `sse`; the `bypass` pass red on those and the five held-mail and recent-skips routes), and after the change (both green, 173 passed); counted the ledgers from the code. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -154,22 +154,22 @@ once dedup and storage became per household, the two chart-name
 collisions once a chart's name became unique per household, and the ten
 taxonomy collisions (below) once the taxonomy's names, slugs and keys became
 unique per household. User matching (`matching.user`) left once a name or an
-address resolved only among the household's members (below). It holds 5,
-and every one has a probe (`RECIPES_PENDING` is 0).
+address resolved only among the household's members (below). The two jobs
+routes left once they filtered on the household each job names in its
+arguments, and `GET /api/events` and `sse` once every event named its
+household and the broker gave it to that household's streams alone
+([jobs-and-notifications.md](jobs-and-notifications.md) §1.2.4). It holds 1,
+and it has a probe (`RECIPES_PENDING` is 0).
 
-All 5 still leak under row-level security:
+It still leaks under row-level security:
 
-- `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
-  filter. Another household's jobs show (task, status, document id; the
-  title is hidden, since the `documents` join is filtered), and
-  `?document_id=` returns another household's job history where an unknown
-  document returns `[]`.
-- `GET /api/jobs/task-names` lists every household's task names.
-- `GET /api/events` and `sse`: the broker hands every payload to every open
-  stream, so A's stream, M's and B's each receive the other households'
-  document events (id, status and title).
 - `email.routing`: the email poll files every message in the one configured
   household, whatever plus-address it was sent to.
+
+Until they left, the jobs routes showed another household's jobs (task,
+status, document id) and returned another household's job history where an
+unknown document returned `[]`, and the event stream gave A's stream, M's and
+B's each the other households' document events (id, status and title).
 
 The taxonomy collisions that left: `POST /api/kinds`, `/api/projects`,
 `/api/matters`, `/api/facets`, `/api/admin/senders` and
@@ -366,12 +366,12 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 5 surfaces: the four held-mail routes and the recent
-email skips. This ledger holds 10: the 5 of `ledger.py` and the 5.
+this one. It is empty: the last to leave were the four held-mail routes and
+the recent email skips. This ledger holds 1, the one of `ledger.py`.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 113
+pairing, a job's household and the catalog check (§1.4), that covers 122
 surfaces:
 
 - The 19 documents, notes and comments routes that read, write or list
@@ -422,9 +422,19 @@ surfaces:
   through `get_in_household`; the statistics and every `money_query` answer
   (the total, the senders and the list) count only the household's
   documents. So all 17 MCP tools are isolated by the app's own filters.
+- The 4 held-mail routes and `GET /api/settings/email-triage/recent-skips`.
+  A held email loads through `get_in_household` and the list, its count and
+  the recent skips name the household, so another household's held email
+  answers `404` on read, ingest and dismiss like an unknown one.
+- `GET /api/jobs` and `GET /api/jobs/task-names`. Procrastinate's tables
+  have no row-level security at all, so these were never isolated by it:
+  they filter on the household each job names in its arguments.
+- `GET /api/events` and `sse`. A `NOTIFY` is not filtered by row-level
+  security either: the broker gives each event to the streams of the
+  household it names.
 
-In this pass a write on another household's document by a route still in
-`RLS_ONLY` often fails with a `500` instead of succeeding: the composite
+In this pass a write on another household's document by a route in
+`RLS_ONLY` (none now) often fails with a `500` instead of succeeding: the composite
 household keys refuse the child row it writes (a document label, say) in
 the caller's household. The probe counts that as a leak, since an unknown id
 gets a `404`.

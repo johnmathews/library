@@ -7,21 +7,21 @@ rows through ``tenancy.get_in_household`` instead (docs/architecture.md
 §1.5.2). This test reads their source and fails on any ``.get(...)`` or
 ``.get_one(...)`` whose first argument is a model in ``TENANT_TABLES``.
 
-The list is explicit, not all of ``src/``: the held-mail and job modules
-still use ``session.get`` until their own app filters land. Each of
-those changes adds its modules here. The documents, notes and comments
+The list is explicit, not all of ``src/``. Each change that gave modules
+app filters of their own added them here. The documents, notes and comments
 modules were first; the money modules (payments, charts,
 spend lines, currencies and the money total) followed, then the taxonomy and
 vocabulary (kinds, senders, recipients, tags, projects, matters and facets,
 their routes, the admin taxonomy routes, the extraction and import paths
 that file a document under them, and household seeding), then the Ask
 archive context, which names a user's own recipients in the household, and
-then search, the Ask engine and routes and saved views, and then the MCP
-tools.
-``email_ingest.py`` is not guarded yet: it matches a sender only among the
-household's members, but still loads held mail by key.
+then search, the Ask engine and routes and saved views, then the MCP
+tools, and then held mail, the email poll and the email-triage settings, the
+jobs list, the event stream and pushes.
 ``money/backfill.py`` is not guarded: the amount backfill is an operator
 command that works across every household on the system role.
+``jobs.py`` is not guarded yet: its pipeline tasks load their document by
+key, inside the household the job runs in, with row-level security beneath.
 """
 
 import ast
@@ -80,6 +80,13 @@ GUARDED: tuple[str, ...] = (
     "src/library/api/ask.py",
     "src/library/api/saved_views.py",
     "src/library/mcp_server.py",
+    "src/library/api/held_emails.py",
+    "src/library/email_ingest.py",
+    "src/library/api/settings.py",
+    "src/library/api/jobs.py",
+    "src/library/api/events.py",
+    "src/library/events_broker.py",
+    "src/library/notifications.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

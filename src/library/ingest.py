@@ -166,8 +166,10 @@ async def _duplicate_result(
     # after commit because every session factory uses expire_on_commit=False
     # (library.db.get_sessionmaker) — so no lazy reload fires in this sync
     # access path. Best-effort — never fails the ingest. Guarded end-to-end
-    # by tests/test_ingest_api.py::test_duplicate_upload_notifies_owner.
+    # by tests/test_ingest_api.py::test_duplicate_upload_notifies_owner. The
+    # session reads whether the owner is still a member of the household.
     await dispatch_loaded_document_notification(
+        session,
         existing,
         NotificationEvent.DUPLICATE,
         document_url_base=get_settings().public_base_url,

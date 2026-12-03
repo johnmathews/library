@@ -38,6 +38,7 @@ from library.schemas import (
     UserPreferences,
     resolve_preferences,
 )
+from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["settings"])
 
@@ -130,11 +131,13 @@ async def get_email_triage_recent_skips(
     (reason in ``SKIP_TRACE_REASONS``) so the payload stays compact — the
     ingested siblings and body bookkeeping entries stay in the row for a
     deeper dig via the database. Secret-free: sender/subject/filenames only.
+    The household worked in's emails only.
     """
     rows = (
         (
             await db.execute(
                 select(EmailSelectionTrace)
+                .where(EmailSelectionTrace.household_id == household_of(db))
                 .order_by(EmailSelectionTrace.created_at.desc(), EmailSelectionTrace.id.desc())
                 .limit(RECENT_SKIPS_LIMIT)
             )

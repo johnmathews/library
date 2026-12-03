@@ -113,13 +113,14 @@ async def test_notify_helper_emits_payload(
     document_id = await make_document(session_factory, "notify-helper")
 
     await notify_document_event(
-        session_factory, document_id, "status_changed", "ocr", title="Hello"
+        session_factory, document_id, "status_changed", "ocr", household_id=1, title="Hello"
     )
 
     await _wait_for(listener, 1)
     assert listener == [
         {
             "document_id": document_id,
+            "household_id": 1,
             "event": "status_changed",
             "status": "ocr",
             "title": "Hello",
@@ -141,3 +142,6 @@ async def test_pipeline_emits_status_changed_notifications(
     statuses = [m["status"] for m in listener if m["event"] == "status_changed"]
     assert statuses == ["ocr", "extract", "markdown", "embed", "indexed"]
     assert all(m["document_id"] == document_id for m in listener)
+    # Every event names the document's household, so the api's broker can
+    # give it to that household's streams alone.
+    assert all(m["household_id"] == 1 for m in listener)

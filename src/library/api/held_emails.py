@@ -8,6 +8,11 @@ its original message in the IMAP Held folder) until a human resolves it:
 "ingest anyway" defers the ``library.jobs.ingest_held_email`` override task,
 "dismiss" flips the row without touching IMAP — the bytes stay recoverable
 forever. See ``library.email_ingest`` for the hold/override semantics.
+
+Every route works in the request's household: the list and its count name it,
+and a row by id loads through ``tenancy.get_in_household``, so another
+household's held email answers 404 exactly like an id no row has. Any member
+may ingest or dismiss.
 """
 
 from typing import Annotated, Literal
@@ -27,6 +32,7 @@ from library.schemas import (
     HeldEmailItem,
     HeldEmailListResponse,
 )
+from library.tenancy import get_in_household, household_of
 
 router: APIRouter = APIRouter(tags=["held-emails"])
 
@@ -74,7 +80,7 @@ def _detail(row: HeldEmail, owner: User | None) -> HeldEmailDetail:
 
 
 async def _get_row_or_404(session: AsyncSession, held_email_id: int) -> HeldEmail:
-    row = await session.get(HeldEmail, held_email_id)
+    row = await get_in_household(session, HeldEmail, held_email_id)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="held email not found")
     return row
@@ -102,8 +108,9 @@ async def list_held_emails(
     Defaults to the open (``held``) rows; resolved rows stay queryable as an
     audit trail via ``?status=ingested|dismissed|all``.
     """
-    query = select(HeldEmail)
-    count_query = select(func.count()).select_from(HeldEmail)
+    in_household = HeldEmail.household_id == household_of(session)
+    query = select(HeldEmail).where(in_household)
+    count_query = select(func.count()).select_from(HeldEmail).where(in_household)
     if status_filter != "all":
         condition = HeldEmail.status == HeldEmailStatus(status_filter)
         query = query.where(condition)

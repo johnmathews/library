@@ -44,15 +44,15 @@ renames, ``PATCH /api/documents/{document_id}`` naming A's sender, recipient
 or tag, and ``matching.recipient``) left when those names, slugs and keys
 became unique per household (migration 0052). ``matching.user`` left when a
 name or a forwarding address resolved only among the members of the household
-worked in, and email sender ownership with it.
-``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
-ledgered in the pass that judges the app's own filters alone.
+worked in, and email sender ownership with it. The jobs routes left when
+they filtered on the household each job names in its arguments, and
+``GET /api/events`` and ``sse`` when every event named its household and the
+broker gave it to that household's streams alone.
+``ledger_bypass.RLS_ONLY`` would keep those the app does not filter itself
+ledgered in the pass that judges the app's own filters alone; it is empty.
 
 Every ledgered id has a probe, and each still leaks here:
 
-- the jobs routes, which read Procrastinate's tables with no household filter;
-- ``GET /api/events`` and ``sse``: the broker hands every payload to every
-  open stream;
 - ``email.routing``: the poll files every message in one configured
   household, whatever it is addressed to.
 """
@@ -71,11 +71,7 @@ RECIPE = Mark.RECIPE
 PENDING = Mark.PENDING
 
 _ENTRIES: dict[str, Mark] = {
-    "GET /api/events": RECIPE,
-    "GET /api/jobs": RECIPE,
-    "GET /api/jobs/task-names": RECIPE,
     "email.routing": RECIPE,
-    "sse": RECIPE,
 }
 
 INITIAL_SNAPSHOT: frozenset[str] = frozenset(
@@ -211,7 +207,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 5
+LEDGER_BASELINE: int = 1
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

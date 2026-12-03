@@ -129,9 +129,14 @@ async def notify_document_event(
     event: str,
     status: str,
     *,
+    household_id: int,
     title: str | None = None,
 ) -> None:
     """Best-effort Postgres NOTIFY so the SSE endpoint can push live updates.
+
+    The payload names the document's household: a NOTIFY reaches every
+    listener, and the api's broker (``library.events_broker``) gives it only
+    to the streams of that household.
 
     Runs on its own short-lived session, fully decoupled from the pipeline's
     unit of work: a NOTIFY failure is isolated to this session (the ``async
@@ -140,7 +145,13 @@ async def notify_document_event(
     guard. Crosses the worker→api process boundary via Postgres itself.
     """
     payload = json.dumps(
-        {"document_id": document_id, "event": event, "status": status, "title": title}
+        {
+            "document_id": document_id,
+            "household_id": household_id,
+            "event": event,
+            "status": status,
+            "title": title,
+        }
     )
     try:
         async with session_factory() as session:
@@ -690,6 +701,9 @@ async def advance_pipeline(
         if document.status in _TERMINAL_STATUSES:
             logger.info("document %s already %s; nothing to do", document_id, document.status)
             return
+        # Read once: the failure path below runs after a rollback, and the
+        # events and pushes it sends must still name the household.
+        household_id = document.household_id
 
         try:
             if document.status is not DocumentStatus.RECEIVED:
@@ -716,6 +730,7 @@ async def advance_pipeline(
                     document.id,
                     "status_changed",
                     document.status.value,
+                    household_id=household_id,
                     title=document.title,
                 )
                 await _run_stage_hook(session, document, document.status)
@@ -724,6 +739,7 @@ async def advance_pipeline(
             await dispatch_document_completion(
                 session_factory,
                 document.id,
+                household_id=household_id,
                 needs_review=document.review_status == ReviewStatus.NEEDS_REVIEW,
                 document_url_base=get_settings().public_base_url,
             )
@@ -740,12 +756,18 @@ async def advance_pipeline(
             )
             await session.commit()
             await notify_document_event(
-                session_factory, document.id, "failed", "failed", title=document.title
+                session_factory,
+                document.id,
+                "failed",
+                "failed",
+                household_id=household_id,
+                title=document.title,
             )
             await dispatch_document_notification(
                 session_factory,
                 document.id,
                 NotificationEvent.PROCESSING_ERROR,
+                household_id=household_id,
                 document_url_base=get_settings().public_base_url,
             )
             logger.exception("document %s failed during %s", document_id, failed_in.value)

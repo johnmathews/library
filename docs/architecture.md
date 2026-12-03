@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: a token or OAuth grant with no household is tied at its first use; §1.5.2: an API token is created for the household worked in, an OAuth connection for the one chosen at consent, and the MCP tools and `money_query`'s sender and list answers filter by household too). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.3 and §1.5.2 re-read against `auth/service.py`, `auth/oauth_provider.py`, `auth/oauth_service.py`, `auth/deps.py`, `mcp_server.py` and `structured_query.py` in the working tree, with the isolation harness run in both passes and `test_household_loads_guard.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.4.1: the event broker gives each event only to the streams of its household; §1.5.2: held mail, the recent email skips, the jobs list and pushes filter by household too). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.4.1's event-stream paragraph and §1.5.2's list of filtered modules re-read against `events_broker.py`, `api/events.py`, `api/jobs.py`, `api/held_emails.py`, `api/settings.py`, `email_ingest.py` and `notifications.py` in the working tree, with the isolation harness run in both passes and `test_household_loads_guard.py`. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -443,11 +443,14 @@ process. They are bridged by Postgres `LISTEN/NOTIFY`: as a document moves
 through the pipeline, `library.jobs.notify_document_event` emits a `NOTIFY` on
 the `library_doc_events` channel (best-effort — a notify failure never strands a
 document). The api process runs a single process-wide events broker
-(`library.events_broker`) that holds *one* `LISTEN` connection and fans each
-notification out in-process to every connected client; the Server-Sent Events
-endpoint (`GET /api/events`, `library.api.events`) just drains a per-client
-queue. SSE Postgres usage is therefore capped at one connection per process
-regardless of how many browser tabs are streaming.
+(`library.events_broker`) that holds *one* `LISTEN` connection and hands each
+notification, in-process, to every connected client of the household the
+notification names (a `NOTIFY` reaches every listener, and row-level security
+does not filter it); the Server-Sent Events endpoint (`GET /api/events`,
+`library.api.events`) just drains a per-client queue. SSE Postgres usage is
+therefore capped at one connection per process regardless of how many browser
+tabs are streaming. A notification that names no household reaches no one
+([jobs-and-notifications.md](jobs-and-notifications.md) §1.2.4).
 
 On the frontend, a Pinia `jobs` store opens one `EventSource`, tracks in-flight
 documents (driving the navbar running-jobs indicator and the live `/jobs` view),
@@ -602,16 +605,23 @@ household, and another household's reads like an id no row has. So do the
 MCP tools (`mcp_server.py`): a document by id loads through
 `get_in_household`, `library_stats` counts the household's documents, and
 `structured_query`'s sender and list answers, behind `money_query` and Ask's
-`query_documents`, name the household as its total does. The admin taxonomy and
+`query_documents`, name the household as its total does. So do held mail and
+the email triage: `api/held_emails.py` and `email_ingest.py` load a held email
+through `get_in_household` and list them by household, the recent skips of
+`api/settings.py` name it, and the email poll, on system sessions, names the
+household in every held-mail and skip-trace read and write. The jobs list
+(`api/jobs.py`) reads Procrastinate's tables, which have no row-level security
+at all, and filters on the household in each job's arguments, and pushes
+(`notifications.py`) go only to a current member of the household. The admin taxonomy and
 currency routes take their advisory locks per household, through `lock_in_household`, as
 `pg_advisory_xact_lock(key, household_id)`. Code that needs the household itself, for a
 list or an aggregate, reads it with `household_of(session)`, which follows the
 same rule as `get_in_household` and raises `NoHouseholdError` with none.
 `tests/test_household_loads_guard.py` fails on any `session.get` on a
-household table in those modules; its list of modules grows as the other
-routers get filters of their own. Until then those routers rely on
-row-level security alone. The isolation suite's `bypass` pass shows which
-([testing.md §1.5](testing.md)).
+household table in those modules. Every route that serves a household's data
+now has filters of its own, so the isolation suite's `bypass` pass, where
+row-level security is out of the way, ledgers nothing that row-level security
+closes ([testing.md §1.5](testing.md)).
 
 **Jobs.** A job that works on one household's data carries `household_id`
 in its arguments and runs its whole body inside `household_context(h)`, so

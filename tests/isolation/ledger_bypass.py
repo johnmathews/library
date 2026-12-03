@@ -18,29 +18,12 @@ from tests.isolation import ledger
 #: the default ledger only by passing its probe there. An id leaves this set
 #: when the app filters it itself, and its probe then passes here too:
 #: ``matching.recipient`` left when a member's own recipient was looked up in
-#: the household worked in, not by user alone.
-RLS_ONLY: frozenset[str] = frozenset(
-    {
-        # The documents, notes and comments routes load their rows through
-        # tenancy.get_in_household and filter their lists by household; the
-        # taxonomy, projects, matters, facets and admin taxonomy routes filter
-        # every select by household as well, and so do the MCP list tools,
-        # which share their services. Ask threads and saved views filter by
-        # household and user; search and the archive context name the
-        # household in every statement, so the MCP search tools and
-        # get_library_context, which share them, are isolated here too. The
-        # MCP tools that read by id load the document through
-        # tenancy.get_in_household, and library_stats and money_query name the
-        # household in every statement, so every MCP tool is isolated here.
-        # held mail: no filter at all.
-        "GET /api/held-emails",
-        "GET /api/held-emails/{held_email_id}",
-        "POST /api/held-emails/{held_email_id}/ingest",
-        "POST /api/held-emails/{held_email_id}/dismiss",
-        # settings: the recent skips select every trace.
-        "GET /api/settings/email-triage/recent-skips",
-    }
-)
+#: the household worked in, not by user alone. The last to leave were the four
+#: held-mail routes and the email-triage recent skips, once they loaded and
+#: listed by household (``tenancy.get_in_household``, ``household_of``). Every
+#: route and tool now has filters of its own, so it is empty: a surface added
+#: later must be isolated by the app from the start.
+RLS_ONLY: frozenset[str] = frozenset()
 
 #: What this pass still expects to leak.
 UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
@@ -49,7 +32,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 10
+LEDGER_BASELINE: int = 1
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

@@ -17,11 +17,13 @@ break. Instead:
   key is gone, a job run for another household once its check is stubbed
   out, and row-level security switched off on one table. Database changes
   happen inside a transaction that is rolled back.
-- Row-level security alone isolates the routes in ``ledger_bypass.RLS_ONLY``
-  in the ``rls`` pass, so their probes (by id, writes and lists) are seen
-  leaking in the ``bypass`` pass, where nothing else isolates them
+- Row-level security alone isolates any route in ``ledger_bypass.RLS_ONLY``
+  in the ``rls`` pass, so its probes (by id, writes and lists) are seen
+  leaking in the ``bypass`` pass, where nothing else isolates it
   (``test_still_leaks`` in ``test_cross_access.py`` and
-  ``test_list_aggregate.py``).
+  ``test_list_aggregate.py``). The set is empty now; each route left it only
+  after its probes had been seen leaking there and its own filter then
+  closed them.
 """
 
 import importlib.util

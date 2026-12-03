@@ -17,6 +17,13 @@ The module has two layers:
   fully best-effort: any failure is logged and swallowed so it can never fail
   the pipeline job or an ingest request (mirroring
   ``library.jobs.notify_document_event``).
+
+**Only members are told.** Every dispatcher names the household the document
+or the email is in, and sends only to a user who is a member of it now. An
+uploader who has left the household, or been removed, hears nothing more of
+its documents. The membership is read with explicit household predicates,
+never left to row-level security: the email poll runs on system sessions,
+which it does not bind.
 """
 
 from __future__ import annotations
@@ -25,10 +32,12 @@ import logging
 from dataclasses import dataclass
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
 
 from library.document_reads import document_web_url
-from library.models import Document, User
+from library.models import Document, HouseholdMembership, User
 from library.schemas import NotificationEvent, get_notification_credentials
 
 logger = logging.getLogger(__name__)
@@ -242,11 +251,33 @@ def _document_label(document: Document) -> str:
     return f"Document {document.id}"
 
 
+async def is_member(session: AsyncSession, user_id: int, household_id: int) -> bool:
+    """Whether ``user_id`` is a member of ``household_id`` now."""
+    found = await session.execute(
+        select(HouseholdMembership.user_id).where(
+            HouseholdMembership.user_id == user_id,
+            HouseholdMembership.household_id == household_id,
+        )
+    )
+    return found.first() is not None
+
+
+async def _member(session: AsyncSession, user_id: int, household_id: int) -> User | None:
+    """The user ``user_id`` if they are a member of ``household_id`` now, else ``None``."""
+    found = await session.execute(
+        select(User)
+        .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
+        .where(User.id == user_id, HouseholdMembership.household_id == household_id)
+    )
+    return found.scalar_one_or_none()
+
+
 def _target_from_document(document: Document) -> _OwnerTarget | None:
     """Build a target from an already-loaded document (``uploader`` populated).
 
     ``None`` when there's nobody to notify: no owner, or the owner has no
-    send-ready notification settings.
+    send-ready notification settings. The caller has checked the owner is a
+    member of the document's household.
     """
     if document.uploader is None:
         return None
@@ -266,11 +297,24 @@ def _target_from_document(document: Document) -> _OwnerTarget | None:
 async def _resolve_target(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: int,
+    household_id: int,
 ) -> _OwnerTarget | None:
-    """Load the document + owner on a short-lived session; ``None`` if nobody."""
+    """Load the document + owner on a short-lived session; ``None`` if nobody.
+
+    Nobody, too, when the document is not in ``household_id`` or its owner
+    is no longer a member of it.
+    """
     async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        if document is None:
+        document = (
+            await session.execute(
+                select(Document)
+                .where(Document.id == document_id, Document.household_id == household_id)
+                .options(selectinload(Document.uploader))
+            )
+        ).scalar_one_or_none()
+        if document is None or document.uploader_id is None:
+            return None
+        if not await is_member(session, document.uploader_id, household_id):
             return None
         return _target_from_document(document)
 
@@ -315,18 +359,20 @@ async def dispatch_document_notification(
     document_id: int,
     kind: NotificationEvent,
     *,
+    household_id: int,
     document_url_base: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> bool:
     """Best-effort: push ``kind`` to the document owner if they opted in.
 
-    Loads the document and its owner on a short-lived session (decoupled from
-    the caller's unit of work), checks the owner's notification settings, and
-    sends at most one Pushover message. Returns ``True`` if a message was sent.
-    Never raises — every failure is logged and swallowed.
+    Loads the document of ``household_id`` and its owner on a short-lived
+    session (decoupled from the caller's unit of work), checks the owner is a
+    member of the household and their notification settings, and sends at most
+    one Pushover message. Returns ``True`` if a message was sent. Never raises
+    — every failure is logged and swallowed.
     """
     try:
-        target = await _resolve_target(session_factory, document_id)
+        target = await _resolve_target(session_factory, document_id, household_id)
         if target is None or kind not in target.events:
             return False
         return await _send_for_target(
@@ -343,6 +389,7 @@ async def dispatch_document_notification(
 
 
 async def dispatch_loaded_document_notification(
+    session: AsyncSession,
     document: Document,
     kind: NotificationEvent,
     *,
@@ -353,9 +400,15 @@ async def dispatch_loaded_document_notification(
 
     For callers that already hold the document and don't run inside the worker
     pipeline — notably the ingest-time ``duplicate`` event, which never enters
-    the pipeline and so has no worker job to notify from. Never raises.
+    the pipeline and so has no worker job to notify from. ``session`` reads
+    whether the owner is still a member of the document's household. Never
+    raises.
     """
     try:
+        if document.uploader_id is None or not await is_member(
+            session, document.uploader_id, document.household_id
+        ):
+            return False
         target = _target_from_document(document)
         if target is None or kind not in target.events:
             return False
@@ -388,6 +441,7 @@ async def dispatch_attachments_dropped_notification(
     session_factory: async_sessionmaker[AsyncSession],
     owner_id: int | None,
     *,
+    household_id: int,
     subject: str | None,
     filenames: list[str | None],
     document_url_base: str | None = None,
@@ -398,14 +452,15 @@ async def dispatch_attachments_dropped_notification(
     Unlike the document-centric dispatchers this has *no* document (the content
     never became a row), so it resolves the owner's credentials directly and
     reuses the ``processing_error`` opt-in (a dropped attachment is a processing
-    problem) at high priority. Returns ``True`` if a message was sent; never
-    raises — mirrors the other dispatchers.
+    problem) at high priority. Only while the owner is a member of
+    ``household_id``, the household the email was filed into. Returns ``True``
+    if a message was sent; never raises — mirrors the other dispatchers.
     """
     if owner_id is None or not filenames:
         return False
     try:
         async with session_factory() as session:
-            owner = await session.get(User, owner_id)
+            owner = await _member(session, owner_id, household_id)
             if owner is None:
                 return False
             creds = get_notification_credentials(owner.preferences)
@@ -452,6 +507,7 @@ async def dispatch_email_held_notification(
     session_factory: async_sessionmaker[AsyncSession],
     owner_id: int | None,
     *,
+    household_id: int,
     subject: str | None,
     reason: str | None,
     held_url_base: str | None = None,
@@ -461,7 +517,9 @@ async def dispatch_email_held_notification(
 
     Like :func:`dispatch_attachments_dropped_notification` this has no document
     (nothing was ingested — that is the point of a hold), so it resolves the
-    owner's credentials directly. Opt-in via the dedicated ``email_held``
+    owner's credentials directly, and only while the owner is a member of
+    ``household_id``, the household holding the email. Opt-in via the
+    dedicated ``email_held``
     event, at normal priority (a hold is review work, not an error). The link
     goes to the held-emails review queue (``{held_url_base}/held-emails``).
     Returns ``True`` if a message was sent; never raises — a Pushover outage
@@ -471,7 +529,7 @@ async def dispatch_email_held_notification(
         return False
     try:
         async with session_factory() as session:
-            owner = await session.get(User, owner_id)
+            owner = await _member(session, owner_id, household_id)
             if owner is None:
                 return False
             creds = get_notification_credentials(owner.preferences)
@@ -510,6 +568,7 @@ async def dispatch_document_completion(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: int,
     *,
+    household_id: int,
     needs_review: bool,
     document_url_base: str | None = None,
     client: httpx.AsyncClient | None = None,
@@ -518,11 +577,12 @@ async def dispatch_document_completion(
 
     Decision (one push, never two): if the document needs review *and* the
     owner opted into ``needs_review``, send that; otherwise fall back to the
-    ``document_success`` push if they opted into it. Returns ``True`` if a
+    ``document_success`` push if they opted into it. Only to an owner who is a
+    member of ``household_id``, the document's household. Returns ``True`` if a
     message was sent. Never raises.
     """
     try:
-        target = await _resolve_target(session_factory, document_id)
+        target = await _resolve_target(session_factory, document_id, household_id)
         if target is None:
             return False
         if needs_review and NotificationEvent.NEEDS_REVIEW in target.events:

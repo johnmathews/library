@@ -2920,17 +2920,18 @@ async def test_notify_dropped_integration(
         ],
     )
     mailbox = FakeMailBox([mail_message(raw, uid="122")])
-    recorded: list[tuple[int | None, str | None, list[str | None]]] = []
+    recorded: list[tuple[int | None, int, str | None, list[str | None]]] = []
 
     async def spy_dispatch(
         session_factory_: object,
         owner: int | None,
         *,
+        household_id: int,
         subject: str | None,
         filenames: list[str | None],
         document_url_base: str | None,
     ) -> None:
-        recorded.append((owner, subject, filenames))
+        recorded.append((owner, household_id, subject, filenames))
 
     monkeypatch.setattr(
         "library.email_ingest.dispatch_attachments_dropped_notification", spy_dispatch
@@ -2938,7 +2939,8 @@ async def test_notify_dropped_integration(
 
     summary = await poll_mailbox_async(settings, session_factory, mailbox_factory=lambda: mailbox)
 
-    assert recorded == [(owner_id, f"notify {tag}", ["secret.docx"])]
+    # The push names the household the message was filed into (1, the poll's).
+    assert recorded == [(owner_id, 1, f"notify {tag}", ["secret.docx"])]
     assert summary.attachments_dropped == 1
     assert mailbox.moved == [("122", PROCESSED_FOLDER)]
 
@@ -3103,6 +3105,7 @@ async def test_move_failure_message_retried_without_duplicates_or_repeat_notific
         session_factory_: object,
         owner: int | None,
         *,
+        household_id: int,
         subject: str | None,
         filenames: list[str | None],
         document_url_base: str | None,

@@ -93,6 +93,7 @@ async def _emit(world: World, emission: Emission) -> None:
             emission.document_id,
             "status_changed",
             "indexed",
+            household_id=emission.household_id,
             title=emission.title,
         )
 
@@ -188,7 +189,7 @@ def _broker_stream(
 
     async def run() -> int:
         with household_context(household_id):
-            stream = document_event_stream(_broker(world))
+            stream = document_event_stream(_broker(world), household_id=household_id)
             try:
                 while not closed.is_set():
                     next_event = asyncio.ensure_future(stream.__anext__())
