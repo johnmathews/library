@@ -36,7 +36,9 @@ from library.auth.service import (
 from library.config import get_settings
 from library.db import get_session
 from library.models import ApiToken, Household, User
+from library.models import Session as SessionModel
 from library.schemas import (
+    ActiveHouseholdIn,
     ActiveHouseholdOut,
     LoginRequest,
     TokenCreatedResponse,
@@ -73,7 +75,7 @@ async def _active_household(
     return ActiveHouseholdOut(id=household.id, name=household.name, role=members[household_id])
 
 
-async def _user_out(db: AsyncSession, user: User, credential: object) -> UserOut:
+async def user_out(db: AsyncSession, user: User, credential: object) -> UserOut:
     return UserOut(
         id=user.id,
         username=user.username,
@@ -159,7 +161,7 @@ async def login(
         samesite="lax",
     )
     # A new session has chosen no household yet: the user's only one, if any.
-    return await _user_out(db, user, None)
+    return await user_out(db, user, None)
 
 
 @router.post(
@@ -194,7 +196,47 @@ async def me(
 
     Also with no household to work in: ``active_household`` is then null.
     """
-    return await _user_out(db, user, getattr(request.state, "credential", None))
+    return await user_out(db, user, getattr(request.state, "credential", None))
+
+
+@router.post(
+    "/auth/active-household",
+    response_model=UserOut,
+    summary="Choose the household this browser session works in",
+    responses={
+        403: {"description": "You are not a member of that household"},
+        409: {"description": "An API token is bound to its household and cannot switch"},
+    },
+)
+async def choose_active_household(
+    request: Request,
+    payload: ActiveHouseholdIn,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> UserOut:
+    """Switch this browser session to another of your households; returns ``/auth/me``.
+
+    Only a member switches to a household, and only a browser session
+    switches: an API token works in the one household it was issued for, so
+    it gets a ``409``. The web app reloads after switching (docs/frontend.md).
+    """
+    credential = getattr(request.state, "credential", None)
+    if not isinstance(credential, SessionModel):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An API token works in the one household it was issued for and cannot "
+            "switch. Create a token while working in the household you want.",
+        )
+    members = await memberships_of(db, user.id)
+    if payload.household_id not in members:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a member of that household, so you cannot work in it. "
+            "Ask one of its owners or admins for an invite.",
+        )
+    credential.active_household_id = payload.household_id
+    await db.commit()
+    return await user_out(db, user, credential)
 
 
 @router.get(

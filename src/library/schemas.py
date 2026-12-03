@@ -1113,6 +1113,14 @@ class EmailRecentSkipsOut(BaseModel):
     recent_skips: list[EmailRecentSkipOut]
 
 
+class ActiveHouseholdIn(BaseModel):
+    """Body of POST /api/auth/active-household."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: int = Field(ge=1, description="A household you are a member of.")
+
+
 class ActiveHouseholdOut(BaseModel):
     """The household the user's requests work in, and their role there."""
 

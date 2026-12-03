@@ -389,6 +389,106 @@ def test_create_user_joins_household_one(
     assert rows == [(1, role)]
 
 
+@pytest.mark.usefixtures("created_households")
+def test_create_user_in_a_new_household_they_own(
+    admin_client: TestClient, api_database_url: str
+) -> None:
+    """The user owns the new household; their recipient is there, not in household 1."""
+    username = f"hh-{uuid.uuid4().hex[:8]}"
+    created = admin_client.post(
+        "/api/admin/users",
+        json={
+            "username": username,
+            "password": "a-strong-pw-12345",
+            "display_name": "Founder Example",
+            "new_household_name": "Example household",
+        },
+    )
+    assert created.status_code == 201, created.text
+    household_id = created.json()["household_id"]
+    assert household_id != 1
+    assert created.json()["household_role"] == "owner"
+    assert fetch_all(
+        api_database_url,
+        "SELECT m.household_id, m.role FROM household_memberships m "
+        "JOIN users u ON u.id = m.user_id WHERE u.username = :username",
+        username=username,
+    ) == [(household_id, "owner")]
+    recipients = fetch_all(
+        api_database_url,
+        "SELECT r.household_id FROM recipients r JOIN users u ON u.id = r.user_id "
+        "WHERE u.username = :username",
+        username=username,
+    )
+    assert recipients == [(household_id,)]
+    [(name, kinds)] = fetch_all(
+        api_database_url,
+        "SELECT h.name, (SELECT count(*) FROM kinds k WHERE k.household_id = h.id) "
+        "FROM households h WHERE h.id = :h",
+        h=household_id,
+    )
+    assert (name, kinds) == ("Example household", 15)
+    assert "Founder Example" not in _recipients(admin_client)
+
+
+@pytest.mark.usefixtures("created_households")
+def test_create_user_in_an_existing_household_with_a_role(
+    admin_client: TestClient, api_database_url: str
+) -> None:
+    founder = admin_client.post(
+        "/api/admin/users",
+        json={
+            "username": f"hh-{uuid.uuid4().hex[:8]}",
+            "password": "a-strong-pw-12345",
+            "new_household_name": "Second example",
+        },
+    ).json()
+    household_id = founder["household_id"]
+    username = f"hh-{uuid.uuid4().hex[:8]}"
+    created = admin_client.post(
+        "/api/admin/users",
+        json={
+            "username": username,
+            "password": "a-strong-pw-12345",
+            "household_id": household_id,
+            "role": "viewer",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert (created.json()["household_id"], created.json()["household_role"]) == (
+        household_id,
+        "viewer",
+    )
+    recipients = fetch_all(
+        api_database_url,
+        "SELECT r.household_id FROM recipients r JOIN users u ON u.id = r.user_id "
+        "WHERE u.username = :username",
+        username=username,
+    )
+    assert recipients == [(household_id,)]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"new_household_name": "Both", "household_id": 1},
+        {"household_id": 999_999_999},
+        {"new_household_name": "Founder", "role": "member"},
+        {"new_household_name": "   "},
+        {"household": 1},
+    ],
+)
+def test_create_user_household_choice_422(
+    admin_client: TestClient, extra: dict[str, object]
+) -> None:
+    username = f"hh-{uuid.uuid4().hex[:8]}"
+    created = admin_client.post(
+        "/api/admin/users", json={"username": username, "password": "a-strong-pw-12345", **extra}
+    )
+    assert created.status_code == 422, created.text
+    assert username not in {u["username"] for u in admin_client.get("/api/admin/users").json()}
+
+
 def test_create_user_recipient_falls_back_to_username(admin_client: TestClient) -> None:
     """With no display name, the auto-created recipient is named by username."""
     created = admin_client.post(

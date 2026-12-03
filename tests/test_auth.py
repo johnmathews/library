@@ -208,6 +208,25 @@ def test_me_answers_with_no_household_to_work_in(
     assert response.json()["is_operator"] is True
 
 
+def test_choosing_the_active_household_needs_a_signed_in_member(
+    api_database_url: str, anon_client: TestClient
+) -> None:
+    """Signed out: 401. Signed in: the household must be one of yours, and
+    ``/api/auth/me`` then names it (docs/api.md §1.9.5)."""
+    assert (
+        anon_client.post("/api/auth/active-household", json={"household_id": 1}).status_code == 401
+    )
+    user = create_user(api_database_url)
+    login(anon_client, user)
+    chosen = anon_client.post("/api/auth/active-household", json={"household_id": 1})
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["active_household"]["id"] == 1
+    assert anon_client.get("/api/auth/me").json()["active_household"]["id"] == 1
+    assert (
+        anon_client.post("/api/auth/active-household", json={"household_id": 0}).status_code == 422
+    )
+
+
 def test_me_includes_default_preferences(api_client: TestClient) -> None:
     body = api_client.get("/api/auth/me").json()
     assert body["preferences"]["dashboard_fields"] == [

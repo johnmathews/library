@@ -92,8 +92,8 @@ def expected(access: Access, caller: Caller, action: str) -> str:
     if access is Access.OPERATOR:
         if not caller.is_operator:
             return operator_refusal(action)
-        # Operator routes still run in the operator's household.
-        return NO_HOUSEHOLD_DETAIL if caller.role is None else PASS
+        # Operator routes need no household: an operator in none reaches them.
+        return PASS
     if caller.role is None:
         return NO_HOUSEHOLD_DETAIL
     minimum = HOUSEHOLD_MINIMUM[access]

@@ -1,0 +1,581 @@
+"""Households: yours, the one you work in, its members, and invites (docs/api.md §1.26).
+
+Two routers:
+
+- ``account_router``, included without a household (like ``/api/auth``): the
+  households you belong to (``GET``/``POST /api/households``), and opening and
+  accepting an invite to one you are not in yet (``/api/invites/*``). Each is
+  ``SELF`` in the route policy.
+- ``router``, in the household router: the household the request works in
+  (``/api/household``), its members and its invites. Who may call each is the
+  route policy's (``auth/route_policy.py``); which member an admin may manage
+  is ``households.service.management_refusal`` (docs/admin.md §1.1.4).
+
+Switching the household a browser session works in is ``POST
+/api/auth/active-household`` (``api/auth.py``).
+"""
+
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from library.auth.deps import (
+    HouseholdAccess,
+    choose_household,
+    current_household_access,
+    current_user,
+    memberships_of,
+)
+from library.config import get_settings
+from library.db import get_session
+from library.households import invites as invite_service
+from library.households.service import (
+    MAX_HOUSEHOLD_NAME,
+    AlreadyMemberError,
+    LastOwnerError,
+    ManagementRefused,
+    Member,
+    NotAMemberError,
+    create_household,
+    leave_household,
+    list_members,
+    remove_member,
+    set_role,
+)
+from library.models import INVITE_ROLES, Household, HouseholdInvite, HouseholdRole, User
+
+account_router: APIRouter = APIRouter(tags=["households"])
+router: APIRouter = APIRouter(tags=["households"])
+
+HouseholdName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_HOUSEHOLD_NAME)
+]
+
+#: A token as the create response gives it: 43 URL-safe characters. Bounded
+#: so a request cannot make the server hash megabytes.
+InviteToken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
+# ------------------------------------------------------------------ schemas
+
+
+class HouseholdMembershipOut(BaseModel):
+    """One of your households, your role there, and whether this credential works in it."""
+
+    id: int
+    name: str
+    role: HouseholdRole
+    active: bool = Field(
+        description="Whether requests with this session or token work in this household now."
+    )
+
+
+class HouseholdCreate(BaseModel):
+    """Body of POST /api/households."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: HouseholdName
+
+
+class HouseholdOut(BaseModel):
+    """The household the request works in, and your role there."""
+
+    id: int
+    name: str
+    created_at: datetime
+    role: HouseholdRole
+
+
+class HouseholdUpdate(BaseModel):
+    """Body of PATCH /api/household."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: HouseholdName
+
+
+class MemberOut(BaseModel):
+    """A member of the household."""
+
+    user_id: int
+    username: str
+    display_name: str
+    role: HouseholdRole
+    joined_at: datetime
+
+
+class MemberUpdate(BaseModel):
+    """Body of PATCH /api/household/members/{user_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: HouseholdRole
+
+
+class LeaveIn(BaseModel):
+    """Body of POST /api/household/leave: the household you mean to leave.
+
+    Named, not implied, so a request made while another tab switched the
+    session to another household leaves neither.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: int = Field(ge=1)
+
+
+class InviteCreate(BaseModel):
+    """Body of POST /api/household/invites."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+    role: HouseholdRole = Field(
+        default=HouseholdRole.MEMBER, description="admin, member or viewer: never owner."
+    )
+
+
+class InviteOut(BaseModel):
+    """A pending invite, as the household's admins see it. Never the token."""
+
+    id: int
+    email: str
+    role: HouseholdRole
+    created_at: datetime
+    expires_at: datetime
+    invited_by_user_id: int | None
+
+
+class InviteCreatedOut(InviteOut):
+    """A new invite: with its token and link, shown this once and never again."""
+
+    token: str = Field(description="The secret: shown once. Only its hash is stored.")
+    url: str = Field(
+        description="The link to pass on. Absolute when LIBRARY_PUBLIC_BASE_URL is set; the "
+        "token is in the fragment (#token=...), which browsers never send to a server."
+    )
+
+
+class InviteTokenIn(BaseModel):
+    """Body of POST /api/invites/preview and /api/invites/accept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: InviteToken
+
+
+class InvitePreviewOut(BaseModel):
+    """What an invite offers: the household's name and the role. Nothing else of the household."""
+
+    household_name: str
+    role: HouseholdRole
+    expires_at: datetime
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _member_out(member: Member) -> MemberOut:
+    return MemberOut(
+        user_id=member.user_id,
+        username=member.username,
+        display_name=member.display_name,
+        role=member.role,
+        joined_at=member.joined_at,
+    )
+
+
+def _invite_out(invite: HouseholdInvite) -> InviteOut:
+    return InviteOut(
+        id=invite.id,
+        email=invite.email,
+        role=HouseholdRole(invite.role),
+        created_at=invite.created_at,
+        expires_at=invite.expires_at,
+        invited_by_user_id=invite.invited_by_user_id,
+    )
+
+
+async def _household(db: AsyncSession, household_id: int) -> Household:
+    found = (
+        await db.execute(select(Household).where(Household.id == household_id))
+    ).scalar_one_or_none()
+    if found is None:  # the membership's foreign key makes this unreachable
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
+    return found
+
+
+async def _memberships_out(
+    db: AsyncSession, user: User, credential: object
+) -> list[HouseholdMembershipOut]:
+    members = await memberships_of(db, user.id)
+    if not members:
+        return []
+    try:
+        active: int | None = choose_household(members, credential)
+    except HTTPException:
+        active = None
+    households = (
+        (
+            await db.execute(
+                select(Household)
+                .where(Household.id.in_(members))
+                .order_by(Household.name, Household.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        HouseholdMembershipOut(
+            id=household.id,
+            name=household.name,
+            role=members[household.id],
+            active=household.id == active,
+        )
+        for household in households
+    ]
+
+
+def _membership_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, NotAMemberError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error))
+    if isinstance(error, ManagementRefused):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error))
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
+
+
+# ------------------------------------------------- your households (no household)
+
+
+@account_router.get(
+    "/households",
+    response_model=list[HouseholdMembershipOut],
+    summary="List your households",
+)
+async def list_my_households(
+    request: Request,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> list[HouseholdMembershipOut]:
+    """Every household you belong to, by name, with your role and which one you work in."""
+    return await _memberships_out(db, user, getattr(request.state, "credential", None))
+
+
+@account_router.post(
+    "/households",
+    response_model=HouseholdMembershipOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a household",
+)
+async def create_my_household(
+    request: Request,
+    payload: HouseholdCreate,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdMembershipOut:
+    """A new household with you as its owner, its default kinds and vocabulary, and your recipient.
+
+    The session does not switch to it: switch with
+    ``POST /api/auth/active-household`` (a user in no other household works in
+    it at once).
+    """
+    household = await create_household(db, user.id, payload.name)
+    await db.commit()
+    created = [
+        out
+        for out in await _memberships_out(db, user, getattr(request.state, "credential", None))
+        if out.id == household.id
+    ]
+    return created[0]
+
+
+@account_router.post(
+    "/invites/preview",
+    response_model=InvitePreviewOut,
+    summary="See what an invite offers",
+    responses={
+        404: {"description": "No invite has this token"},
+        410: {"description": "The invite was used or withdrawn, or has expired"},
+    },
+)
+async def preview_invite(
+    payload: InviteTokenIn,
+    _user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> InvitePreviewOut:
+    """The household's name, the role and the expiry; nothing else of the household.
+
+    The token is in the body, not the path, so it stays out of access logs.
+    """
+    found = await invite_service.find_invite(db, payload.token)
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No invite has this link. Check it was copied whole.",
+        )
+    if found.state is not invite_service.InviteState.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail=str(invite_service.InviteUnusableError(found.state)),
+        )
+    household = await _household(db, found.household_id)
+    return InvitePreviewOut(
+        household_name=household.name, role=found.role, expires_at=found.expires_at
+    )
+
+
+@account_router.post(
+    "/invites/accept",
+    response_model=HouseholdMembershipOut,
+    summary="Accept an invite",
+    responses={
+        403: {"description": "The invite is for another email address"},
+        404: {"description": "No invite has this token"},
+        409: {"description": "You are already a member of that household"},
+        410: {"description": "The invite was used or withdrawn, or has expired"},
+    },
+)
+async def accept_invite(
+    request: Request,
+    payload: InviteTokenIn,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdMembershipOut:
+    """Join the invite's household with its role. The session does not switch to it."""
+    try:
+        member = await invite_service.accept_invite(db, payload.token, user)
+    except invite_service.InviteNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from None
+    except invite_service.InviteUnusableError as error:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(error)) from None
+    except invite_service.InviteEmailMismatchError as error:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from None
+    except AlreadyMemberError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
+    household_id = member.household_id
+    await db.commit()
+    joined = [
+        out
+        for out in await _memberships_out(db, user, getattr(request.state, "credential", None))
+        if out.id == household_id
+    ]
+    return joined[0]
+
+
+# -------------------------------------------------- the household worked in
+
+
+@router.get("/household", response_model=HouseholdOut, summary="The household you work in")
+async def get_household(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdOut:
+    """Its name and your role there."""
+    household = await _household(db, access.household_id)
+    return HouseholdOut(
+        id=household.id, name=household.name, created_at=household.created_at, role=access.role
+    )
+
+
+@router.patch("/household", response_model=HouseholdOut, summary="Rename the household")
+async def rename_household(
+    payload: HouseholdUpdate,
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdOut:
+    household = await _household(db, access.household_id)
+    household.name = payload.name
+    await db.commit()
+    return HouseholdOut(
+        id=household.id, name=household.name, created_at=household.created_at, role=access.role
+    )
+
+
+@router.get(
+    "/household/members", response_model=list[MemberOut], summary="List the household's members"
+)
+async def get_members(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> list[MemberOut]:
+    """Every member, earliest to join first, with their role."""
+    return [_member_out(member) for member in await list_members(db, access.household_id)]
+
+
+@router.patch(
+    "/household/members/{user_id}",
+    response_model=MemberOut,
+    summary="Change a member's role",
+    responses={
+        403: {"description": "Your role does not let you change this member's role to that"},
+        404: {"description": "No such member of this household"},
+        409: {"description": "They are the household's only owner"},
+    },
+)
+async def change_member_role(
+    user_id: int,
+    payload: MemberUpdate,
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> MemberOut:
+    """Owners change anyone's role; admins change members' and viewers' (docs/admin.md §1.1.4)."""
+    try:
+        await set_role(
+            db, access.household_id, actor_user_id=user.id, user_id=user_id, role=payload.role
+        )
+    except (NotAMemberError, ManagementRefused, LastOwnerError) as error:
+        raise _membership_http_error(error) from None
+    await db.commit()
+    changed = [m for m in await list_members(db, access.household_id) if m.user_id == user_id]
+    return _member_out(changed[0])
+
+
+@router.delete(
+    "/household/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a member",
+    responses={
+        400: {"description": "That is you: leave instead"},
+        403: {"description": "Your role does not let you remove this member"},
+        404: {"description": "No such member of this household"},
+        409: {"description": "They are the household's only owner"},
+    },
+)
+async def delete_member(
+    user_id: int,
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Remove them, revoke their API tokens and connected apps for this household."""
+    if user_id == user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That is you. To leave the household, use POST /api/household/leave.",
+        )
+    try:
+        await remove_member(db, access.household_id, actor_user_id=user.id, user_id=user_id)
+    except (NotAMemberError, ManagementRefused, LastOwnerError) as error:
+        raise _membership_http_error(error) from None
+    await db.commit()
+
+
+@router.post(
+    "/household/leave",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Leave the household",
+    responses={
+        409: {"description": "You are its only owner, or you work in another household now"}
+    },
+)
+async def leave(
+    payload: LeaveIn,
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Leave the household you work in; your API tokens and connected apps for it are revoked.
+
+    The body names it (``household_id``), and must name the household this
+    request works in.
+    """
+    if payload.household_id != access.household_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"You are working in household {access.household_id}, not "
+            f"{payload.household_id}. Switch to the household you mean to leave first.",
+        )
+    try:
+        await leave_household(db, access.household_id, user.id)
+    except (NotAMemberError, LastOwnerError) as error:
+        raise _membership_http_error(error) from None
+    await db.commit()
+
+
+@router.get(
+    "/household/invites", response_model=list[InviteOut], summary="List the pending invites"
+)
+async def get_invites(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> list[InviteOut]:
+    """Invites neither accepted, withdrawn nor expired, newest first. Never their tokens."""
+    return [
+        _invite_out(invite)
+        for invite in await invite_service.pending_invites(db, access.household_id)
+    ]
+
+
+@router.post(
+    "/household/invites",
+    response_model=InviteCreatedOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Invite someone to the household",
+    responses={422: {"description": "Not an email address, or the role is owner"}},
+)
+async def create_invite(
+    payload: InviteCreate,
+    user: Annotated[User, Depends(current_user)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> InviteCreatedOut:
+    """A pending invite for seven days. The token and link are in this response only.
+
+    No mail is sent yet: pass the link on yourself.
+    """
+    email = invite_service.normalise_email(payload.email)
+    if email is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="That does not look like an email address.",
+        )
+    if payload.role not in INVITE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="An invite can make someone an admin, member or viewer. To make someone "
+            "an owner, invite them, then change their role once they have joined.",
+        )
+    token, invite = await invite_service.create_invite(
+        db, access.household_id, email=email, role=payload.role, invited_by_user_id=user.id
+    )
+    await db.commit()
+    await db.refresh(invite)
+    return InviteCreatedOut(
+        **_invite_out(invite).model_dump(),
+        token=token,
+        url=invite_service.invite_link(token, get_settings().public_base_url),
+    )
+
+
+@router.delete(
+    "/household/invites/{invite_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Withdraw an invite",
+    responses={
+        404: {"description": "No such invite in this household"},
+        409: {"description": "It has already been accepted"},
+    },
+)
+async def revoke_invite(
+    invite_id: int,
+    _access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Its link stops working at once. Withdrawing one already withdrawn or expired is a no-op."""
+    try:
+        await invite_service.revoke_invite(db, invite_id)
+    except invite_service.InviteNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from None
+    except invite_service.InviteUnusableError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="That invite has already been accepted. To undo it, remove the member.",
+        ) from None
+    await db.commit()

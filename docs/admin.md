@@ -1,8 +1,8 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1: the operator, who runs the instance, and the household roles `owner`, `admin`, `member` and `viewer` are two separate things; one table, `auth/route_policy.py`, says what each route needs, §1.1.3 lists it, and the `403` texts say what was refused, why and who can do it; §1.2: creating projects, matters, kinds, senders, recipients, facets and facet values is for members, renaming, merging and deleting them, permanent delete and the currency routes for household admins, and the system pages, accounts, FX rate writes and LLM backends for the operator; §1.3: the Admin link shows for the operator and for household admins, each seeing their own tabs). Earlier the same day (§1.2.1: a new household's only recipient is its founder's; §1.2.4: a user has a recipient in each household they belong to, at most one each, and dual-name matching looks only at the members of the document's household). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.1 to §1.3 read against `auth/deps.py`, `auth/route_policy.py`, `app.py`, `api/auth.py`, `api/settings.py`, `api/projects.py`, `api/matters.py` and the frontend's `stores/auth.ts`, `router/index.ts`, `AppSidebar.vue` and `AdminView.vue` in the working tree, with `test_route_policy.py` (every route for every role), `test_auth.py`, `test_admin_api.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
-**Covers:** src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
+**Covers:** src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py
 
 Library has two kinds of authority, and they do not mix:
 
@@ -29,10 +29,10 @@ can still run. `is_admin` stays on `GET /api/auth/me`, with the same value,
 for one release, for clients that read it.
 
 An operator reaches a household's data only as a member of it, with that
-membership's role. The operator routes themselves still run in a household
-the operator belongs to, like every route under `/api` except the account and
-OAuth ones ([api.md §1.9.5](api.md)): an operator who belongs to no household
-gets the no-household `403` there too.
+membership's role. The operator routes need no household: an operator who
+belongs to none reaches them, and sees no household's rows there (row-level
+security shows a request in no household none). An operator who is in a
+household works in it on those routes too, as on every other.
 
 The operator is set from the host (there is no self-service signup):
 
@@ -44,6 +44,35 @@ library user set-admin alice --revoke
 # or create one directly (they also become an owner of household 1)
 library user add alice --admin
 ```
+
+`library user add` puts the new user in exactly one household, and makes
+their recipient there:
+
+```bash
+library user add alice --new-household "Example household"  # a new one; alice owns it
+library user add bob --household-of alice                   # alice's only household
+library user add carol --household 2 --role viewer          # an existing one, by id
+library user add dave                                       # household 1, as before
+```
+
+With `--household-of` or `--household` the role is `--role` (`viewer`,
+`member`, `admin` or `owner`), by default `owner` with `--admin` and
+`member` without. Whoever founds a household owns it. `--household-of` a user
+in several households is refused: pass `--household`. `POST
+/api/admin/users` takes the same choice ([api.md §1.18](api.md)).
+
+Two more commands manage households from the host:
+
+```bash
+library household list                                     # id, name, members, owners
+library household add-member bob --household 2 --role admin  # or --household-of alice
+```
+
+These operator commands run on the system role, which must have
+`BYPASSRLS`: on any other they stop with the same explanation the api and
+the worker give at startup ([deployment.md §1.1.3](deployment.md)), rather
+than find no household and do nothing. `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`
+turns that into a warning.
 
 `library user list` shows each account's flag and active state.
 
@@ -71,13 +100,17 @@ the token's, or the user's only one), and its role there is what counts.
   senders, recipients, facet values, projects and matters, and adds facet
   aliases), deletes documents permanently, and lists and renames the
   household's currencies.
-- **owner** can do everything an admin can. Nothing yet needs an owner in
-  particular; managing members will.
+- **admin** also manages the household's members and invites: invites
+  people, and changes the role of or removes its members and viewers (§1.1.4).
+- **owner** can do everything an admin can, and also manages admins and
+  other owners, and makes people owners.
 
 A user created as the operator (`library user add --admin`, or
-`POST /api/admin/users` with `is_admin`) becomes an owner of household 1;
-anyone else a member. So the operator of an existing instance, an owner of
-household 1, keeps every capability.
+`POST /api/admin/users` with `is_admin`) becomes an owner of the existing
+household they join (household 1 unless another is named); anyone else a
+member, unless a role is given. Whoever founds a new household owns it. So
+the operator of an existing instance, an owner of household 1, keeps every
+capability.
 
 ### 1.1.3 Who may call what
 
@@ -107,12 +140,51 @@ enforces:
 
 <!-- route-policy:start -->
 - **public** (13): `GET /openapi.json`, `GET /docs`, `GET /docs/oauth2-redirect`, `GET /redoc`, `GET /healthz`, `GET /metrics`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration/mcp`, `GET /.well-known/openid-configuration`, `POST /api/auth/login`
-- **self** (16): `POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/tokens`, `POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`, `GET /api/oauth/requests/{request_id}`, `POST /api/oauth/requests/{request_id}/approve`, `POST /api/oauth/requests/{request_id}/deny`, `GET /api/oauth/grants`, `DELETE /api/oauth/grants/{grant_id}`, `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/ask-profile`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`
-- **viewer** (52): `MOUNT /mcp`, `GET /api/documents`, `GET /api/documents/deleted`, `GET /api/documents/{document_id}`, `GET /api/documents/{document_id}/markdown`, `GET /api/documents/{document_id}/original`, `GET /api/documents/{document_id}/searchable.pdf`, `GET /api/documents/{document_id}/thumbnail`, `GET /api/notes/{document_id}/versions`, `GET /api/documents/{document_id}/payment`, `GET /api/payments/duplicates`, `GET /api/spending`, `GET /api/spending/{chart_id}`, `GET /api/spending/{chart_id}/data`, `GET /api/spending/{chart_id}/cell`, `GET /api/spending/{chart_id}/footer/{bucket}`, `POST /api/spending/preview`, `POST /api/spending/draft`, `GET /api/documents/{document_id}/spend-lines`, `GET /api/documents/{document_id}/comments`, `GET /api/facets`, `GET /api/facets/counts`, `GET /api/facets/label-counts`, `GET /api/documents/{document_id}/labels`, `GET /api/facet-suggestions`, `GET /api/kinds`, `GET /api/senders`, `GET /api/recipients`, `GET /api/tags`, `GET /api/projects`, `GET /api/projects/{slug}`, `GET /api/matters`, `GET /api/matters/{slug}`, `GET /api/saved-views`, `POST /api/saved-views`, `PATCH /api/saved-views/{view_id}`, `DELETE /api/saved-views/{view_id}`, `POST /api/saved-views/reorder`, `GET /api/jobs`, `GET /api/jobs/task-names`, `GET /api/held-emails`, `GET /api/held-emails/{held_email_id}`, `GET /api/events`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `POST /api/ask`, `GET /api/ask/threads`, `GET /api/ask/threads/{thread_id}`, `PATCH /api/ask/threads/{thread_id}`, `DELETE /api/ask/threads/{thread_id}`, `GET /api/admin/fx-rates`
-- **member** (32): `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
-- **household_admin** (17): `DELETE /api/documents/{document_id}/permanent`, `PATCH /api/facets/{facet_key}/values/{value_key}`, `POST /api/facets/{facet_key}/values/{value_key}/aliases`, `POST /api/facets/{facet_key}/values/{value_key}/merge`, `DELETE /api/facets/{facet_key}/values/{value_key}`, `PATCH /api/projects/{slug}`, `DELETE /api/projects/{slug}`, `PATCH /api/matters/{slug}`, `DELETE /api/matters/{slug}`, `PATCH /api/admin/recipients/{recipient_id}`, `DELETE /api/admin/recipients/{recipient_id}`, `PATCH /api/admin/senders/{sender_id}`, `DELETE /api/admin/senders/{sender_id}`, `PATCH /api/admin/kinds/{slug}`, `DELETE /api/admin/kinds/{slug}`, `GET /api/admin/currencies`, `POST /api/admin/currencies/normalize`
+- **self** (21): `POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/tokens`, `POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`, `GET /api/oauth/requests/{request_id}`, `POST /api/oauth/requests/{request_id}/approve`, `POST /api/oauth/requests/{request_id}/deny`, `GET /api/oauth/grants`, `DELETE /api/oauth/grants/{grant_id}`, `POST /api/auth/active-household`, `GET /api/households`, `POST /api/households`, `POST /api/invites/preview`, `POST /api/invites/accept`, `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/ask-profile`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`
+- **viewer** (54): `MOUNT /mcp`, `GET /api/household`, `POST /api/household/leave`, `GET /api/documents`, `GET /api/documents/deleted`, `GET /api/documents/{document_id}`, `GET /api/documents/{document_id}/markdown`, `GET /api/documents/{document_id}/original`, `GET /api/documents/{document_id}/searchable.pdf`, `GET /api/documents/{document_id}/thumbnail`, `GET /api/notes/{document_id}/versions`, `GET /api/documents/{document_id}/payment`, `GET /api/payments/duplicates`, `GET /api/spending`, `GET /api/spending/{chart_id}`, `GET /api/spending/{chart_id}/data`, `GET /api/spending/{chart_id}/cell`, `GET /api/spending/{chart_id}/footer/{bucket}`, `POST /api/spending/preview`, `POST /api/spending/draft`, `GET /api/documents/{document_id}/spend-lines`, `GET /api/documents/{document_id}/comments`, `GET /api/facets`, `GET /api/facets/counts`, `GET /api/facets/label-counts`, `GET /api/documents/{document_id}/labels`, `GET /api/facet-suggestions`, `GET /api/kinds`, `GET /api/senders`, `GET /api/recipients`, `GET /api/tags`, `GET /api/projects`, `GET /api/projects/{slug}`, `GET /api/matters`, `GET /api/matters/{slug}`, `GET /api/saved-views`, `POST /api/saved-views`, `PATCH /api/saved-views/{view_id}`, `DELETE /api/saved-views/{view_id}`, `POST /api/saved-views/reorder`, `GET /api/jobs`, `GET /api/jobs/task-names`, `GET /api/held-emails`, `GET /api/held-emails/{held_email_id}`, `GET /api/events`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `POST /api/ask`, `GET /api/ask/threads`, `GET /api/ask/threads/{thread_id}`, `PATCH /api/ask/threads/{thread_id}`, `DELETE /api/ask/threads/{thread_id}`, `GET /api/admin/fx-rates`
+- **member** (33): `GET /api/household/members`, `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
+- **household_admin** (23): `PATCH /api/household`, `PATCH /api/household/members/{user_id}`, `DELETE /api/household/members/{user_id}`, `GET /api/household/invites`, `POST /api/household/invites`, `DELETE /api/household/invites/{invite_id}`, `DELETE /api/documents/{document_id}/permanent`, `PATCH /api/facets/{facet_key}/values/{value_key}`, `POST /api/facets/{facet_key}/values/{value_key}/aliases`, `POST /api/facets/{facet_key}/values/{value_key}/merge`, `DELETE /api/facets/{facet_key}/values/{value_key}`, `PATCH /api/projects/{slug}`, `DELETE /api/projects/{slug}`, `PATCH /api/matters/{slug}`, `DELETE /api/matters/{slug}`, `PATCH /api/admin/recipients/{recipient_id}`, `DELETE /api/admin/recipients/{recipient_id}`, `PATCH /api/admin/senders/{sender_id}`, `DELETE /api/admin/senders/{sender_id}`, `PATCH /api/admin/kinds/{slug}`, `DELETE /api/admin/kinds/{slug}`, `GET /api/admin/currencies`, `POST /api/admin/currencies/normalize`
 - **operator** (10): `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `POST /api/admin/fx-rates`
 <!-- route-policy:end -->
+
+### 1.1.4 Members, invites and the last owner
+
+A household's members are managed in the household ([api.md §1.26](api.md));
+the operator's tools above add them from outside.
+
+- **Who manages whom.** An owner changes anyone's role and removes anyone.
+  An admin changes the role of, and removes, members and viewers, and may
+  make them admins; an admin cannot touch another admin or an owner, or make
+  anyone an owner. `households.service.management_refusal` is the rule.
+- **The last owner.** A household always keeps an owner: its only owner
+  cannot leave, be demoted or be removed (`409`). Make someone else an owner
+  first. Each change takes a transaction lock for the household
+  (`pg_advisory_xact_lock(MEMBERSHIP_LOCK_KEY, household)`) before counting
+  owners, so two owners leaving at once leave one.
+- **Leaving and removal revoke.** The user's API tokens and MCP connections
+  for the household (and any tied to no household) are revoked, and a
+  browser session working in it forgets it. Their other households' are
+  untouched.
+- **Invites.** An admin invites by email with a role (`admin`, `member` or
+  `viewer`; never `owner`). The invite holds a 256-bit token, shown once as a
+  link and stored only as its SHA-256, and is pending for seven days. The
+  invitee, signed in, opens the link: they see the household's name and the
+  role, and accept to join. No mail is sent yet. Accepting will need a
+  verified account email equal to the invite's; accounts have no email yet,
+  so for now holding the token is enough (`households.invites.email_refusal`
+  is where that check goes).
+- **Switching.** A user in several households switches the household their
+  browser session works in; an API token keeps the one it was made in
+  ([api.md §1.26.1](api.md)).
+
+An invitee is not a member, so row-level security hides the invite from
+their session. `household_invite_by_token(digest)`, a security-definer
+function (migration 0055) owned by `library_system`, answers for the one
+SHA-256 it is given with the invite's id, household, role and state, never
+its email or inviter. Accepting then works in the invite's household for the
+rest of its transaction (`tenancy.transaction_in_household`), so the invite,
+the membership and the recipient are written under that household's own
+policy.
 
 ## 1.2 What the roles gate
 

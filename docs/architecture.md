@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (the roles paragraph: the operator and the household roles are separate, one table says what each route needs and one dependency checks it; §1.5.2: `current_household_access` works out the household and the caller's role there once per request). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the roles paragraph and §1.5.2's household-dependency paragraph re-read against `auth/deps.py`, `auth/route_policy.py` and `app.py` in the working tree, with `test_route_policy.py`, `test_auth.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -323,8 +323,16 @@ are stored as SHA-256 digests only:
 - `household_memberships` — which users belong to which household, keyed by
   `(household_id, user_id)`, each with a role: `owner`, `admin`, `member` or
   `viewer`. 0046 made every existing user a member of household 1: `owner` if
-  `users.is_admin`, otherwise `member`. `library user add` and
-  `POST /api/admin/users` add a new user to household 1 the same way.
+  `users.is_admin`, otherwise `member`. A user joins a household when it is
+  made for them (`library user add --new-household`, `POST /api/households`,
+  `POST /api/admin/users` with `new_household_name`), when the operator adds
+  them (`library user add`, `library household add-member`,
+  `POST /api/admin/users`), or by accepting an invite. Every household keeps
+  at least one owner (admin.md §1.1.4).
+- `household_invites` (migration 0055) — a household's pending and spent
+  invites: the invitee's email, the role, the SHA-256 of the token, who
+  invited, and when it expires, was accepted (and by whom) or was withdrawn.
+  A household's own rows, under row-level security like the others.
 - `household_settings` — one row per household, keyed by `household_id`. It
   has no setting columns yet.
 
@@ -376,9 +384,9 @@ database default does. `library.tenancy.STRICT` turns that fallback into an
 error. It is off by default; tests turn it on to show that each of those
 paths sets a household.
 
-Nothing filters by `household_id` yet. Each API request knows its household,
-but no query uses it, so the live behaviour is still the one §1.5.1
-describes.
+Every query a request makes is limited to its household twice: row-level
+security in the database (§1.5.3), and an explicit `household_id` filter
+in the app.
 
 ### 1.3.2 Files and duplicates per household
 
@@ -496,9 +504,11 @@ household. The old "no per-user ownership" decision is archived at
 [archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md);
 the decisions that replace it are in
 [adr/0001-open-signup-multi-household.md](adr/0001-open-signup-multi-household.md).
-Until the household rollout ships, the live behaviour is still the archived
-model: every authenticated user can read and write the whole library, apart
-from per-user Ask threads and saved views.
+Each user works in one household at a time and sees only that household's
+documents and settings, with what their membership role allows: owner,
+admin, member or viewer. The operator flag (`users.is_admin`, `is_operator`
+in the API) covers the instance, not any household's data.
+`auth/route_policy.py` gives every route its access level.
 
 ### 1.5.2 Household context
 
@@ -782,6 +792,25 @@ not keep, and an attribute changed on a built-in function is not carried by
 planner still will not use `@@` as an index condition, and the count stayed
 at 6.3 ms.
 
+**Invites.** An invitee is not a member of the household yet, so the
+policy hides its invites from their session. The invite is found through a
+second function, `household_invite_by_token(token_hash)` (migration 0055),
+built like `documents_matching`: `SECURITY DEFINER`, owned by
+`library_system`, executable by `library_app` only, `search_path` pinned.
+It returns, for the one SHA-256 it is given, the invite's id, household,
+role, expiry and whether it was accepted or withdrawn, never its email or
+inviter. Holding the token is what it takes to know the digest. Opening a
+system session inside a request was the other way, and was rejected: it
+would put a role that sees every household into the request path.
+
+**Writing into another household.** Accepting an invite, creating a
+household and adding a member write rows in a household the request is not
+working in. `tenancy.transaction_in_household(session, h)` sets
+`app.household_id` to `h` within the request's own transaction for the
+block (and the context variable new rows take their `household_id` from),
+then puts it back, so those rows commit or roll back with the request and
+the policy checks each of them against `h`.
+
 ## 1.6 Module map
 
 Where things live under `src/library/`. Packages first, then the substantial
@@ -796,7 +825,7 @@ top-level modules.
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
-| `src/library/households/` | What a household starts with: `seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently. |
+| `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
 | `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |

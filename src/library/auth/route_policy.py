@@ -101,6 +101,25 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("POST", "/api/oauth/requests/{request_id}/deny"): S,
     ("GET", "/api/oauth/grants"): S,
     ("DELETE", "/api/oauth/grants/{grant_id}"): S,
+    # ---- households: yours, switching, and invites to one you are not in yet
+    ("POST", "/api/auth/active-household"): S,
+    ("GET", "/api/households"): S,
+    ("POST", "/api/households"): S,
+    ("POST", "/api/invites/preview"): S,
+    ("POST", "/api/invites/accept"): S,
+    # ---- the household worked in: its name, members and invites. Any member
+    # reads its name and may leave; members (not viewers) list who else is in
+    # it; admins rename it, manage members (an owner for owners and admins,
+    # docs/admin.md §1.1.4) and invite.
+    ("GET", "/api/household"): V,
+    ("PATCH", "/api/household"): HA,
+    ("POST", "/api/household/leave"): V,
+    ("GET", "/api/household/members"): M,
+    ("PATCH", "/api/household/members/{user_id}"): HA,
+    ("DELETE", "/api/household/members/{user_id}"): HA,
+    ("GET", "/api/household/invites"): HA,
+    ("POST", "/api/household/invites"): HA,
+    ("DELETE", "/api/household/invites/{invite_id}"): HA,
     # ---- documents
     ("POST", "/api/documents"): M,
     ("GET", "/api/documents"): V,

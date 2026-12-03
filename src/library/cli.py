@@ -45,8 +45,8 @@ from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.config import get_settings
+from library.db import DbRole, connected_role, system_role_problem
 from library.embedding.client import embed_query
-from library.extraction.apply import get_or_create_user_recipient
 from library.extraction.eval import (
     combine,
     flywheel_accuracy,
@@ -57,9 +57,10 @@ from library.extraction.eval import (
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import JudgeResult, judge
 from library.extraction.validation import derive_review_status, findings_to_payload, validate
+from library.households.service import AlreadyMemberError, add_member, create_household
 from library.importer.client import PaperlessClient
 from library.importer.runner import ImportReport, format_report, run_import
-from library.ingest import resolve_owner_id
+from library.ingest import OwnerNotMemberError, resolve_owner_id
 from library.jobs import (
     classify_document_matters,
     defer_for_document,
@@ -110,16 +111,21 @@ storage_app: typer.Typer = typer.Typer(
     no_args_is_help=True, help="Manage the file store under LIBRARY_DATA_DIR."
 )
 app.add_typer(storage_app, name="storage")
+household_app: typer.Typer = typer.Typer(
+    no_args_is_help=True, help="Manage households and their members."
+)
+app.add_typer(household_app, name="household")
 
 
 #: The household a household command works in when ``--household`` is not
-#: given, and the one ``user add`` adds a new user to.
+#: given, and the one ``user add`` adds a new user to when it is told no other.
 DEFAULT_HOUSEHOLD_ID: int = 1
 
 #: ``--household``'s help, the same on every household command.
-HOUSEHOLD_HELP: str = (
-    "The household to work in, by id. Default 1, the only household until more can be created."
-)
+HOUSEHOLD_HELP: str = "The household to work in, by id. Default 1, the instance's first household."
+
+#: The roles ``--role`` takes, lowest first.
+ROLE_CHOICES: str = "viewer, member, admin or owner"
 
 
 def _engine(url: str) -> AsyncEngine:
@@ -137,8 +143,14 @@ def _run_system[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
     """
 
     async def _execute() -> T:
-        engine = _engine(get_settings().system_database_url)
+        settings = get_settings()
+        engine = _engine(settings.system_database_url)
         try:
+            await _refuse_a_filtered_system_role(
+                await connected_role(engine),
+                one_url=settings.system_database_url == settings.database_url,
+                skip=settings.unsafe_skip_db_role_check,
+            )
             with household_context(None):
                 async with AsyncSession(
                     engine, expire_on_commit=False, info={"system": True}
@@ -148,6 +160,38 @@ def _run_system[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
             await engine.dispose()
 
     return asyncio.run(_execute())
+
+
+async def _refuse_a_filtered_system_role(role: DbRole, *, one_url: bool, skip: bool) -> None:
+    """Stop an operator command whose system URL row-level security would filter.
+
+    The same check the api and the worker run at startup
+    (``db.system_role_problem``, docs/deployment.md §1.1.3): on a role without
+    ``BYPASSRLS`` the command would see no household's rows and silently do
+    nothing. ``LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`` turns the refusal into a
+    warning, as it does there.
+    """
+    problem = system_role_problem(role, one_url=one_url)
+    if problem is None:
+        return
+    if skip:
+        typer.echo(
+            f"warning: LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK is set, so this runs anyway, though "
+            f"{problem}",
+            err=True,
+        )
+        return
+    typer.echo(f"error: Library cannot run this command: {problem}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _parse_role(value: str) -> HouseholdRole:
+    """``--role``'s value as a role; stops the command, saying the choices, when it is none."""
+    try:
+        return HouseholdRole(value.strip().lower())
+    except ValueError:
+        typer.echo(f"error: --role must be {ROLE_CHOICES}, not {value!r}")
+        raise typer.Exit(code=1) from None
 
 
 async def _require_household(session: AsyncSession, household_id: int) -> None:
@@ -223,20 +267,68 @@ async def _get_user(session: AsyncSession, username: str) -> User:
 def user_add(
     username: str,
     display_name: str = typer.Option("", "--display-name", help="Human-readable name."),
-    admin: bool = typer.Option(False, "--admin", help="Grant admin privileges."),
+    admin: bool = typer.Option(False, "--admin", help="Make the user the operator."),
+    new_household: str | None = typer.Option(
+        None, "--new-household", help="Create a household of this name; the user owns it."
+    ),
+    household_of: str | None = typer.Option(
+        None, "--household-of", help="Join the one household this existing user belongs to."
+    ),
+    household: int | None = typer.Option(
+        None,
+        "--household",
+        min=1,
+        help="Join this existing household, by id. Default 1 when no household option is given.",
+    ),
+    role: str | None = typer.Option(
+        None,
+        "--role",
+        help=f"The role in an existing household: {ROLE_CHOICES}. "
+        "Default owner with --admin, else member.",
+    ),
     password_stdin: bool = typer.Option(
         False, "--password-stdin", help="Read the password from stdin instead of prompting."
     ),
 ) -> None:
-    """Create a user (prompts for a password unless --password-stdin)."""
+    """Create a user in one household (prompts for a password unless --password-stdin).
 
-    async def operation(session: AsyncSession) -> None:
+    The household is exactly one of: a new one (--new-household NAME, which
+    the user owns), the household of an existing user (--household-of USER),
+    or an existing one by id (--household ID). With none of them, household 1.
+    """
+    chosen = [
+        flag
+        for flag, value in (
+            ("--new-household", new_household),
+            ("--household-of", household_of),
+            ("--household", household),
+        )
+        if value is not None
+    ]
+    if len(chosen) > 1:
+        typer.echo(f"error: give one of {', '.join(chosen)}, not several")
+        raise typer.Exit(code=1)
+    if new_household is not None and not new_household.strip():
+        typer.echo("error: --new-household needs a name")
+        raise typer.Exit(code=1)
+    parsed_role = None if role is None else _parse_role(role)
+    if new_household is not None and parsed_role not in (None, HouseholdRole.OWNER):
+        typer.echo("error: whoever founds a new household owns it; leave --role out")
+        raise typer.Exit(code=1)
+
+    async def operation(session: AsyncSession) -> str:
         existing = (
             await session.execute(select(User).where(User.username == username))
         ).scalar_one_or_none()
         if existing is not None:
             typer.echo(f"error: user already exists: {username}")
             raise typer.Exit(code=1)
+        target = household
+        if household_of is not None:
+            target = await _only_household_of(session, household_of)
+        elif new_household is None:
+            target = DEFAULT_HOUSEHOLD_ID if household is None else household
+            await _require_household(session, target)
         user = User(
             username=username,
             password_hash=hash_password(password),
@@ -245,28 +337,51 @@ def user_add(
         )
         session.add(user)
         await session.flush()
-        # Household 1 is the only household until households can be created,
-        # so every new user joins it, as migration 0046 did for existing ones.
-        session.add(
-            HouseholdMembership(
-                household_id=DEFAULT_HOUSEHOLD_ID,
-                user_id=user.id,
-                role=HouseholdRole.OWNER if admin else HouseholdRole.MEMBER,
-            )
-        )
-        # Auto-link a recipient (named by display name, else username) so
-        # documents addressed to this person resolve to it — mirrors create_user.
-        # It belongs to the household the user just joined: this is a system
-        # session, which sets no household of its own.
-        with household_context(DEFAULT_HOUSEHOLD_ID):
-            await get_or_create_user_recipient(session, user)
+        # The membership and the user's recipient there, named by display name
+        # (else username), so documents addressed to them resolve to it. A
+        # system session: every row names its household.
+        if new_household is not None:
+            created = await create_household(session, user.id, new_household.strip())
+            joined = f"the new household {created.id} ({created.name}) as its owner"
+        else:
+            assert target is not None
+            member_role = parsed_role or (HouseholdRole.OWNER if admin else HouseholdRole.MEMBER)
+            await add_member(session, target, user, member_role)
+            joined = f"household {target} as {member_role}"
         await session.commit()
+        return joined
 
     password = _read_password(password_stdin=password_stdin)
-    _run_system(operation)
+    joined = _run_system(operation)
     _warn_about_password(password)
-    role = "admin user" if admin else "user"
-    typer.echo(f"created {role} {username}")
+    kind = "operator" if admin else "user"
+    typer.echo(f"created {kind} {username} in {joined}")
+
+
+async def _only_household_of(session: AsyncSession, username: str) -> int:
+    """The one household ``username`` belongs to; stops the command unless there is exactly one."""
+    user = await _get_user(session, username)
+    households = list(
+        (
+            await session.execute(
+                select(HouseholdMembership.household_id)
+                .where(HouseholdMembership.user_id == user.id)
+                .order_by(HouseholdMembership.household_id)
+            )
+        ).scalars()
+    )
+    if len(households) != 1:
+        where = (
+            "no household"
+            if not households
+            else f"several households ({', '.join(str(h) for h in households)})"
+        )
+        typer.echo(
+            f"error: {username} belongs to {where}, so --household-of cannot tell which to "
+            "join. Pass --household with the id instead."
+        )
+        raise typer.Exit(code=1)
+    return households[0]
 
 
 @user_app.command("set-admin")
@@ -339,6 +454,70 @@ def user_list() -> None:
         )
 
 
+@household_app.command("add-member")
+def household_add_member(
+    username: str,
+    household: int | None = typer.Option(
+        None, "--household", min=1, help="The household to add them to, by id."
+    ),
+    household_of: str | None = typer.Option(
+        None, "--household-of", help="The one household this existing user belongs to."
+    ),
+    role: str = typer.Option("member", "--role", help=f"Their role: {ROLE_CHOICES}."),
+) -> None:
+    """Add an existing user to a household (exactly one of --household, --household-of)."""
+    if (household is None) == (household_of is None):
+        typer.echo("error: give exactly one of --household and --household-of")
+        raise typer.Exit(code=1)
+    parsed_role = _parse_role(role)
+
+    async def operation(session: AsyncSession) -> int:
+        user = await _get_user(session, username)
+        if household_of is not None:
+            target = await _only_household_of(session, household_of)
+        else:
+            assert household is not None
+            target = household
+            await _require_household(session, target)
+        try:
+            await add_member(session, target, user, parsed_role)
+        except AlreadyMemberError:
+            typer.echo(f"error: {username} is already a member of household {target}")
+            raise typer.Exit(code=1) from None
+        await session.commit()
+        return target
+
+    target = _run_system(operation)
+    typer.echo(f"added {username} to household {target} as {parsed_role}")
+
+
+@household_app.command("list")
+def household_list() -> None:
+    """List every household: id, name, members and owners."""
+
+    async def operation(session: AsyncSession) -> list[tuple[int, str, int, list[str]]]:
+        households = (await session.execute(select(Household).order_by(Household.id))).scalars()
+        rows: list[tuple[int, str, int, list[str]]] = []
+        for found in households.all():
+            members = (
+                await session.execute(
+                    select(User.username, HouseholdMembership.role)
+                    .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
+                    .where(HouseholdMembership.household_id == found.id)
+                    .order_by(User.username)
+                )
+            ).all()
+            owners = [name for name, member_role in members if member_role == HouseholdRole.OWNER]
+            rows.append((found.id, found.name, len(members), owners))
+        return rows
+
+    for household_id, name, members, owners in _run_system(operation):
+        typer.echo(
+            f"{household_id}\t{name}\t{members} member{'' if members == 1 else 's'}"
+            f"\towners: {', '.join(owners) or '-'}"
+        )
+
+
 @import_app.command("paperless")
 def import_paperless(
     url: str | None = typer.Option(
@@ -379,7 +558,11 @@ def import_paperless(
         # Deferring follow-up jobs (extraction, thumbnails, pipeline) needs
         # the Procrastinate app open. Attribute imported docs to the configured
         # default owner so the owner-as-recipient fallback can fire.
-        default_owner_id = await resolve_owner_id(session, settings.import_default_owner)
+        try:
+            default_owner_id = await resolve_owner_id(session, settings.import_default_owner)
+        except OwnerNotMemberError as error:
+            typer.echo(f"error: LIBRARY_IMPORT_DEFAULT_OWNER: {error}")
+            raise typer.Exit(code=1) from None
         async with job_app.open_async(), PaperlessClient(base_url, secret) as client:
             return await run_import(
                 session,

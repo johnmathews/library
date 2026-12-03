@@ -17,7 +17,8 @@ that file a document under them, and household seeding), then the Ask
 archive context, which names a user's own recipients in the household, and
 then search, the Ask engine and routes and saved views, then the MCP
 tools, and then held mail, the email poll and the email-triage settings, the
-jobs list, the event stream and pushes.
+jobs list, the event stream and pushes, and then the household routes,
+memberships and invites.
 ``money/backfill.py`` is not guarded: the amount backfill is an operator
 command that works across every household on the system role.
 ``jobs.py`` is not guarded yet: its pipeline tasks load their document by
@@ -87,6 +88,9 @@ GUARDED: tuple[str, ...] = (
     "src/library/api/events.py",
     "src/library/events_broker.py",
     "src/library/notifications.py",
+    "src/library/api/households.py",
+    "src/library/households/service.py",
+    "src/library/households/invites.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

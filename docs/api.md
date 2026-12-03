@@ -1,8 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (authorization is by household role and the operator flag; §1.9.1: login and `GET /api/auth/me` return `is_operator` and `active_household` {id, name, role}, with `is_admin` kept for one release; §1.9.6: the roles and their `403` texts; §1.6, §1.16, §1.17, §1.18 and the summary table: who may call each route, as `auth/route_policy.py` says). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the authorization paragraph, §1.9.1, §1.9.6 and the who-may-call rows of §1.6, §1.16 to §1.18 and the summary table re-read against `auth/route_policy.py`, `auth/deps.py`, `api/auth.py`, `schemas.py` and `api/settings.py` in the working tree, with `test_route_policy.py` (every route as each of six callers), `test_auth.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
-**Covers:** src/library/api/auth.py
+**Status:** active. **Last updated:** 2026-12-03 (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
+**Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
@@ -33,6 +33,20 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | POST   | `/api/oauth/requests/{request_id}/deny` | Deny it; returns the client redirect with `error=access_denied` (browser session only) |
 | GET    | `/api/oauth/grants` | List the MCP clients connected to your account over OAuth |
 | DELETE | `/api/oauth/grants/{id}` | Disconnect one; its tokens die immediately |
+| POST   | `/api/auth/active-household` | Switch this browser session to another of your households (§1.26.1) |
+| GET    | `/api/households` | Your households, your role in each, and which one you work in |
+| POST   | `/api/households` | Create a household; you own it |
+| POST   | `/api/invites/preview` | What an invite offers: the household's name and the role |
+| POST   | `/api/invites/accept` | Accept an invite; you join its household |
+| GET    | `/api/household` | The household you work in, and your role there |
+| PATCH  | `/api/household` | Rename it (household admin) |
+| GET    | `/api/household/members` | Its members and their roles (member and above) |
+| PATCH  | `/api/household/members/{user_id}` | Change a member's role (household admin; §1.26.2) |
+| DELETE | `/api/household/members/{user_id}` | Remove a member; their tokens there are revoked (household admin) |
+| POST   | `/api/household/leave` | Leave the household you work in |
+| GET    | `/api/household/invites` | Pending invites (household admin) |
+| POST   | `/api/household/invites` | Invite someone; the link is shown **once** (household admin) |
+| DELETE | `/api/household/invites/{id}` | Withdraw an invite (household admin) |
 | POST   | `/api/ask` | Ask a natural-language question; cited answer |
 | GET    | `/api/ask/threads` | List your Ask conversations |
 | GET    | `/api/ask/threads/{id}` | Full thread detail (all turns) |
@@ -923,8 +937,9 @@ first.
 
 ### 1.9.5 Household
 
-Every `/api` route except `/api/auth/*` and `/api/oauth/*` works in one
-household, chosen after authentication:
+Every `/api` route except `/api/auth/*`, `/api/oauth/*`, `/api/households`
+and `/api/invites/*` works in one household, chosen after authentication
+(the operator's routes work in one when there is one, §1.9.6):
 
 - a browser session uses the household it has selected, when the user is
   still a member of it, and otherwise the user's only household;
@@ -934,8 +949,8 @@ household, chosen after authentication:
   household the first time it is used, and keeps it from then on; for a
   user in several households it stays untied and is refused.
 
-Every account is in exactly one household today, so this always picks it.
-A successful JSON response carries its id in the `X-Library-Household`
+A browser session chooses with `POST /api/auth/active-household` (§1.26.1);
+an API token cannot switch. A successful JSON response carries its id in the `X-Library-Household`
 header. Errors, files and event streams do not.
 
 Two errors, both with a `detail` that says what to do:
@@ -982,8 +997,10 @@ request (the route's summary, in quotes), why, and who can do it:
 
 The operator flag is not a household role: an operator who is a member of a
 household is refused that household's admin routes, and an operator who
-belongs to no household gets §1.9.5's `403` on every household route, the
-operator's own routes included.
+belongs to no household gets §1.9.5's `403` on every household route. The
+operator's own routes need no household: an operator in none reaches them,
+and sees no household's rows there (the system page counts no documents,
+for instance). An operator who is in a household works in it there too.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
@@ -1569,7 +1586,7 @@ notes in [admin.md](admin.md).
 | GET | `/api/admin/architecture` | `docs/architecture.md` + `docs/ingestion.md` as `{docs: [{name, title, markdown}]}` (rendered client-side). |
 | GET | `/api/admin/coverage` | Backend/frontend coverage vs gate from the CI-baked summary: `{available, backend, frontend, test_types, generated_at, git_sha}`, where `test_types` lists the CI test types the summary recorded; `available: false` when no summary is baked in. |
 | GET | `/api/admin/users` | Every user: `[{id, username, display_name, is_admin, is_active, created_at}]`. |
-| POST | `/api/admin/users` | Body `{username, password, display_name?, is_admin?}`. `201`; `409` if the username exists. |
+| POST | `/api/admin/users` | Body `{username, password, display_name?, is_admin?}` and the household the user joins: `new_household_name` (a new household they own), or `household_id` with an optional `role` (default owner when `is_admin`, else member), or neither for the household this request works in. `201`: the user, plus `household_id` and `household_role`; their recipient is made in that household. `409` if the username exists; `422` for both household fields, an unknown `household_id`, a `role` other than owner with `new_household_name`, or neither when the operator works in no household. |
 | PATCH | `/api/admin/users/{id}` | Body `{is_admin?, is_active?}`. `is_admin` is the operator flag. Make or unmake the operator, activate/deactivate. `404` unknown; `409` if it would remove the **last active operator**. Deactivating also revokes the user's sessions and tokens. |
 | DELETE | `/api/admin/users/{id}` | Permanently delete a user. `204`; `404` unknown; `409` if it would remove the **last active operator**; `400` for your own account. The last-operator check runs first, so a sole operator deleting themselves gets the clearer `409`. Sessions and API tokens cascade away; the linked recipient is only **unlinked** (`recipients.user_id` is `ON DELETE SET NULL`), so documents addressed to that person stay addressed. |
 | PATCH | `/api/admin/recipients/{id}` | Rename or merge a recipient. See §1.18.1. |
@@ -2128,3 +2145,78 @@ level of detail this document gives every other endpoint.
 `unconvertible` is deliberately not one of the bucket names above: it is not
 one of `_CLASSIFY_SQL`'s categories but a merge of two separately-reported
 lists, so it has no drill-through today (charts.md §13).
+
+## 1.26 Households — `/api/households`, `/api/household`, `/api/invites`
+
+A user belongs to one or more households, each with a role (owner, admin,
+member or viewer; [admin.md §1.1.2](admin.md)). The routes come in two
+groups:
+
+- **Yours**, in no household, like `/api/auth`: the households you belong to,
+  creating one, switching, and invites to a household you are not in yet.
+- **The household you work in** (§1.9.5): its name, members and invites.
+
+| Method | Path | Who | Body | Answer |
+|--------|------|-----|------|--------|
+| GET | `/api/households` | anyone signed in | | `[{id, name, role, active}]` by name; `active` marks the one this session or token works in |
+| POST | `/api/households` | anyone signed in | `{name}` (1 to 120 characters) | `201` `{id, name, role: "owner", active}`: the household, seeded with the default kinds and vocabulary, and your recipient in it. The session does not switch to it, unless it is your only household |
+| POST | `/api/auth/active-household` | a browser session | `{household_id}` | `200`, the shape of `GET /api/auth/me`, now naming that household. `403` when you are not a member of it; `409` for an API token |
+| GET | `/api/household` | viewer and above | | `{id, name, created_at, role}` |
+| PATCH | `/api/household` | admin and above | `{name}` | the same shape, renamed |
+| GET | `/api/household/members` | member and above | | `[{user_id, username, display_name, role, joined_at}]`, earliest to join first |
+| PATCH | `/api/household/members/{user_id}` | admin and above | `{role}` | the member. `403` when your role may not do that (§1.26.2), `404` no such member, `409` the only owner |
+| DELETE | `/api/household/members/{user_id}` | admin and above | | `204`. `400` when it is you (leave instead), `403`, `404`, `409` as above |
+| POST | `/api/household/leave` | viewer and above | `{household_id}` | `204`. `409` when you are its only owner, or `household_id` is not the household this request works in |
+| GET | `/api/household/invites` | admin and above | | the pending invites, newest first: `[{id, email, role, created_at, expires_at, invited_by_user_id}]`. Never a token |
+| POST | `/api/household/invites` | admin and above | `{email, role}` (`role` defaults to `member`) | `201`: an invite as listed, plus `token` and `url`, shown this once. `422` for an address that is not one, or `role: "owner"` |
+| DELETE | `/api/household/invites/{id}` | admin and above | | `204`, also for one already withdrawn or expired. `404` an id not in this household, `409` already accepted |
+| POST | `/api/invites/preview` | anyone signed in | `{token}` | `{household_name, role, expires_at}`: nothing else of the household. `404` unknown token, `410` used, withdrawn or expired |
+| POST | `/api/invites/accept` | anyone signed in | `{token}` | `{id, name, role, active}`: you joined, with the invite's role and your recipient there. `404`, `410` as above, `409` already a member |
+
+Every body refuses fields it does not know (`422`). Each `detail` says what
+to do next.
+
+### 1.26.1 Switching
+
+`POST /api/auth/active-household` records the household on the browser
+session (`sessions.active_household_id`); every later request of that
+session works in it. Only a member switches to a household. An API token
+was issued for one household and keeps it, so it gets a `409`: create a
+token while working in the household you want. A household you created or
+joined is not switched to for you.
+
+### 1.26.2 Who manages whom
+
+| Your role | May change the role of, or remove | May grant |
+|-----------|-----------------------------------|-----------|
+| owner | anyone, other owners included | any role, owner included |
+| admin | members and viewers | admin, member or viewer |
+| member, viewer | no one (the route policy refuses first) | |
+
+Whatever the roles, a household always keeps an owner: the last owner
+cannot be demoted, removed or leave (`409`; make someone else an owner
+first). The check holds under concurrent requests: it runs under a
+transaction lock per household, so two owners leaving at once leave one
+owner, not none.
+
+Removing a member, or leaving, revokes that user's API tokens and MCP
+connections (OAuth grants and their tokens) for the household, and those
+tied to no household; a browser session working in it forgets it and works
+in the user's only remaining household, if there is one. Their other
+households' tokens are untouched.
+
+### 1.26.3 Invites
+
+An invite carries a 256-bit random token. The create response shows it, and
+`url`, the link to pass on (`/invite#token=...`, absolute when
+`LIBRARY_PUBLIC_BASE_URL` is set; the token is in the fragment, which
+browsers never send to a server). Library keeps only its SHA-256 and never
+shows the token again. No mail is sent: pass the link on yourself. An invite
+is pending for seven days, until it is accepted, or until an admin
+withdraws it.
+
+The invitee is not a member yet, so the token goes in the request body,
+never the path, and the preview answers with the household's name and the
+role only. Accepting will need a verified account email equal to the
+invite's once accounts have one; until then, holding the token is what
+admits the invitee.

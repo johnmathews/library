@@ -152,20 +152,33 @@ def role_problems(app: DbRole, system: DbRole, *, one_url: bool) -> list[str]:
             "other household's documents. Point LIBRARY_DATABASE_URL at the library_app "
             f"role ({_DOCS})."
         )
-    if not system.bypassrls:
-        source = (
-            "LIBRARY_SYSTEM_DATABASE_URL is unset or the same as LIBRARY_DATABASE_URL, and "
-            "that URL connects as a role without BYPASSRLS"
-            if one_url
-            else "LIBRARY_SYSTEM_DATABASE_URL connects as a role without BYPASSRLS"
-        )
-        problems.append(
-            f"{source}. Row-level security would hide every household's rows from it, so "
-            "the work that spans households, such as purging deleted documents and the "
-            "periodic sweeps, would find nothing and silently do nothing. Point "
-            f"LIBRARY_SYSTEM_DATABASE_URL at the library_system role ({_DOCS})."
-        )
+    system_problem = system_role_problem(system, one_url=one_url)
+    if system_problem is not None:
+        problems.append(system_problem)
     return problems
+
+
+def system_role_problem(system: DbRole, *, one_url: bool) -> str | None:
+    """What is wrong with the system role, as a sentence an operator can act on; else ``None``.
+
+    The system role must have ``BYPASSRLS``: work that spans households (the
+    periodic sweeps, the operator's CLI commands) would otherwise find nothing.
+    ``one_url`` says the system URL is the app URL.
+    """
+    if system.bypassrls:
+        return None
+    source = (
+        "LIBRARY_SYSTEM_DATABASE_URL is unset or the same as LIBRARY_DATABASE_URL, and "
+        "that URL connects as a role without BYPASSRLS"
+        if one_url
+        else "LIBRARY_SYSTEM_DATABASE_URL connects as a role without BYPASSRLS"
+    )
+    return (
+        f"{source}. Row-level security would hide every household's rows from it, so "
+        "the work that spans households, such as purging deleted documents, the "
+        "periodic sweeps and the operator's CLI commands, would find nothing and silently "
+        f"do nothing. Point LIBRARY_SYSTEM_DATABASE_URL at the library_system role ({_DOCS})."
+    )
 
 
 async def _role_of(url: str) -> DbRole:

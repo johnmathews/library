@@ -652,6 +652,40 @@ def second_household(api_database_url: str, _api_truncate_connection: Any) -> It
         cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
 
 
+def delete_households(connection: Any, household_ids: Sequence[int]) -> None:
+    """Delete these households and every row of theirs, children first, as the owner."""
+    if not household_ids:
+        return
+    ids = list(household_ids)
+    tenant = [
+        table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES
+    ]
+    with connection.cursor() as cursor:
+        for table in tenant:
+            cursor.execute(f"DELETE FROM {table} WHERE household_id = ANY(%s)", (ids,))
+        cursor.execute("DELETE FROM households WHERE id = ANY(%s)", (ids,))
+
+
+@pytest.fixture
+def created_households(api_database_url: str, _api_truncate_connection: Any) -> Iterator[None]:
+    """Households the test creates through the app or the CLI are gone after it.
+
+    ``households`` is never truncated (household 1 must survive), and a new
+    household's seeded kinds and recipients sit in tables that are not either.
+    So every household newer than the newest one at the start is deleted with
+    its rows, as ``second_household`` deletes its own.
+    """
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("SELECT coalesce(max(id), 1) FROM households")
+        row = cursor.fetchone()
+    baseline = int(row[0]) if row else 1
+    yield
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM households WHERE id > %s AND id <> 1", (baseline,))
+        created = [int(found[0]) for found in cursor.fetchall()]
+    delete_households(_api_truncate_connection, created)
+
+
 @pytest.fixture
 async def job_connector() -> AsyncIterator[InMemoryConnector]:
     """An open in-memory Procrastinate connector.

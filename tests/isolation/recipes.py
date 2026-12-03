@@ -30,7 +30,7 @@ once per pass and, for a ledgered id, asserts the leak is still there
 This module holds the shared machinery, the catalog, payment pairing and a
 job's household. The other recipes live in ``recipes_documents.py``,
 ``recipes_activity.py``, ``recipes_taxonomy.py``, ``recipes_money.py``,
-``recipes_admin.py``, ``recipes_mcp.py``, ``recipes_events.py`` and
+``recipes_admin.py``, ``recipes_households.py``, ``recipes_mcp.py``, ``recipes_events.py`` and
 ``recipes_pipeline.py``, which are imported at the end of this module so
 :data:`RECIPES` is always complete.
 
@@ -943,6 +943,7 @@ from tests.isolation import (  # noqa: E402, F401
     recipes_admin,
     recipes_documents,
     recipes_events,
+    recipes_households,
     recipes_mcp,
     recipes_money,
     recipes_pipeline,

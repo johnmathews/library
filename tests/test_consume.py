@@ -32,7 +32,14 @@ from library.config import Settings, get_settings
 from library.consume import ConsumeWatcher
 from library.docx import DOCX_MIME
 from library.ingest import ALLOWED_MIME_TYPES
-from library.models import Document, DocumentSource, IngestionEvent, User
+from library.models import (
+    Document,
+    DocumentSource,
+    HouseholdMembership,
+    HouseholdRole,
+    IngestionEvent,
+    User,
+)
 from tests.docx_fixtures import make_docx
 
 pytestmark = pytest.mark.integration
@@ -170,6 +177,8 @@ async def test_drop_pdf_attributes_to_default_owner_when_configured(
     async with session_factory() as session:
         user = User(username=username, password_hash="x", display_name="")
         session.add(user)
+        await session.flush()
+        session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
         await session.commit()
         owner_id = user.id
 
@@ -191,6 +200,44 @@ async def test_drop_pdf_attributes_to_default_owner_when_configured(
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     assert documents[0].uploader_id == owner_id
+
+
+async def test_a_default_owner_of_another_household_is_not_the_uploader(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A configured owner who is not a member of the consume household is
+    refused: the scan is filed with no uploader, and the log says why."""
+    username = f"scanstranger-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(User(username=username, password_hash="x", display_name=""))
+        await session.commit()
+
+    watcher = ConsumeWatcher(
+        consume_root,
+        session_factory,
+        consumed_dir=consumed_dir,
+        failed_dir=failed_dir,
+        stability_s=0.05,
+        poll_interval_s=0.05,
+        stability_timeout_s=5.0,
+        default_owner_username=username,
+    )
+    name = f"scan-{uuid.uuid4().hex[:8]}.pdf"
+    (consume_root / name).write_bytes(make_pdf())
+
+    with caplog.at_level(logging.WARNING, logger="library.consume"):
+        await watcher.process_path(consume_root / name)
+
+    documents = await documents_named(session_factory, name)
+    assert len(documents) == 1
+    assert documents[0].uploader_id is None
+    assert f"{username!r} is not a member of household 1" in caplog.text
 
 
 async def test_drop_pdf_creates_document_and_archives(

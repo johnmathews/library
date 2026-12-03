@@ -45,6 +45,8 @@ from library.ingest import ingest_file
 from library.jobs import job_app
 from library.models import Document, DocumentSource, DocumentStatus, IngestionEvent
 from library.money.statistics import MONEY_TABLES
+from tests.conftest import create_user
+from tests.test_tenancy_context import execute
 
 # paperless ids must be unique across the whole test session: the test
 # database (and its documents.paperless_id unique constraint) is shared.
@@ -847,6 +849,39 @@ def test_cli_import_paperless_uses_env_settings(monkeypatch: pytest.MonkeyPatch)
         }
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("cli_database")
+@pytest.mark.parametrize("member", [True, False])
+def test_cli_import_paperless_default_owner_must_be_a_member(
+    monkeypatch: pytest.MonkeyPatch, api_database_url: str, member: bool
+) -> None:
+    """The configured default owner becomes the uploader only if they are a
+    member of the household the import files into; otherwise nothing runs."""
+    owner = create_user(api_database_url)
+    if not member:
+        execute(
+            api_database_url,
+            "DELETE FROM household_memberships WHERE user_id = :u",
+            u=owner.id,
+        )
+    monkeypatch.setenv("LIBRARY_IMPORT_DEFAULT_OWNER", owner.username)
+    get_settings.cache_clear()
+    try:
+        result, captured = _invoke_with_mocked_runner(
+            monkeypatch,
+            ["import", "paperless", "--url", "http://paperless.test", "--token", "tok"],
+            ImportReport(batch_id="batch-owner", dry_run=False),
+        )
+    finally:
+        get_settings.cache_clear()
+    if member:
+        assert result.exit_code == 0, result.output
+        assert captured["default_owner_id"] == owner.id
+    else:
+        assert result.exit_code == 1
+        assert "is not a member of household 1" in result.output
+        assert captured == {}
 
 
 def test_cli_import_paperless_requires_credentials(monkeypatch: pytest.MonkeyPatch) -> None:

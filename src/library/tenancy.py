@@ -118,6 +118,44 @@ def household_context(household_id: int | None) -> Iterator[None]:
         current_household.reset(token)
 
 
+#: The household the open transaction works in, as Postgres has it: ``''`` or
+#: ``NULL`` for none.
+_READ_HOUSEHOLD = text("SELECT current_setting('app.household_id', true)")
+
+
+@asynccontextmanager
+async def transaction_in_household(session: AsyncSession, household_id: int) -> AsyncIterator[None]:
+    """For the block, ``session``'s open transaction works in ``household_id``; then as before.
+
+    For the few writes that must land in a household the request is not
+    working in, inside the request's own transaction so they commit or roll
+    back with it: creating a household and seeding it, adding a member with
+    their recipient, accepting an invite. Row-level security then checks every
+    row against ``household_id``, as for any other write. Sets the Postgres
+    setting (opening a transaction if none is open) and
+    :data:`current_household`, flushes before leaving, and puts both back.
+    ``session.info`` is untouched, so the session's later transactions work
+    where they did. A system session gets only the context variable: it has
+    no household setting to change.
+
+    When the block raises, the setting is left as the block had it: the
+    caller rolls the transaction back, which discards it (it was set with
+    ``set_config(..., true)``), and a transaction that failed in the database
+    could not run the statement that puts it back anyway.
+    """
+    system = bool(session.info.get("system"))
+    previous: str | None = None
+    if not system:
+        await session.connection()
+        previous = (await session.execute(_READ_HOUSEHOLD)).scalar_one_or_none()
+        await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
+    with household_context(household_id):
+        yield
+        await session.flush()
+    if not system:
+        await session.execute(_SET_HOUSEHOLD, {"h": previous or ""})
+
+
 @asynccontextmanager
 async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
     """A session on the app role that works in ``household_id``.

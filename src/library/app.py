@@ -24,6 +24,7 @@ from library.api import (
     events,
     facets,
     held_emails,
+    households,
     jobs,
     matters,
     notes,
@@ -37,9 +38,9 @@ from library.api import (
 )
 from library.auth.deps import (
     csrf_protect,
-    current_household,
     current_user,
     enforce_route_policy,
+    household_for_route,
 )
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
@@ -72,6 +73,13 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": (
             "Login/logout (cookie sessions), the current user, and API-token "
             "management. Accounts are created with the `library user` CLI."
+        ),
+    },
+    {
+        "name": "households",
+        "description": (
+            "Your households and switching between them; the household you work "
+            "in, its members and their roles; invites, and accepting one."
         ),
     },
     {
@@ -474,11 +482,11 @@ def create_app() -> FastAPI:
         ],
     )
     # Every data route works in one household (docs/architecture.md §1.5.2):
-    # current_household runs after current_user and hands the household to the
-    # request's database session. A router added here gets it by default.
-    # Nothing filters by household yet, so any member still sees the whole
-    # library (§1.5.1).
-    household_router = APIRouter(dependencies=[Depends(current_household)])
+    # household_for_route runs after current_user and hands the household to
+    # the request's database session. A router added here gets it by default.
+    # The operator's routes are the one exception: they need no household, so
+    # an operator in none still reaches them, and sees no household's rows.
+    household_router = APIRouter(dependencies=[Depends(household_for_route)])
     household_router.include_router(documents.router)
     household_router.include_router(notes.router)
     household_router.include_router(payments.router)
@@ -494,6 +502,7 @@ def create_app() -> FastAPI:
     household_router.include_router(events.router)
     household_router.include_router(settings.router)
     household_router.include_router(ask.router)
+    household_router.include_router(households.router)
     # Admin surface: household-admin routes and the operator's, each as the
     # route policy says (enforce_route_policy, above).
     household_router.include_router(admin.router)
@@ -503,6 +512,9 @@ def create_app() -> FastAPI:
     # chosen one, can still see who they are and sign out.
     api_router.include_router(auth.router)
     api_router.include_router(oauth.router)
+    # Also without a household: listing and creating your households, and
+    # opening or accepting an invite to one you are not in yet.
+    api_router.include_router(households.account_router)
     app.include_router(api_router)
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).

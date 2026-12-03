@@ -26,12 +26,12 @@ from library.extraction.validation import (
 )
 from library.images import CONVERTED_JPEG_NAME, HEIC_MIME_TYPES, normalize_image
 from library.jobs import defer_for_document, process_document
-from library.models import Document, DocumentSource, IngestionEvent, User
+from library.models import Document, DocumentSource, HouseholdMembership, IngestionEvent, User
 from library.notifications import dispatch_loaded_document_notification
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.schemas import NotificationEvent
 from library.storage import derived_dir, store
-from library.tenancy import household_id_default
+from library.tenancy import household_id_default, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -118,18 +118,47 @@ def detect_mime(content: bytes, claimed: str | None, filename: str | None = None
     return None
 
 
-async def resolve_owner_id(session: AsyncSession, username: str | None) -> int | None:
+class OwnerNotMemberError(ValueError):
+    """The configured default owner exists but is not a member of the household."""
+
+
+async def resolve_owner_id(
+    session: AsyncSession, username: str | None, *, household_id: int | None = None
+) -> int | None:
     """Resolve a configured default-owner username to a user id, or ``None``.
 
     Used by the consume-folder and paperless-import paths (which have no inherent
     uploader) to attribute documents to a default owner so the owner-as-recipient
     fallback can fire. Unknown or unset usernames resolve to ``None``.
+
+    The owner must be a member of the household the documents go to
+    (``household_id``, else the session's): a user of another household is
+    never made a document's uploader. Such a user raises
+    :class:`OwnerNotMemberError`, which says what to change; the import stops
+    on it, and the consume folder logs it and files the document with no
+    uploader.
     """
     if not username:
         return None
-    return (
+    user_id = (
         await session.execute(select(User.id).where(User.username == username))
     ).scalar_one_or_none()
+    if user_id is None:
+        return None
+    household = household_of(session) if household_id is None else household_id
+    member = await session.scalar(
+        select(HouseholdMembership.user_id).where(
+            HouseholdMembership.household_id == household,
+            HouseholdMembership.user_id == user_id,
+        )
+    )
+    if member is None:
+        raise OwnerNotMemberError(
+            f"the default owner {username!r} is not a member of household {household}, so "
+            "documents filed there cannot be attributed to them. Name a member of that "
+            "household, or add them to it (library household add-member)."
+        )
+    return user_id
 
 
 async def _duplicate_result(

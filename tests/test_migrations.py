@@ -1345,7 +1345,8 @@ def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None
     }
     definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
 
-    for table in _TENANT_COLUMN_TABLES:
+    # 0055's household_invites references households the same way.
+    for table in (*_TENANT_COLUMN_TABLES, "household_invites"):
         assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
     for table in _HOUSEHOLD_PARENTS:
         name = f"uq_{table}_household_id_id"
@@ -1460,7 +1461,11 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
         "api_tokens",
         "oauth_grants",
     }
-    assert set(_TENANT_COLUMN_TABLES) | {"household_settings"} == models.TENANT_TABLES
+    # Tables made after row-level security (0049) carry their own policy.
+    assert (
+        set(_TENANT_COLUMN_TABLES) | {"household_settings", "household_invites"}
+        == models.TENANT_TABLES
+    )
     for table in models.TENANT_TABLES:
         nullable, data_type, default, references_households = by_table[table]
         assert (nullable, data_type, references_households) == ("NO", "bigint", True), table
@@ -1622,3 +1627,89 @@ def test_0054_refuses_a_documents_matching_it_did_not_create(admin_database_url:
     assert fetch_all(url, "SELECT prosecdef FROM pg_proc WHERE proname = 'documents_matching'") == [
         (False,)
     ]
+
+
+# --- Household invites (0055) -------------------------------------------------
+
+#: ``household_invites`` as the catalog has it: row-level security, its policy,
+#: and the token unique.
+_INVITES_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid)
+FROM pg_class c WHERE c.oid = to_regclass('public.household_invites')
+"""
+
+#: ``household_invite_by_token`` as the catalog has it, as ``_MATCHING_STATE``.
+_INVITE_LOOKUP_STATE = """
+SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig,
+       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0),
+       has_function_privilege('library_app', p.oid, 'EXECUTE'),
+       has_function_privilege('library_system', p.oid, 'EXECUTE')
+FROM pg_proc p WHERE p.proname = 'household_invite_by_token'
+"""
+
+
+def test_0055_round_trip_adds_and_removes_household_invites(admin_database_url: str) -> None:
+    """0055 -> 0054 -> 0055, twice. The upgrade adds the table, forced under
+    the household policy, and the lookup function, owned by the system role
+    and callable by the runtime roles only; the downgrade removes both."""
+    url = create_database(admin_database_url, "library_invites_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0054")
+    assert fetch_all(url, _INVITES_STATE) == []
+    assert fetch_all(url, _INVITE_LOOKUP_STATE) == []
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_household_invites_role",
+                "fk_household_invites_accepted_by_user_id_users",
+                "fk_household_invites_household_id_households",
+                "fk_household_invites_invited_by_user_id_users",
+                "pk_household_invites",
+                "uq_household_invites_token_hash",
+            ],
+        )
+    ]
+    function = [(True, SYSTEM_ROLE, ["search_path=pg_catalog, pg_temp"], False, True, True)]
+    for _ in range(2):
+        command.upgrade(config, "0055")
+        assert fetch_all(url, _INVITES_STATE) == table
+        assert fetch_all(url, _INVITE_LOOKUP_STATE) == function
+        grants = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'household_invites', 'SELECT, INSERT, UPDATE')",
+            role=APP_ROLE,
+        )
+        assert grants == [(True,)]
+        command.downgrade(config, "0054")
+        assert fetch_all(url, _INVITES_STATE) == []
+        assert fetch_all(url, _INVITE_LOOKUP_STATE) == []
+
+
+def test_0055_refuses_a_lookup_function_it_did_not_create(admin_database_url: str) -> None:
+    """A function of that name and signature already there may be anyone's:
+    the upgrade refuses, names it, and creates nothing."""
+    url = create_database(admin_database_url, "library_invites_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0054")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE FUNCTION public.household_invite_by_token(text) "
+                "RETURNS SETOF bigint LANGUAGE sql AS 'SELECT id FROM documents'"
+            ],
+        )
+    )
+
+    with pytest.raises(RuntimeError, match=r"household_invite_by_token\(text\) already exists"):
+        command.upgrade(config, "0055")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0054",)]
+    assert fetch_all(url, "SELECT to_regclass('public.household_invites')") == [(None,)]

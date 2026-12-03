@@ -206,7 +206,7 @@ def test_every_household_command_offers_household_with_its_default(command: list
     assert result.exit_code == 0, result.output
     output = " ".join(_unstyled(result.output).replace("│", " ").split())
     assert "--household" in output
-    assert "Default 1, the only household until more can be created" in output
+    assert "Default 1, the instance's first household" in output
 
 
 def test_an_operator_command_runs_on_a_system_session_and_queues_each_documents_household(

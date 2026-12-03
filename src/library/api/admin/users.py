@@ -6,21 +6,21 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, status
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import library
 from library.api.admin._base import _ADMIN_MUTATION_LOCK_KEY, router
-from library.auth.deps import current_user
+from library.auth.deps import current_user, household_for_route
 from library.auth.password_policy import password_problem
 from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.budget_backfill import budget_skipped_count
 from library.config import Settings, get_settings
 from library.db import get_session
-from library.extraction.apply import get_or_create_user_recipient
-from library.models import Document, DocumentStatus, HouseholdMembership, HouseholdRole, User
+from library.households.service import MAX_HOUSEHOLD_NAME, add_member, create_household
+from library.models import Document, DocumentStatus, Household, HouseholdRole, User
 
 # Settings fields safe to surface in the system view: operational knobs only,
 # never secrets (API keys, passwords) or internal URLs (db, embedder, mail host).
@@ -156,12 +156,41 @@ class AdminUserOut(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    """Body of POST /api/admin/users."""
+    """Body of POST /api/admin/users.
+
+    The household the user joins: a new one named ``new_household_name``,
+    which they own; or the existing ``household_id``; or, with neither, the
+    household the operator's request works in. Not both.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     username: Annotated[str, StringConstraints(min_length=1, max_length=150)]
     password: Annotated[str, StringConstraints(min_length=1)]
     display_name: str = ""
     is_admin: bool = False
+    new_household_name: (
+        Annotated[
+            str,
+            StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_HOUSEHOLD_NAME),
+        ]
+        | None
+    ) = Field(default=None, description="Create a household of this name, owned by the user.")
+    household_id: int | None = Field(
+        default=None, ge=1, description="Join this existing household instead."
+    )
+    role: HouseholdRole | None = Field(
+        default=None,
+        description="Their role in an existing household. Default: owner when is_admin, "
+        "else member. A new household's founder is always its owner.",
+    )
+
+
+class AdminUserCreatedOut(AdminUserOut):
+    """The user just created, and the household they joined."""
+
+    household_id: int
+    household_role: HouseholdRole
 
 
 class AdminUserUpdate(BaseModel):
@@ -321,26 +350,55 @@ async def list_users(
 
 @router.post(
     "/users",
-    response_model=AdminUserOut,
+    response_model=AdminUserCreatedOut,
     status_code=status.HTTP_201_CREATED,
     summary="Create a user",
     responses={
         409: {"description": "Username already exists"},
-        422: {"description": "The password fails the password policy; `detail` says why"},
+        422: {
+            "description": "The password fails the password policy, or the household is "
+            "missing, unknown or named twice; `detail` says why"
+        },
     },
 )
 async def create_user(
     payload: AdminUserCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> AdminUserOut:
-    """Create a user (optionally admin), auto-linking a recipient.
+    worked_in: Annotated[int | None, Depends(household_for_route)],
+) -> AdminUserCreatedOut:
+    """Create a user (optionally the operator) in a household, with their recipient there.
 
     Mirrors the `library user add` CLI, except that a password failing the
     policy (``library.auth.password_policy``) is refused here, while the CLI
-    only warns. A recipient named by the user's display name (falling back to
-    the username) is created and linked via ``user_id`` so documents addressed
-    to either name resolve to it (see docs/admin.md §1.2.4).
+    only warns. The user joins a new household (``new_household_name``, as
+    its owner), an existing one (``household_id``), or the household this
+    request works in. Their recipient, named by display name (falling back to
+    the username), is made in that household, so documents there addressed
+    to either name resolve to it (docs/admin.md §1.2.4).
     """
+    if payload.new_household_name is not None and payload.household_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Give new_household_name or household_id, not both.",
+        )
+    if payload.new_household_name is not None and payload.role not in (None, HouseholdRole.OWNER):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Whoever founds a new household is its owner; leave role out.",
+        )
+    household_id = payload.household_id if payload.household_id is not None else worked_in
+    if payload.new_household_name is None:
+        if household_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Say which household the user joins: household_id for an existing "
+                "one, or new_household_name for a new one.",
+            )
+        if await session.scalar(select(Household.id).where(Household.id == household_id)) is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"There is no household {household_id}.",
+            )
     existing = (
         await session.execute(select(User).where(User.username == payload.username))
     ).scalar_one_or_none()
@@ -359,20 +417,20 @@ async def create_user(
         is_admin=payload.is_admin,
     )
     session.add(user)
-    await session.flush()  # assign user.id before linking the recipient
-    # Household 1 is the only household until households can be created, so
-    # every new user joins it, as `library user add` and migration 0046 do.
-    session.add(
-        HouseholdMembership(
-            household_id=1,
-            user_id=user.id,
-            role=HouseholdRole.OWNER if payload.is_admin else HouseholdRole.MEMBER,
-        )
-    )
-    await get_or_create_user_recipient(session, user)
+    await session.flush()  # assign user.id before the membership and recipient
+    if payload.new_household_name is not None:
+        household = await create_household(session, user.id, payload.new_household_name)
+        joined, role = household.id, HouseholdRole.OWNER
+    else:
+        assert household_id is not None
+        role = payload.role or (HouseholdRole.OWNER if payload.is_admin else HouseholdRole.MEMBER)
+        await add_member(session, household_id, user, role)
+        joined = household_id
     await session.commit()
     await session.refresh(user)
-    return _user_out(user)
+    return AdminUserCreatedOut(
+        **_user_out(user).model_dump(), household_id=joined, household_role=role
+    )
 
 
 async def _active_admin_count(session: AsyncSession) -> int:

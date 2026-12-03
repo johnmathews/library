@@ -3,8 +3,10 @@ request's household and the route policy.
 
 All four are attached at include-router level in app.py, so every `/api`
 route (except the separately-mounted login route) is protected without
-per-endpoint ceremony; ``current_household`` is left off the routes that must
-work without a household (`/api/auth/*`, `/api/oauth/*`). ``current_user`` is
+per-endpoint ceremony. The household router's :func:`household_for_route`
+chooses the household; it is left off the routes that must work without one
+(`/api/auth/*`, `/api/oauth/*`, `/api/households`, `/api/invites/*`), and an
+operator route goes on without one when there is none. ``current_user`` is
 also usable inside endpoints that need the user object — FastAPI's
 per-request dependency cache means it runs once.
 
@@ -193,6 +195,39 @@ async def current_household(
     return access.household_id
 
 
+def route_access(request: Request) -> tuple[str, str, Access | None]:
+    """The request's method and path as ``ROUTE_POLICY`` keys them, and its access, if listed."""
+    route = request.scope.get("route")
+    path = getattr(route, "path", None) or request.scope.get("path", "")
+    method = "GET" if request.method == "HEAD" else request.method
+    return method, path, ROUTE_POLICY.get((method, path))
+
+
+async def household_for_route(
+    request: Request,
+    response: Response,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> int | None:
+    """The household router's dependency: the household the request works in, if it needs one.
+
+    Every household route needs one (:func:`current_household_access`, with
+    its ``403`` and ``409``). An ``OPERATOR`` route does not: it is about the
+    instance, so an operator who belongs to no household, or to several and
+    has chosen none, still reaches it, and works in no household (``None``):
+    row-level security then shows that request no household's rows. An
+    operator who has a household to work in works in it, as before.
+    """
+    _, _, access = route_access(request)
+    if access is Access.OPERATOR:
+        try:
+            chosen = await current_household_access(request, response, user, db)
+        except HTTPException:
+            return None
+        return chosen.household_id
+    return (await current_household_access(request, response, user, db)).household_id
+
+
 # ---------------------------------------------------------------- refusals
 
 
@@ -298,10 +333,7 @@ async def enforce_route_policy(
     the household the request works in (which this works out, so a user in
     no household gets that 403 here).
     """
-    route = request.scope.get("route")
-    path = getattr(route, "path", None) or request.scope.get("path", "")
-    method = "GET" if request.method == "HEAD" else request.method
-    access = ROUTE_POLICY.get((method, path))
+    _, path, access = route_access(request)
     if access is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

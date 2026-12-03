@@ -313,6 +313,7 @@ TENANT_TABLES: frozenset[str] = frozenset(
         "ask_turns",
         "saved_views",
         "household_settings",
+        "household_invites",
     }
 )
 
@@ -455,6 +456,57 @@ class HouseholdSetting(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("households.id", ondelete="CASCADE"), primary_key=True
     )
+
+
+#: The roles an invite may carry: an owner is made by an owner, after joining.
+INVITE_ROLES: tuple[HouseholdRole, ...] = (
+    HouseholdRole.ADMIN,
+    HouseholdRole.MEMBER,
+    HouseholdRole.VIEWER,
+)
+
+
+class HouseholdInvite(Base):
+    """An invitation to join one household with one role (migration 0055).
+
+    The invitee holds a 256-bit random token; only its SHA-256 hex digest is
+    stored. Pending while neither accepted nor revoked and before
+    ``expires_at``. Row-level security hides it from every other household,
+    so whoever accepts it, not yet a member, finds it through the narrow
+    lookup ``household_invite_by_token`` (``library.households.invites``).
+    """
+
+    __tablename__ = "household_invites"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ({})".format(", ".join(f"'{role.value}'" for role in INVITE_ROLES)),
+            name="role",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+        index=True,
+    )
+    #: Who the invite is for, lowercased. Accepting will need a verified
+    #: account email equal to it once accounts have emails.
+    email: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    invited_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class User(Base):

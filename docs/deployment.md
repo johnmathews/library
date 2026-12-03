@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the restore note's `documents_matching` sentences. Read migration 0054; ran its round-trip test in `tests/test_migrations.py`, which checks the owner. Earlier the same day: partial, scoped to §1.7.2 point 7, §1.7.4 and the volume and backup lines (read `adopt_legacy` and its command; ran the storage tests and a fresh `docker compose` stack). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -139,6 +139,12 @@ role (docs/deployment.md §1.1.1, §1.1.3).
 Under compose, `restart: unless-stopped` then restarts the container, and
 it starts as soon as the URLs are right and the database answers.
 
+The operator's CLI commands that work across households (`library user ...`,
+`library household ...` and the others that run on the system role) run on
+the system URL, and check it the same way before they touch anything: on a role
+without `BYPASSRLS` they stop with the same message, instead of finding no
+household and doing nothing.
+
 **Before upgrading an instance that still runs as the owner**, give it the
 two roles first (§1.1.1, and §1.7.2 point 6 for the live instance): set
 both URLs, deploy, and confirm `/healthz` reports
@@ -160,8 +166,8 @@ The consume folder and the email mailbox each file into one household:
 | `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
 | `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker` |
 
-Household 1 is the only household until more can be created, so a
-deployment leaves both unset. Two settings rather than one because the two
+Household 1 is the instance's first household, and a deployment with one
+household leaves both unset. Two settings rather than one because the two
 channels are independent: the folder and the mailbox may belong to
 different households, and the mailbox will route by address later, which
 retires its setting alone. An id that is not a household stops the

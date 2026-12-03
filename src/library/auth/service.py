@@ -303,6 +303,55 @@ async def revoke_api_token(db: AsyncSession, user: User, token_id: int) -> bool:
     return True
 
 
+async def revoke_household_credentials(db: AsyncSession, user_id: int, household_id: int) -> None:
+    """Take a user's credentials out of a household they are leaving, or are removed from.
+
+    - API tokens and OAuth grants bound to ``household_id`` get ``revoked_at``,
+      and so do the OAuth access and refresh tokens under those grants; their
+      unredeemed authorization codes are deleted.
+    - So are the user's tokens and grants bound to no household. Each was
+      made before tokens named a household, and would be tied at its next use
+      to the user's only household, which may now be another one: a credential
+      never moves to another household on its own (:func:`only_household_of`).
+    - Browser sessions working in ``household_id`` are kept, and their choice
+      cleared (``active_household_id`` set to ``NULL``): the user is still
+      signed in, and works next in their only household, or chooses again.
+
+    Flushes and does not commit: the caller removes the membership in the
+    same transaction, so the two happen together or not at all.
+    """
+    moment = _now()
+    bound_here = (ApiToken.household_id == household_id) | ApiToken.household_id.is_(None)
+    await db.execute(
+        update(ApiToken)
+        .where(ApiToken.user_id == user_id, ApiToken.revoked_at.is_(None), bound_here)
+        .values(revoked_at=moment)
+    )
+    grants = select(OAuthGrant.id).where(
+        OAuthGrant.user_id == user_id,
+        (OAuthGrant.household_id == household_id) | OAuthGrant.household_id.is_(None),
+    )
+    await db.execute(
+        update(OAuthToken)
+        .where(OAuthToken.grant_id.in_(grants), OAuthToken.revoked_at.is_(None))
+        .values(revoked_at=moment)
+    )
+    await db.execute(
+        delete(OAuthAuthorizationCode).where(OAuthAuthorizationCode.grant_id.in_(grants))
+    )
+    await db.execute(
+        update(OAuthGrant)
+        .where(OAuthGrant.id.in_(grants), OAuthGrant.revoked_at.is_(None))
+        .values(revoked_at=moment)
+    )
+    await db.execute(
+        update(SessionModel)
+        .where(SessionModel.user_id == user_id, SessionModel.active_household_id == household_id)
+        .values(active_household_id=None)
+    )
+    await db.flush()
+
+
 async def revoke_all_credentials(db: AsyncSession, user_id: int) -> None:
     """Kill every credential of a user (used by `user disable`).
 
