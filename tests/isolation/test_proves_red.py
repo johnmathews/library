@@ -16,9 +16,11 @@ break. Instead:
   the composite sender key is gone, a job run for another household once its
   check is stubbed out, and row-level security switched off on one table.
   Database changes happen inside a transaction that is rolled back.
-- Row-level security isolates the document list and detail routes in the
-  ``rls`` pass, so their probes are seen leaking in the ``bypass`` pass, where
-  nothing else isolates them (``test_still_leaks`` in ``test_ledger.py``).
+- Row-level security alone isolates the routes in ``ledger_bypass.RLS_ONLY``
+  in the ``rls`` pass, so their probes (by id, writes and lists) are seen
+  leaking in the ``bypass`` pass, where nothing else isolates them
+  (``test_still_leaks`` in ``test_cross_access.py`` and
+  ``test_list_aggregate.py``).
 """
 
 import json

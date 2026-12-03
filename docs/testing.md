@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1: the suite runs under row-level security and the startup role check; §1.4, §1.5: row-level security took the catalog check and the document list and detail routes out of the ledger, which holds 121, and put the two routes in the bypass pass's `RLS_ONLY`). Earlier the same day: the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.1's row-level security paragraphs, §1.4 and §1.5. Read `tests/conftest.py`, `tests/isolation/ledger.py`, `ledger_bypass.py`, `recipes.py`, `test_proves_red.py` and `test_rls_catalog.py`; ran `pytest tests/isolation` in both passes, saw the old ledger's three entries fail as no longer leaking, and ran the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the isolation sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes. The corpus gained held mail, threads, views, a trashed document and derived files; recipes now have kinds, each run by its own test module; the ledger holds 87 and `RLS_ONLY` 34). Earlier the same day: row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's corpus bullets, §1.4 and §1.5. Read `tests/isolation/` (`corpus.py`, `recipes.py`, `recipes_documents.py`, `recipes_activity.py`, `verdicts.py`, both ledgers and the test modules) and the routers they probe; ran `pytest tests/isolation` in both passes and the full backend suite, saw each recipe kind go red against a hand-made break, and saw both ledger ratchets go red when an entry moved without its baseline. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -74,7 +74,14 @@ fixtures are package-scoped). The per-test truncation never touches it.
   recipient, tag and kind names, the same file, the same money pair (amount,
   date and reference on a payment due and a payment made), and its own marker
   token in every title, OCR text, comment and note. A probe that confuses the
-  households finds the other's marker.
+  households finds the other's marker. Each household also holds a
+  soft-deleted document, an email held for review, a page of markdown and two
+  derived files (a searchable PDF and a thumbnail) for its letter, each with
+  its marker; the decoy holds a held email too.
+- **Per-user rows.** Ask threads and saved views belong to a user as well as
+  a household. Each household holds one of its owner's and one of M's, so a
+  probe as M can tell "M's own row" from "M's row in the household M is not
+  working in".
 - **Twin pending.** Sender, recipient, tag and kind names and file hashes are
   still unique across the whole instance, so B cannot hold A's exact values
   yet. `TWIN_PENDING` in `corpus.py` lists each such field once; B gets A's
@@ -118,17 +125,66 @@ assumed to let one household reach another's data. A surface is a
 reaches on its own (`NON_HTTP_SURFACES`: the event stream's fan-out, recipient
 and user matching, payment pairing, file-hash dedup, the storage purge, email
 routing, a job's household, and the row-level security catalog). It started
-with 124 of the 126 surfaces. Row-level security took out three: the catalog
-check, and the document list and detail routes, whose probes now pass in the
-`rls` pass (§1.5). It holds 121.
+with 124 of the 126 surfaces. Row-level security took out the catalog check
+and, as probes were written for them, 36 routes of the documents, notes,
+comments, held-mail, Ask and saved-views routers. It holds 87, of which 84
+have no probe yet (`RECIPES_PENDING`).
 
-**Probes.** `recipes.py` holds a recipe per surface it can probe. A recipe acts
-as A, or as M bound to A, and reports two facts: the control (the actor
-reached its own household's twin) and the leak (it reached B's twin or the
-decoy's). `test_ledger.py` asserts the control first, then:
+Three ledgered surfaces have probes and still leak under row-level security:
+
+- `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
+  filter. Another household's jobs show (task, status, document id; the
+  title is hidden, since the `documents` join is filtered), and
+  `?document_id=` returns another household's job history where an unknown
+  document returns `[]`.
+- `GET /api/jobs/task-names` lists every household's task names.
+- `dedup.sha256`: `documents.sha256` is still unique across the instance, so
+  B uploading bytes A holds gets a `500` (a unique violation) where any other
+  upload gets a `201`. That tells B the file exists elsewhere.
+
+**Probes.** A recipe acts as A, or as M bound to A, and reports two facts:
+the control (the actor reached its own household's twin) and the leak (it
+reached B's twin or the decoy's). Each recipe has a kind, and each kind runs
+in its own test module:
+
+| Kind | Module | Probe |
+| --- | --- | --- |
+| Surface | `test_ledger.py` | Payment pairing, a job's household, the catalog |
+| Cross access | `test_cross_access.py` | Routes that take an id, or create a row |
+| List and aggregate | `test_list_aggregate.py` | Lists, counts and filter options |
+| Collision | `test_collisions.py` | B writing a value A holds |
+
+The recipes are in `recipes.py` (the shared machinery and the surfaces),
+`recipes_documents.py` (documents, notes, comments, file-hash dedup) and
+`recipes_activity.py` (held mail, jobs, Ask, saved views). Their shapes:
+
+- **By id.** A's own row must read `200` with A's marker. B's twin and the
+  decoy's row must read exactly like an id no row has, status and body, so
+  neither a `403` nor a different message gives the row away.
+- **Writes** act on throwaway rows the probe makes as the owner (`Scratch`)
+  and deletes after, so the shared corpus never changes. The write must
+  succeed on A's row. On B's and the decoy's it must be refused like an
+  unknown id, and the row, read back as the owner, must be unchanged, with no
+  job queued for it.
+- **Creates** must land in A's household, read as the owner.
+- **Lists and aggregates** take a differential snapshot. The list is read,
+  hostile rows are written into B and the decoy household carrying A's own
+  marker, and the list is read again. The two replies must be byte-identical
+  and show no foreign marker, so a leak a marker grep would miss (a count, a
+  task name, a row that looks like A's) still moves the snapshot.
+- **Ask threads and saved views** belong to a user as well as a household.
+  A never owns B's, so it is M, with its own rows in both households, whose
+  probes tell the households apart. `POST /api/ask` runs with the model
+  stubbed out, and also checks that the archive context and history handed
+  to the model name nothing of B's or the decoy's.
+
+Each module asserts the control first, then:
 
 - for a ledgered surface, that the leak is still there (`test_still_leaks`);
 - for any other surface, that there is none (`test_isolated`).
+
+`pytest -rP` prints what each passing probe saw, such as how a ledgered
+surface still leaks.
 
 Payment pairing and a job's household were never ledgered: their probes
 passed from the start. The payment views pair documents by sender, and a
@@ -175,8 +231,9 @@ stubbed out (in the `rls` pass row-level security then hides B's document
 from the job, which fails instead of refusing, and that counts as a leak
 too); and the catalog probe must report each table that loses its
 protection, by not forcing it, disabling it or dropping its policy (rolled
-back too). The document list and detail probes are seen leaking in the
-`bypass` pass, where nothing but row-level security isolates them.
+back too). The probes of every route in `RLS_ONLY` (§1.5), by id, writes
+and lists, are seen leaking in the `bypass` pass, where nothing but
+row-level security isolates them.
 
 ## 1.5 Running the two passes
 
@@ -187,9 +244,25 @@ ledger it is judged against:
   row-level security, as in a deployment. Ledger: `ledger.py`.
 - `bypass`: `library_system`, which has `BYPASSRLS`, so only the app's own
   filters isolate. Ledger: `ledger_bypass.py`, which adds `RLS_ONLY`: the
-  surfaces only row-level security closes. Today that is the document list
-  and detail routes, so this ledger holds 123. An entry leaves `RLS_ONLY`
-  when the app filters it itself and its probe passes here too.
+  surfaces only row-level security closes. An entry leaves `RLS_ONLY` when
+  the app filters it itself and its probe passes here too.
+
+**Reading `RLS_ONLY`.** It is the list of routes that still lack an app
+filter of their own: each passes its probe in the `rls` pass and leaks in
+this one. It holds 34 routes, grouped by router in the file: every documents
+route that takes an id, the document list and trash, the notes and comments
+routes, the held-mail routes, and the Ask and saved-views routes. Those last
+two filter by user but not by household, so only M's probes see them leak.
+This ledger holds 121: the 87 of `ledger.py` and the 34. Two routes
+probed in this sweep are isolated by the app itself and are in neither
+ledger: `POST /api/documents` and `POST /api/notes` stamp the request's
+household on the new row.
+
+In this pass a write on another household's document often fails with a
+`500` instead of succeeding: the composite household keys refuse the child
+row it writes (an audit event, a comment, a note version) in the caller's
+household. The probe counts that as a leak, since an unknown id gets a
+`404`.
 
 The api refuses to start as a `BYPASSRLS` role
 ([deployment.md §1.1.3](deployment.md)), so the isolation app of the `bypass`

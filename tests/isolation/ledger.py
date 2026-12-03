@@ -10,10 +10,12 @@ HTTP route reaches on its own (``route_classes.NON_HTTP_SURFACES``).
 a surface added later must be isolated from the start), that
 ``INITIAL_SNAPSHOT`` still has the digest it was frozen with, and that
 ``len(UNSCOPED) == LEDGER_BASELINE`` in both directions, so an entry is taken
-out only together with the baseline. ``test_ledger.py`` runs each entry's
-recipe and asserts the leak is **still there** (``test_still_leaks``): once a
-fix closes it, that test goes red until the entry is removed, and the surface
-is then probed as isolated on every run (``test_isolated``).
+out only together with the baseline. Each entry's recipe runs in the test
+module of its kind (``test_ledger.py``, ``test_cross_access.py``,
+``test_list_aggregate.py`` or ``test_collisions.py``), which asserts the leak
+is **still there** (``test_still_leaks``): once a fix closes it, that test
+goes red until the entry is removed, and the surface is then probed as
+isolated on every run (``test_isolated``).
 
 **Every entry has a recipe or a pending mark.** ``RECIPE`` means
 ``recipes.RECIPES`` holds a probe for it; ``PENDING`` means none is written
@@ -25,9 +27,11 @@ Nothing is skipped or marked expected-to-fail.
 
 ``money.pairing`` and ``worker.context`` were never ledgered: their probes
 passed from the start (docs/testing.md §1.4). Row-level security took out
-``rls.catalog`` and the document list and detail routes, whose probes pass in
-this pass; ``ledger_bypass.RLS_ONLY`` keeps the two routes ledgered in the
-pass that judges the app's own filters alone.
+``rls.catalog`` and, once their probes were written and passed in this pass,
+the document, note, comment, held-mail, Ask and saved-view routes;
+``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
+ledgered in the pass that judges the app's own filters alone. The jobs routes
+and ``dedup.sha256`` have probes and still leak here.
 """
 
 import enum
@@ -47,47 +51,30 @@ _ENTRIES: dict[str, Mark] = {
     "DELETE /api/admin/kinds/{slug}": PENDING,
     "DELETE /api/admin/recipients/{recipient_id}": PENDING,
     "DELETE /api/admin/senders/{sender_id}": PENDING,
-    "DELETE /api/ask/threads/{thread_id}": PENDING,
-    "DELETE /api/documents/{document_id}": PENDING,
-    "DELETE /api/documents/{document_id}/comments/{comment_id}": PENDING,
-    "DELETE /api/documents/{document_id}/permanent": PENDING,
     "DELETE /api/documents/{document_id}/spend-lines": PENDING,
     "DELETE /api/facets/{facet_key}/values/{value_key}": PENDING,
     "DELETE /api/matters/{slug}": PENDING,
     "DELETE /api/projects/{slug}": PENDING,
-    "DELETE /api/saved-views/{view_id}": PENDING,
     "DELETE /api/spending/{chart_id}": PENDING,
     "GET /api/admin/currencies": PENDING,
     "GET /api/admin/fx-rates": PENDING,
-    "GET /api/ask/threads": PENDING,
-    "GET /api/ask/threads/{thread_id}": PENDING,
-    "GET /api/documents/deleted": PENDING,
-    "GET /api/documents/{document_id}/comments": PENDING,
     "GET /api/documents/{document_id}/labels": PENDING,
-    "GET /api/documents/{document_id}/markdown": PENDING,
-    "GET /api/documents/{document_id}/original": PENDING,
     "GET /api/documents/{document_id}/payment": PENDING,
-    "GET /api/documents/{document_id}/searchable.pdf": PENDING,
     "GET /api/documents/{document_id}/spend-lines": PENDING,
-    "GET /api/documents/{document_id}/thumbnail": PENDING,
     "GET /api/events": PENDING,
     "GET /api/facet-suggestions": PENDING,
     "GET /api/facets": PENDING,
     "GET /api/facets/counts": PENDING,
     "GET /api/facets/label-counts": PENDING,
-    "GET /api/held-emails": PENDING,
-    "GET /api/held-emails/{held_email_id}": PENDING,
-    "GET /api/jobs": PENDING,
-    "GET /api/jobs/task-names": PENDING,
+    "GET /api/jobs": RECIPE,
+    "GET /api/jobs/task-names": RECIPE,
     "GET /api/kinds": PENDING,
     "GET /api/matters": PENDING,
     "GET /api/matters/{slug}": PENDING,
-    "GET /api/notes/{document_id}/versions": PENDING,
     "GET /api/payments/duplicates": PENDING,
     "GET /api/projects": PENDING,
     "GET /api/projects/{slug}": PENDING,
     "GET /api/recipients": PENDING,
-    "GET /api/saved-views": PENDING,
     "GET /api/senders": PENDING,
     "GET /api/settings/email-triage": PENDING,
     "GET /api/settings/email-triage/recent-skips": PENDING,
@@ -101,48 +88,31 @@ _ENTRIES: dict[str, Mark] = {
     "PATCH /api/admin/kinds/{slug}": PENDING,
     "PATCH /api/admin/recipients/{recipient_id}": PENDING,
     "PATCH /api/admin/senders/{sender_id}": PENDING,
-    "PATCH /api/ask/threads/{thread_id}": PENDING,
-    "PATCH /api/documents/{document_id}": PENDING,
-    "PATCH /api/documents/{document_id}/comments/{comment_id}": PENDING,
     "PATCH /api/facets/{facet_key}/values/{value_key}": PENDING,
     "PATCH /api/matters/{slug}": PENDING,
-    "PATCH /api/notes/{document_id}": PENDING,
     "PATCH /api/projects/{slug}": PENDING,
-    "PATCH /api/saved-views/{view_id}": PENDING,
     "PATCH /api/senders/{sender_id}": PENDING,
     "PATCH /api/spending/{chart_id}": PENDING,
     "POST /api/admin/currencies/normalize": PENDING,
     "POST /api/admin/recipients": PENDING,
     "POST /api/admin/senders": PENDING,
-    "POST /api/ask": PENDING,
-    "POST /api/documents": PENDING,
-    "POST /api/documents/{document_id}/comments": PENDING,
-    "POST /api/documents/{document_id}/extract": PENDING,
-    "POST /api/documents/{document_id}/restore": PENDING,
-    "POST /api/documents/{document_id}/verify": PENDING,
     "POST /api/facet-suggestions/{suggestion_id}/accept": PENDING,
     "POST /api/facet-suggestions/{suggestion_id}/dismiss": PENDING,
     "POST /api/facets": PENDING,
     "POST /api/facets/{facet_key}/values": PENDING,
     "POST /api/facets/{facet_key}/values/{value_key}/aliases": PENDING,
     "POST /api/facets/{facet_key}/values/{value_key}/merge": PENDING,
-    "POST /api/held-emails/{held_email_id}/dismiss": PENDING,
-    "POST /api/held-emails/{held_email_id}/ingest": PENDING,
     "POST /api/kinds": PENDING,
     "POST /api/matters": PENDING,
-    "POST /api/notes": PENDING,
-    "POST /api/notes/{document_id}/versions/{version_no}/restore": PENDING,
     "POST /api/payments/merge": PENDING,
     "POST /api/payments/split": PENDING,
     "POST /api/projects": PENDING,
-    "POST /api/saved-views": PENDING,
-    "POST /api/saved-views/reorder": PENDING,
     "POST /api/spending": PENDING,
     "POST /api/spending/draft": PENDING,
     "POST /api/spending/preview": PENDING,
     "PUT /api/documents/{document_id}/labels": PENDING,
     "PUT /api/documents/{document_id}/spend-lines": PENDING,
-    "dedup.sha256": PENDING,
+    "dedup.sha256": RECIPE,
     "email.routing": PENDING,
     "matching.recipient": PENDING,
     "matching.user": PENDING,
@@ -300,7 +270,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 121
+LEDGER_BASELINE: int = 87
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.
@@ -310,4 +280,4 @@ INITIAL_SNAPSHOT_SHA256: str = "8b78db70e9431cf0dd10cf4752aa6dd5bb6facad4fb030bb
 RECIPES_PENDING: frozenset[str] = frozenset(k for k, mark in _ENTRIES.items() if mark is PENDING)
 
 #: ``len(RECIPES_PENDING)``, written out: lower it when a recipe is written.
-RECIPES_PENDING_BASELINE: int = 121
+RECIPES_PENDING_BASELINE: int = 84

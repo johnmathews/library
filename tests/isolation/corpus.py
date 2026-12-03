@@ -11,6 +11,13 @@
 - **Actors.** ``a`` is an owner of A, ``b`` an owner of B, and ``m`` a member of
   both whose token is bound to A. None is an operator. Each signs in with an
   API token, so requests carry no cookie and need no CSRF header.
+- **Per-user rows.** Each household also holds an Ask thread and a saved view
+  of its owner's, and another of M's. M's rows in B are what a probe as M
+  must never reach while M works in A.
+- **More twins.** Each household also has a soft-deleted document, an email
+  held for review, a page of markdown and two derived files (a searchable PDF
+  and a thumbnail) for its letter, each carrying its marker. The decoy
+  household holds a held email too.
 
 **Twin pending.** Until the contract migration drops the instance-wide
 uniques, B cannot hold some of A's values in the same database. Those fields
@@ -40,22 +47,30 @@ from library.auth.service import API_TOKEN_PREFIX, sha256_hex
 from library.models import (
     AmountKind,
     ApiToken,
+    AskThread,
+    AskTurn,
     Document,
     DocumentComment,
+    DocumentPage,
     DocumentSource,
     DocumentStatus,
+    HeldEmail,
+    HeldEmailStatus,
     Household,
     HouseholdMembership,
     HouseholdRole,
     Kind,
     NoteVersion,
     Recipient,
+    SavedView,
     Sender,
     Tag,
     User,
 )
-from library.storage import store
+from library.ocr.tesseract import SEARCHABLE_PDF_NAME
+from library.storage import derived_dir, store
 from library.tenancy import household_context
+from library.thumbnails import THUMBNAIL_NAME
 
 #: Fields B cannot share with A until the contract migration drops the
 #: instance-wide unique behind each. One place, so the contract migration
@@ -85,8 +100,19 @@ MONEY_AMOUNT: Decimal = Decimal("48.00")
 MONEY_DATE: date = date(2026, 2, 3)
 MONEY_REFERENCE: str = "TWIN-REF-0042"
 
+#: The sender both households' letters and money documents come from.
+SENDER_NAME: str = "Twin Energy Co"
+
 #: The letter's body. B's bytes equal A's once ``document.sha256`` leaves TWIN_PENDING.
 LETTER_BODY: bytes = b"Twin letter about the boiler service contract.\n"
+
+#: When every soft-deleted twin was deleted: fixed, so the trash list reads the same each run.
+DELETED_AT: datetime = datetime(2026, 2, 5, tzinfo=UTC)
+
+
+def held_message_id(marker: str, label: str = "held") -> str:
+    """A synthetic Message-ID; open holds are unique by it across the instance."""
+    return f"<{label}-{marker}@isolation.invalid>"
 
 
 def twin_value(field: str, value: str, letter: str) -> str:
@@ -133,6 +159,18 @@ class HouseholdCorpus:
     #: The money pair: payment due, then payment made.
     due_document_id: int
     made_document_id: int
+    #: A soft-deleted document, in the trash.
+    deleted_document_id: int
+    #: An email held for review, owned by the household's owner.
+    held_email_id: int
+    #: The owner's Ask thread, with one turn.
+    thread_id: int
+    turn_id: int
+    #: M's Ask thread in this household.
+    member_thread_id: int
+    #: The owner's saved view, and M's in this household.
+    view_id: int
+    member_view_id: int
 
     @property
     def document_ids(self) -> frozenset[int]:
@@ -142,6 +180,7 @@ class HouseholdCorpus:
                 self.note_document_id,
                 self.due_document_id,
                 self.made_document_id,
+                self.deleted_document_id,
             }
         )
 
@@ -155,6 +194,8 @@ class TwinCorpus:
     decoy_household_id: int
     decoy_document_id: int
     decoy_marker: str
+    #: An email held in the decoy household, which no actor may list.
+    decoy_held_email_id: int
     actor_a: Actor
     actor_b: Actor
     actor_m: Actor
@@ -219,14 +260,29 @@ async def _actor(
     return Actor(user.id, user.username, raw, token_household_id)
 
 
+def _write_derived(sha256: str, marker: str, data_dir: Path) -> None:
+    """A searchable PDF and a thumbnail for the letter, each carrying the marker.
+
+    Neither is a real PDF or WebP: the routes serve the bytes as stored.
+    """
+    directory = derived_dir(sha256, data_dir=data_dir)
+    (directory / SEARCHABLE_PDF_NAME).write_bytes(f"%PDF-1.4 twin searchable {marker}\n".encode())
+    (directory / THUMBNAIL_NAME).write_bytes(f"RIFF twin thumbnail {marker}\n".encode())
+
+
 async def _household_corpus(
-    session: AsyncSession, letter: str, household_id: int, author: Actor, data_dir: Path
+    session: AsyncSession,
+    letter: str,
+    household_id: int,
+    author: Actor,
+    member: Actor,
+    data_dir: Path,
 ) -> HouseholdCorpus:
     """Seed one household's half; every row names ``household_id``."""
     marker = MARKERS[letter]
     with household_context(household_id):
         sender = Sender(
-            household_id=household_id, name=twin_value("sender.name", "Twin Energy Co", letter)
+            household_id=household_id, name=twin_value("sender.name", SENDER_NAME, letter)
         )
         recipient = Recipient(
             household_id=household_id,
@@ -291,7 +347,78 @@ async def _household_corpus(
             )
             for amount_kind in (AmountKind.PAYMENT_DUE, AmountKind.PAYMENT_MADE)
         ]
-        session.add_all([letter_document, note, *money])
+        deleted = Document(
+            household_id=household_id,
+            sha256=hashlib.sha256(f"twin-deleted-{marker}".encode()).hexdigest(),
+            mime_type="text/plain",
+            source=DocumentSource.UPLOAD,
+            status=DocumentStatus.INDEXED,
+            title=f"Twin deleted {marker}",
+            ocr_text=f"Twin deleted {marker}",
+            uploader_id=author.user_id,
+            deleted_at=DELETED_AT,
+        )
+        session.add_all([letter_document, note, *money, deleted])
+        await session.flush()
+        _write_derived(stored.sha256, marker, data_dir)
+        page_text = f"Twin page {marker}"
+        held = HeldEmail(
+            household_id=household_id,
+            message_id=held_message_id(marker),
+            sender=f"sender-{marker}@isolation.invalid",
+            subject=f"Held twin {marker}",
+            received_at=datetime(2026, 2, 6, tzinfo=UTC),
+            verdict="llm_hold",
+            reason=f"Held for review {marker}",
+            imap_folder="Held",
+            status=HeldEmailStatus.HELD,
+            owner_id=author.user_id,
+        )
+        thread = AskThread(
+            household_id=household_id, user_id=author.user_id, title=f"Twin thread {marker}"
+        )
+        member_thread = AskThread(
+            household_id=household_id, user_id=member.user_id, title=f"Member thread {marker}"
+        )
+        view = SavedView(
+            household_id=household_id,
+            user_id=author.user_id,
+            name=f"Twin view {marker}",
+            filter_state={"q": marker},
+            sort_order=0,
+        )
+        member_view = SavedView(
+            household_id=household_id,
+            user_id=member.user_id,
+            name=f"Member view {marker}",
+            filter_state={"q": marker},
+            sort_order=0,
+        )
+        session.add_all(
+            [
+                DocumentPage(
+                    household_id=household_id,
+                    document_id=letter_document.id,
+                    page_number=1,
+                    markdown=page_text,
+                    char_count=len(page_text),
+                ),
+                held,
+                thread,
+                member_thread,
+                view,
+                member_view,
+            ]
+        )
+        await session.flush()
+        turn = AskTurn(
+            household_id=household_id,
+            thread_id=thread.id,
+            query=f"Twin question {marker}",
+            answer=f"Twin answer {marker}",
+            model="isolation-model",
+        )
+        session.add(turn)
         await session.flush()
         comment = DocumentComment(
             household_id=household_id,
@@ -327,6 +454,13 @@ async def _household_corpus(
             note_document_id=note.id,
             due_document_id=money[0].id,
             made_document_id=money[1].id,
+            deleted_document_id=deleted.id,
+            held_email_id=held.id,
+            thread_id=thread.id,
+            turn_id=turn.id,
+            member_thread_id=member_thread.id,
+            view_id=view.id,
+            member_view_id=member_view.id,
         )
 
 
@@ -359,8 +493,8 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
                 session, "m", {a_id: HouseholdRole.MEMBER, b_id: HouseholdRole.MEMBER}, a_id
             )
 
-            corpus_a = await _household_corpus(session, "a", a_id, actor_a, data_dir)
-            corpus_b = await _household_corpus(session, "b", b_id, actor_b, data_dir)
+            corpus_a = await _household_corpus(session, "a", a_id, actor_a, actor_m, data_dir)
+            corpus_b = await _household_corpus(session, "b", b_id, actor_b, actor_m, data_dir)
 
             decoy_marker = MARKERS["decoy"]
             with household_context(1):
@@ -373,7 +507,16 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
                     title=f"Decoy letter {decoy_marker}",
                     ocr_text=f"Decoy letter {decoy_marker}",
                 )
-                session.add(decoy_document)
+                decoy_held = HeldEmail(
+                    household_id=1,
+                    message_id=held_message_id(decoy_marker),
+                    sender=f"sender-{decoy_marker}@isolation.invalid",
+                    subject=f"Held decoy {decoy_marker}",
+                    verdict="llm_hold",
+                    imap_folder="Held",
+                    status=HeldEmailStatus.HELD,
+                )
+                session.add_all([decoy_document, decoy_held])
                 await session.flush()
             unknown = await session.scalar(text("SELECT max(id) + 1000000 FROM documents"))
             await session.commit()
@@ -383,6 +526,7 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
                 decoy_household_id=1,
                 decoy_document_id=decoy_document.id,
                 decoy_marker=decoy_marker,
+                decoy_held_email_id=decoy_held.id,
                 actor_a=actor_a,
                 actor_b=actor_b,
                 actor_m=actor_m,
