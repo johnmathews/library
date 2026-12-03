@@ -103,6 +103,9 @@ TWIN_PENDING: dict[str, str] = {
     "migration, so B's file bytes cannot equal A's",
     "document.paperless_id": "documents.paperless_id is unique across households until the "
     "contract migration; no corpus row holds one, test_collisions.py probes it",
+    "held_email.message_id": "an open hold's Message-ID is unique across households, and the "
+    "email poll's duplicate check reads every household's holds; the corpus's held emails "
+    "carry their own Message-IDs, test_pipeline_isolation.py probes it",
 }
 
 #: Appended to A's value to make B's, for a field in :data:`TWIN_PENDING`.

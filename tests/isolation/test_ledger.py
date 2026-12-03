@@ -1,10 +1,10 @@
 """The surface probes run, and the ledger's bookkeeping holds.
 
-- ``test_still_leaks`` and ``test_isolated`` run the ``SURFACE`` recipes: the
-  surfaces no single HTTP route reaches (payment pairing, a job's household,
-  the row-level security catalog). The route recipes run in
-  ``test_cross_access.py``, ``test_list_aggregate.py`` and
-  ``test_collisions.py``, judged the same way (``verdicts.py``).
+- ``test_still_leaks`` and ``test_isolated`` run the ``SURFACE`` recipes: today
+  the row-level security catalog alone. The other recipes run in the module
+  of their kind (``test_cross_access.py``, ``test_list_aggregate.py``,
+  ``test_collisions.py``, ``test_mcp_isolation.py``, ``test_sse_isolation.py``
+  and ``test_pipeline_isolation.py``), judged the same way (``verdicts.py``).
 
 The rest checks the bookkeeping, over every recipe of every kind: every
 ledgered surface has a recipe or a pending mark, every tenant surface is

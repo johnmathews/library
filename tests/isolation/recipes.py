@@ -14,17 +14,25 @@ once per pass and, for a ledgered id, asserts the leak is still there
 (``test_still_leaks``); for any other id, that there is none
 (``test_isolated``):
 
-- ``SURFACE``: ``test_ledger.py``, for surfaces no single HTTP route reaches.
+- ``SURFACE``: ``test_ledger.py``, for the row-level security catalog.
 - ``CROSS_ACCESS``: ``test_cross_access.py``, for routes that take an id or
   create a row (:func:`probe_by_id`, :func:`probe_write`, :func:`probe_create`).
 - ``LIST_AGGREGATE``: ``test_list_aggregate.py``, for lists and aggregates
   (:func:`probe_differential`).
 - ``COLLISION``: ``test_collisions.py``, for B writing a value A holds.
+- ``MCP``: ``test_mcp_isolation.py``, one per MCP tool (``recipes_mcp.py``).
+- ``STREAM``: ``test_sse_isolation.py``, the live event stream
+  (``recipes_events.py``).
+- ``PIPELINE``: ``test_pipeline_isolation.py``, the work the worker does:
+  matching, payment pairing, purge, email routing and a job's household
+  (``recipes_pipeline.py``, and the two kept here).
 
-This module holds the shared machinery and the non-HTTP surfaces. The route
-recipes live in ``recipes_documents.py`` (documents, notes, comments, file-hash
-dedup) and ``recipes_activity.py`` (held mail, jobs, Ask, saved views), which
-are imported at the end of this module so :data:`RECIPES` is always complete.
+This module holds the shared machinery, the catalog, payment pairing and a
+job's household. The other recipes live in ``recipes_documents.py``,
+``recipes_activity.py``, ``recipes_taxonomy.py``, ``recipes_money.py``,
+``recipes_admin.py``, ``recipes_mcp.py``, ``recipes_events.py`` and
+``recipes_pipeline.py``, which are imported at the end of this module so
+:data:`RECIPES` is always complete.
 
 **Sabotage.** ``LIBRARY_TEST_SABOTAGE`` names surfaces, comma-separated, whose
 isolation mechanism the harness switches off, to prove a probe goes red when
@@ -612,6 +620,9 @@ class RecipeKind(enum.StrEnum):
     CROSS_ACCESS = "cross access"
     LIST_AGGREGATE = "list and aggregate"
     COLLISION = "collision"
+    MCP = "mcp tool"
+    STREAM = "event stream"
+    PIPELINE = "pipeline"
 
 
 #: Every probe, keyed by the id it checks.
@@ -764,7 +775,7 @@ def money_pairing_observation(corpus: TwinCorpus, rows: Rows) -> Observation:
     return Observation(control=control, leak=leak, detail=detail)
 
 
-@recipe("money.pairing")
+@recipe("money.pairing", RecipeKind.PIPELINE)
 def money_pairing(ctx: ProbeContext) -> Observation:
     """The payment views, read as the owner, which sees every household."""
     return money_pairing_observation(ctx.world.corpus, ctx.world.owner_rows)
@@ -773,7 +784,7 @@ def money_pairing(ctx: ProbeContext) -> Observation:
 # ------------------------------------------------------------------- worker
 
 
-@recipe("worker.context")
+@recipe("worker.context", RecipeKind.PIPELINE)
 def worker_context(ctx: ProbeContext) -> Observation:
     """Each document job, named for A, refuses B's document; named for B, runs in B.
 
@@ -876,6 +887,9 @@ from tests.isolation import (  # noqa: E402, F401
     recipes_activity,
     recipes_admin,
     recipes_documents,
+    recipes_events,
+    recipes_mcp,
     recipes_money,
+    recipes_pipeline,
     recipes_taxonomy,
 )

@@ -120,6 +120,25 @@ RLS_ONLY: frozenset[str] = frozenset(
         "GET /api/admin/currencies",
         "GET /api/admin/fx-rates",
         "POST /api/admin/currencies/normalize",
+        # MCP: every tool session reads with no household predicate of its own;
+        # the documents by id with session.get, the lists, searches, statistics,
+        # library context and money_query over every row the role can see.
+        # create_note stamps the call's household and is isolated here too.
+        "mcp.get_document",
+        "mcp.get_document_file",
+        "mcp.update_document_metadata",
+        "mcp.add_comment",
+        "mcp.search_documents",
+        "mcp.semantic_search",
+        "mcp.library_stats",
+        "mcp.get_library_context",
+        "mcp.list_kinds",
+        "mcp.list_senders",
+        "mcp.list_recipients",
+        "mcp.list_tags",
+        "mcp.list_projects",
+        "mcp.list_matters",
+        "mcp.money_query",
     }
 )
 
@@ -130,10 +149,10 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 119
+LEDGER_BASELINE: int = 117
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING
 
 #: ``len(RECIPES_PENDING)``, written out.
-RECIPES_PENDING_BASELINE: int = 23
+RECIPES_PENDING_BASELINE: int = 0

@@ -28,21 +28,32 @@ Nothing is skipped or marked expected-to-fail.
 ``money.pairing`` and ``worker.context`` were never ledgered: their probes
 passed from the start (docs/testing.md §1.4). Row-level security took out
 ``rls.catalog`` and, once their probes were written and passed in this pass,
-the document, note, comment, held-mail, Ask and saved-view routes, and then
-the taxonomy, projects, matters, facets, payments, spending, settings and
-admin currency routes; ``ledger_bypass.RLS_ONLY`` keeps those the app does
-not filter itself ledgered in the pass that judges the app's own filters
-alone.
+the document, note, comment, held-mail, Ask and saved-view routes, then the
+taxonomy, projects, matters, facets, payments, spending, settings and admin
+currency routes, then sixteen of the seventeen MCP tools. ``storage.purge``
+left because its probe passes in both passes: while ``documents.sha256`` is
+unique across the instance no two households can share a stored file (the
+probe is re-armed once that field leaves ``corpus.TWIN_PENDING``).
+``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
+ledgered in the pass that judges the app's own filters alone.
 
-Fourteen ledgered ids have probes and still leak here:
+Every ledgered id has a probe, and each still leaks here:
 
 - the jobs routes, which read Procrastinate's tables with no household filter;
-- ``dedup.sha256``, and every route that creates or renames a row under a
-  name or slug still unique across the instance (``corpus.TWIN_PENDING``):
-  B writing a value only A holds gets a ``409`` or a ``500`` where a value no
-  one holds gets a ``2xx``. ``PATCH /api/documents/{document_id}`` is back
-  for this reason: naming a sender, recipient or tag A holds files a new row
-  that collides.
+- ``dedup.sha256`` and ``mcp.ingest_document``, and every route that creates
+  or renames a row under a name or slug still unique across the instance
+  (``corpus.TWIN_PENDING``): B writing a value only A holds gets a ``409`` or
+  a ``500`` where a value no one holds gets a ``2xx``.
+  ``PATCH /api/documents/{document_id}`` is back for this reason: naming a
+  sender, recipient or tag A holds files a new row that collides;
+- ``GET /api/events`` and ``sse``: the broker hands every payload to every
+  open stream;
+- ``matching.user``: ``users`` has no household, so a name or forwarding
+  address resolves to any household's user; ``matching.recipient``: a
+  recipient name or a member's recipient collides with B's under the
+  instance-wide name unique;
+- ``email.routing``: the poll files every message in one configured
+  household, whatever it is addressed to.
 """
 
 import enum
@@ -59,7 +70,7 @@ RECIPE = Mark.RECIPE
 PENDING = Mark.PENDING
 
 _ENTRIES: dict[str, Mark] = {
-    "GET /api/events": PENDING,
+    "GET /api/events": RECIPE,
     "GET /api/jobs": RECIPE,
     "GET /api/jobs/task-names": RECIPE,
     "PATCH /api/admin/recipients/{recipient_id}": RECIPE,
@@ -74,28 +85,11 @@ _ENTRIES: dict[str, Mark] = {
     "POST /api/projects": RECIPE,
     "POST /api/spending": RECIPE,
     "dedup.sha256": RECIPE,
-    "email.routing": PENDING,
-    "matching.recipient": PENDING,
-    "matching.user": PENDING,
-    "mcp.add_comment": PENDING,
-    "mcp.create_note": PENDING,
-    "mcp.get_document": PENDING,
-    "mcp.get_document_file": PENDING,
-    "mcp.get_library_context": PENDING,
-    "mcp.ingest_document": PENDING,
-    "mcp.library_stats": PENDING,
-    "mcp.list_kinds": PENDING,
-    "mcp.list_matters": PENDING,
-    "mcp.list_projects": PENDING,
-    "mcp.list_recipients": PENDING,
-    "mcp.list_senders": PENDING,
-    "mcp.list_tags": PENDING,
-    "mcp.money_query": PENDING,
-    "mcp.search_documents": PENDING,
-    "mcp.semantic_search": PENDING,
-    "mcp.update_document_metadata": PENDING,
-    "sse": PENDING,
-    "storage.purge": PENDING,
+    "email.routing": RECIPE,
+    "matching.recipient": RECIPE,
+    "matching.user": RECIPE,
+    "mcp.ingest_document": RECIPE,
+    "sse": RECIPE,
 }
 
 INITIAL_SNAPSHOT: frozenset[str] = frozenset(
@@ -231,7 +225,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 37
+LEDGER_BASELINE: int = 20
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.
@@ -241,4 +235,4 @@ INITIAL_SNAPSHOT_SHA256: str = "8b78db70e9431cf0dd10cf4752aa6dd5bb6facad4fb030bb
 RECIPES_PENDING: frozenset[str] = frozenset(k for k, mark in _ENTRIES.items() if mark is PENDING)
 
 #: ``len(RECIPES_PENDING)``, written out: lower it when a recipe is written.
-RECIPES_PENDING_BASELINE: int = 23
+RECIPES_PENDING_BASELINE: int = 0
