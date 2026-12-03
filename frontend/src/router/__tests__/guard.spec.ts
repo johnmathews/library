@@ -331,6 +331,48 @@ describe('authGuard', () => {
       expect(sessionStorage.getItem('library:invite-token')).toBe('tok-1')
     })
 
+    describe('the account pages', () => {
+      it.each([
+        ['/signup', 'signup'],
+        ['/verify-email#token=tok-1', 'verify-email'],
+        ['/forgot-password', 'forgot-password'],
+        ['/reset-password#token=tok-1', 'reset-password'],
+        ['/terms', 'terms'],
+        ['/privacy', 'privacy'],
+      ])('opens %s signed out, its token left in the fragment', async (path, name) => {
+        fetchMock.mockResolvedValue(jsonResponse({ detail: 'not authenticated' }, 401))
+        const router = makeAppRouter()
+
+        await router.push(path)
+
+        expect(router.currentRoute.value.name).toBe(name)
+        expect(router.currentRoute.value.query).toEqual({})
+        if (path.includes('#')) expect(router.currentRoute.value.hash).toBe('#token=tok-1')
+      })
+
+      it.each(['/signup', '/forgot-password'])('sends a signed-in person away from %s', async (path) => {
+        answer({ 'GET /api/auth/me': () => meIn(HOME) })
+        const router = makeAppRouter()
+
+        await router.push(path)
+
+        expect(router.currentRoute.value.name).toBe('documents')
+      })
+
+      it.each([
+        ['/verify-email#token=tok-1', 'verify-email'],
+        ['/reset-password#token=tok-1', 'reset-password'],
+        ['/terms', 'terms'],
+      ])('opens %s signed in too, wherever the mail was opened', async (path, name) => {
+        answer({ 'GET /api/auth/me': () => meIn(HOME) })
+        const router = makeAppRouter()
+
+        await router.push(path)
+
+        expect(router.currentRoute.value.name).toBe(name)
+      })
+    })
+
     it('lets the operator in no household reach Admin', async () => {
       answer({
         'GET /api/auth/me': () =>

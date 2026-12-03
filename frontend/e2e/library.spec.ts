@@ -104,6 +104,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
   try {
     // ── Phase 1: turn off the Correspondent field and save ──────────────────
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
 
     // The Dashboard tab uses DashboardFieldsEditor: the sender row's checkbox is
@@ -121,6 +123,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
     // `item.sender` is set (v-if="shows('sender') && item.sender"), so it
     // would be absent even with the field enabled if no documents have senders.
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     await expect(page.getByTestId('dashboard-field-sender')).not.toBeChecked()
 
     // ── Phase 3: the dashboard renders no sender lines while field is off ────
@@ -135,6 +139,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
     // Running this in finally ensures the restore happens even if an earlier
     // assertion throws, preventing state corruption in subsequent specs.
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     const correspondent = page.getByTestId('dashboard-field-sender')
     if (!(await correspondent.isChecked())) {
       await correspondent.check()

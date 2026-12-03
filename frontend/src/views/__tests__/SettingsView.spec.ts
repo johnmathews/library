@@ -91,7 +91,16 @@ describe('SettingsView', () => {
     stubFetch({ dashboard_fields: ['kind'] })
     const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
 
+    // Account is the first tab and opens by default (mockup 261203-account-pages, 3A).
+    const tabs = wrapper.findAll('[role="tab"]').map((t) => t.text())
+    expect(tabs).toEqual(['Account', 'Dashboard', 'Appearance', 'Ask', 'Notifications', 'Connected apps'])
+    expect(wrapper.find('[data-testid="tab-account-btn"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="tab-account"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="tab-dashboard"]').isVisible()).toBe(false)
+
+    await wrapper.find('[data-testid="tab-dashboard-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="tab-dashboard-btn"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="tab-account-btn"]').attributes('aria-selected')).toBe('false')
 
     await wrapper.find('[data-testid="tab-appearance-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="tab-appearance-btn"]').attributes('aria-selected')).toBe('true')
@@ -112,7 +121,7 @@ describe('SettingsView', () => {
       (wrapper.find('input.form-checkbox[value="kind"]').element as HTMLInputElement).checked,
     ).toBe(true)
     await wrapper.find('input.form-checkbox[value="tags"]').setValue(true)
-    await wrapper.find('form').trigger('submit.prevent')
+    await wrapper.find('[data-testid="dashboard-fields-form"]').trigger('submit.prevent')
     await flushPromises()
 
     const [url, init] = fetchMock.mock.calls.at(-1)!
@@ -128,7 +137,7 @@ describe('SettingsView', () => {
     stubFetch({ detail: 'boom' }, 500)
 
     const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
-    await wrapper.find('form').trigger('submit.prevent')
+    await wrapper.find('[data-testid="dashboard-fields-form"]').trigger('submit.prevent')
     await flushPromises()
 
     expect(wrapper.find('[data-testid="settings-error"]').exists()).toBe(true)

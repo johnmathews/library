@@ -242,6 +242,10 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   if (response.status === 204) {
     return undefined as T
   }
+  // A 202 may carry nothing (signup, resend, forgot password: "accepted").
+  if (response.status === 202 && response.headers?.get('Content-Type')?.includes('json') !== true) {
+    return undefined as T
+  }
   return (await response.json()) as T
 }
 

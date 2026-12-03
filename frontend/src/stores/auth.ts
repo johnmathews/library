@@ -51,6 +51,10 @@ export interface User {
   is_admin: boolean
   /** Null when there is no household to work in. */
   active_household?: ActiveHousehold | null
+  /** The account's address, null without one (docs/api.md §1.9; optional for an older server). */
+  email?: string | null
+  /** Whether the address is confirmed; false without one. */
+  email_verified?: boolean
   preferences: UserPreferences
 }
 

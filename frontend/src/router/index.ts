@@ -179,7 +179,52 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('../views/LoginView.vue'),
     meta: { public: true },
   },
+  // The account pages (docs/api.md §1.9). Public, on the sign-in card. A mail's
+  // link carries its token in the fragment (#token=...), which no server
+  // sees; the guard never moves it. Signup shows only while the server has
+  // it on (`GET /api/auth/signup/config`).
+  {
+    path: '/signup',
+    name: 'signup',
+    component: () => import('../views/SignupView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/verify-email',
+    name: 'verify-email',
+    component: () => import('../views/VerifyEmailView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/forgot-password',
+    name: 'forgot-password',
+    component: () => import('../views/ForgotPasswordView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/reset-password',
+    name: 'reset-password',
+    component: () => import('../views/ResetPasswordView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/terms',
+    name: 'terms',
+    component: () => import('../views/LegalView.vue'),
+    props: { kind: 'terms' },
+    meta: { public: true },
+  },
+  {
+    path: '/privacy',
+    name: 'privacy',
+    component: () => import('../views/LegalView.vue'),
+    props: { kind: 'privacy' },
+    meta: { public: true },
+  },
 ]
+
+/** Public pages a signed-in person has no business on. */
+const SIGNED_OUT_ONLY = new Set(['login', 'signup', 'forgot-password'])
 
 /**
  * Authentication guard: every non-public route requires a session. The
@@ -192,8 +237,8 @@ export async function authGuard(to: RouteLocationNormalized) {
   const user = await auth.ensureLoaded()
 
   if (to.meta.public) {
-    // A signed-in user has no business on the login page.
-    if (to.name === 'login' && user) return { name: 'documents' }
+    // A signed-in person has no business signing in, up, or resetting.
+    if (user && SIGNED_OUT_ONLY.has(String(to.name))) return { name: 'documents' }
     return true
   }
   if (!user) {

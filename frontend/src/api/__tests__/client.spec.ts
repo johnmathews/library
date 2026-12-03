@@ -363,3 +363,22 @@ describe('apiFetch and a write aimed at a household this session left (C3)', () 
     expect(hardNavigateMock).not.toHaveBeenCalled()
   })
 })
+
+describe('apiFetch and an accepted request with no body', () => {
+  const fetchMock = vi.fn()
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('resolves a 202 with an empty body to undefined (signup, resend, forgot password)', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 202 }))
+    await expect(apiFetch('/api/auth/forgot-password', { method: 'POST', body: { email: 'a@example.com' } })).resolves.toBeUndefined()
+  })
+
+  it('still reads a 202 that carries a body (starting an export)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 12 }, 202))
+    await expect(apiFetch('/api/household/export', { method: 'POST' })).resolves.toEqual({ id: 12 })
+  })
+})

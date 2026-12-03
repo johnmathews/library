@@ -1,6 +1,9 @@
 <script setup lang="ts">
 /**
  * Settings, organised into tabs:
+ *   - Account (first, and open by default): the email address, change
+ *     password, and delete the account (components/account/AccountPanel.vue,
+ *     mockup 261203-account-pages option 3A).
  *   - Dashboard: which metadata fields show on the dashboard tiles
  *     (checkboxes + explicit save; PUT /api/settings).
  *   - Appearance: the page-canvas tone behind the tiles — swatches that apply
@@ -42,18 +45,20 @@ import { listOAuthGrants, revokeOAuthGrant, type OAuthGrant } from '@/api/oauth'
 import { listKinds, type KindOption } from '@/api/taxonomy'
 import { formatDateTime } from '@/utils/documentFormat'
 import { isHexColor, resolveKindColor } from '@/utils/kindColor'
+import AccountPanel from '@/components/account/AccountPanel.vue'
 import DashboardFieldsEditor from '@/components/DashboardFieldsEditor.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 
 type Tab =
+  | 'account'
   | 'dashboard'
   | 'appearance'
   | 'ask'
   | 'notifications'
   | 'connected-apps'
-const tab = ref<Tab>('dashboard')
+const tab = ref<Tab>('account')
 
 // --- Dashboard fields --------------------------------------------------------
 
@@ -468,7 +473,7 @@ const triageLabelClass = 'block text-[13px] font-medium text-ink-secondary'
 const triageValueClass = 'text-sm text-ink'
 
 const cardClass = 'card p-6'
-// Five tabs are wider than a phone, so the tablist scrolls sideways
+// Six tabs are wider than a phone, so the tablist scrolls sideways
 // (`overflow-x-auto`) and tabs never shrink or wrap. No `-mb-px` here, unlike
 // AdminView: inside a scroll container the 1px overlap becomes a 1px vertical
 // scroll, so the active underline sits on the hairline instead.
@@ -486,6 +491,19 @@ const tabClass = (active: boolean): string =>
     <PageHeader title="Settings" />
 
     <div id="settings-tablist" role="tablist" class="flex gap-1 overflow-x-auto border-b border-line mb-6">
+      <button
+        id="settings-tab-account"
+        role="tab"
+        type="button"
+        aria-controls="settings-panel-account"
+        :aria-selected="tab === 'account'"
+        :tabindex="tab === 'account' ? 0 : -1"
+        :class="tabClass(tab === 'account')"
+        data-testid="tab-account-btn"
+        @click="tab = 'account'"
+      >
+        Account
+      </button>
       <button
         id="settings-tab-dashboard"
         role="tab"
@@ -548,6 +566,17 @@ const tabClass = (active: boolean): string =>
       </button>
     </div>
 
+    <!-- Account tab -->
+    <section
+      id="settings-panel-account"
+      v-show="tab === 'account'"
+      role="tabpanel"
+      aria-labelledby="settings-tab-account"
+      data-testid="tab-account"
+    >
+      <AccountPanel />
+    </section>
+
     <!-- Dashboard tab -->
     <section id="settings-panel-dashboard" v-show="tab === 'dashboard'" role="tabpanel" data-testid="tab-dashboard">
       <AppErrorSummary
@@ -563,7 +592,7 @@ const tabClass = (active: boolean): string =>
       </div>
 
       <div id="settings-card-dashboard-fields" :class="cardClass">
-        <form @submit.prevent="onSubmit">
+        <form data-testid="dashboard-fields-form" @submit.prevent="onSubmit">
           <h2 class="text-base font-[650] text-ink">Dashboard tile fields</h2>
           <p class="mb-4 mt-1 text-sm text-ink-secondary">
             Choose which fields show on document cards and the order they appear

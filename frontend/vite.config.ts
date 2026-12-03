@@ -19,7 +19,8 @@ const apiTarget = process.env.LIBRARY_API_PROXY_TARGET ?? 'http://localhost:8000
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
-    vue(),
+    // <altcha-widget> (the signup check) is a custom element, not a Vue component.
+    vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('altcha-') } } }),
     vueDevTools(),
     tailwindcss(),
   ],

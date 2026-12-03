@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-03 (§4: the household-switcher and household-settings mockups). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §4's table re-read against the two new mockups' READMEs; `check_design_system.py brand/design-system --complete` exits 0. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-03 (§4: the account-pages mockup). Earlier the same day: §4, the household-switcher and household-settings mockups. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §4's table re-read against the account-pages, household-switcher and household-settings mockups' READMEs; `check_design_system.py brand/design-system --complete` exits 0. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -101,6 +101,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261127-dashboard-layouts/` | Which of the four dashboard layouts a new device starts on | B, Rows on every device; Tiles, Table and List stay |
 | `261203-household-switcher/` | How a person sees which household they work in, switches, and chooses one when they must | A, households listed in the user menu with their role; the same rows on the Choose a household page |
 | `261203-household-settings/` | Where a household is run, and what a new household's empty library offers | 1A, a Household item in the sidebar beside Settings; 2A, three start cards (Upload, Forward mail, Invite someone) |
+| `261203-account-pages/` | How a person makes and runs their own account: the signup check, confirming an address, and Settings → Account | 1A, a visible ALTCHA check above Create account; 2B, the signup password asked for only when the server needs it; 3A, Account as three cards with the delete card in view |
 
 ## 5. The icon
 
