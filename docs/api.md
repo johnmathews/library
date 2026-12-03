@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-03 (§1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_subscription_gate.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -996,15 +996,18 @@ household. The web app names the household a page shows on each write:
   `X-Library-Household` names the household the session works in now. The
   web app reloads on that `code`.
 - Without the header nothing is checked. Any other value than the id, as
-  digits, counts as another household.
+  digits, counts as another household, an empty value included: a client
+  that does not yet know its household omits the header rather than send it
+  empty.
 - Reads are not checked. A request with an `Authorization: Bearer` token
   ignores the header, since a token is bound to one household that no tab
   can switch.
 - It applies on every route that works in a household, the operator's
   included when the operator works in one (§1.9.6), and comes before the role
   check, so a stale page is told to reload rather than refused for its role.
-  Switching (`POST /api/auth/active-household`) and the other routes without
-  a household are never refused for it.
+  `POST /api/auth/tokens` is one of them, since it binds the new token to the
+  household the session works in. Switching (`POST /api/auth/active-household`)
+  and the other routes without a household are never refused for it.
 
 A household that is being erased (§1.26.5) is no longer one the user
 belongs to, from the moment an owner asks: it leaves `GET /api/households`,
@@ -1060,7 +1063,7 @@ saved views, exports, sessions, tokens, MCP connections and memberships go
 everywhere, and in the households that remain your documents, notes and
 comments stay with no author.
 
-## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
+## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `GET /api/admin/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
 Per-user preferences: which metadata fields appear on the dashboard tiles, the
 page-canvas tone behind them, how each tile previews the document's first page,
@@ -1316,8 +1319,9 @@ per-item trace, ingested siblings included) and projected to a compact shape —
 
 ### 1.10.8 `GET /api/settings/llm-backends`
 
-Which transport each LLM surface uses to reach Claude — **instance-wide, not
-per-user**. Readable by any member of the household, a viewer included (it
+Which transport each LLM surface uses to reach Claude, set **for the
+instance, not per user**, and what it comes to in the household the request
+works in. Readable by any member of the household, a viewer included (it
 explains why Ask behaves as it does); only the operator may change it, which
 `editable` reports so the client renders read-only controls rather than
 discovering a 403. The narrative — the
@@ -1336,6 +1340,7 @@ behind it.
       "label": "Ask",
       "description": "The question-answering tool loop and the model that names new conversations. …",
       "backend": "subscription",
+      "instance_backend": "subscription",
       "default": "api",
       "overridden": true,
       "model": "claude-opus-4-8"
@@ -1344,17 +1349,28 @@ behind it.
   "credentials_status": "healthy",
   "credentials_detail": "access token valid (7.5h), refresh token present",
   "api_key_configured": true,
-  "editable": true
+  "editable": true,
+  "subscription_allowed": true
 }
 ```
 
 `backend` is one of `api` (metered Anthropic Messages API) or `subscription`
-(Claude Code CLI against a Claude subscription). `default` is what the
+(Claude Code CLI against a Claude subscription): what the surface uses in the
+household the request works in. `instance_backend` is what the operator set
+for the instance. They differ only where `subscription_allowed` is `false`:
+there the subscription becomes `api` ([llm-backends.md §2.1](llm-backends.md)).
+`subscription_allowed` is `null` for the operator working in no household,
+and then `backend` is the instance's. `default` is what the
 deployed environment supplies when no override is stored, and `overridden`
 says whether the operator has changed it — so the UI can distinguish deployed
 config from a person's decision. `model` is the model the surface answers with
 (`SURFACE_MODELS` in `llm/backends.py` maps each surface to its setting); the
 Ask composer shows it with the backend, e.g. `Opus 4.8 · Subscription`.
+
+`GET /api/admin/llm-backends` answers the operator with the same body. It is
+an operator's route, so it also reaches an operator who works in no
+household, whom the household's read above refuses; the Admin view reads
+`instance_backend` from it, the value its controls change.
 
 ### 1.10.9 `PUT /api/settings/llm-backends/{surface}`
 
@@ -1433,8 +1449,8 @@ new answer exists, in the same commit as the new turn, so a failed attempt
 (`422` without one), and a turn of another thread is `404`.
 
 **429** — the household has used its AI budget for this month
-([llm-backends.md §9.3](llm-backends.md)). Nothing was asked of the model, and
-nothing is saved:
+([llm-backends.md §9.3](llm-backends.md)) before the turn's first call. Nothing
+was asked of the model, and nothing is saved:
 
 ```json
 {
@@ -1445,8 +1461,16 @@ nothing is saved:
 
 `POST /api/spending/draft` answers the same `429` ([charts.md §11](charts.md)).
 
+When the cap refuses a later call of the turn instead, the turn has already
+read the archive and paid for it, so it stands: `200`, saved with its cost, and
+an `answer` that opens `I had to stop before I could finish this answer.`
+followed by the cap's message. It carries no citations, and the thread can go
+on. No title is generated for a new thread then; it keeps its placeholder.
+
 **503** — Ask cannot reach a model. Two causes, distinguished by the `detail`:
-the `api` backend with no `LIBRARY_ANTHROPIC_API_KEY` configured, or the
+the `api` backend with no `LIBRARY_ANTHROPIC_API_KEY` configured (which is every
+household the operator has not allowed the subscription, when the instance runs
+on it: [llm-backends.md §2.1](llm-backends.md)), or the
 `subscription` backend that cannot authenticate. The latter names the command
 to run on the host, because the alternative is a bare `500` with the reason
 buried in a container log (see [llm-backends.md](llm-backends.md) §5.2).

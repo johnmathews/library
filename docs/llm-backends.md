@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-03 (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
+**Status:** active. **Last updated:** 2026-12-03 (new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §2.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -34,6 +34,30 @@ outputs:
 | Surface | Environment default | Shipped default |
 | --- | --- | --- |
 | `ask` tool loop + thread titles | `LIBRARY_ASK_LLM_BACKEND` | `subscription` |
+
+### 2.1 Which households may use it
+
+The subscription is the operator's own Claude login. Anthropic's terms do not
+let it serve other people: "Anthropic does not permit third-party developers
+to ... route requests through Free, Pro, Max, or Ultra plan credentials on
+behalf of their users" ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
+So a surface set to `subscription` uses it only in a
+household the operator allowed, `households.allow_subscription`; everywhere
+else it uses `api`, the instance's API key (`resolve_backend` in
+`llm/backends.py`).
+
+- Household 1, the operator's own, is allowed by migration 0058. No other
+  household is, until the operator says so:
+
+  ```console
+  library household subscription --household 7 --allow   # or --deny
+  ```
+
+- A household without it, on an instance with no API key, gets Ask's `503`
+  (api.md §1.11). It never falls back to the subscription.
+- Settings → LLM backend shows what the household uses (`backend`) beside
+  what the operator set (`instance_backend`), and whether the household may
+  use the subscription (api.md §1.10.8).
 
 There were two until 2026-08-31: `series_insight` (`LIBRARY_SERIES_INSIGHT_LLM_BACKEND`,
 defaulting to `api`) generated the one-line description shown above a legacy
@@ -417,9 +441,10 @@ titles included.
 ## 8. Licensing
 
 Anthropic's consumer subscription terms cover use through the Claude apps and
-Claude Code. Using a subscription as the billing backend for a self-hosted
-service is not clearly within them. This is flagged, not resolved — check the
-current terms if it matters to you. It is a reason to keep the batch pipeline on
+Claude Code, and they do not let a subscription serve other people's requests.
+That is why the subscription reaches only the households the operator allowed
+(§2.1), household 1 by default, and every other household runs on an API key
+under the Commercial Terms. It is a reason to keep the batch pipeline on
 metered API billing quite apart from the technical ones in §2 and §3.
 
 ## 9. The spend ledger and household caps
@@ -567,10 +592,16 @@ Over the cap:
   print one line with the cap, the month's spend and the date it resets.
   `backfill-amounts` runs across households and bills each document to its
   own.
-- **Ask and chart drafting answer `429`** with the body below. A turn refused
-  part-way through its tool loop keeps the spend of the calls it already made
-  in the ledger, and saves no `ask_turns` row. A title call refused after the
-  answer keeps the placeholder title, and the log line names the cap.
+- **Ask and chart drafting answer `429`** with the body below, when the cap
+  refuses their first call. A title call refused after the answer keeps the
+  placeholder title, and the log line names the cap.
+- **An Ask turn the cap stops part-way stands.** Its first call has read the
+  archive and been paid for, so when the cap refuses a later call of the tool
+  loop, the turn ends there with an answer that opens `I had to stop before I
+  could finish this answer.` and goes on with the cap's message. It is saved
+  with the cost of the calls it made, it cites nothing, and no title call
+  follows it. A turn on the subscription is reserved as one call before it
+  starts, so the cap stops it only before it begins.
 
   The body:
 

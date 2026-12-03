@@ -38,7 +38,7 @@ from library.schemas import (
     UserPreferences,
     resolve_preferences,
 )
-from library.tenancy import household_of
+from library.tenancy import NoHouseholdError, household_of
 
 router: APIRouter = APIRouter(tags=["settings"])
 
@@ -330,9 +330,23 @@ _SURFACE_COPY: dict[str, tuple[str, str]] = {
 
 
 async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
-    """Build the LLM backend section for ``user``."""
+    """Build the LLM backend section for ``user``, in the household the request works in.
+
+    ``backend`` is what that household uses; ``instance_backend`` is what the
+    operator set for the instance. They differ where the household may not use
+    the subscription. The operator's own routes may work in no household: then
+    both are the instance's and ``subscription_allowed`` is ``None``.
+    """
     settings = get_app_settings()
-    resolved = await llm_backends.get_backends(db, settings)
+    try:
+        household_id: int | None = household_of(db)
+    except NoHouseholdError:
+        household_id = None
+    resolved = await llm_backends.get_backends(db, settings, household_id=household_id)
+    configured = await llm_backends.get_backends(db, settings, household_id=None)
+    allowed = (
+        None if household_id is None else await llm_backends.subscription_allowed(db, household_id)
+    )
     overrides = {row.key for row in await llm_backends.list_overrides(db)}
     status, detail = await llm_backends.credential_health(settings)
 
@@ -345,6 +359,7 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
                 label=label,
                 description=description,
                 backend=backend,
+                instance_backend=configured[surface],
                 default=llm_backends.config_default(surface, settings),
                 overridden=f"llm_backend.{surface}" in overrides,
                 model=getattr(settings, llm_backends.SURFACE_MODELS[surface]),
@@ -357,6 +372,7 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
         credentials_detail=detail,
         api_key_configured=settings.anthropic_api_key is not None,
         editable=user.is_operator,
+        subscription_allowed=allowed,
     )
 
 
@@ -376,6 +392,25 @@ async def get_llm_backends(
     operator's (the route policy gates the PUT and DELETE below), which
     ``editable`` tells the client so it can render the controls read-only
     rather than let anyone else discover it via a 403.
+    """
+    return await _llm_backends_payload(db, user)
+
+
+@router.get(
+    "/admin/llm-backends",
+    response_model=LLMBackendsOut,
+    summary="Which LLM backend each surface uses, for the operator",
+)
+async def get_llm_backends_for_operator(
+    db: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
+) -> LLMBackendsOut:
+    """The same body as ``GET /api/settings/llm-backends``, on an operator's route.
+
+    That one is a household's read, so an operator who works in no household
+    is refused it; this one reaches them (``household_for_route``), and then
+    ``backend`` is the instance's and ``subscription_allowed`` is ``None``. The
+    Admin view reads ``instance_backend``, what the operator sets.
     """
     return await _llm_backends_payload(db, user)
 

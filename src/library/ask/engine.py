@@ -31,7 +31,7 @@ from library.embedding import EmbeddingError, embed_query
 from library.extraction.extractor import estimate_cost_usd
 from library.filter_vocabulary import unknown_filter_values
 from library.llm import subscription
-from library.llm.metering import CallUsage, MeteredClient, Surface
+from library.llm.metering import CallUsage, HouseholdBudgetExhausted, MeteredClient, Surface
 from library.models import Document, ReviewStatus
 from library.schemas import DocumentUpdate
 from library.search import (
@@ -424,6 +424,9 @@ class AskResult:
     # Which backend answered, and how many model requests its tool loop made.
     backend: str = "api"
     model_calls: int = 0
+    # The household's monthly AI cap refused a call after the turn's first:
+    # the answer says so, and stands (docs/llm-backends.md §9.3).
+    budget_stopped: bool = False
 
 
 @dataclass(slots=True)
@@ -444,6 +447,10 @@ _TITLE_SYSTEM_PROMPT: str = (
 
 # Returned when the loop ends with no usable answer, on either backend.
 _NO_ANSWER = "I couldn't find an answer to that in the archive."
+
+# Opens the answer of a turn the household's AI cap stopped part-way; the cap's
+# own message (``HouseholdBudgetExhausted``) follows it.
+_BUDGET_STOPPED = "I had to stop before I could finish this answer."
 
 # Binds this turn's mutable state to ``_dispatch_tool`` so both backends drive
 # identical tool semantics; see ``run_ask``.
@@ -1184,54 +1191,70 @@ async def _run_api_turn(
 
     answer = ""
     for _ in range(max(1, settings.ask_max_tool_turns)):
-        response = await client.messages.create(
-            model=model,
-            max_tokens=settings.ask_max_answer_tokens,
-            # Adaptive thinking, explicitly.
-            #
-            # On this model family, OMITTING `thinking` means the model runs
-            # with no extended reasoning at all — the parameter's absence is not
-            # a neutral default. Ask is a multi-hop task (retrieve, cross-check,
-            # compare against a distribution), which is exactly the shape that
-            # benefits, so it was the single largest accuracy lever available
-            # and it costs one parameter.
-            #
-            # Two couplings worth keeping in view if this is ever tuned:
-            #   * thinking tokens count against `max_tokens` — hence the raised
-            #     `ask_max_answer_tokens` (see config.py);
-            #   * thinking blocks come back in `response.content` and MUST be
-            #     replayed unmodified on later calls. That already works:
-            #     `_serialize_block` round-trips them via `model_dump` (keeping
-            #     the signature) and `_text_of` filters to `type == "text"`, so
-            #     reasoning never leaks into the answer.
-            #
-            # `display` is left at its default (omitted): nothing renders the
-            # reasoning, so there is no reason to pay to transport or store it.
-            thinking={"type": "adaptive"},
-            # Cache the growing prefix on every iteration.
-            #
-            # This loop re-sends the WHOLE conversation each time round, so a
-            # tool result fetched on pass 2 is paid for again on passes 3 and 4.
-            # That is the dominant cost of a turn: measured on this archive, a
-            # single turn shipped ~247k characters across four calls while its
-            # stored transcript was only ~87k.
-            #
-            # Top-level `cache_control` caches the last cacheable block of the
-            # request, which here is precisely that accumulated tool-result
-            # tail. Re-reads then bill at ~0.1x instead of 1.0x. It is a
-            # request-shaping hint only — same prompts, same answers.
-            #
-            # Breakpoint budget: the API allows four. We use the system prompt,
-            # optionally the history boundary (`_apply_cache_control`, a no-op
-            # on a thread's first turn), and this one.
-            cache_control={"type": "ephemeral"},
-            # Hand-built blocks crossing into the SDK's TypedDict unions, as in
-            # extraction/judge.py. `messages` is appended to throughout the tool
-            # loop below, so it stays a plain list and the assertion is made here.
-            system=cast("list[TextBlockParam]", system_prompt),
-            tools=cast("list[ToolParam]", tools),
-            messages=cast("list[MessageParam]", messages),
-        )
+        try:
+            response = await client.messages.create(
+                model=model,
+                max_tokens=settings.ask_max_answer_tokens,
+                # Adaptive thinking, explicitly.
+                #
+                # On this model family, OMITTING `thinking` means the model runs
+                # with no extended reasoning at all — the parameter's absence is not
+                # a neutral default. Ask is a multi-hop task (retrieve, cross-check,
+                # compare against a distribution), which is exactly the shape that
+                # benefits, so it was the single largest accuracy lever available
+                # and it costs one parameter.
+                #
+                # Two couplings worth keeping in view if this is ever tuned:
+                #   * thinking tokens count against `max_tokens` — hence the raised
+                #     `ask_max_answer_tokens` (see config.py);
+                #   * thinking blocks come back in `response.content` and MUST be
+                #     replayed unmodified on later calls. That already works:
+                #     `_serialize_block` round-trips them via `model_dump` (keeping
+                #     the signature) and `_text_of` filters to `type == "text"`, so
+                #     reasoning never leaks into the answer.
+                #
+                # `display` is left at its default (omitted): nothing renders the
+                # reasoning, so there is no reason to pay to transport or store it.
+                thinking={"type": "adaptive"},
+                # Cache the growing prefix on every iteration.
+                #
+                # This loop re-sends the WHOLE conversation each time round, so a
+                # tool result fetched on pass 2 is paid for again on passes 3 and 4.
+                # That is the dominant cost of a turn: measured on this archive, a
+                # single turn shipped ~247k characters across four calls while its
+                # stored transcript was only ~87k.
+                #
+                # Top-level `cache_control` caches the last cacheable block of the
+                # request, which here is precisely that accumulated tool-result
+                # tail. Re-reads then bill at ~0.1x instead of 1.0x. It is a
+                # request-shaping hint only — same prompts, same answers.
+                #
+                # Breakpoint budget: the API allows four. We use the system prompt,
+                # optionally the history boundary (`_apply_cache_control`, a no-op
+                # on a thread's first turn), and this one.
+                cache_control={"type": "ephemeral"},
+                # Hand-built blocks crossing into the SDK's TypedDict unions, as in
+                # extraction/judge.py. `messages` is appended to throughout the tool
+                # loop below, so it stays a plain list and the assertion is made here.
+                system=cast("list[TextBlockParam]", system_prompt),
+                tools=cast("list[ToolParam]", tools),
+                messages=cast("list[MessageParam]", messages),
+            )
+        except HouseholdBudgetExhausted as exc:
+            if result.model_calls == 0:
+                # Refused before the turn spent anything: the route answers 429.
+                raise
+            # Refused part-way: what was read is paid for, so the turn stands,
+            # with an answer that says why it stops. It closes on an assistant
+            # message, as at the turn limit below, so the stored history keeps
+            # alternating and a follow-up question can still be asked.
+            logger.info("ask stopped part-way by the household's AI cap: %s", exc.notice())
+            result.budget_stopped = True
+            answer = f"{_BUDGET_STOPPED} {exc}"
+            new_messages.append(
+                {"role": "assistant", "content": [{"type": "text", "text": answer}]}
+            )
+            break
         result.model_calls += 1
         total_input, billable_input = _cached_usage(response.usage)
         result.input_tokens += total_input
@@ -1499,7 +1522,7 @@ async def run_ask(
     # there attaches a full source list to "I couldn't find an answer", which
     # reads as evidence for a non-answer.
     mentioned = {int(match) for match in re.findall(r"#(\d+)", answer)} & cited
-    fallback: set[int] = set() if result.answer == _NO_ANSWER else cited
+    fallback: set[int] = set() if result.answer == _NO_ANSWER or result.budget_stopped else cited
     result.citations = await _citations_for(session, mentioned or fallback, pages)
     # De-duplicate tool names, preserving first-use order.
     result.used_tools = list(dict.fromkeys(used))

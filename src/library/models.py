@@ -434,6 +434,13 @@ class Household(Base):
     #: 0057). ``None``: ``Settings.household_monthly_ai_cap_usd``. Set by the
     #: operator (docs/llm-backends.md §9.3).
     monthly_ai_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    #: Whether Ask may run on the operator's Claude subscription here
+    #: (migration 0058). Only household 1 starts with it; every other household
+    #: uses the API key (``library.llm.backends.resolve_backend``). Set by the
+    #: operator with ``library household subscription``.
+    allow_subscription: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
 
 
 class HouseholdMembership(Base):

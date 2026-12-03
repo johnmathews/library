@@ -934,7 +934,12 @@ class LLMSurfaceOut(BaseModel):
     surface: str
     label: str
     description: str
+    #: What this surface uses in the household the request works in.
     backend: Literal["api", "subscription"]
+    #: What the operator set for the instance (the override, else the
+    #: environment). ``backend`` is ``api`` instead wherever the household may
+    #: not use the subscription (docs/llm-backends.md §2.1).
+    instance_backend: Literal["api", "subscription"]
     # What the environment would give if the override row were deleted, so the
     # UI can show "overridden" rather than leaving the admin guessing whether a
     # value is deployed config or something a person changed.
@@ -961,6 +966,9 @@ class LLMBackendsOut(BaseModel):
     credentials_detail: str
     api_key_configured: bool
     editable: bool
+    #: Whether the household the request works in may use the operator's
+    #: subscription; ``None`` when it works in no household.
+    subscription_allowed: bool | None = None
 
 
 class LLMBackendIn(BaseModel):

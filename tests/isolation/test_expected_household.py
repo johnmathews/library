@@ -59,7 +59,11 @@ def _concrete(path: str) -> str:
 def _fingerprint(world: World) -> dict[str, str]:
     """Each public table's rows as one hash, read as the owner (who sees every row).
 
-    Every table, the session's own included: a refused write leaves no trace.
+    Every table, sessions included. That holds here because A signed in moments
+    ago: sign-in moves a session's ``last_seen_at`` at most once per
+    ``TOUCH_INTERVAL`` (``auth/service.py``), before the check, so on a session
+    older than that a refused write still leaves that one stamp. The write
+    itself changes nothing.
     """
     tables = [
         str(row[0])

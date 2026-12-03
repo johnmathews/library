@@ -203,7 +203,10 @@ async def ask(
     documents (docs/ask.md §1.8).
     """
     settings = get_settings()
-    ask_backend = await resolve_backend(session, "ask", settings)
+    household_id = access.household_id
+    # The subscription only where the operator allowed it (llm/backends.py);
+    # everywhere else the API key, so no key means no Ask.
+    ask_backend = await resolve_backend(session, "ask", settings, household_id=household_id)
     if ask_backend == "api" and settings.anthropic_api_key is None:
         raise HTTPException(
             status_code=503, detail="Ask is unavailable: no Anthropic API key configured."
@@ -212,7 +215,6 @@ async def ask(
     # A thread belongs to its user in one household: the one worked in when it
     # was started. Another household's thread reads as one that does not exist,
     # even the user's own.
-    household_id = household_of(session)
     if request.thread_id is None:
         thread = AskThread(
             household_id=household_id, user_id=user.id, title=_thread_title(request.question)
@@ -325,7 +327,13 @@ async def ask(
             # of turns without an answer. Distinguishing that from a real answer
             # is the whole point of raising the ceiling from 4 to 8 — without it
             # the metric cannot show whether the new headroom is enough.
-            outcome="no_answer" if result.answer == _NO_ANSWER else "ok",
+            outcome=(
+                "budget_stopped"
+                if result.budget_stopped
+                else "no_answer"
+                if result.answer == _NO_ANSWER
+                else "ok"
+            ),
         )
         telemetry.record_call_size(
             backend=ask_backend,
@@ -338,7 +346,8 @@ async def ask(
         # placeholder title. Upgrade it to a concise generated title from the
         # first exchange. This must never fail or block the answer, which is
         # already rendered: on any error we keep the placeholder and move on.
-        if request.thread_id is None:
+        # Not after a turn the cap stopped: the title call would be refused too.
+        if request.thread_id is None and not result.budget_stopped:
             try:
                 title = await generate_thread_title(
                     client,

@@ -1937,3 +1937,52 @@ def test_0057_refuses_a_ledger_it_did_not_create(admin_database_url: str) -> Non
         "SELECT count(*) FROM information_schema.columns "
         "WHERE table_name = 'households' AND column_name = 'monthly_ai_cap_usd'",
     ) == [(0,)]
+
+
+# --- Which households may run Ask on the subscription (0058) ------------------
+
+#: Whether households.allow_subscription exists: 'present' or 'absent'.
+_SUBSCRIPTION_FLAGS = """
+SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns
+                         WHERE table_name = 'households'
+                           AND column_name = 'allow_subscription')
+            THEN 'present' ELSE 'absent' END
+"""
+
+
+def test_0058_round_trip_lets_household_1_alone_keep_the_subscription(
+    admin_database_url: str,
+) -> None:
+    """0058 -> 0057 -> 0058, twice. The upgrade adds the flag, true for household 1
+    only; the downgrade drops it."""
+    url = create_database(admin_database_url, "library_subscription_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0057")
+    asyncio.run(
+        _execute(
+            url, ["INSERT INTO households (id, name) OVERRIDING SYSTEM VALUE VALUES (7, 'Another')"]
+        )
+    )
+    assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("absent",)]
+
+    for _ in range(2):
+        command.upgrade(config, "0058")
+        assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("present",)]
+        assert fetch_all(url, "SELECT id, allow_subscription FROM households ORDER BY id") == [
+            (1, True),
+            (7, False),
+        ]
+        command.downgrade(config, "0057")
+        assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("absent",)]
+
+
+def test_0058_refuses_a_column_it_did_not_create(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_subscription_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0057")
+    asyncio.run(_execute(url, ["ALTER TABLE households ADD COLUMN allow_subscription text"]))
+
+    with pytest.raises(RuntimeError, match=r"households\.allow_subscription: the column already"):
+        command.upgrade(config, "0058")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0057",)]

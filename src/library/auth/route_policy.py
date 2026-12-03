@@ -239,6 +239,7 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("GET", "/api/settings/llm-backends"): V,
     ("PUT", "/api/settings/llm-backends/{surface}"): OP,
     ("DELETE", "/api/settings/llm-backends/{surface}"): OP,
+    ("GET", "/api/admin/llm-backends"): OP,
     # ---- ask: asking only reads (a viewer's Ask has no write tool), and the
     # conversations are the user's own
     ("POST", "/api/ask"): V,

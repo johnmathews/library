@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import typer
-from sqlalchemy import BigInteger, Select, cast, exists, func, or_, select
+from sqlalchemy import BigInteger, Select, cast, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -564,6 +564,32 @@ def household_reset(
         f"{report.documents} documents' files; seeded it again for {report.members} "
         f"member{'' if report.members == 1 else 's'}"
     )
+
+
+@household_app.command("subscription")
+def household_subscription(
+    household: int = typer.Option(..., "--household", min=1, help="The household, by id."),
+    allow: bool = typer.Option(
+        ..., "--allow/--deny", help="Let it run Ask on the subscription, or not."
+    ),
+) -> None:
+    """Let one household run Ask on the operator's Claude subscription, or stop it.
+
+    The subscription is the operator's own login, which Anthropic's terms do
+    not let serve other people, so allow it only for the operator's own
+    household. Every other household runs Ask on the API key
+    (docs/llm-backends.md §2.1).
+    """
+
+    async def operation(session: AsyncSession) -> None:
+        await _require_household(session, household)
+        await session.execute(
+            update(Household).where(Household.id == household).values(allow_subscription=allow)
+        )
+        await session.commit()
+
+    _run_system(operation)
+    typer.echo(f"household {household} {'may' if allow else 'may not'} run Ask on the subscription")
 
 
 @import_app.command("paperless")

@@ -237,6 +237,25 @@ def test_a_bearer_token_ignores_the_header(client_for: OpenClient, api_database_
     assert _notes_titled(api_database_url, title) == [(mine,)]
 
 
+def test_a_token_minted_from_a_page_showing_another_household_is_refused(
+    client_for: OpenClient, api_database_url: str
+) -> None:
+    """``POST /api/auth/tokens`` binds the token to the household the session works
+    in, so a stale page must not mint one for the household it no longer shows."""
+    client, _ = _switched(client_for, api_database_url)
+    name = f"stale {uuid.uuid4().hex[:8]}"
+
+    response = client.post(
+        "/api/auth/tokens", json={"name": name}, headers={EXPECTED_HOUSEHOLD_HEADER: "1"}
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "household_changed"
+    assert fetch_all(
+        api_database_url, "SELECT count(*) FROM api_tokens WHERE name = :n", n=name
+    ) == [(0,)]
+
+
 def test_an_operator_route_is_refused_too_when_the_operator_works_in_a_household(
     client_for: OpenClient, api_database_url: str
 ) -> None:

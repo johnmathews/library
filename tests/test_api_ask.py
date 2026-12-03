@@ -1,8 +1,10 @@
 """Tests for the /api/ask endpoint (Anthropic + embedder mocked)."""
 
 import hashlib
+import itertools
 import json
 import logging
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -22,7 +24,7 @@ from library.jobs import job_app, procrastinate_conninfo
 from library.llm import metering
 from library.models import EMBEDDING_DIM, HouseholdRole
 from library.search import SearchReach
-from tests.conftest import create_user, login
+from tests.conftest import create_user, fetch_all, login
 
 pytestmark = pytest.mark.integration
 
@@ -75,17 +77,22 @@ class _Response:
 
 
 class _FakeMessages:
-    def __init__(self, responses: list[_Response]) -> None:
+    """Answers each call with the next response, or raises it when it is an exception."""
+
+    def __init__(self, responses: list[_Response | Exception]) -> None:
         self._responses = responses
         self.calls: list[dict[str, Any]] = []
 
     async def create(self, **kwargs: Any) -> _Response:
         self.calls.append(kwargs)
-        return self._responses.pop(0)
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 class _FakeAnthropic:
-    def __init__(self, responses: list[_Response]) -> None:
+    def __init__(self, responses: list[_Response | Exception]) -> None:
         self.messages = _FakeMessages(responses)
 
     async def __aenter__(self) -> "_FakeAnthropic":
@@ -96,7 +103,7 @@ class _FakeAnthropic:
 
 
 def _install_anthropic(
-    monkeypatch: pytest.MonkeyPatch, responses: list[_Response]
+    monkeypatch: pytest.MonkeyPatch, responses: list[_Response | Exception]
 ) -> _FakeAnthropic:
     """Install the fake SDK and return it, so a test can assert on the kwargs
     each `messages.create` actually received."""
@@ -2122,3 +2129,106 @@ def test_replace_from_a_turn_of_another_thread_is_404(
     assert response.status_code == 404
     turns = api_client.get(f"/api/ask/threads/{thread_a}").json()["turns"]
     assert [t["id"] for t in turns] == ids_a
+
+
+# --- The household's AI cap, part-way through a turn (W25) -----------------
+
+
+def _capped() -> metering.HouseholdBudgetExhausted:
+    return metering.HouseholdBudgetExhausted(1, 5.01, 5.0)
+
+
+def test_a_cap_reached_part_way_ends_the_turn_with_an_answer_that_says_so(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first call read the archive; the cap refused the second. The turn stands,
+    paid for, with an answer that says why it stops, and the thread goes on."""
+    question = f"Which invoices are open? {uuid.uuid4().hex[:6]}"
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[_ToolUseBlock(name="query_documents", input={}, id="t1")],
+                usage=_Usage(1000, 50),
+            ),
+            _capped(),
+        ],
+    )
+
+    response = api_client.post("/api/ask", json={"question": question})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"].startswith("I had to stop before I could finish this answer. ")
+    assert "used its AI budget for this month ($5.01 of $5.00)" in body["answer"]
+    # What was read but not used in an answer is not offered as its evidence.
+    assert body["citations"] == []
+    [(cost,)] = fetch_all(
+        api_database_url,
+        "SELECT t.cost_usd FROM ask_turns t JOIN ask_threads th ON th.id = t.thread_id "
+        "WHERE th.title = :q",
+        q=question,
+    )
+    assert cost > 0
+
+    # A follow-up in the same thread replays a history that alternates.
+    fake = _install_anthropic(
+        monkeypatch,
+        [_Response(stop_reason="end_turn", content=[_TextBlock(text="Fine.")], usage=_Usage(8, 3))],
+    )
+    follow_up = api_client.post(
+        "/api/ask", json={"question": "And now?", "thread_id": body["thread_id"]}
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    roles = [message["role"] for message in fake.messages.calls[0]["messages"]]
+    assert roles[0] == "user" and roles[-1] == "user"
+    assert not any(a == b for a, b in itertools.pairwise(roles))
+
+
+def test_a_cap_reached_part_way_skips_the_title_call(
+    api_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The title call would be refused too, so it is not made."""
+    called: list[str] = []
+
+    async def _title(client: Any, **kwargs: Any) -> Any:
+        called.append("title")
+        raise AssertionError("no title call after a capped turn")
+
+    monkeypatch.setattr(ask_module, "generate_thread_title", _title)
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[_ToolUseBlock(name="query_documents", input={}, id="t1")],
+                usage=_Usage(10, 5),
+            ),
+            _capped(),
+        ],
+    )
+    response = api_client.post("/api/ask", json={"question": "Which bills are due?"})
+    assert response.status_code == 200, response.text
+    assert called == []
+
+
+def test_a_cap_reached_before_the_first_call_is_a_429_and_saves_nothing(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = f"Anything due? {uuid.uuid4().hex[:6]}"
+    _install_anthropic(monkeypatch, [_capped()])
+
+    response = api_client.post("/api/ask", json={"question": question})
+
+    assert response.status_code == 429, response.text
+    assert response.json()["code"] == "household_ai_budget_exhausted"
+    assert fetch_all(
+        api_database_url, "SELECT count(*) FROM ask_threads WHERE title = :q", q=question
+    ) == [(0,)]

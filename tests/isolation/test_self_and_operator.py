@@ -53,6 +53,7 @@ OPERATOR_REQUESTS: dict[str, tuple[str, str, dict[str, Any] | None]] = {
     ),
     "DELETE /api/admin/users/{user_id}": ("DELETE", f"/api/admin/users/{UNKNOWN_ID}", None),
     "GET /api/admin/ai-usage": ("GET", "/api/admin/ai-usage", None),
+    "GET /api/admin/llm-backends": ("GET", "/api/admin/llm-backends", None),
     "PATCH /api/admin/households/{household_id}/ai-cap": (
         "PATCH",
         f"/api/admin/households/{UNKNOWN_ID}/ai-cap",

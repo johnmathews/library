@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1.3: the AI spend routes in the table; §1.1.5: the ledger's rows are kept on erasure; new §1.1.6: the operator's view of AI spend and each household's monthly cap. Earlier the same day: new §1.1.5: exporting and erasing a household, resetting one from the host, and deleting your own account; §1.1.2 and §1.1.3: owner-only routes). Earlier the same day (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.1.3, §1.1.5's "Kept" paragraph and §1.1.6 read against `auth/route_policy.py`, `api/households.py`, `households/erase.py` and `llm/metering.py`, with `tests/test_route_policy.py`, `tests/test_ai_usage_api.py` and `tests/test_household_erasure.py` passing. Earlier the same day: partial, §1.1.2, §1.1.3 and §1.1.5 read against `households/erase.py`, `households/export.py`, `api/households.py`, `api/auth.py`, `auth/route_policy.py`, `auth/deps.py` and `cli.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: `/admin` is the operator's and `/household` the household's, whose Taxonomy tab was the Metadata tab; §1.1.3: `GET /api/admin/llm-backends` in the table. Earlier the same day: the `library household subscription` line: only a household the operator allows runs Ask on the subscription (llm-backends.md §2.1). Earlier the same day: §1.1.3: the AI spend routes in the table; §1.1.5: the ledger's rows are kept on erasure; new §1.1.6: the operator's view of AI spend and each household's monthly cap. Earlier the same day: new §1.1.5: exporting and erasing a household, resetting one from the host, and deleting your own account; §1.1.2 and §1.1.3: owner-only routes). Earlier the same day (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3 read against `AdminView.vue`, `HouseholdSettingsView.vue` and `router/index.ts` at commit `137ee43` (the frontend's household pages, not yet on main), and §1.1.3's new row against `auth/route_policy.py`, with `tests/test_route_policy.py` run. Before that the same day, partial, the `household subscription` line read against `household_subscription` in `cli.py`, with `tests/test_subscription_gate.py` run. Before that the same day, partial, §1.1.3, §1.1.5's "Kept" paragraph and §1.1.6 read against `auth/route_policy.py`, `api/households.py`, `households/erase.py` and `llm/metering.py`, with `tests/test_route_policy.py`, `tests/test_ai_usage_api.py` and `tests/test_household_erasure.py` passing. Earlier the same day: partial, §1.1.2, §1.1.3 and §1.1.5 read against `households/erase.py`, `households/export.py`, `api/households.py`, `api/auth.py`, `auth/route_policy.py`, `auth/deps.py` and `cli.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
 
 Library has two kinds of authority, and they do not mix:
@@ -66,6 +66,7 @@ Two more commands manage households from the host:
 ```bash
 library household list                                     # id, name, members, owners
 library household add-member bob --household 2 --role admin  # or --household-of alice
+library household subscription --household 2 --allow  # Ask on your Claude login there; --deny undoes it
 ```
 
 These operator commands run on the system role, which must have
@@ -147,7 +148,7 @@ enforces:
 - **member** (34): `GET /api/household/members`, `GET /api/household/ai-usage`, `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
 - **household_admin** (23): `PATCH /api/household`, `PATCH /api/household/members/{user_id}`, `DELETE /api/household/members/{user_id}`, `GET /api/household/invites`, `POST /api/household/invites`, `DELETE /api/household/invites/{invite_id}`, `DELETE /api/documents/{document_id}/permanent`, `PATCH /api/facets/{facet_key}/values/{value_key}`, `POST /api/facets/{facet_key}/values/{value_key}/aliases`, `POST /api/facets/{facet_key}/values/{value_key}/merge`, `DELETE /api/facets/{facet_key}/values/{value_key}`, `PATCH /api/projects/{slug}`, `DELETE /api/projects/{slug}`, `PATCH /api/matters/{slug}`, `DELETE /api/matters/{slug}`, `PATCH /api/admin/recipients/{recipient_id}`, `DELETE /api/admin/recipients/{recipient_id}`, `PATCH /api/admin/senders/{sender_id}`, `DELETE /api/admin/senders/{sender_id}`, `PATCH /api/admin/kinds/{slug}`, `DELETE /api/admin/kinds/{slug}`, `GET /api/admin/currencies`, `POST /api/admin/currencies/normalize`
 - **household_owner** (5): `POST /api/household/export`, `GET /api/household/exports`, `GET /api/household/exports/{export_id}`, `GET /api/household/exports/{export_id}/download`, `DELETE /api/household`
-- **operator** (12): `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `GET /api/admin/ai-usage`, `PATCH /api/admin/households/{household_id}/ai-cap`, `POST /api/admin/fx-rates`
+- **operator** (13): `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/llm-backends`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `GET /api/admin/ai-usage`, `PATCH /api/admin/households/{household_id}/ai-cap`, `POST /api/admin/fx-rates`
 <!-- route-policy:end -->
 
 ### 1.1.4 Members, invites and the last owner
@@ -368,7 +369,7 @@ unknown). A new household starts with the default kinds (the fifteen
 `library.households.seed.seed_household`; it starts with no senders, tags,
 projects or matters, and with no recipient but its founding member's, when
 it is seeded with one. Two endpoints back the
-**Metadata** admin tab (§1.3); the services live in `library/taxonomy.py` and own
+**Taxonomy** tab of `/household` (§1.3); the services live in `library/taxonomy.py` and own
 their own transaction (a single commit per call). Document counts here exclude
 soft-deleted documents (matching `GET /api/recipients`), but every reassignment
 moves **all** rows — soft-deleted included — so nothing is left orphaned by the
@@ -401,7 +402,7 @@ These mutations move the FK directly; they bypass per-document
 documents must move regardless). After any mutation the frontend refreshes the
 shared taxonomy cache so other views' recipient dropdowns/filters update.
 
-**Senders and kinds** get the same treatment from the same Metadata tab.
+**Senders and kinds** get the same treatment from the same Taxonomy tab.
 **Senders** (`POST/PATCH/DELETE /api/admin/senders`) are id-keyed and behave
 exactly like recipients (create/dedupe, rename-or-merge, reassign-then-delete;
 `Document.sender_id` is `ON DELETE SET NULL`). **Kinds**
@@ -456,7 +457,7 @@ user in two households has a recipient in each.
 ### 1.2.5 Currency normalisation
 
 Currency is a free-text `CHAR(3)` code carried by `documents`, not a reference
-table, so it can't just be CRUDed. The Metadata tab's **Currencies** card lists
+table, so it can't just be CRUDed. The Taxonomy tab's **Currencies** card lists
 the distinct codes the household uses (`GET /api/admin/currencies`) and offers a
 **normalise** action (`POST /api/admin/currencies/normalize`,
 `{from_code, to_code}`) that renames a code across the household's documents at
@@ -586,25 +587,31 @@ to do the work — the command only enqueues the jobs.
 
 ## 1.3 The admin views (frontend)
 
-A single `/admin` route (`AdminView.vue`), reachable from a sidebar link that
-shows for the operator and for an admin or owner of the household being worked
-in, with five tabs backed by the endpoints above. Each user sees only the tabs
-they may use: the operator **Users**, **Architecture**, **Coverage** and
-**System**; a household admin **Metadata**; an operator who is also a
-household admin, all five. **System**, **Architecture**
-(markdown → sanitised HTML via the shared marked + DOMPurify pipeline),
-**Coverage**, **Users** (promote/demote/activate + create + delete, with inline
-last-operator error handling; "Admin" in this panel means the operator flag;
-each row offers a two-step **Delete** confirm except
-your own, which shows "You" instead), and **Metadata** — three
-`TaxonomyCrudPanel`s (senders, recipients and kinds, §1.2.3) plus the
-**Currencies** card and the **FX rates** subsection (§1.2.5, §1.2.6). Each
-recipient row has an inline **Rename** (revealing a merge prompt on a `409`
-collision) and an inline **Delete** (with a reassign-target picker for in-use
-recipients); senders behave the same way, and kinds are rename-only. The
-router's `authGuard` redirects anyone who is neither the operator nor a
-household admin away from `meta.adminOnly` routes, so the page is unreachable
-without one of them even by deep link.
+Two pages, split by who they are for:
+
+- **`/admin` is the operator's** (`AdminView.vue`): it runs the instance, not
+  a household. Its tabs are **Users** (promote and demote the operator flag,
+  activate, create, delete, with inline last-operator handling; each row
+  offers a two-step **Delete** confirm except your own, which shows "You"),
+  **AI spend** (§1.1.6), **LLM backend**
+  ([llm-backends.md §4.1](llm-backends.md)), **Architecture** (markdown →
+  sanitised HTML via the shared marked + DOMPurify pipeline), **Coverage**
+  and **System**. The route is `meta.operatorOnly`: the router's `authGuard`
+  sends anyone else to the documents, even by deep link, and an operator who
+  works in no household still reaches it.
+- **`/household` is the household's** (`HouseholdSettingsView.vue`), for the
+  household the session works in. Each role sees the tabs it may use:
+  **Members** and **AI usage** and **Email triage** from member up,
+  **Invites** and **Taxonomy** from admin up, **Export and delete** for an
+  owner. **Taxonomy** is what `/admin` called Metadata: three
+  `TaxonomyCrudPanel`s (senders, recipients and kinds, §1.2.3) plus the
+  **Currencies** card and the **FX rates** subsection (§1.2.5, §1.2.6). Each
+  recipient row has an inline **Rename** (revealing a merge prompt on a `409`
+  collision) and an inline **Delete** (with a reassign-target picker for
+  in-use recipients); senders behave the same way, and kinds are
+  rename-only. A link can open a tab directly: `/household?tab=ai-usage`.
+
+Settings (`/settings`) keeps only what is the user's own.
 
 The frontend reads both from `GET /api/auth/me` (`is_operator`, and
 `active_household.role`) through the auth store's `isOperator`,
