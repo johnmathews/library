@@ -4,7 +4,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import CreateHouseholdDialog from '../CreateHouseholdDialog.vue'
 
 const hardNavigateMock = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/hardNavigate', () => ({ hardNavigate: hardNavigateMock }))
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: hardNavigateMock,
+}))
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -103,6 +106,25 @@ describe('CreateHouseholdDialog', () => {
     expect(w.find('dialog').attributes('open')).toBeDefined()
     expect(hardNavigateMock).not.toHaveBeenCalled()
     expect(w.find('[data-testid="household-create-submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('after a failed switch, trying again only switches: it never makes a second household', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ id: 9, name: 'Cabin', role: 'owner', active: false }, 201))
+      .mockResolvedValueOnce(jsonResponse({ detail: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ id: 1, username: 'anna' }))
+    const w = await mountOpen()
+    await w.find('#household-name').setValue('Cabin')
+
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+    await w.find('form').trigger('submit')
+    await flushPromises()
+
+    const urls = fetchMock.mock.calls.map(([url]) => url)
+    expect(urls).toEqual(['/api/households', '/api/auth/active-household', '/api/auth/active-household'])
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
   })
 
   it('keeps the primary button in full colour and says what it is doing while it works', async () => {

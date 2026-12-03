@@ -6,7 +6,7 @@
  * readable `library_csrftoken` cookie in an `X-CSRF-Token` header.
  */
 
-import { hardNavigate } from '@/utils/hardNavigate'
+import { hardNavigate, isLeaving } from '@/utils/hardNavigate'
 
 export class ApiError extends Error {
   readonly status: number
@@ -66,21 +66,48 @@ function markReload(): void {
   }
 }
 
+/** Holds this tab's own switch has open (holdHouseholdChecks). */
+let holds = 0
+
 /**
- * True when the response came from another household than the page loaded
- * for: another tab of this browser session switched (sessions are shared by
- * the cookie). The page then reloads on the dashboard (D13), because the
- * page it is on may belong to the old household.
+ * While this tab switches household, an answer from the new household is
+ * expected and must not start a reload of its own (which would replace the
+ * switch's destination). Returns the release, for a switch that failed.
  */
-function switchedElsewhere(response: Response): boolean {
+export function holdHouseholdChecks(): () => void {
+  holds += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    holds -= 1
+  }
+}
+
+/** Shown when a reload just happened and another household answers again. */
+export const STALE_TAB_DETAIL =
+  'Another tab switched to a different household, so this tab is out of date. Reload the page.'
+
+type HouseholdCheck = 'ok' | 'hold' | 'stale'
+
+/**
+ * Whether the answer may reach the page. It may not when it came from another
+ * household than the page loaded for: another tab of this browser session
+ * switched (tabs share the session cookie), or this tab is switching. A
+ * switch elsewhere reloads the page on the dashboard (D13), because the page
+ * it is on may belong to the old household; a second one within the quiet
+ * time is refused instead, so a server that disagrees cannot loop the page.
+ */
+function checkHousehold(response: Response): HouseholdCheck {
   // `?.`: hand-built test doubles of Response often carry no headers.
   const header = response.headers?.get(HOUSEHOLD_HEADER) ?? null
-  if (header === null || expectedHousehold === null) return false
-  if (header === String(expectedHousehold)) return false
-  if (reloadedRecently()) return false
+  if (header === null || expectedHousehold === null) return 'ok'
+  if (header === String(expectedHousehold)) return 'ok'
+  if (holds > 0) return 'hold'
+  if (reloadedRecently()) return 'stale'
   markReload()
   hardNavigate('/')
-  return true
+  return 'hold'
 }
 
 /** Read a cookie value by name; null when absent. */
@@ -143,15 +170,17 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     signal: options.signal,
   })
 
+  // The page is on its way out (a switch, a sign-out, a reload): nothing
+  // more may render, so no answer settles.
+  if (isLeaving()) return new Promise<T>(() => {})
   if (!response.ok) {
     const { detail, body } = await readError(response)
     throw new ApiError(response.status, detail, body)
   }
-  if (switchedElsewhere(response)) {
-    // The page is leaving. Never hand the other household's data to a store
-    // or the screen: this request simply never settles.
-    return new Promise<T>(() => {})
-  }
+  const household = checkHousehold(response)
+  // Never hand another household's data to a store or the screen.
+  if (household === 'hold') return new Promise<T>(() => {})
+  if (household === 'stale') throw new ApiError(409, STALE_TAB_DETAIL)
   if (response.status === 204) {
     return undefined as T
   }

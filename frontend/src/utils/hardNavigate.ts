@@ -2,16 +2,29 @@
  * Leaving the single-page app for a fresh page load (D13).
  *
  * The setup stores keep private closure state (caches, in-flight promises,
- * event streams) that no store reset reaches. Whenever the household or the
- * person changes (switching, signing out, signing in, a `?household=` link,
- * another tab's switch), the page is loaded again from the server, so nothing
- * of the previous household or person can stay in memory or on screen.
- * docs/frontend.md describes the rule.
+ * event streams) that no store reset reaches. Whenever this tab switches
+ * household, signs out or signs in, follows a `?household=` link, or learns
+ * from an answer's `X-Library-Household` header that another tab switched, the
+ * page is loaded again from the server, so nothing of the previous household
+ * or person stays in memory or on screen. The header names only the
+ * household: another tab signing in as a different member of the same
+ * household is not detected. docs/frontend.md §1.3.1 describes the rule.
  */
 
-/** Load `url` as a fresh page. Everything in memory is dropped. */
+let leaving = false
+
+/**
+ * Load `url` as a fresh page. Everything in memory is dropped. From this call
+ * on the page is leaving: `apiFetch` lets no answer settle (isLeaving).
+ */
 export function hardNavigate(url: string): void {
+  leaving = true
   window.location.assign(url)
+}
+
+/** True once a fresh page load has started: nothing more should render. */
+export function isLeaving(): boolean {
+  return leaving
 }
 
 /**

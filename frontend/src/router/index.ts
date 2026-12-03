@@ -7,7 +7,6 @@ import {
 } from 'vue-router'
 import DocumentListView from '../views/DocumentListView.vue'
 import { ApiError } from '@/api/client'
-import { listHouseholds } from '@/api/households'
 import { useAuthStore } from '@/stores/auth'
 import { safeRedirect } from '@/utils/hardNavigate'
 
@@ -182,7 +181,7 @@ export async function authGuard(to: RouteLocationNormalized) {
   // `null`, not absent: an older server that does not name a household
   // leaves the field out, and nothing changes for it.
   if (user.active_household === null && !to.meta.ownHouseholdChoice) {
-    const households = await listHouseholds().catch(() => [])
+    const households = await auth.membershipsOnce()
     if (households.length) {
       return { name: 'choose-household', query: { redirect: to.fullPath } }
     }
@@ -204,7 +203,8 @@ export async function authGuard(to: RouteLocationNormalized) {
 async function followHouseholdLink(to: RouteLocationNormalized, activeId: number | null) {
   const { household: raw, ...rest } = to.query
   const query = stringifyQuery(rest)
-  const target = `${to.path}${query ? `?${query}` : ''}${to.hash}`
+  // `safeRedirect`: a path such as `//example.com` would leave the site.
+  const target = safeRedirect(`${to.path}${query ? `?${query}` : ''}${to.hash}`)
   const id = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : null
   if (id === null || id === activeId) {
     return { path: to.path, query: rest, hash: to.hash, replace: true }

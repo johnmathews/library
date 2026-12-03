@@ -392,9 +392,11 @@ with `hardNavigate(url)` (`src/utils/hardNavigate.ts`, `window.location.assign`)
 | A `?household=<id>` link | the auth guard | the same URL without the parameter |
 | Another tab switched | `api/client.ts` | the dashboard |
 
-A `?redirect=` that a hard navigation follows goes through `safeRedirect()`,
-which resolves it with the browser's URL parser and keeps it only when it stays
-on this origin; anything else becomes `/`.
+Every target a hard navigation follows (a `?redirect=`, the page a
+`?household=` link names, the `to` of `switchHousehold` and `logout`) goes
+through `safeRedirect()`. It resolves the target with the browser's URL parser
+and keeps it only when it stays on this origin and its path cannot be read as
+another host (`//example.com`); anything else becomes `/`.
 
 **Another tab.** Tabs share the session cookie, so a switch in one tab moves
 them all. Every successful household JSON response carries the household's id in
@@ -403,7 +405,17 @@ id `/api/auth/me` gave (`setExpectedHousehold`, called by the auth store). When
 they differ, it reloads on the dashboard, and that request never settles, so the
 other household's data never reaches a store or the screen. A `sessionStorage`
 mark allows one such reload per 10 seconds, so a server that disagrees with
-itself cannot loop the page.
+itself cannot loop the page; a second mismatch inside that time is refused with
+a `409` ApiError, "Another tab switched to a different household, so this tab
+is out of date. Reload the page.", and its body is dropped. The header names
+only the household, so another tab signing in as a different member of the
+same household is not detected.
+
+Two guards stop answers that arrive while the page changes. Once
+`hardNavigate` has started a page load (`isLeaving()`), no answer settles at
+all. While this tab's own switch is under way (`holdHouseholdChecks()`, taken
+by `switchHousehold`), an answer from the new household neither settles nor
+starts a reload of its own, which would replace the switch's destination.
 
 **The switcher** is option A of the mockup `261203-household-switcher`
 ([brand.md §4](brand.md)). Each time the user menu opens it loads
@@ -414,18 +426,22 @@ and is not a button. Any other row (`household-option-<id>`) switches in one
 press. A refused switch shows the API's `detail` in `household-switch-error`.
 *Create household* (`household-create`) opens `CreateHouseholdDialog`: a `Name`
 field, then `POST /api/households` and a switch to the new household (the API
-does not switch for you). The dialog is a native `<dialog>`, centred, and a
+does not switch for you). When the switch fails, trying again only switches,
+so it never makes a second household. The dialog is a native `<dialog>`, centred, and a
 drawer from the bottom below 640px (`.app-form-dialog`).
 
 **Choosing.** A person in several households starts each session with none
 chosen (`active_household: null`). The guard then asks `GET /api/households` and,
-when it lists any, sends them to `/households/choose` (§1.5). Routes with
+when it lists any, sends them to `/households/choose` (§1.5). The list is asked
+for once per page load (`auth.membershipsOnce()`). Routes with
 `meta.ownHouseholdChoice` (that page and the OAuth consent page) are exempt.
 
 **Deep links.** `?household=<id>` on any signed-in route switches, then loads
 the same URL without the parameter. The household in use, a malformed id or a
 `403` (not a member) only drops the parameter. The parameter survives the
-sign-in redirect.
+sign-in redirect. Any site can link one, so any site can move a member's
+session between households they already belong to (never into another), and
+the page then names the household in the user menu.
 
 **Tests.** `utils/__tests__/hardNavigate.spec.ts`, `api/__tests__/client.spec.ts`,
 `stores/__tests__/auth.spec.ts`, `router/__tests__/guard.spec.ts`,
@@ -435,9 +451,12 @@ tag and a pinned saved view in each household and checks that after a switch,
 a `?household=` link, another tab's switch, and a sign-out followed by another
 person's sign-in, none of the other household's markers show on the dashboard,
 in the sidebar, in the Tag filter or in search. Each absence is paired with the
-same check finding the household's own marker. It also runs axe on the choose
-page, the open menu and the create dialog (chromium), and checks the menu and
-the dialog fit a 375px screen.
+same check finding the household's own marker; a search check waits for the
+answer and for the household's unmarked second note to drop out. A value left
+in `window` shows that switching, signing out and signing in each loaded a
+fresh page. It also runs axe on the choose page, the open menu, the create
+dialog and the consent page's household choice (chromium), and checks the
+menu, the dialog and the consent card fit a 375px screen.
 
 ### `src/components/layout/ThemeToggle.vue`
 

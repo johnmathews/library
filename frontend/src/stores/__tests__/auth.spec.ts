@@ -4,7 +4,10 @@ import { useAuthStore, type HouseholdRole, type User } from '../auth'
 import { apiFetch, setExpectedHousehold } from '@/api/client'
 
 const hardNavigateMock = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/hardNavigate', () => ({ hardNavigate: hardNavigateMock }))
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: hardNavigateMock,
+}))
 
 const me: User = {
   id: 1,
@@ -157,6 +160,17 @@ describe('useAuthStore', () => {
     await auth.switchHousehold(2, '/documents/7')
 
     expect(hardNavigateMock).toHaveBeenCalledWith('/documents/7')
+  })
+
+  it('never sends a switch or a sign-out off the site', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(me))
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2, '//example.com/')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await auth.logout('https://example.com/')
+
+    expect(hardNavigateMock.mock.calls).toEqual([['/'], ['/']])
   })
 
   it('a refused switch stays on the page and says why', async () => {

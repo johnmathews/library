@@ -4,9 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { authGuard, routes } from '../index'
 
 const hardNavigateMock = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/hardNavigate', () => ({
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
   hardNavigate: hardNavigateMock,
-  safeRedirect: (value: unknown) => (typeof value === 'string' ? value : '/'),
 }))
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -200,6 +200,18 @@ describe('authGuard', () => {
       expect(hardNavigateMock).toHaveBeenCalledWith('/documents/7?tab=notes')
     })
 
+    it('a ?household= link whose path names another host lands on the dashboard, never off the site', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(HOME),
+        'POST /api/auth/active-household': () => meIn({ id: 2, name: 'Cabin', role: 'member' }),
+      })
+      const router = makeAppRouter()
+
+      await router.push('//example.com/?household=2')
+
+      expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    })
+
     it('a link with ?household= for the household already in use only drops the parameter', async () => {
       answer({ 'GET /api/auth/me': () => meIn(HOME) })
       const router = makeAppRouter()
@@ -259,6 +271,20 @@ describe('authGuard', () => {
 
       expect(router.currentRoute.value.name).toBe('choose-household')
       expect(router.currentRoute.value.query.redirect).toBe('/documents/7')
+    })
+
+    it('asks for the household list once per page load, not on every navigation', async () => {
+      answer({
+        'GET /api/auth/me': () => meIn(null),
+        'GET /api/households': () => jsonResponse([]),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/')
+      await router.push('/deleted')
+
+      const lists = fetchMock.mock.calls.filter(([url]) => url === '/api/households')
+      expect(lists).toHaveLength(1)
     })
 
     it('lets a user in no household through, so the page can say why it is empty', async () => {

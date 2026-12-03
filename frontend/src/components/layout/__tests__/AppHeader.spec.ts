@@ -8,7 +8,10 @@ import { usePageTitle } from '@/composables/usePageTitle'
 import { useAuthStore } from '@/stores/auth'
 
 const hardNavigateMock = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/hardNavigate', () => ({ hardNavigate: hardNavigateMock }))
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: hardNavigateMock,
+}))
 
 function docEvent(id: number, status: string, title: string): DocumentEvent {
   return { document_id: id, event: 'status_changed', status, title }

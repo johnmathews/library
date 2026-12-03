@@ -1,8 +1,8 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, apiFetch, setExpectedHousehold } from '@/api/client'
-import { chooseActiveHousehold } from '@/api/households'
-import { hardNavigate } from '@/utils/hardNavigate'
+import { ApiError, apiFetch, holdHouseholdChecks, setExpectedHousehold } from '@/api/client'
+import { chooseActiveHousehold, listHouseholds, type Membership } from '@/api/households'
+import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
 import {
   DEFAULT_ASK_PROFILE,
   DEFAULT_BACKGROUND_TONE,
@@ -136,6 +136,21 @@ export const useAuthStore = defineStore('auth', () => {
 
   let mePromise: Promise<User | null> | null = null
 
+  let membershipsPromise: Promise<Membership[]> | null = null
+
+  /**
+   * The user's households, asked for once per page load (the guard's check
+   * for a person who has not chosen one). A failure answers `[]` and asks
+   * again next time. The user menu asks afresh each time it opens.
+   */
+  function membershipsOnce(): Promise<Membership[]> {
+    membershipsPromise ??= listHouseholds().catch(() => {
+      membershipsPromise = null
+      return []
+    })
+    return membershipsPromise
+  }
+
   /** Hold the user, and tell the API client which household the page works in. */
   function setUser(next: User | null): void {
     user.value = next
@@ -175,23 +190,33 @@ export const useAuthStore = defineStore('auth', () => {
 
   /**
    * Sign out, then load `to` as a fresh page (D13): the stores' closures still
-   * hold this person's data, and only a page load drops it.
+   * hold this person's data, and only a page load drops it. `to` must be a
+   * path on this site; anything else lands on `/` (`safeRedirect`).
    */
   async function logout(to = '/login'): Promise<void> {
     await apiFetch<void>('/api/auth/logout', { method: 'POST' })
     setUser(null)
     mePromise = Promise.resolve(null)
-    hardNavigate(to)
+    hardNavigate(safeRedirect(to))
   }
 
   /**
    * Work in another household, then load `to` as a fresh page (D13), so
    * nothing of the previous household stays in memory or on screen. Rejects
-   * with the API's error (403: not a member) and stays on the page.
+   * with the API's error (403: not a member) and stays on the page. `to` must
+   * be a path on this site; anything else lands on `/`.
    */
   async function switchHousehold(householdId: number, to = '/'): Promise<void> {
-    await chooseActiveHousehold(householdId)
-    hardNavigate(to)
+    // Answers from the new household may arrive before this one does; they
+    // must neither show nor start a reload of their own.
+    // After a success the page is leaving, which holds every answer anyway.
+    const release = holdHouseholdChecks()
+    try {
+      await chooseActiveHousehold(householdId)
+      hardNavigate(safeRedirect(to))
+    } finally {
+      release()
+    }
   }
 
   return {
@@ -216,5 +241,6 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     switchHousehold,
+    membershipsOnce,
   }
 })

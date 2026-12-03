@@ -27,6 +27,8 @@ const name = ref('')
 const nameError = ref('')
 const formError = ref('')
 const submitting = ref(false)
+/** The household this dialog already made, when the switch to it failed: a retry only switches. */
+const createdId = ref<number | null>(null)
 
 watch(
   () => props.open,
@@ -35,6 +37,7 @@ watch(
     if (!el) return
     if (open) {
       name.value = ''
+      createdId.value = null
       nameError.value = ''
       formError.value = ''
       if (!el.open) el.showModal()
@@ -71,9 +74,9 @@ async function submit(): Promise<void> {
   if (nameError.value) return
   submitting.value = true
   try {
-    const created = await createHousehold(value)
+    createdId.value ??= (await createHousehold(value)).id
     // Reloads the page; this component is gone after it.
-    await auth.switchHousehold(created.id)
+    await auth.switchHousehold(createdId.value)
   } catch (error: unknown) {
     submitting.value = false
     if (error instanceof ApiError && error.status === 422 && error.detail) formError.value = error.detail
