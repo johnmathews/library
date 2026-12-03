@@ -545,6 +545,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
               <span
                 class="h-4 w-4 shrink-0 rounded-full border border-control-border"
                 :style="{ backgroundColor: resolveSplitColour(value.colour, value.key, isDark) }"
+                role="img"
                 :aria-label="`Colour for ${value.label}`"
               />
               <div class="min-w-0">

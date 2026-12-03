@@ -239,6 +239,8 @@ describe('FacetsPanel', () => {
 
     const wrapper = await open()
     const swatch = () => wrapper.find('[aria-label="Colour for Alpha"]')
+    // A label on a bare span is prohibited (axe aria-prohibited-attr): it is an image.
+    expect(swatch().attributes('role')).toBe('img')
     // jsdom normalises a `background-color` written as a hex string to
     // `rgb(r, g, b)` when the style attribute is read back, so the DOM
     // outcome is asserted in that form rather than against the hex literal.
