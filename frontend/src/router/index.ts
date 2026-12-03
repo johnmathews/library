@@ -124,7 +124,16 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('../views/AdminView.vue'),
-    meta: { adminOnly: true },
+    // The operator's: it runs the server, not a household (W35). An operator
+    // in no household still reaches it.
+    meta: { operatorOnly: true },
+  },
+  {
+    // The household this session works in: members, invites, AI usage, email
+    // triage, taxonomy, export and delete. Each role sees the tabs it may use.
+    path: '/household',
+    name: 'household',
+    component: () => import('../views/HouseholdSettingsView.vue'),
   },
   {
     // OAuth consent for MCP clients (claude.ai, ChatGPT, Claude Code), reached
@@ -143,6 +152,24 @@ export const routes: RouteRecordRaw[] = [
     path: '/households/choose',
     name: 'choose-household',
     component: () => import('../views/ChooseHouseholdView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // A signed-in person in no household: create one, or wait for an invite.
+    // The guard sends them here; someone in a household is sent on.
+    path: '/households/new',
+    name: 'new-household',
+    component: () => import('../views/NewHouseholdView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // An invite link, `/invite#token=...` (docs/api.md §1.26.3): the token is
+    // in the fragment, which no server sees. Signed out, the guard keeps the
+    // fragment through sign-in. Open to a person in no household: it is how
+    // they join one.
+    path: '/invite',
+    name: 'invite',
+    component: () => import('../views/InviteView.vue'),
     meta: { bare: true, ownHouseholdChoice: true },
   },
   {
@@ -178,19 +205,22 @@ export async function authGuard(to: RouteLocationNormalized) {
   if (to.name === 'choose-household' && user.active_household) {
     return safeRedirect(to.query.redirect)
   }
+  if (to.name === 'new-household' && user.active_household) {
+    return { name: 'documents' }
+  }
+  const operatorRoute = Boolean(to.meta.operatorOnly)
+  if (operatorRoute && !auth.isOperator) {
+    return { name: 'documents' }
+  }
   // `null`, not absent: an older server that does not name a household
   // leaves the field out, and nothing changes for it.
-  if (user.active_household === null && !to.meta.ownHouseholdChoice) {
+  // The operator's own pages work in no household, so they skip this.
+  if (user.active_household === null && !to.meta.ownHouseholdChoice && !operatorRoute) {
     const households = await auth.membershipsOnce()
     if (households.length) {
       return { name: 'choose-household', query: { redirect: to.fullPath } }
     }
-  }
-  // Admin routes are for the operator and for an admin or owner of the
-  // household being worked in (docs/admin.md §1.3); everyone else is bounced
-  // back to the documents dashboard.
-  if (to.meta.adminOnly && !auth.canAdminister) {
-    return { name: 'documents' }
+    return { name: 'new-household' }
   }
   return true
 }

@@ -36,12 +36,7 @@ vi.mock('@/composables/taxonomyOptions', () => ({
 }))
 
 import {
-  createRecipient,
-  createSender,
   createUser,
-  deleteKind,
-  deleteRecipient,
-  deleteSender,
   deleteUser,
   getArchitecture,
   getCoverage,
@@ -50,15 +45,9 @@ import {
   listFxRates,
   listRecipients,
   listUsers,
-  normalizeCurrency,
-  seedFxRate,
-  renameKind,
-  renameRecipient,
-  renameSender,
   updateUser,
 } from '@/api/admin'
-import { createKind, listKinds, listSenders } from '@/api/taxonomy'
-import { refreshTaxonomyOptions } from '@/composables/taxonomyOptions'
+import { listKinds, listSenders } from '@/api/taxonomy'
 import { ApiError } from '@/api/client'
 import AdminView from '../AdminView.vue'
 import { useAuthStore, type HouseholdRole } from '@/stores/auth'
@@ -198,21 +187,29 @@ function seedDefaults(): void {
 }
 
 /**
- * Mount as user id 1 ("root"). By default the operator who owns the household
- * being worked in, as on today's instance, so every tab shows.
+ * Mount as user id 1 ("root"), the operator: Admin is the operator's alone (W35).
  */
-function mountView(operator = true, role: HouseholdRole | null = 'owner') {
+function mountView(role: HouseholdRole | null = 'owner') {
   const auth = useAuthStore()
   auth.user = {
     id: 1,
     username: 'root',
     display_name: 'Root',
-    is_operator: operator,
-    is_admin: operator,
+    is_operator: true,
+    is_admin: true,
     active_household: role === null ? null : { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: [] },
   }
-  return mount(AdminView, { global: { stubs: { RouterLink: true } } })
+  // The two panels that load over fetch have their own specs.
+  const stub = (name: string) => ({
+    props: ['active'],
+    template: `<div data-testid="stub-${name}" :data-active="String(active)" />`,
+  })
+  return mount(AdminView, {
+    global: {
+      stubs: { RouterLink: true, AdminAiSpendPanel: stub('ai-spend'), AdminLlmBackendPanel: stub('llm-backend') },
+    },
+  })
 }
 
 describe('AdminView', () => {
@@ -234,40 +231,29 @@ describe('AdminView', () => {
     expect(root.classes().some((cls) => cls.startsWith('max-w-'))).toBe(false)
   })
 
-  it('shows a household admin only the Metadata tab, and asks for nothing else', async () => {
-    const wrapper = mountView(false, 'admin')
-    await flushPromises()
-    const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
-    expect(labels).toEqual(['Metadata'])
-    expect(wrapper.find('[data-testid="admin-tab-metadata-btn"]').attributes('aria-selected')).toBe(
-      'true',
-    )
-    // The operator's panels are not mounted, so their endpoints are never called.
-    expect(wrapper.find('[data-testid="admin-tab-users"]').exists()).toBe(false)
-    expect(listUsers).not.toHaveBeenCalled()
-    expect(getSystemInfo).not.toHaveBeenCalled()
-    // FX seeding is the operator's: the status shows, the controls do not.
-    expect(wrapper.find('[data-testid="fx-status-EUR"]').text()).toContain('No rate')
-    expect(wrapper.find('[data-testid="fx-fetch-EUR"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="fx-manual-toggle-EUR"]').exists()).toBe(false)
-  })
-
-  it('shows the operator who is only a member the four operator tabs, not Metadata', async () => {
-    const wrapper = mountView(true, 'member')
-    await flushPromises()
-    const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
-    expect(labels).toEqual(['Users', 'Architecture', 'Coverage', 'System'])
-    expect(wrapper.find('[data-testid="admin-tab-metadata"]').exists()).toBe(false)
-  })
-
-  it('orders the tabs Users · Metadata · Architecture · Coverage · System with Users selected by default', async () => {
+  it('orders the operator\'s tabs Users · AI spend · LLM backend · Architecture · Coverage · System, Users first', async () => {
     const wrapper = mountView()
     await flushPromises()
     const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
-    expect(labels).toEqual(['Users', 'Metadata', 'Architecture', 'Coverage', 'System'])
+    expect(labels).toEqual(['Users', 'AI spend', 'LLM backend', 'Architecture', 'Coverage', 'System'])
+    // Taxonomy moved to the household page (W35).
+    expect(wrapper.find('[data-testid="admin-tab-metadata"]').exists()).toBe(false)
     // Users is the default selected tab.
     const usersTab = wrapper.find('[data-testid="admin-tab-users-btn"]')
     expect(usersTab.attributes('aria-selected')).toBe('true')
+  })
+
+  it('tells the AI spend and LLM backend panels when they show, so each loads on first opening', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="stub-ai-spend"]').attributes('data-active')).toBe('false')
+
+    await wrapper.find('[data-testid="admin-tab-ai-spend-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="stub-ai-spend"]').attributes('data-active')).toBe('true')
+
+    await wrapper.find('[data-testid="admin-tab-llm-backend-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="stub-llm-backend"]').attributes('data-active')).toBe('true')
+    expect(wrapper.find('[data-testid="stub-ai-spend"]').attributes('data-active')).toBe('false')
   })
 
   it('renders the heading and the System tab data', async () => {
@@ -510,459 +496,4 @@ describe('AdminView', () => {
     expect(wrapper.find('[data-testid="system-error"]').exists()).toBe(true)
   })
 
-  // --- Metadata tab: recipients ---------------------------------------------
-
-  async function openMetadataTab() {
-    const wrapper = mountView()
-    await flushPromises()
-    await wrapper.find('[data-testid="admin-tab-metadata-btn"]').trigger('click')
-    await flushPromises()
-    return wrapper
-  }
-
-  it('loads recipients on first opening the Metadata tab, with document counts', async () => {
-    const wrapper = await openMetadataTab()
-
-    expect(listRecipients).toHaveBeenCalledTimes(1)
-    const row = wrapper.find('[data-testid="recipient-row-11"]')
-    expect(row.text()).toContain('Bob')
-    expect(row.text()).toContain('3 docs')
-  })
-
-  it('renames a recipient and refreshes the list and taxonomy cache', async () => {
-    vi.mocked(renameRecipient).mockResolvedValue({ id: 10, name: 'Alicia' })
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="recipient-row-10"]')
-    await row.find('[data-testid="recipient-rename"]').trigger('click')
-    await wrapper.find('#recipient-rename-input-10').setValue('Alicia')
-    await wrapper.find('[data-testid="recipient-rename-save"]').trigger('click')
-    await flushPromises()
-
-    expect(renameRecipient).toHaveBeenCalledWith(10, 'Alicia', false)
-    // listRecipients: once on tab open, once after the successful rename.
-    expect(listRecipients).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('shows a merge prompt on a 409 collision and merges on confirm', async () => {
-    vi.mocked(renameRecipient)
-      .mockRejectedValueOnce(
-        new ApiError(409, 'name in use', {
-          detail: 'name in use',
-          target_id: 11,
-          target_name: 'Bob',
-          target_document_count: 3,
-        }),
-      )
-      .mockResolvedValueOnce({ id: 11, name: 'Bob' })
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="recipient-row-10"]')
-    await row.find('[data-testid="recipient-rename"]').trigger('click')
-    await wrapper.find('#recipient-rename-input-10').setValue('Bob')
-    await wrapper.find('[data-testid="recipient-rename-save"]').trigger('click')
-    await flushPromises()
-
-    // The collision surfaces an inline merge warning, not an error.
-    const warning = wrapper.find('[data-testid="recipient-merge-warning"]')
-    expect(warning.exists()).toBe(true)
-    expect(warning.text()).toContain('Bob')
-    expect(warning.text()).toContain('3 documents')
-
-    await wrapper.find('[data-testid="recipient-merge-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(renameRecipient).toHaveBeenNthCalledWith(1, 10, 'Bob', false)
-    expect(renameRecipient).toHaveBeenNthCalledWith(2, 10, 'Bob', true)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('deletes a zero-document recipient after an inline confirm', async () => {
-    vi.mocked(deleteRecipient).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="recipient-row-10"]')
-    await row.find('[data-testid="recipient-delete"]').trigger('click')
-    // No reassign picker for a zero-document recipient.
-    expect(wrapper.find('[data-testid="recipient-reassign-select"]').exists()).toBe(false)
-    await wrapper.find('[data-testid="recipient-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteRecipient).toHaveBeenCalledWith(10)
-    expect(listRecipients).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('deletes an in-use recipient by reassigning its documents', async () => {
-    vi.mocked(deleteRecipient).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="recipient-row-11"]')
-    await row.find('[data-testid="recipient-delete"]').trigger('click')
-    // An in-use recipient reveals the reassign picker.
-    const select = wrapper.find('[data-testid="recipient-reassign-select"]')
-    expect(select.exists()).toBe(true)
-    await wrapper.find('#recipient-reassign-11').setValue('12')
-    await wrapper.find('[data-testid="recipient-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteRecipient).toHaveBeenCalledWith(11, 12)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('clears the recipient on its documents when "None" is chosen', async () => {
-    vi.mocked(deleteRecipient).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="recipient-row-11"]')
-    await row.find('[data-testid="recipient-delete"]').trigger('click')
-    // Leave the select on its default "None (clear)" option (value '').
-    await wrapper.find('[data-testid="recipient-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteRecipient).toHaveBeenCalledWith(11, null)
-  })
-
-  it('creates a recipient and refreshes the list and taxonomy cache', async () => {
-    vi.mocked(createRecipient).mockResolvedValue({ id: 13, name: 'Dave' })
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('[data-testid="recipient-create-input"]').setValue('Dave')
-    await wrapper.find('[data-testid="recipient-create-button"]').trigger('click')
-    await flushPromises()
-
-    expect(createRecipient).toHaveBeenCalledWith('Dave')
-    // listRecipients: once on tab open, once after the successful create.
-    expect(listRecipients).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  // --- Metadata tab: senders ------------------------------------------------
-
-  it('loads senders on first opening the Metadata tab, with document counts', async () => {
-    const wrapper = await openMetadataTab()
-
-    expect(listSenders).toHaveBeenCalledTimes(1)
-    const row = wrapper.find('[data-testid="sender-row-21"]')
-    expect(row.text()).toContain('Globex')
-    expect(row.text()).toContain('4 docs')
-  })
-
-  it('renames a sender and refreshes the list and taxonomy cache', async () => {
-    vi.mocked(renameSender).mockResolvedValue({ id: 20, name: 'Acme Corp' })
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="sender-row-20"]')
-    await row.find('[data-testid="sender-rename"]').trigger('click')
-    await wrapper.find('#sender-rename-input-20').setValue('Acme Corp')
-    await wrapper.find('[data-testid="sender-rename-save"]').trigger('click')
-    await flushPromises()
-
-    expect(renameSender).toHaveBeenCalledWith(20, 'Acme Corp', false)
-    expect(listSenders).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('shows a merge prompt on a sender 409 collision and merges on confirm', async () => {
-    vi.mocked(renameSender)
-      .mockRejectedValueOnce(
-        new ApiError(409, 'name in use', {
-          detail: 'name in use',
-          target_id: 21,
-          target_name: 'Globex',
-          target_document_count: 4,
-        }),
-      )
-      .mockResolvedValueOnce({ id: 21, name: 'Globex' })
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="sender-row-20"]')
-    await row.find('[data-testid="sender-rename"]').trigger('click')
-    await wrapper.find('#sender-rename-input-20').setValue('Globex')
-    await wrapper.find('[data-testid="sender-rename-save"]').trigger('click')
-    await flushPromises()
-
-    const warning = wrapper.find('[data-testid="sender-merge-warning"]')
-    expect(warning.exists()).toBe(true)
-    expect(warning.text()).toContain('Globex')
-    expect(warning.text()).toContain('4 documents')
-
-    await wrapper.find('[data-testid="sender-merge-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(renameSender).toHaveBeenNthCalledWith(1, 20, 'Globex', false)
-    expect(renameSender).toHaveBeenNthCalledWith(2, 20, 'Globex', true)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('deletes a zero-document sender after an inline confirm', async () => {
-    vi.mocked(deleteSender).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="sender-row-20"]')
-    await row.find('[data-testid="sender-delete"]').trigger('click')
-    expect(wrapper.find('[data-testid="sender-reassign-select"]').exists()).toBe(false)
-    await wrapper.find('[data-testid="sender-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteSender).toHaveBeenCalledWith(20)
-    expect(listSenders).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('deletes an in-use sender by reassigning its documents', async () => {
-    vi.mocked(deleteSender).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="sender-row-21"]')
-    await row.find('[data-testid="sender-delete"]').trigger('click')
-    const select = wrapper.find('[data-testid="sender-reassign-select"]')
-    expect(select.exists()).toBe(true)
-    await wrapper.find('#sender-reassign-21').setValue('22')
-    await wrapper.find('[data-testid="sender-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteSender).toHaveBeenCalledWith(21, 22)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('creates a sender and refreshes the list', async () => {
-    vi.mocked(createSender).mockResolvedValue({ id: 23, name: 'Umbrella' })
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('[data-testid="sender-create-input"]').setValue('Umbrella')
-    await wrapper.find('[data-testid="sender-create-button"]').trigger('click')
-    await flushPromises()
-
-    expect(createSender).toHaveBeenCalledWith('Umbrella')
-    expect(listSenders).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  // --- Metadata tab: kinds --------------------------------------------------
-
-  it('loads kinds on first opening the Metadata tab, with document counts', async () => {
-    const wrapper = await openMetadataTab()
-
-    expect(listKinds).toHaveBeenCalledTimes(1)
-    const row = wrapper.find('[data-testid="kind-row-receipt"]')
-    expect(row.text()).toContain('Receipt')
-    expect(row.text()).toContain('5 docs')
-  })
-
-  it('renames a kind (name-only) and refreshes the list and taxonomy cache', async () => {
-    vi.mocked(renameKind).mockResolvedValue({ slug: 'invoice', name: 'Tax invoice' })
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="kind-row-invoice"]')
-    await row.find('[data-testid="kind-rename"]').trigger('click')
-    await wrapper.find('#kind-rename-input-invoice').setValue('Tax invoice')
-    await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
-    await flushPromises()
-
-    expect(renameKind).toHaveBeenCalledWith('invoice', 'Tax invoice')
-    expect(listKinds).toHaveBeenCalledTimes(2)
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('surfaces a kind rename 409 as a row error (no merge prompt)', async () => {
-    vi.mocked(renameKind).mockRejectedValue(
-      new ApiError(409, 'a kind named Receipt already exists', {
-        detail: 'a kind named Receipt already exists',
-        target_slug: 'receipt',
-        target_name: 'Receipt',
-      }),
-    )
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="kind-row-invoice"]')
-    await row.find('[data-testid="kind-rename"]').trigger('click')
-    await wrapper.find('#kind-rename-input-invoice').setValue('Receipt')
-    await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
-    await flushPromises()
-
-    // No merge UI for kinds — the collision is a hard row error.
-    expect(wrapper.find('[data-testid="kind-merge-warning"]').exists()).toBe(false)
-    const err = wrapper.find('[data-testid="kind-error-invoice"]')
-    expect(err.exists()).toBe(true)
-    expect(err.text()).toContain('already exists')
-  })
-
-  it('deletes an in-use kind by reassigning its documents by slug', async () => {
-    vi.mocked(deleteKind).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="kind-row-receipt"]')
-    await row.find('[data-testid="kind-delete"]').trigger('click')
-    const select = wrapper.find('[data-testid="kind-reassign-select"]')
-    expect(select.exists()).toBe(true)
-    await wrapper.find('#kind-reassign-receipt').setValue('letter')
-    await wrapper.find('[data-testid="kind-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteKind).toHaveBeenCalledWith('receipt', 'letter')
-    expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
-  })
-
-  it('deletes a zero-document kind after an inline confirm', async () => {
-    vi.mocked(deleteKind).mockResolvedValue()
-    const wrapper = await openMetadataTab()
-
-    const row = wrapper.find('[data-testid="kind-row-invoice"]')
-    await row.find('[data-testid="kind-delete"]').trigger('click')
-    expect(wrapper.find('[data-testid="kind-reassign-select"]').exists()).toBe(false)
-    await wrapper.find('[data-testid="kind-delete-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(deleteKind).toHaveBeenCalledWith('invoice')
-    expect(listKinds).toHaveBeenCalledTimes(2)
-  })
-
-  it('creates a kind and surfaces a 409 near-duplicate error', async () => {
-    vi.mocked(createKind).mockRejectedValue(
-      new ApiError(409, 'similar to an existing kind', {
-        detail: 'similar to an existing kind',
-        existing_slug: 'receipt',
-        existing_name: 'Receipt',
-      }),
-    )
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('[data-testid="kind-create-input"]').setValue('Reciept')
-    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
-    await flushPromises()
-
-    expect(createKind).toHaveBeenCalledWith('Reciept')
-    const err = wrapper.find('[data-testid="kind-create-error"]')
-    expect(err.exists()).toBe(true)
-    expect(err.text()).toContain('similar to an existing kind')
-  })
-
-  // --- Metadata tab: currencies ---------------------------------------------
-
-  it('lists currencies in use on opening the Metadata tab, with counts', async () => {
-    const wrapper = await openMetadataTab()
-    expect(listCurrencies).toHaveBeenCalledTimes(1)
-    const row = wrapper.find('[data-testid="currency-row-EUR"]')
-    expect(row.text()).toContain('EUR')
-    expect(row.text()).toContain('9')
-  })
-
-  it('normalises a currency after a confirm step and surfaces the FX warning', async () => {
-    vi.mocked(normalizeCurrency).mockResolvedValue({
-      from_code: 'EUR',
-      to_code: 'GBP',
-      counts: { documents: 9 },
-      fx_rate_missing: true,
-    })
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('#currency-normalize-from').setValue('EUR')
-    await wrapper.find('[data-testid="currency-normalize-to"]').setValue('gbp')
-    await wrapper.find('[data-testid="currency-normalize-button"]').trigger('click')
-    await flushPromises()
-
-    // A confirm step appears first; the request is not sent yet.
-    expect(wrapper.find('[data-testid="currency-normalize-confirm-box"]').exists()).toBe(true)
-    expect(normalizeCurrency).not.toHaveBeenCalled()
-
-    await wrapper.find('[data-testid="currency-normalize-confirm"]').trigger('click')
-    await flushPromises()
-
-    expect(normalizeCurrency).toHaveBeenCalledWith('EUR', 'gbp')
-    expect(wrapper.find('[data-testid="currency-normalize-result"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="currency-fx-warning"]').exists()).toBe(true)
-    // The list reloads: once on open, once after the rename.
-    expect(listCurrencies).toHaveBeenCalledTimes(2)
-  })
-
-  it('surfaces a normalize error inline (nothing reloaded)', async () => {
-    vi.mocked(normalizeCurrency).mockRejectedValue(
-      new ApiError(400, 'from_code and to_code are the same'),
-    )
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('#currency-normalize-from').setValue('EUR')
-    await wrapper.find('[data-testid="currency-normalize-to"]').setValue('USD')
-    await wrapper.find('[data-testid="currency-normalize-button"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-testid="currency-normalize-confirm"]').trigger('click')
-    await flushPromises()
-
-    const err = wrapper.find('[data-testid="currency-normalize-error"]')
-    expect(err.exists()).toBe(true)
-    expect(err.text()).toContain('from_code and to_code are the same')
-    // A refused rename must not have reloaded the list (still just the open call).
-    expect(listCurrencies).toHaveBeenCalledTimes(1)
-  })
-
-  // --- Metadata tab: FX rates -----------------------------------------------
-
-  it('lists FX-rate status per currency on opening the Metadata tab', async () => {
-    const wrapper = await openMetadataTab()
-    expect(listFxRates).toHaveBeenCalledTimes(1)
-    // USD is the base; GBP has a rate; EUR has none.
-    expect(wrapper.find('[data-testid="fx-status-USD"]').text()).toContain('Base')
-    expect(wrapper.find('[data-testid="fx-status-GBP"]').text()).toContain('1.27')
-    expect(wrapper.find('[data-testid="fx-status-EUR"]').text()).toContain('No rate')
-    // Only the missing code offers a manual-entry toggle.
-    expect(wrapper.find('[data-testid="fx-manual-toggle-EUR"]').exists()).toBe(true)
-  })
-
-  it('fetches a live rate for a code that lacks one and reloads the list', async () => {
-    vi.mocked(seedFxRate).mockResolvedValue({
-      currency: 'EUR',
-      as_of: '2026-07-03',
-      rate_to_base: '1.09000000',
-    })
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('[data-testid="fx-fetch-EUR"]').trigger('click')
-    await flushPromises()
-
-    expect(seedFxRate).toHaveBeenCalledWith({ currency: 'EUR', source: 'live' })
-    // Reloaded: once on open, once after seeding.
-    expect(listFxRates).toHaveBeenCalledTimes(2)
-  })
-
-  it('falls back to manual entry when the live fetch fails', async () => {
-    vi.mocked(seedFxRate).mockRejectedValueOnce(
-      new ApiError(502, 'the live FX provider does not list EUR'),
-    )
-    const wrapper = await openMetadataTab()
-
-    await wrapper.find('[data-testid="fx-fetch-EUR"]').trigger('click')
-    await flushPromises()
-
-    // The error is shown and the manual form is revealed.
-    expect(wrapper.find('[data-testid="fx-row-error-EUR"]').text()).toContain('does not list EUR')
-    expect(wrapper.find('[data-testid="fx-manual-input-EUR"]').exists()).toBe(true)
-
-    // Entering a manual rate seeds it.
-    vi.mocked(seedFxRate).mockResolvedValueOnce({
-      currency: 'EUR',
-      as_of: '2026-07-03',
-      rate_to_base: '1.10000000',
-    })
-    await wrapper.find('[data-testid="fx-manual-input-EUR"]').setValue('1.10')
-    await wrapper.find('[data-testid="fx-manual-form-EUR"]').trigger('submit')
-    await flushPromises()
-
-    expect(seedFxRate).toHaveBeenLastCalledWith({
-      currency: 'EUR',
-      source: 'manual',
-      rateToBase: '1.10',
-    })
-  })
-
-  it('rejects a non-positive manual rate without calling the API', async () => {
-    const wrapper = await openMetadataTab()
-    await wrapper.find('[data-testid="fx-manual-toggle-EUR"]').trigger('click')
-    await wrapper.find('[data-testid="fx-manual-input-EUR"]').setValue('0')
-    await wrapper.find('[data-testid="fx-manual-form-EUR"]').trigger('submit')
-    await flushPromises()
-    expect(seedFxRate).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="fx-row-error-EUR"]').text()).toContain('positive')
-  })
 })

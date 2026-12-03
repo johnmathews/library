@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import SettingsView from '../SettingsView.vue'
+import AdminLlmBackendPanel from '../AdminLlmBackendPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -27,7 +27,7 @@ const BACKENDS = {
   editable: true,
 }
 
-describe('SettingsView — LLM backend tab', () => {
+describe('AdminLlmBackendPanel (Admin, LLM backend tab)', () => {
   const fetchMock = vi.fn()
 
   /** Route each endpoint the tab touches; everything else falls through. */
@@ -52,9 +52,7 @@ describe('SettingsView — LLM backend tab', () => {
       is_admin: isAdmin,
       preferences: { dashboard_fields: ['kind'] },
     }
-    const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
-    await flushPromises()
-    await wrapper.find('[data-testid="tab-llm-backend-btn"]').trigger('click')
+    const wrapper = mount(AdminLlmBackendPanel, { props: { active: true } })
     await flushPromises()
     return wrapper
   }
@@ -79,7 +77,7 @@ describe('SettingsView — LLM backend tab', () => {
       is_admin: true,
       preferences: { dashboard_fields: ['kind'] },
     }
-    mount(SettingsView, { global: { stubs: { RouterLink: true } } })
+    mount(AdminLlmBackendPanel, { props: { active: false } })
     await flushPromises()
 
     // Instance config nobody looks at on most visits, and the payload runs a

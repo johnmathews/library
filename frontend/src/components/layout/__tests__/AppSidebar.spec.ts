@@ -30,6 +30,7 @@ const router = createRouter({
     { path: '/projects', name: 'projects', component: { template: '<div/>' } },
     { path: '/saved-views', name: 'saved-views', component: { template: '<div/>' } },
     { path: '/admin', name: 'admin', component: { template: '<div/>' } },
+    { path: '/household', name: 'household', component: { template: '<div/>' } },
   ],
 })
 
@@ -172,6 +173,7 @@ describe('AppSidebar', () => {
       'sidebar-projects-link',
       'sidebar-matters-link',
       'sidebar-vocabulary-link',
+      'sidebar-household-link',
       'sidebar-settings-link',
       'sidebar-admin-link',
       'sidebar-deleted-link',
@@ -351,15 +353,52 @@ describe('AppSidebar', () => {
     expect(wrapper.find('[data-testid="sidebar-admin-link"]').exists()).toBe(false)
   })
 
-  it('shows the Admin nav link to a household admin who is not the operator', async () => {
-    seedAuth(false, 'admin')
+  it('hides the Admin nav link from a household owner who is not the operator', async () => {
+    seedAuth(false, 'owner')
     router.push('/')
     await router.isReady()
     const wrapper = mount(AppSidebar, {
       props: { sidebarOpen: false },
       global: { plugins: [router] },
     })
-    expect(wrapper.find('[data-testid="sidebar-admin-link"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sidebar-admin-link"]').exists()).toBe(false)
+  })
+
+  it('shows every member a Household link between Vocabulary and Settings', async () => {
+    seedAuth(false, 'viewer')
+    router.push('/')
+    await router.isReady()
+    const wrapper = mount(AppSidebar, {
+      props: { sidebarOpen: false },
+      global: { plugins: [router] },
+    })
+    const link = wrapper.find('[data-testid="sidebar-household-link"]')
+    expect(link.attributes('href')).toBe('/household')
+    expect(link.text()).toContain('Household')
+    const order = wrapper
+      .findAll('[data-testid^="sidebar-"][data-testid$="-link"]')
+      .map((a) => a.attributes('data-testid'))
+    expect(order.indexOf('sidebar-household-link')).toBe(order.indexOf('sidebar-settings-link') - 1)
+  })
+
+  it('shows no Household link to someone in no household', async () => {
+    const auth = useAuthStore()
+    auth.user = {
+      id: 1,
+      username: 'root',
+      display_name: 'Root',
+      is_operator: true,
+      is_admin: true,
+      active_household: null,
+      preferences: { dashboard_fields: [] },
+    }
+    router.push('/')
+    await router.isReady()
+    const wrapper = mount(AppSidebar, {
+      props: { sidebarOpen: false },
+      global: { plugins: [router] },
+    })
+    expect(wrapper.find('[data-testid="sidebar-household-link"]').exists()).toBe(false)
   })
 
   it('shows the Admin nav link to the operator, linking to /admin', async () => {

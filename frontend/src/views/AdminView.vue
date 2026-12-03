@@ -1,49 +1,46 @@
 <script setup lang="ts">
 /**
- * Admin console (route `/admin`; the router guard lets in the operator and an
- * admin or owner of the household being worked in).
+ * Admin console (route `/admin`): the operator's alone (W35). It runs the
+ * server, not a household, so an operator in no household still reaches it;
+ * what a household's admins manage lives on the household page.
  *
- * Tabs (in display order), each backed by an /api/admin/* endpoint:
+ * Tabs (in display order):
  *   - Users: list every user, toggle admin/active, create and delete users.
- *   - Metadata: senders / recipients / kinds management.
+ *   - AI spend: each household's AI spend this month and its cap.
+ *   - LLM backend: which backend Ask and extraction use (moved from Settings).
  *   - Architecture: the project's architecture docs, markdown → sanitised HTML
  *     (same marked + DOMPurify pipeline as the note authoring/reader views).
  *   - Coverage: the latest CI-generated coverage figures per test type.
  *   - System: version/build, deployment topology, runtime config, DB stats.
- * Each user sees only the tabs they may use (docs/admin.md §1.3): Metadata for
- * a household admin, the other four for the operator. A tab not shown is not
- * mounted either, so its panel never asks for what the server would refuse.
- * Tab selection is local state (no sub-routes).
+ * The panels that load over the network are told when they show (`active`)
+ * and load the first time. Tab selection is local state (no sub-routes).
  */
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { PageHeader } from '@/components/app'
-import { useAuthStore } from '@/stores/auth'
+import AdminAiSpendPanel from './admin/AdminAiSpendPanel.vue'
 import AdminArchitecturePanel from './admin/AdminArchitecturePanel.vue'
 import AdminCoveragePanel from './admin/AdminCoveragePanel.vue'
-import AdminMetadataPanel from './admin/AdminMetadataPanel.vue'
+import AdminLlmBackendPanel from './admin/AdminLlmBackendPanel.vue'
 import AdminSystemPanel from './admin/AdminSystemPanel.vue'
 import AdminUsersPanel from './admin/AdminUsersPanel.vue'
 
-type Tab = 'users' | 'metadata' | 'architecture' | 'coverage' | 'system'
+type Tab = 'users' | 'ai-spend' | 'llm-backend' | 'architecture' | 'coverage' | 'system'
 
-const ALL_TABS: { id: Tab; label: string; operator: boolean }[] = [
-  { id: 'users', label: 'Users', operator: true },
-  { id: 'metadata', label: 'Metadata', operator: false },
-  { id: 'architecture', label: 'Architecture', operator: true },
-  { id: 'coverage', label: 'Coverage', operator: true },
-  { id: 'system', label: 'System', operator: true },
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'users', label: 'Users' },
+  { id: 'ai-spend', label: 'AI spend' },
+  { id: 'llm-backend', label: 'LLM backend' },
+  { id: 'architecture', label: 'Architecture' },
+  { id: 'coverage', label: 'Coverage' },
+  { id: 'system', label: 'System' },
 ]
 
-const auth = useAuthStore()
-const TABS = computed(() =>
-  ALL_TABS.filter((t) => (t.operator ? auth.isOperator : auth.isHouseholdAdmin)),
-)
-const shown = computed(() => new Set(TABS.value.map((t) => t.id)))
-const tab = ref<Tab>(TABS.value[0]?.id ?? 'metadata')
+const tab = ref<Tab>('users')
 
+// Six tabs are wider than a phone: the list scrolls sideways (SettingsView).
 const tabClass = (active: boolean): string =>
   [
-    'px-4 py-2 -mb-px text-sm font-medium border-b-2 transition cursor-pointer',
+    'shrink-0 whitespace-nowrap px-4 py-2 -mb-px text-sm font-medium border-b-2 transition cursor-pointer',
     active
       ? 'border-brand text-brand'
       : 'border-transparent text-ink-secondary hover:text-ink',
@@ -56,7 +53,8 @@ const tabClass = (active: boolean): string =>
 
     <div
       role="tablist"
-      class="flex gap-1 border-b border-line mb-6"
+      aria-label="Admin"
+      class="flex gap-1 overflow-x-auto border-b border-line mb-6"
     >
       <button
         v-for="t in TABS"
@@ -73,29 +71,28 @@ const tabClass = (active: boolean): string =>
       </button>
     </div>
 
-    <!-- System tab -->
-    <section v-if="shown.has('system')" v-show="tab === 'system'" role="tabpanel" data-testid="admin-tab-system">
-      <AdminSystemPanel />
-    </section>
-
-    <!-- Architecture tab -->
-    <section v-if="shown.has('architecture')" v-show="tab === 'architecture'" role="tabpanel" data-testid="admin-tab-architecture">
-      <AdminArchitecturePanel />
-    </section>
-
-    <!-- Coverage tab -->
-    <section v-if="shown.has('coverage')" v-show="tab === 'coverage'" role="tabpanel" data-testid="admin-tab-coverage">
-      <AdminCoveragePanel />
-    </section>
-
-    <!-- Users tab -->
-    <section v-if="shown.has('users')" v-show="tab === 'users'" role="tabpanel" data-testid="admin-tab-users">
+    <section v-show="tab === 'users'" role="tabpanel" data-testid="admin-tab-users">
       <AdminUsersPanel />
     </section>
 
-    <!-- Metadata tab (senders / recipients / kinds management) -->
-    <section v-if="shown.has('metadata')" v-show="tab === 'metadata'" role="tabpanel" data-testid="admin-tab-metadata">
-      <AdminMetadataPanel :active="tab === 'metadata'" />
+    <section v-show="tab === 'ai-spend'" role="tabpanel" data-testid="admin-tab-ai-spend">
+      <AdminAiSpendPanel :active="tab === 'ai-spend'" />
+    </section>
+
+    <section v-show="tab === 'llm-backend'" role="tabpanel" data-testid="admin-tab-llm-backend">
+      <AdminLlmBackendPanel :active="tab === 'llm-backend'" />
+    </section>
+
+    <section v-show="tab === 'architecture'" role="tabpanel" data-testid="admin-tab-architecture">
+      <AdminArchitecturePanel />
+    </section>
+
+    <section v-show="tab === 'coverage'" role="tabpanel" data-testid="admin-tab-coverage">
+      <AdminCoveragePanel />
+    </section>
+
+    <section v-show="tab === 'system'" role="tabpanel" data-testid="admin-tab-system">
+      <AdminSystemPanel />
     </section>
   </div>
 </template>

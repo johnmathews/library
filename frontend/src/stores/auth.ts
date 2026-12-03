@@ -77,8 +77,6 @@ export const useAuthStore = defineStore('auth', () => {
   const isHouseholdAdmin = computed(() => atLeast(householdRole.value, 'admin'))
   // A member or above: may change the household's documents (not a viewer).
   const canWrite = computed(() => atLeast(householdRole.value, 'member'))
-  // Either authority: gates the /admin area and its sidebar link.
-  const canAdminister = computed(() => isOperator.value || isHouseholdAdmin.value)
 
   const dashboardFields = computed<DashboardField[]>(
     () => user.value?.preferences?.dashboard_fields ?? [],
@@ -226,7 +224,6 @@ export const useAuthStore = defineStore('auth', () => {
     householdRole,
     isHouseholdAdmin,
     canWrite,
-    canAdminister,
     dashboardFields,
     backgroundTone,
     tilePreview,

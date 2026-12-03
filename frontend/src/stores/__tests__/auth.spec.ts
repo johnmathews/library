@@ -250,7 +250,6 @@ describe('useAuthStore', () => {
     expect(store.householdRole).toBeNull()
     expect(store.isHouseholdAdmin).toBe(false)
     expect(store.canWrite).toBe(false)
-    expect(store.canAdminister).toBe(false)
   })
 
   function withRole(role: HouseholdRole | null, operator = false): User {
@@ -266,13 +265,13 @@ describe('useAuthStore', () => {
   }
 
   it.each([
-    ['viewer', false, false, false],
-    ['member', true, false, false],
-    ['admin', true, true, true],
-    ['owner', true, true, true],
+    ['viewer', false, false],
+    ['member', true, false],
+    ['admin', true, true],
+    ['owner', true, true],
   ] as const)(
-    'a %s may write: %s, is a household admin: %s, may administer: %s',
-    async (role, canWrite, isHouseholdAdmin, canAdminister) => {
+    'a %s may write: %s, is a household admin: %s',
+    async (role, canWrite, isHouseholdAdmin) => {
       fetchMock.mockResolvedValue(jsonResponse(withRole(role)))
       const store = useAuthStore()
 
@@ -281,7 +280,6 @@ describe('useAuthStore', () => {
       expect(store.householdRole).toBe(role)
       expect(store.canWrite).toBe(canWrite)
       expect(store.isHouseholdAdmin).toBe(isHouseholdAdmin)
-      expect(store.canAdminister).toBe(canAdminister)
       expect(store.isOperator).toBe(false)
     },
   )
@@ -293,7 +291,6 @@ describe('useAuthStore', () => {
     await store.ensureLoaded()
 
     expect(store.isOperator).toBe(true)
-    expect(store.canAdminister).toBe(true)
     expect(store.isHouseholdAdmin).toBe(false)
     expect(store.canWrite).toBe(false)
   })

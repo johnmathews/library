@@ -25,7 +25,7 @@ const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
 const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
 const SETTLE_MS = 600
 
-const PAGES = ['/', '/ask', '/charts', '/upload', '/vocabulary', '/jobs', '/settings']
+const PAGES = ['/', '/ask', '/charts', '/upload', '/vocabulary', '/jobs', '/settings', '/household']
 
 requireStack()
 

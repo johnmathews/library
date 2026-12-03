@@ -902,12 +902,36 @@ describe('DocumentListView', () => {
     expect(w.find('.app-doc-card__thumbnail-fallback').exists()).toBe(true)
   })
 
-  it('shows the empty-library state without filters', async () => {
+  function inHouseholdAs(role: 'viewer' | 'member' | 'admin' | 'owner'): void {
+    const auth = useAuthStore()
+    auth.user = { ...auth.user!, active_household: { id: 1, name: 'Home', role } }
+  }
+
+  it('offers an owner of an empty household two ways to start: upload, and invite someone', async () => {
+    inHouseholdAs('owner')
     const w = await mountView()
-    expect(w.find('[data-testid="empty-library"]').text()).toContain(
-      'no documents in your library yet',
-    )
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('No documents yet. Here are two ways to start.')
+    expect(empty.find('[data-testid="start-upload"] a').attributes('href')).toBe('/upload')
+    expect(empty.find('[data-testid="start-invite"] a').attributes('href')).toBe('/household?tab=invites')
     expect(w.find('[data-testid="empty-results"]').exists()).toBe(false)
+  })
+
+  it('offers a member only the upload card: inviting is for admins', async () => {
+    inHouseholdAs('member')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('No documents yet. Here is how to start.')
+    expect(empty.find('[data-testid="start-upload"]').exists()).toBe(true)
+    expect(empty.find('[data-testid="start-invite"]').exists()).toBe(false)
+  })
+
+  it('tells a viewer the household is empty, and offers nothing they cannot do', async () => {
+    inHouseholdAs('viewer')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('There are no documents in this household yet.')
+    expect(empty.findAll('[data-testid^="start-"]')).toHaveLength(0)
   })
 
   it('shows the no-results state when a search returns nothing', async () => {

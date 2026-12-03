@@ -24,6 +24,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { AppErrorSummary } from '@/components/app'
+import AiBudgetBanner from '@/components/household/AiBudgetBanner.vue'
+import { budgetExhausted } from '@/api/households'
 import type { ErrorSummaryItem } from '@/components/app'
 import { askQuestion, deleteThread, getThread, renameThread, type AskImage } from '@/api/ask'
 import { getLLMBackends } from '@/api/settings'
@@ -59,6 +61,10 @@ const isAnswering = ref(false)
 // The controller for the in-flight ask, so Stop can cancel it.
 let inFlight: AbortController | null = null
 const errorMessage = ref<string | null>(null)
+// The household's AI budget is used up (429 household_ai_budget_exhausted):
+// a state of the household, not a fault in the question, so it shows as a
+// banner rather than in the error summary.
+const budgetMessage = ref<string | null>(null)
 const turns = ref<AskTurnVM[]>([])
 const threadId = ref<number | null>(null)
 const threadTitle = ref('')
@@ -151,6 +157,7 @@ async function send(text: string, replaceFrom?: number): Promise<void> {
   }
 
   errorMessage.value = null
+  budgetMessage.value = null
   isAnswering.value = true
   const wasNewThread = threadId.value === null
   const previousTurns = turns.value
@@ -219,7 +226,8 @@ async function send(text: string, replaceFrom?: number): Promise<void> {
       question.value = trimmed
       pendingImages.value = sentImages
     }
-    if (!isAbortError(error)) errorMessage.value = friendlyError(error)
+    if (budgetExhausted(error)) budgetMessage.value = (error as ApiError).detail
+    else if (!isAbortError(error)) errorMessage.value = friendlyError(error)
   } finally {
     isAnswering.value = false
     inFlight = null
@@ -294,6 +302,7 @@ function resetConversation(): void {
   threadId.value = null
   threadTitle.value = ''
   errorMessage.value = null
+  budgetMessage.value = null
 }
 
 function startNewChat(): void {
@@ -404,6 +413,7 @@ onMounted(() => {
            edges (e2e: ask-chat-layout.spec.ts). -->
       <div class="px-4 pt-4 pb-10 sm:px-6">
         <div class="mx-auto w-full max-w-3xl">
+          <AiBudgetBanner v-if="budgetMessage" :message="budgetMessage" class="mb-6" />
           <AppErrorSummary
             v-if="errors.length"
             :errors="errors"

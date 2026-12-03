@@ -24,7 +24,7 @@ function makeRouter(): Router {
     routes: [
       { path: '/', name: 'documents', component: Stub },
       { path: '/login', name: 'login', component: Stub, meta: { public: true } },
-      { path: '/admin', name: 'admin', component: Stub, meta: { adminOnly: true } },
+      { path: '/admin', name: 'admin', component: Stub, meta: { operatorOnly: true } },
     ],
   })
   router.beforeEach(authGuard)
@@ -100,13 +100,13 @@ describe('authGuard', () => {
     expect(router.currentRoute.value.name).toBe('documents')
   })
 
-  it('lets a household admin reach an admin-only route', async () => {
-    fetchMock.mockResolvedValue(me(false, 'admin'))
+  it('sends a household admin who is not the operator away from Admin: it runs the server, not a household', async () => {
+    fetchMock.mockResolvedValue(me(false, 'owner'))
     const router = makeRouter()
 
     await router.push('/admin')
 
-    expect(router.currentRoute.value.name).toBe('admin')
+    expect(router.currentRoute.value.name).toBe('documents')
   })
 
   it('lets the operator reach an admin-only route', async () => {
@@ -287,7 +287,7 @@ describe('authGuard', () => {
       expect(lists).toHaveLength(1)
     })
 
-    it('lets a user in no household through, so the page can say why it is empty', async () => {
+    it('sends a user in no household to create one', async () => {
       answer({
         'GET /api/auth/me': () => meIn(null),
         'GET /api/households': () => jsonResponse([]),
@@ -296,7 +296,66 @@ describe('authGuard', () => {
 
       await router.push('/')
 
+      expect(router.currentRoute.value.name).toBe('new-household')
+    })
+
+    it('sends someone who already works in a household away from the create page', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(HOME) })
+      const router = makeAppRouter()
+
+      await router.push('/households/new')
+
       expect(router.currentRoute.value.name).toBe('documents')
+    })
+
+    it('lets a user in no household open an invite link: it is how they join one', async () => {
+      answer({ 'GET /api/auth/me': () => meIn(null) })
+      const router = makeAppRouter()
+
+      await router.push('/invite#token=tok-1')
+
+      expect(router.currentRoute.value.name).toBe('invite')
+      expect(router.currentRoute.value.hash).toBe('#token=tok-1')
+    })
+
+    it('keeps an invite link\'s token through the sign-in redirect', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ detail: 'not authenticated' }, 401))
+      const router = makeAppRouter()
+
+      await router.push('/invite#token=tok-1')
+
+      expect(router.currentRoute.value.name).toBe('login')
+      expect(router.currentRoute.value.query.redirect).toBe('/invite#token=tok-1')
+    })
+
+    it('lets the operator in no household reach Admin', async () => {
+      answer({
+        'GET /api/auth/me': () =>
+          jsonResponse({
+            id: 1,
+            username: 'root',
+            display_name: 'Root',
+            is_operator: true,
+            is_admin: true,
+            active_household: null,
+            preferences: { dashboard_fields: [] },
+          }),
+        'GET /api/households': () => jsonResponse([]),
+      })
+      const router = makeAppRouter()
+
+      await router.push('/admin')
+
+      expect(router.currentRoute.value.name).toBe('admin')
+    })
+
+    it('opens the household page for any member', async () => {
+      answer({ 'GET /api/auth/me': () => meIn({ id: 1, name: 'Home', role: 'viewer' }) })
+      const router = makeAppRouter()
+
+      await router.push('/household')
+
+      expect(router.currentRoute.value.name).toBe('household')
     })
 
     it('does not send the consent page to the choose page: it asks for a household itself', async () => {
