@@ -853,6 +853,12 @@ PdfPassword = Annotated[
 ]
 
 
+# Routes whose 422 must not repeat the request body, because the body is a
+# secret: app.py's RequestValidationError handler drops each error's ``input``
+# for these route names and keeps FastAPI's shape for every other route.
+INPUT_HIDDEN_ON_422: frozenset[str] = frozenset({"put_pdf_passwords"})
+
+
 class PdfPasswordsIn(BaseModel):
     """The household's whole list of PDF passwords, in the order to try them."""
 

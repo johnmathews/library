@@ -23,9 +23,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library import secret_box
 from library.config import Settings
 from library.models import HouseholdPdfPassword
+from library.tenancy import lock_in_household
 
 #: The household the instance-wide list belonged to: the operator's (0046).
 ENV_LIST_HOUSEHOLD_ID: int = 1
+
+#: ``pg_advisory_xact_lock(PASSWORDS_LOCK_KEY, household)``: two admins saving
+#: at once take turns, rather than collide on ``(household_id, position)``.
+PASSWORDS_LOCK_KEY: int = 0x4C49_4250  # "LIBP"
 
 #: At most this many passwords per household, each at most this long.
 MAX_PASSWORDS: int = 50
@@ -69,6 +74,8 @@ async def passwords_for(session: AsyncSession, household_id: int, settings: Sett
     every household's rows.
     """
     passwords = await stored_passwords(session, household_id, settings)
+    # TODO(after the first release with per-household passwords): drop this
+    # fallback and LIBRARY_PDF_UNLOCK_PASSWORDS once household 1 has imported it.
     if household_id == ENV_LIST_HOUSEHOLD_ID:
         passwords += [p for p in settings.pdf_unlock_passwords if p not in passwords]
     return passwords
@@ -91,10 +98,12 @@ async def replace_passwords(
 
     Every password is encrypted before anything is deleted, so a missing key
     (``secret_box.SecretKeyMissing``) leaves the old list as it was. A
-    password given twice is stored once. The caller commits.
+    password given twice is stored once. Two replacements of one household's
+    list run one after the other; the later one wins. The caller commits.
     """
     unique = list(dict.fromkeys(passwords))
     ciphertexts = [secret_box.encrypt(settings, password) for password in unique]
+    await lock_in_household(session, PASSWORDS_LOCK_KEY, household_id=household_id)
     await session.execute(
         delete(HouseholdPdfPassword).where(HouseholdPdfPassword.household_id == household_id)
     )

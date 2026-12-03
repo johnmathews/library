@@ -48,6 +48,24 @@ def test_a_key_that_is_not_a_fernet_key_stops_the_start() -> None:
         _settings(secret_key="not-a-key")
 
 
+def test_a_mistyped_key_is_not_written_into_the_start_up_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key one character off the real one must not reach the boot log."""
+    real = secret_box.new_key()
+    mistyped = real[:10] + ("A" if real[10] != "A" else "B") + real[11:-1] + "!"
+    monkeypatch.setenv("LIBRARY_SECRET_KEY", mistyped)
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+
+    with pytest.raises(ValidationError) as raised:
+        Settings(_env_file=None)
+
+    rendered = f"{raised.value}\n{raised.value!r}"
+    assert "library secret-key" in rendered
+    assert mistyped not in rendered
+    assert real[:10] not in rendered
+
+
 def test_a_new_key_is_a_working_key() -> None:
     settings = _settings(secret_key=secret_box.new_key())
     assert secret_box.decrypt(settings, secret_box.encrypt(settings, "pw")) == "pw"

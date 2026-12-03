@@ -232,6 +232,93 @@ def test_a_list_it_cannot_store_is_refused(
     assert _ciphertexts(api_database_url, a) == before
 
 
+@pytest.mark.parametrize(
+    ("body", "submitted"),
+    [
+        ({"passwords": ["kept-secret-pw", "x" * 257]}, ["kept-secret-pw", "x" * 257]),
+        ({"passwords": [f"pw-{i}" for i in range(51)]}, ["pw-0", "pw-50"]),
+        ({"passwords": ["kept-secret-pw", "   "]}, ["kept-secret-pw"]),
+        ({"passwords": ["kept-secret-pw"], "extra": "kept-secret-extra"}, ["kept-secret-extra"]),
+    ],
+)
+def test_a_refused_list_is_not_echoed_back(
+    two_households: tuple[TestClient, int, TestClient, int],
+    body: dict[str, object],
+    submitted: list[str],
+) -> None:
+    """The 422 says where and why, never what was sent: no password leaves the API."""
+    client_a, _, _, _ = two_households
+    response = client_a.put("/api/household/pdf-passwords", json=body)
+
+    assert response.status_code == 422, response.text
+    for password in submitted:
+        assert password not in response.text
+    errors = response.json()["detail"]
+    assert errors and all("input" not in error for error in errors)
+    assert all(error["loc"] and error["msg"] for error in errors)
+
+
+def test_the_limits_themselves_are_accepted(
+    two_households: tuple[TestClient, int, TestClient, int],
+    api_database_url: str,
+) -> None:
+    """Exactly 50 passwords, and one of exactly 256 characters, are within the limits."""
+    client_a, a, _, _ = two_households
+    passwords = ["y" * 256, *(f"limit-{i}" for i in range(49))]
+    response = client_a.put("/api/household/pdf-passwords", json={"passwords": passwords})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"count": 50}
+    assert len(_ciphertexts(api_database_url, a)) == 50
+
+
+def test_another_route_s_422_is_unchanged(client_for: OpenClient, api_database_url: str) -> None:
+    """Only this route hides what was sent; every other 422 keeps FastAPI's shape."""
+    client = client_for(create_user(api_database_url))
+    response = client.post("/api/auth/active-household", json={"household_id": "not-a-number"})
+
+    assert response.status_code == 422, response.text
+    assert [error.get("input") for error in response.json()["detail"]] == ["not-a-number"]
+
+
+def test_two_admins_saving_at_once_take_turns(
+    two_households: tuple[TestClient, int, TestClient, int],
+    api_database_url: str,
+) -> None:
+    """The second save waits for the first, then replaces it, rather than collide."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from library.households.pdf_passwords import replace_passwords, stored_passwords
+
+    _, a, _, _ = two_households
+    settings = get_settings()
+
+    async def _race() -> list[str]:
+        engine = create_async_engine(api_database_url, poolclass=NullPool)
+        try:
+            async with AsyncSession(engine) as first, AsyncSession(engine) as second:
+                await replace_passwords(first, a, ["first-1", "first-2"], settings)
+
+                async def _second_save() -> None:
+                    await replace_passwords(second, a, ["second-1"], settings)
+                    await second.commit()
+
+                waiting = asyncio.create_task(_second_save())
+                await asyncio.sleep(0.5)
+                assert not waiting.done(), "the second save did not wait for the first"
+                await first.commit()
+                await asyncio.wait_for(waiting, timeout=10)
+            async with AsyncSession(engine) as check:
+                return await stored_passwords(check, a, settings)
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(_race()) == ["second-1"]
+
+
 def test_without_a_secret_key_nothing_is_stored_and_the_list_stays(
     two_households: tuple[TestClient, int, TestClient, int],
     api_database_url: str,
@@ -304,6 +391,64 @@ def test_the_sweep_tries_each_document_with_its_own_household_s_passwords(
     assert lines[str(mine)] == "unlockable"
     assert lines[str(theirs)] == "locked"
     assert PASSWORD_A not in listed.output
+
+
+def test_the_sweep_unlocks_each_document_with_its_own_household_s_password(
+    cli_data_dir: str,  # noqa: F811
+    secret_key: str,
+    tmp_path: Path,
+) -> None:
+    """--apply opens A's PDF with A's password and B's with B's, each filed where it was."""
+    from procrastinate.testing import InMemoryConnector
+
+    from library.jobs import job_app
+
+    owner = create_user(cli_data_dir)
+    a = _household_of(cli_data_dir, owner, HouseholdRole.OWNER)
+    b = _household_of(cli_data_dir, owner, HouseholdRole.OWNER)
+    _store_passwords(a, [PASSWORD_A])
+    _store_passwords(b, [PASSWORD_B])
+    in_a = _seed_failed_pdf(cli_data_dir, _locked_pdf(tmp_path, PASSWORD_A), a)
+    in_b = _seed_failed_pdf(cli_data_dir, _locked_pdf(tmp_path, PASSWORD_B), b)
+    # B holds a PDF only A's password opens: it must stay locked.
+    a_s_in_b = _seed_failed_pdf(cli_data_dir, _locked_pdf(tmp_path, PASSWORD_A), b)
+    before = {
+        int(row[0]): str(row[1])
+        for row in fetch_all(
+            cli_data_dir,
+            "SELECT id, sha256 FROM documents WHERE id IN (:x, :y, :z)",
+            x=in_a,
+            y=in_b,
+            z=a_s_in_b,
+        )
+    }
+
+    with job_app.replace_connector(InMemoryConnector()):
+        refused = runner.invoke(app, ["sweep-encrypted", "--apply", "--ids", str(a_s_in_b)])
+        applied = runner.invoke(app, ["sweep-encrypted", "--apply", "--ids", f"{in_a},{in_b}"])
+
+    assert refused.exit_code == 1, refused.output
+    assert "nothing changed" in refused.output
+    assert applied.exit_code == 0, applied.output
+    assert f"unlocked {in_a}" in applied.output and f"unlocked {in_b}" in applied.output
+    for password in (PASSWORD_A, PASSWORD_B):
+        assert password not in refused.output + applied.output
+    after = {
+        int(row[0]): (str(row[1]), str(row[2]), int(row[3]))
+        for row in fetch_all(
+            cli_data_dir,
+            "SELECT id, sha256, status, household_id FROM documents WHERE id IN (:x, :y, :z)",
+            x=in_a,
+            y=in_b,
+            z=a_s_in_b,
+        )
+    }
+    assert after[a_s_in_b] == (before[a_s_in_b], "failed", b)
+    for document_id, household_id in ((in_a, a), (in_b, b)):
+        new_sha, status, filed_in = after[document_id]
+        assert (status, filed_in) == ("received", household_id)
+        assert new_sha != before[document_id]
+        assert _opens_without_password(_stored(tmp_path, household_id, new_sha))
 
 
 def _store_passwords(household_id: int, passwords: list[str]) -> None:

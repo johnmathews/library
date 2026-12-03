@@ -36,7 +36,9 @@ _PRICED_MODEL_FIELDS: tuple[str, ...] = (
 class Settings(BaseSettings):
     """Runtime configuration for the Library backend."""
 
-    model_config = SettingsConfigDict(env_prefix="LIBRARY_")
+    # hide_input_in_errors: a bad value never reaches the start-up error and so
+    # the container log; some of these values are secrets (LIBRARY_SECRET_KEY).
+    model_config = SettingsConfigDict(env_prefix="LIBRARY_", hide_input_in_errors=True)
 
     # The role the api, worker and CLI connect as. In a compose deployment it
     # is library_app, which is not a superuser and has no BYPASSRLS, so

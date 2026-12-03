@@ -54,3 +54,19 @@ household the document is filed into has its passwords tried.
 The test that proves the point uploads the same kind of locked PDF into two households: the
 one whose admin stored the password gets it unlocked; the other gets it stored still locked.
 Before the change, the second upload was unlocked too.
+
+### 2.1 Where a password could still leak out
+
+Review found two places a secret left the app despite "no route returns a password":
+
+- **The 422.** FastAPI's validation error repeats each failing `input`, so a list of 51
+  passwords came back whole. The PDF-passwords route now answers its 422 without `input`, via
+  one `RequestValidationError` handler in `app.py` that applies to the routes named in
+  `households.INPUT_HIDDEN_ON_422` and leaves every other route's 422 as it was. The narrow
+  scope is deliberate: other clients may read `input`, and no other body here is a secret.
+- **The boot log.** pydantic's start-up error prints the value it refused, so a key one
+  character off the real one went to the container log. `Settings` now sets
+  `hide_input_in_errors`, for every setting, since several of them are secrets.
+
+Two admins saving at once also collided on `(household_id, position)` and got a 500. The save
+now takes a per-household advisory lock, so the second waits and then wins.

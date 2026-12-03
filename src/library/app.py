@@ -8,6 +8,9 @@ from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
@@ -484,6 +487,24 @@ def create_app() -> FastAPI:
         return JSONResponse(
             {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
         )
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_failed(
+        request: StarletteRequest, exc: RequestValidationError
+    ) -> Response:
+        """FastAPI's ``422``, without what was sent on a route whose body is a secret.
+
+        For a route named in ``households.INPUT_HIDDEN_ON_422`` each error keeps
+        its ``loc``, ``msg``, ``type`` and ``ctx`` but loses ``input``, so a
+        refused PDF password list is never echoed back (docs/api.md §1.26.7).
+        """
+        route = request.scope.get("route")
+        if getattr(route, "name", None) not in households.INPUT_HIDDEN_ON_422:
+            return await request_validation_exception_handler(request, exc)
+        errors = [
+            {key: value for key, value in error.items() if key != "input"} for error in exc.errors()
+        ]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
     @app.exception_handler(HouseholdChanged)
     async def household_changed(request: StarletteRequest, exc: HouseholdChanged) -> JSONResponse:
