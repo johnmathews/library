@@ -1037,7 +1037,7 @@ async def sweep_llm_reservations(timestamp: int) -> None:
 
     A worker killed mid-call, or a settle that could not be written, leaves its
     ``llm_spend`` row ``reserved``. Each tick settles every reservation older
-    than ``metering.RESERVATION_TTL`` (35 minutes, longer than any call can
+    than ``metering.RESERVATION_TTL`` (36 minutes, longer than any call can
     run) at its estimate, marked ``estimated``, in every household, on the
     system role (docs/llm-backends.md §9.2): the call may well have been
     billed, so it keeps counting against the cap and the daily budgets. A call

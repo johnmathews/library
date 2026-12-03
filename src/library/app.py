@@ -38,6 +38,8 @@ from library.api import (
     taxonomy,
 )
 from library.auth.deps import (
+    HOUSEHOLD_HEADER,
+    HouseholdChanged,
     csrf_protect,
     current_user,
     enforce_route_policy,
@@ -481,6 +483,20 @@ def create_app() -> FastAPI:
         """
         return JSONResponse(
             {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
+        )
+
+    @app.exception_handler(HouseholdChanged)
+    async def household_changed(request: StarletteRequest, exc: HouseholdChanged) -> JSONResponse:
+        """A write from a page showing another household: ``409`` before any work.
+
+        Raised by ``auth.deps.refuse_stale_write`` (docs/api.md §1.9.5). The
+        ``code`` tells the web app to reload; ``X-Library-Household`` names the
+        household the session works in now.
+        """
+        return JSONResponse(
+            {"detail": str(exc), "code": HouseholdChanged.code},
+            status_code=409,
+            headers={HOUSEHOLD_HEADER: str(exc.household_id)},
         )
 
     # Auth gate, CSRF and the route policy for the whole /api surface,

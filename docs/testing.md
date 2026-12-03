@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: the AI spend routes: `HOUSEHOLD` 88, `OPERATOR` 12, 163 keys; §1.4: the `llm.cap` pipeline surface and the AI-usage probe. Earlier the same day: §1.3: the counts with household export, erasure and deleting an account: `SELF` 22, `HOUSEHOLD` 87, `HOUSEHOLD_ADMIN` 28, 160 keys; `household_owner` routes are `HOUSEHOLD_ADMIN`; §1.4: the `household.export` and `household.erasure` pipeline surfaces). Earlier the same day (§1.2: `recipes.elevated` raises memberships to `admin` and `recipes.as_operator` sets the operator flag; §1.3: the route classes are derived from `auth/route_policy.py`, `HOUSEHOLD` 84 and `HOUSEHOLD_ADMIN` 17, and `test_route_policy.py` calls every route as six callers; §1.4: the household admin role is not the operator flag). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.3's counts and §1.4's `llm.cap` and AI-usage entries checked against `route_classes.py`, `test_route_classification.py`, `recipes_households.py` and `test_self_and_operator.py`, with the isolation harness run in both passes and the `llm.cap` probe shown red with its lock and household filter taken out; before that, scoped to §1.2's roles bullet, §1.3 and §1.4's operator paragraph. Read `route_classes.py`, `recipes.py`, `test_self_and_operator.py` and `test_route_policy.py`; ran the inverted operator test and the role matrix against the previous code (both red) and the new, the isolation harness in both passes and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: `test_expected_household.py`, the sweep of a write from a page that shows another household; §1.5: the bypass pass covers every other surface, not a count. Earlier the same day: §1.3: the AI spend routes: `HOUSEHOLD` 88, `OPERATOR` 12, 163 keys; §1.4: the `llm.cap` pipeline surface and the AI-usage probe. Earlier the same day: §1.3: the counts with household export, erasure and deleting an account: `SELF` 22, `HOUSEHOLD` 87, `HOUSEHOLD_ADMIN` 28, 160 keys; `household_owner` routes are `HOUSEHOLD_ADMIN`; §1.4: the `household.export` and `household.erasure` pipeline surfaces). Earlier the same day (§1.2: `recipes.elevated` raises memberships to `admin` and `recipes.as_operator` sets the operator flag; §1.3: the route classes are derived from `auth/route_policy.py`, `HOUSEHOLD` 84 and `HOUSEHOLD_ADMIN` 17, and `test_route_policy.py` calls every route as six callers; §1.4: the household admin role is not the operator flag). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the `test_expected_household.py` paragraph of §1.4 and the bypass sentence of §1.5, read against `tests/isolation/test_expected_household.py` and `ledger_bypass.py`; ran the sweep in both passes, red on all 65 routes with the check taken out. Before that the same day, partial, §1.3's counts and §1.4's `llm.cap` and AI-usage entries checked against `route_classes.py`, `test_route_classification.py`, `recipes_households.py` and `test_self_and_operator.py`, with the isolation harness run in both passes and the `llm.cap` probe shown red with its lock and household filter taken out; before that, scoped to §1.2's roles bullet, §1.3 and §1.4's operator paragraph. Read `route_classes.py`, `recipes.py`, `test_self_and_operator.py` and `test_route_policy.py`; ran the inverted operator test and the role matrix against the previous code (both red) and the new, the isolation harness in both passes and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -302,6 +302,15 @@ role and is refused the operator's user list, which shows every household's
 accounts, and M with the operator flag is still refused A's household-admin
 routes. A `SELF` settings write (backed by `users.preferences`) must change
 the writer's row alone.
+
+**A write from a page that shows another household** is not ledgered either:
+it is one rule over every route, not a surface.
+`test_expected_household.py` signs A in with a browser session and sends
+every state-changing `HOUSEHOLD` and `HOUSEHOLD_ADMIN` route, read from the
+route policy, with `X-Library-Expected-Household` naming B (api.md §1.9.5).
+Each must answer `409 household_changed` before any work: a hash of every
+table's rows, read as the owner, is the same after the sweep, and no job is
+queued.
 `test_collisions.py` also probes `documents.paperless_id`, which only the
 importer writes, the way the importer does it, in B's household: B imports
 the paperless id A holds, as it would one no household holds.
@@ -383,8 +392,8 @@ the recent email skips. This ledger holds 1, the one of `ledger.py`.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 124
-surfaces:
+pairing, a job's household and the catalog check (§1.4), that covers every
+other surface:
 
 - The 19 documents, notes and comments routes that read, write or list
   existing rows, all but the edit. They load their rows through

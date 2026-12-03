@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-03 (§1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -980,6 +980,31 @@ Two errors, both with a `detail` that says what to do:
 
 `/api/auth/*` keeps working in both cases, so the user can still see who
 they are and sign out.
+
+**A write from a page that shows another household.** A browser session
+works in one household, so when one tab switches it, another tab still
+shows the old one, and that tab's next write would land in the new
+household. The web app names the household a page shows on each write:
+
+- Request header `X-Library-Expected-Household: <id>` on a `POST`, `PUT`,
+  `PATCH` or `DELETE`. When it is not the id of the household the request
+  works in, the request is refused before any work with `409`:
+  `{"code": "household_changed", "detail": "Library refused this change: it
+  came from a page that shows another household, and this session has
+  switched household since that page loaded. Nothing was changed. Reload the
+  page to see the household you work in now, then try again."}`, and
+  `X-Library-Household` names the household the session works in now. The
+  web app reloads on that `code`.
+- Without the header nothing is checked. Any other value than the id, as
+  digits, counts as another household.
+- Reads are not checked. A request with an `Authorization: Bearer` token
+  ignores the header, since a token is bound to one household that no tab
+  can switch.
+- It applies on every route that works in a household, the operator's
+  included when the operator works in one (§1.9.6), and comes before the role
+  check, so a stale page is told to reload rather than refused for its role.
+  Switching (`POST /api/auth/active-household`) and the other routes without
+  a household are never refused for it.
 
 A household that is being erased (§1.26.5) is no longer one the user
 belongs to, from the moment an owner asks: it leaves `GET /api/households`,

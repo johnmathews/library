@@ -367,11 +367,13 @@ async def test_the_command_bills_each_document_to_its_own_household(
     household over its cap is reported once and passed over, not crashed on."""
     fake = _ParsingClient()
     monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
-    paying, [paid] = await _household_with_documents(
-        api_database_url, cleanup_households, "5.00", 1
-    )
+    # The capped household first: its documents come first in the backfill, so
+    # stopping at the cap (rather than passing over it) leaves the paying one undone.
     capped, capped_ids = await _household_with_documents(
         api_database_url, cleanup_households, "0.00", 2
+    )
+    paying, [paid] = await _household_with_documents(
+        api_database_url, cleanup_households, "5.00", 1
     )
     reported: list[HouseholdBudgetExhausted] = []
     settings = Settings(anthropic_api_key="test-key")
@@ -394,7 +396,7 @@ async def test_the_command_bills_each_document_to_its_own_household(
         a=paying,
         b=capped,
     )
-    assert kinds == [(paid, "payment_due"), *[(i, None) for i in capped_ids]]
+    assert kinds == [*[(i, None) for i in capped_ids], (paid, "payment_due")]
     assert [exc.household_id for exc in reported] == [capped]
     # One call, for the paying household; the capped one's were refused before the model.
     ours = [call for call in fake.calls if f"amount {paying} " in str(call["messages"])]

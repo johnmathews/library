@@ -39,6 +39,12 @@ CSRF_HEADER: str = "X-CSRF-Token"
 #: Carries the request's household id on JSON responses, so the web app can
 #: tell when another tab switched household.
 HOUSEHOLD_HEADER: str = "X-Library-Household"
+#: Sent by the web app on each write: the household the page shows. When it is
+#: not the household the session works in, the write is refused with
+#: :class:`HouseholdChanged` before any work (docs/api.md §1.9.5).
+EXPECTED_HOUSEHOLD_HEADER: str = "X-Library-Expected-Household"
+#: The ``code`` of that refusal's body, which the web app reloads on.
+HOUSEHOLD_CHANGED_CODE: str = "household_changed"
 
 _CSRF_SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -47,6 +53,33 @@ NO_HOUSEHOLD_DETAIL: str = (
     "You are not a member of any household, so there is no library to show. "
     "Ask whoever runs this Library to add you to a household."
 )
+
+
+class HouseholdChanged(Exception):
+    """A write from a page that shows another household than the session works in.
+
+    One browser session works in one household. When another tab switches it,
+    a page that loaded before still shows the old household, and its next
+    write would land in the new one. The web app names the household its page
+    shows in :data:`EXPECTED_HOUSEHOLD_HEADER`; this is raised when that is not
+    the household the request resolved to, before any work. ``app.py`` answers
+    it with a ``409`` whose ``code`` is :data:`HOUSEHOLD_CHANGED_CODE`, and the
+    web app reloads.
+
+    Not an ``HTTPException``, so :func:`household_for_route`'s fallback for
+    the operator's routes does not swallow it.
+    """
+
+    code: str = HOUSEHOLD_CHANGED_CODE
+
+    def __init__(self, household_id: int) -> None:
+        super().__init__(
+            "Library refused this change: it came from a page that shows another household, "
+            "and this session has switched household since that page loaded. Nothing was "
+            "changed. Reload the page to see the household you work in now, then try again."
+        )
+        #: The household the session works in now.
+        self.household_id = household_id
 
 
 @dataclass(frozen=True)
@@ -161,6 +194,21 @@ def choose_household(members: dict[int, HouseholdRole], credential: object) -> i
     )
 
 
+def refuse_stale_write(request: Request, household_id: int) -> None:
+    """Raise :class:`HouseholdChanged` for a write meant for another household.
+
+    Only a browser write is checked: a safe method changes nothing, and a
+    bearer token is bound to one household, which no other tab can switch.
+    Without :data:`EXPECTED_HOUSEHOLD_HEADER` nothing is checked. With it,
+    any value but this household's id, as digits, is another household.
+    """
+    if request.method in _CSRF_SAFE_METHODS or _bearer_token(request) is not None:
+        return
+    expected = request.headers.get(EXPECTED_HOUSEHOLD_HEADER)
+    if expected is not None and expected.strip() != str(household_id):
+        raise HouseholdChanged(household_id)
+
+
 async def current_household_access(
     request: Request,
     response: Response,
@@ -175,7 +223,9 @@ async def current_household_access(
 
     Sets the household on the request's database session, in the
     transaction ``current_user`` already opened (``library.tenancy``), and
-    in the ``X-Library-Household`` response header. Worked out once per
+    in the ``X-Library-Household`` response header. A browser write from a
+    page that shows another household is refused first
+    (:func:`refuse_stale_write`). Worked out once per
     request: the route policy gate and the household router both ask, and
     the second gets the first's answer from ``request.state``. Must stay
     ``async``: a sync dependency runs in a worker thread, and the context
@@ -186,6 +236,7 @@ async def current_household_access(
         return known
     members = await memberships_of(db, user.id)
     household_id = choose_household(members, getattr(request.state, "credential", None))
+    refuse_stale_write(request, household_id)
     await apply_household(db, household_id)
     response.headers[HOUSEHOLD_HEADER] = str(household_id)
     access = HouseholdAccess(household_id=household_id, role=members[household_id])
