@@ -34,7 +34,12 @@ from library.filter_vocabulary import unknown_filter_values
 from library.llm import subscription
 from library.models import Document, ReviewStatus
 from library.schemas import DocumentUpdate
-from library.search import DocumentFilters, hybrid_search
+from library.search import (
+    SEARCH_TOO_COMPLEX_MESSAGE,
+    DocumentFilters,
+    SearchTooComplexError,
+    hybrid_search,
+)
 from library.spend_lines import AllocationError
 from library.structured_query import (
     CONCEPT_TO_KIND,
@@ -42,6 +47,7 @@ from library.structured_query import (
     SUM_AMOUNT_GUIDE,
     query_documents,
 )
+from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -534,14 +540,17 @@ async def _run_semantic_search(
     # keeps `_filters_from_args` one shared mapping for every caller.
     filters = replace(_filters_from_args(args), review_status=None)
     top_k = _top_k_arg(args.get("top_k"), settings)
-    search = await hybrid_search(
-        session,
-        query=query,
-        query_embedding=embedding,
-        filters=filters,
-        top_k=top_k,
-        chunks_per_doc=settings.retrieve_chunks_per_doc,
-    )
+    try:
+        search = await hybrid_search(
+            session,
+            query=query,
+            query_embedding=embedding,
+            filters=filters,
+            top_k=top_k,
+            chunks_per_doc=settings.retrieve_chunks_per_doc,
+        )
+    except SearchTooComplexError:
+        return {"error": SEARCH_TOO_COMPLEX_MESSAGE}
     rows = []
     for hit in search.hits:
         cited.add(hit.document.id)
@@ -772,7 +781,7 @@ async def _run_update_document(
     if document_id not in editable_ids:
         return {"error": "can only edit documents found in this conversation"}
 
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         return {"error": f"document {document_id} not found"}
 
@@ -849,7 +858,7 @@ async def _run_get_document(
     except (TypeError, ValueError):
         return {"error": "document_id is required and must be an integer"}
 
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         return {"error": f"document {document_id} not found"}
 
@@ -1020,7 +1029,9 @@ async def _citations_for(
         return []
     rows = (
         await session.execute(
-            select(Document.id, Document.title).where(Document.id.in_(cited)).order_by(Document.id)
+            select(Document.id, Document.title)
+            .where(Document.household_id == household_of(session), Document.id.in_(cited))
+            .order_by(Document.id)
         )
     ).all()
     return [

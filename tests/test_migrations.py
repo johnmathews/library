@@ -1557,3 +1557,68 @@ def test_0053_refuses_a_user_with_two_recipients_in_one_household(
                 ["INSERT INTO recipients (household_id, name, user_id) VALUES (2, 'Again', 902)"],
             )
         )
+
+
+# --- Full-text search per household (0054) ------------------------------------
+
+#: ``documents_matching`` as the catalog has it: security definer, owner,
+#: settings, and whether ``PUBLIC`` and each runtime role may call it.
+_MATCHING_STATE = """
+SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig,
+       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0),
+       has_function_privilege('library_app', p.oid, 'EXECUTE'),
+       has_function_privilege('library_system', p.oid, 'EXECUTE')
+FROM pg_proc p WHERE p.proname = 'documents_matching'
+"""
+
+
+def test_0054_round_trip_adds_and_removes_documents_matching(admin_database_url: str) -> None:
+    """0054 -> 0053 -> 0054, twice. The upgrade adds the one function, owned by
+    the system role and callable by the runtime roles only; the downgrade
+    removes it and nothing else of the schema's functions."""
+    url = create_database(admin_database_url, "library_matching_roundtrip")
+    config = alembic_config(url)
+    functions = (
+        "SELECT CAST(CAST(p.oid AS regprocedure) AS text) FROM pg_proc p "
+        "WHERE p.pronamespace = CAST('public' AS regnamespace) ORDER BY 1"
+    )
+    command.upgrade(config, "0053")
+    at_0053 = fetch_all(url, functions)
+    assert fetch_all(url, _MATCHING_STATE) == []
+
+    expected = [(True, SYSTEM_ROLE, ["search_path=pg_catalog, pg_temp"], False, True, True)]
+    for _ in range(2):
+        command.upgrade(config, "0054")
+        assert fetch_all(url, _MATCHING_STATE) == expected
+        assert sorted(fetch_all(url, functions)) == sorted(
+            [*at_0053, ("documents_matching(tsquery,tsquery)",)]
+        )
+        command.downgrade(config, "0053")
+        assert fetch_all(url, functions) == at_0053
+
+
+def test_0054_refuses_a_documents_matching_it_did_not_create(admin_database_url: str) -> None:
+    """A function of that name and signature already there may be anyone's:
+    the upgrade refuses, names it, and leaves it as it was."""
+    url = create_database(admin_database_url, "library_matching_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0053")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE FUNCTION public.documents_matching(tsquery, tsquery) "
+                "RETURNS SETOF bigint LANGUAGE sql AS 'SELECT id FROM documents'"
+            ],
+        )
+    )
+
+    with pytest.raises(
+        RuntimeError, match=r"documents_matching\(tsquery, tsquery\) already exists"
+    ):
+        command.upgrade(config, "0054")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0053",)]
+    assert fetch_all(url, "SELECT prosecdef FROM pg_proc WHERE proname = 'documents_matching'") == [
+        (False,)
+    ]

@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.7.2 point 7, §1.7.4 and the volume and backup lines. Read `adopt_legacy` in `storage.py` and the command in `cli.py`; ran `tests/test_storage.py` and `tests/test_cli_storage.py` (each pin seen red with its rule taken out) and `tests/test_tenancy_schema.py` for the 0050 downgrade; brought up a fresh `docker compose` stack and saw an upload land under `/data/households/1/` and serve. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the restore note's `documents_matching` sentences. Read migration 0054; ran its round-trip test in `tests/test_migrations.py`, which checks the owner. Earlier the same day: partial, scoped to §1.7.2 point 7, §1.7.4 and the volume and backup lines (read `adopt_legacy` and its command; ran the storage tests and a fresh `docker compose` stack). The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -552,7 +552,11 @@ docker compose up -d
 The dump carries the grants to `library_app` and `library_system`
 (§1.1.1), and `pg_restore` reports an error for each grant whose role is
 missing. Bringing the stack up first, as above, runs `db-roles`, which
-creates both roles before the restore.
+creates both roles before the restore. It also carries the owner of
+`documents_matching`, the function full-text search runs through
+([architecture.md §1.5.3](architecture.md)). Restored without
+`library_system`, that function would stay owned by whoever ran the
+restore; check `\df+ documents_matching` names `library_system` as owner.
 
 Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
 originals (`households/<h>/originals/`, and the legacy `originals/` until it

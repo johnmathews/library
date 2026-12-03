@@ -3,8 +3,10 @@
 A saved view is a named snapshot of the homepage filter/search state (the
 frontend's canonical URL query, stored verbatim in ``filter_state``). Pinning a
 view surfaces it as a custom dashboard in the sidebar. Every view belongs to one
-user; all endpoints are scoped to the authenticated user, so one account never
-sees or mutates another's views. Authentication is enforced at include level in
+user in one household; all endpoints are scoped to the authenticated user and
+the household worked in, so one account never sees or mutates another's views,
+and a member of two households sees only the views of the one worked in, each
+household with its own display order. Authentication is enforced at include level in
 app.py (session cookie or bearer token); see docs/api.md §1.9.
 """
 
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.auth.deps import current_user
 from library.db import get_session
 from library.models import SavedView, User
+from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["saved-views"])
 
@@ -72,13 +75,18 @@ def _out(view: SavedView) -> SavedViewOut:
     )
 
 
+def _owned(session: AsyncSession, user_id: int) -> list[Any]:
+    """The conditions for the user's views in the household worked in."""
+    return [SavedView.household_id == household_of(session), SavedView.user_id == user_id]
+
+
 async def _list_for_user(session: AsyncSession, user_id: int) -> list[SavedView]:
-    """The user's views, ordered for display (sort_order then id)."""
+    """The user's views in the household worked in, ordered for display (sort_order then id)."""
     return list(
         (
             await session.execute(
                 select(SavedView)
-                .where(SavedView.user_id == user_id)
+                .where(*_owned(session, user_id))
                 .order_by(SavedView.sort_order, SavedView.id)
             )
         )
@@ -88,11 +96,11 @@ async def _list_for_user(session: AsyncSession, user_id: int) -> list[SavedView]
 
 
 async def _get_owned_view_or_404(session: AsyncSession, view_id: int, user_id: int) -> SavedView:
-    """One of the caller's views, or 404 — a view owned by another user is
-    indistinguishable from a missing one."""
+    """One of the caller's views, or 404 — a view owned by another user, or
+    in another household, is indistinguishable from a missing one."""
     view = (
         await session.execute(
-            select(SavedView).where(SavedView.id == view_id, SavedView.user_id == user_id)
+            select(SavedView).where(SavedView.id == view_id, *_owned(session, user_id))
         )
     ).scalar_one_or_none()
     if view is None:
@@ -120,15 +128,17 @@ async def create_saved_view(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(current_user)],
 ) -> SavedViewOut:
-    """Create a view for the caller; it is appended after their existing views."""
+    """Create a view for the caller; it is appended after their existing views
+    in the household worked in."""
     next_order = (
         await session.execute(
             select(func.coalesce(func.max(SavedView.sort_order), -1) + 1).where(
-                SavedView.user_id == user.id
+                *_owned(session, user.id)
             )
         )
     ).scalar_one()
     view = SavedView(
+        household_id=household_of(session),
         user_id=user.id,
         name=payload.name,
         filter_state=payload.filter_state,
@@ -197,7 +207,8 @@ async def reorder_saved_views(
 ) -> list[SavedViewOut]:
     """Set ``sort_order`` from the position of each id in ``ids``.
 
-    ``ids`` must be exactly the caller's current view ids (any order); a
+    ``ids`` must be exactly the caller's current view ids in the household
+    worked in (any order); a
     mismatch is a 400 so a stale client can't silently drop or reorder around a
     view it didn't know about.
     """

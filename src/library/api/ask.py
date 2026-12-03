@@ -25,6 +25,7 @@ from library.db import get_session
 from library.llm.backends import resolve_backend
 from library.llm.subscription import SubscriptionBackendError
 from library.models import AskThread, AskTurn, User
+from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -157,10 +158,14 @@ async def _history_messages(
     """The last ``turns`` turns' message blocks, chronological, flattened.
 
     ``before`` limits history to turns earlier than that position, so a turn
-    being replaced never appears in the context of its own replacement."""
+    being replaced never appears in the context of its own replacement. Only
+    turns of the household worked in: a thread's history is never replayed in
+    another household."""
     if turns <= 0:
         return []
-    query = select(AskTurn.messages).where(AskTurn.thread_id == thread_id)
+    query = select(AskTurn.messages).where(
+        AskTurn.household_id == household_of(session), AskTurn.thread_id == thread_id
+    )
     if before is not None:
         query = query.where(_turn_order() < _position(before))
     rows = (
@@ -199,14 +204,20 @@ async def ask(
             status_code=503, detail="Ask is unavailable: no Anthropic API key configured."
         )
 
+    # A thread belongs to its user in one household: the one worked in when it
+    # was started. Another household's thread reads as one that does not exist,
+    # even the user's own.
+    household_id = household_of(session)
     if request.thread_id is None:
-        thread = AskThread(user_id=user.id, title=_thread_title(request.question))
+        thread = AskThread(
+            household_id=household_id, user_id=user.id, title=_thread_title(request.question)
+        )
         session.add(thread)
         await session.flush()
     else:
         # Bound through a separate name so the `is None` check narrows: assigning
         # the Optional straight back into `thread` widens the branch above.
-        existing = await session.get(AskThread, request.thread_id)
+        existing = await get_in_household(session, AskThread, request.thread_id)
         if existing is None or existing.user_id != user.id:
             raise HTTPException(status_code=404, detail="Conversation not found.")
         thread = existing
@@ -228,7 +239,7 @@ async def ask(
     # the turn that creates it.
     replace_from: _TurnKey | None = None
     if request.replace_from_turn_id is not None:
-        target = await session.get(AskTurn, request.replace_from_turn_id)
+        target = await get_in_household(session, AskTurn, request.replace_from_turn_id)
         if target is None or target.thread_id != thread_id:
             raise HTTPException(status_code=404, detail="Turn not found in this conversation.")
         # Plain values, for the same reason as `thread_id` above: a rollback
@@ -344,10 +355,13 @@ async def ask(
     if replace_from is not None:
         await session.execute(
             delete(AskTurn).where(
-                AskTurn.thread_id == thread_id, _turn_order() >= _position(replace_from)
+                AskTurn.household_id == household_id,
+                AskTurn.thread_id == thread_id,
+                _turn_order() >= _position(replace_from),
             )
         )
     new_turn = AskTurn(
+        household_id=household_id,
         thread_id=thread_id,
         query=request.question,
         answer=result.answer,
@@ -404,8 +418,12 @@ async def list_threads(
                 func.count(AskTurn.id),
                 func.coalesce(func.sum(AskTurn.cost_usd), 0.0),
             )
-            .outerjoin(AskTurn, AskTurn.thread_id == AskThread.id)
-            .where(AskThread.user_id == user.id)
+            .outerjoin(
+                AskTurn,
+                (AskTurn.thread_id == AskThread.id)
+                & (AskTurn.household_id == AskThread.household_id),
+            )
+            .where(AskThread.household_id == household_of(session), AskThread.user_id == user.id)
             .group_by(AskThread.id)
             .order_by(AskThread.updated_at.desc())
         )
@@ -424,7 +442,8 @@ async def list_threads(
 
 
 async def _owned_thread(session: AsyncSession, thread_id: int, user: User) -> AskThread:
-    thread: AskThread | None = await session.get(AskThread, thread_id)
+    """The user's thread in the household worked in; 404 for any other, alike."""
+    thread: AskThread | None = await get_in_household(session, AskThread, thread_id)
     if thread is None or thread.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     return thread
@@ -441,7 +460,7 @@ async def get_thread(
         (
             await session.execute(
                 select(AskTurn)
-                .where(AskTurn.thread_id == thread_id)
+                .where(AskTurn.household_id == thread.household_id, AskTurn.thread_id == thread_id)
                 .order_by(AskTurn.created_at, AskTurn.id)
             )
         )
@@ -502,8 +521,12 @@ async def rename_thread(
                 func.count(AskTurn.id),
                 func.coalesce(func.sum(AskTurn.cost_usd), 0.0),
             )
-            .outerjoin(AskTurn, AskTurn.thread_id == AskThread.id)
-            .where(AskThread.id == thread_id)
+            .outerjoin(
+                AskTurn,
+                (AskTurn.thread_id == AskThread.id)
+                & (AskTurn.household_id == AskThread.household_id),
+            )
+            .where(AskThread.household_id == household_of(session), AskThread.id == thread_id)
             .group_by(AskThread.id)
         )
     ).one()

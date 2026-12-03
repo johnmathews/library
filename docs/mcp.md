@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4: each tool call runs in one household, the token's or the user's only one, and fails with a tool error when there is none to use). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `structured_query.py` change: `sum_amount`, behind `money_query`'s total, counts only the household's documents, so its rows and coverage are the household's on any role; `money_query`'s row in §1.3 and *Money* still hold. Ran `tests/test_structured_query.py`, `tests/test_money_households.py`, the MCP isolation probes in both passes and the full backend suite. Earlier the same day: partial, scoped to the covered `comments_service.py` change (`add_comment` loads its document through `tenancy.get_in_household`). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: `search_documents`, `semantic_search` and `get_library_context` read only the household the call runs in, and the two searches answer a query of more than 4,000 terms and operators with a tool error that says so). Earlier the same day (§1.4: each tool call runs in one household, the token's or the user's only one, and fails with a tool error when there is none to use). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `search.py`, `ask/context.py` and `mcp_server.py` changes, which §1.4's "Household" bullet now names: the search tools and `get_library_context` read only the call's household, and a search past the term cap is a tool error. Read the three modules; ran `tests/test_search_too_complex.py` (the opaque `Error calling tool 'search_documents'` before the change), `tests/test_mcp.py`, `tests/test_mcp_semantic.py`, `tests/test_household_search.py`, `tests/test_ask_context.py`, the MCP isolation probes in both passes (the three tools red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to the covered `structured_query.py` change: `sum_amount`, behind `money_query`'s total, counts only the household's documents, so its rows and coverage are the household's on any role; `money_query`'s row in §1.3 and *Money* still hold. Ran `tests/test_structured_query.py`, `tests/test_money_households.py`, the MCP isolation probes in both passes and the full backend suite. Earlier the same day: partial, scoped to the covered `comments_service.py` change (`add_comment` loads its document through `tenancy.get_in_household`). The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -566,7 +566,14 @@ the returned content, and for a file over 2 MB.
 - **Household.** Every tool call runs in one household, as a REST request
   does ([architecture.md §1.5.2](architecture.md)): the notes, documents,
   comments and edits it writes land in that household, and every
-  transaction hands it to Postgres. A middleware next to the metrics one
+  transaction hands it to Postgres. `search_documents` and
+  `semantic_search` search only that household and `get_library_context`
+  names only its vocabulary, by a household condition in each of their
+  queries as well as through row-level security. A query of more than
+  4,000 terms and operators (about 2,000 words) is too long for full-text
+  search: either search answers with the tool error `This search has too
+  many terms to run: the limit is 4,000 terms and operators, about 2,000
+  words. Use fewer words or a shorter phrase.` A middleware next to the metrics one
   picks it once per call, before the tool runs:
   - a static token bound to a household (`api_tokens.household_id`) uses
     that household, as long as the user is still a member of it. Tokens

@@ -16,7 +16,9 @@ from library import jobs
 from library.ask.recall_scenarios import CORPUS
 from library.cli import _seed_corpus
 from library.config import get_settings
-from library.models import EMBEDDING_DIM, DocumentChunk
+from library.models import EMBEDDING_DIM, Document, DocumentChunk
+from library.search import DocumentFilters, search_reach
+from tests.conftest import TEST_HOUSEHOLD_ID
 
 pytestmark = pytest.mark.integration
 
@@ -112,3 +114,33 @@ async def test_seed_corpus_produces_the_declared_chunk_count_per_document(
         if counts[ids_by_marker[doc.marker]] != doc.chunks
     }
     assert not mismatched, f"declared vs seeded chunk counts differ: {mismatched}"
+
+
+async def test_the_seeded_corpus_is_what_the_household_search_reaches(
+    session: AsyncSession, fake_embedder: None
+) -> None:
+    """The eval seeds into the household it then searches, and the search sees all of it.
+
+    Search names the household in every query (docs/ask.md §1.2, "Per
+    household"). A seed that landed its documents or chunks anywhere else
+    would leave ``eval-recall`` scoring a search that cannot reach the corpus:
+    it would still run and still report a recall, measuring nothing.
+    """
+    ids_by_marker = await _seed_corpus(session)
+    seeded = list(ids_by_marker.values())
+    households = (
+        await session.execute(
+            select(Document.household_id).where(Document.id.in_(seeded)).distinct()
+        )
+    ).scalars()
+    chunk_households = (
+        await session.execute(
+            select(DocumentChunk.household_id)
+            .where(DocumentChunk.document_id.in_(seeded))
+            .distinct()
+        )
+    ).scalars()
+    assert set(households) == set(chunk_households) == {TEST_HOUSEHOLD_ID}
+
+    reach = await search_reach(session, DocumentFilters())
+    assert (reach.matched, reach.unembedded) == (len(CORPUS), 0)

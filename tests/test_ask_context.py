@@ -21,7 +21,19 @@ from library.ask.context import (
     render_archive_context,
 )
 from library.auth.passwords import hash_password
-from library.models import Matter, Project, Recipient, User
+from library.models import (
+    Document,
+    DocumentSource,
+    Facet,
+    FacetValue,
+    Kind,
+    Matter,
+    Project,
+    Recipient,
+    Sender,
+    Tag,
+    User,
+)
 from tests.test_documents_api import _seed_document
 
 # --- render ------------------------------------------------------------------
@@ -360,3 +372,58 @@ async def test_load_names_only_the_users_recipients_in_the_household_asked_in(
 
     assert in_a.own_recipients == ("Ada in A",)
     assert in_b.own_recipients == ("Ada in B",)
+
+
+@pytest.mark.asyncio
+async def test_load_names_only_the_vocabulary_of_the_household_asked_in(
+    api_database_url: str, second_household: int
+) -> None:
+    """B has a kind, tag, project, matter, facet value and sender of its own.
+    Asked in household 1 the context names none of them; asked in B it names
+    each. The session is the owner's, whom row-level security does not bind,
+    so only the context's own household predicates keep B's out."""
+    b = second_household
+    async with _open_session(api_database_url) as session:
+        user = await _user(session, "vocabulary-reader")
+        facet = Facet(household_id=b, key="b-only-facet", label="B facet")
+        sender = Sender(household_id=b, name="B Only Sender")
+        session.add_all(
+            [
+                Kind(household_id=b, slug="b-only-kind", name="B kind"),
+                Tag(household_id=b, slug="b-only-tag", name="B tag"),
+                Project(household_id=b, slug="b-only-project", name="B project"),
+                Matter(household_id=b, slug="b-only-matter", name="B matter"),
+                facet,
+                sender,
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                FacetValue(household_id=b, facet_id=facet.id, key="b-value", label="B value"),
+                Document(
+                    household_id=b,
+                    sha256="b" * 64,
+                    mime_type="application/pdf",
+                    source=DocumentSource.UPLOAD,
+                    sender_id=sender.id,
+                ),
+            ]
+        )
+        await session.commit()
+
+        in_one = render_archive_context(await load_archive_context(session, user))
+        session.info["household_id"] = b
+        in_b = render_archive_context(await load_archive_context(session, user))
+
+    markers = (
+        "b-only-kind",
+        "b-only-tag",
+        "b-only-project",
+        "b-only-matter",
+        "b-only-facet",
+        "b-value",
+        "B Only Sender",
+    )
+    assert [marker for marker in markers if marker in in_one] == []
+    assert [marker for marker in markers if marker not in in_b] == []

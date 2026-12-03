@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.18.6: the currency routes count and rename only the household's documents; §1.24: the payment routes answer `404` for another household's document, and the duplicates are the household's). Earlier the same day: Restore and Permanent delete remove only the household's stored copy; §1.9.5: the household a request works in. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.18.6 and §1.24's table. Read `currencies.py` and `api/payments.py`; ran `tests/test_api_payments.py`, `tests/test_payment_identity.py` and `tests/test_currency_admin.py`, the payment and currency isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to the Restore and Permanent delete paragraphs and to §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3.3: search and the document list cover only the household worked in, and a search of more than 4,000 terms and operators is a `422`; §1.12: a conversation belongs to a user in one household; §1.20: so does a saved view, and views are numbered per household). Earlier the same day (§1.18.6: the currency routes count and rename only the household's documents; §1.24: the payment routes answer `404` for another household's document, and the duplicates are the household's). Earlier the same day: Restore and Permanent delete remove only the household's stored copy; §1.9.5: the household a request works in. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3.3's household and too-many-terms bullets, §1.12's and §1.20's opening paragraphs. Read `search.py`, `api/documents.py`, `api/ask.py` and `api/saved_views.py`; ran `tests/test_search_too_complex.py` (the search past the cap red, an unhandled database error, before the change), `tests/test_household_search.py`, `tests/test_household_ask_views.py`, `tests/test_documents_api.py`, the Ask and saved-view isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.18.6 and §1.24's table, and to the Restore and Permanent delete paragraphs and §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -234,6 +234,16 @@ dashboard-field catalog in §1.10.2.
 
 ### 1.3.3 Search semantics
 
+- Search, like the plain list, covers only the household the request works
+  in (§1.9.5). The match goes through `documents_matching`, which keeps the
+  full-text index in use under row-level security
+  ([architecture.md §1.5.3](architecture.md)).
+- A `q` that parses to more than 4,000 terms and operators (about 2,000
+  words) is refused with `422` and `{"detail": "This search has too many
+  terms to run: the limit is 4,000 terms and operators, about 2,000 words.
+  Use fewer words or a shorter phrase."}`. The refusal comes from
+  `documents_matching` before it reads a row, and only the search is rolled
+  back.
 - `q` is parsed with `websearch_to_tsquery` and matched against **both**
   generated tsvector columns — `search_vector_nl` (`dutch` config) and
   `search_vector_en` (`english` config), OR-combined. Stemming therefore
@@ -1289,9 +1299,12 @@ another user, or `replace_from_turn_id` is not a turn of that thread.
 
 ## 1.12 Ask threads
 
-Conversation threads persist server-side. All thread endpoints enforce
-ownership: a thread belonging to another user returns `404` (not `403`) to
-avoid disclosing thread existence.
+Conversation threads persist server-side. A thread belongs to a user in one
+household: the one the request worked in when the thread was started (§1.9.5).
+All thread endpoints enforce that: a thread belonging to another user, or to
+the same user in another household, returns `404` (not `403`) to avoid
+disclosing thread existence. The list shows only the household's threads,
+and a thread of another household cannot be continued or retried.
 
 ### `GET /api/ask/threads`
 
@@ -1641,9 +1654,12 @@ state (`library.models.SavedView`, table `saved_views`). `filter_state` stores
 the homepage URL query verbatim — the frontend's `buildDocumentQuery(applied)`
 output — so applying a view is just pushing that query at the homepage. A
 `pinned` view also appears in the sidebar as a **custom dashboard**. Views are
-strictly per-user: every endpoint is scoped to the authenticated user, and a view
-owned by another user is indistinguishable from a missing one (`404`, never
-`403`). Auth + CSRF apply as elsewhere (§1.9).
+strictly per user and per household: every endpoint is scoped to the
+authenticated user in the household the request works in (§1.9.5), and a view
+owned by another user, or by the same user in another household, is
+indistinguishable from a missing one (`404`, never `403`). "The caller's views"
+below means those; `sort_order` is counted among them, so a user's views in
+one household never move a view in another. Auth + CSRF apply as elsewhere (§1.9).
 
 | Method | Path | Notes |
 |--------|------|-------|

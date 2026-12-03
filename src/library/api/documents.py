@@ -7,6 +7,7 @@ Search semantics live in ``library.search`` (shared with the MCP server);
 see docs/api.md §1.3.3 for the user-facing description.
 """
 
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -50,10 +51,13 @@ from library.schemas import (
 from library.search import (
     DEFAULT_DOCUMENT_SORT,
     DEFAULT_SORT_DIRECTION,
+    SEARCH_TOO_COMPLEX_MESSAGE,
     DocumentFilters,
     DocumentSort,
+    SearchTooComplexError,
     SortDirection,
     build_document_query,
+    full_text_refusals,
 )
 from library.spend_lines import AllocationError
 from library.storage import derived_file, path_for
@@ -275,18 +279,28 @@ async def list_documents(
 
     # The household is the route's own filter; row-level security is the floor under it.
     in_household = Document.household_id == require_household()
-    total = (await session.execute(query.count.where(in_household))).scalar_one()
-    result = await session.execute(query.statement.where(in_household).limit(limit).offset(offset))
-
-    if query.has_rank:
-        items = [
-            DocumentListItem(**list_item_fields(document), snippet=snippet_value, rank=rank_value)
-            for document, rank_value, snippet_value in result.all()
-        ]
-    else:
-        items = [
-            DocumentListItem(**list_item_fields(document)) for document in result.scalars().all()
-        ]
+    try:
+        async with full_text_refusals(session) if query.has_rank else nullcontext():
+            total = (await session.execute(query.count.where(in_household))).scalar_one()
+            result = await session.execute(
+                query.statement.where(in_household).limit(limit).offset(offset)
+            )
+            if query.has_rank:
+                items = [
+                    DocumentListItem(
+                        **list_item_fields(document), snippet=snippet_value, rank=rank_value
+                    )
+                    for document, rank_value, snippet_value in result.all()
+                ]
+            else:
+                items = [
+                    DocumentListItem(**list_item_fields(document))
+                    for document in result.scalars().all()
+                ]
+    except SearchTooComplexError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEARCH_TOO_COMPLEX_MESSAGE
+        ) from exc
     return DocumentListResponse(items=items, total=total, limit=limit, offset=offset)
 
 

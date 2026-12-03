@@ -164,11 +164,14 @@ from library.schemas import (
 from library.search import (
     DEFAULT_DOCUMENT_SORT,
     DEFAULT_SORT_DIRECTION,
+    SEARCH_TOO_COMPLEX_MESSAGE,
     DocumentFilters,
     DocumentSort,
     SearchCoverage,
+    SearchTooComplexError,
     SortDirection,
     build_document_query,
+    full_text_refusals,
     hybrid_search,
 )
 from library.spend_lines import AllocationError
@@ -1180,18 +1183,22 @@ async def search_documents(
         ),
     )
     async with _session() as session:
-        total = (await session.execute(document_query.count)).scalar_one()
-        result = await session.execute(document_query.statement.limit(limit).offset(offset))
-        if document_query.has_rank:
-            results = [
-                DocumentListItem(**list_item_fields(document), snippet=snippet, rank=rank)
-                for document, rank, snippet in result.all()
-            ]
-        else:
-            results = [
-                DocumentListItem(**list_item_fields(document))
-                for document in result.scalars().all()
-            ]
+        try:
+            async with full_text_refusals(session):
+                total = (await session.execute(document_query.count)).scalar_one()
+                result = await session.execute(document_query.statement.limit(limit).offset(offset))
+                if document_query.has_rank:
+                    results = [
+                        DocumentListItem(**list_item_fields(document), snippet=snippet, rank=rank)
+                        for document, rank, snippet in result.all()
+                    ]
+                else:
+                    results = [
+                        DocumentListItem(**list_item_fields(document))
+                        for document in result.scalars().all()
+                    ]
+        except SearchTooComplexError as exc:
+            raise ToolError(SEARCH_TOO_COMPLEX_MESSAGE) from exc
     following = offset + len(results)
     return SearchResults(
         results=results,
@@ -1270,14 +1277,17 @@ async def semantic_search(
         date_to=date_to,
     )
     async with _session() as session:
-        search = await hybrid_search(
-            session,
-            query=query,
-            query_embedding=embedding,
-            filters=filters,
-            top_k=limit,
-            chunks_per_doc=settings.retrieve_chunks_per_doc,
-        )
+        try:
+            search = await hybrid_search(
+                session,
+                query=query,
+                query_embedding=embedding,
+                filters=filters,
+                top_k=limit,
+                chunks_per_doc=settings.retrieve_chunks_per_doc,
+            )
+        except SearchTooComplexError as exc:
+            raise ToolError(SEARCH_TOO_COMPLEX_MESSAGE) from exc
         per_hit = SEMANTIC_PASSAGE_BUDGET // max(1, len(search.hits))
         results = []
         for hit in search.hits:

@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-03 (the archive context names only the user's own recipients in the household asked in). Earlier the same day (the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in). Earlier the same day: `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `ask/context.py` change: `load_archive_context` names the household in the own-recipients lookup, as the "Archive context" paragraph now says. Read the diff; ran `tests/test_ask_context.py` (the two-household test red before the change), `tests/test_household_loads_guard.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2: both retrieval legs search only the household asked in, the archive context names only its vocabulary, and a query of more than 4,000 terms and operators is a tool error that says so; §1.6: a conversation belongs to the household it was started in as well as to its user). Earlier the same day (the archive context names only the user's own recipients in the household asked in; the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in; `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's "Per household" and "Archive context" paragraphs and §1.6's "Per household" paragraph. Read `search.py`, `ask/context.py`, `ask/engine.py`, `api/ask.py` and migration 0054; ran `tests/test_search_too_complex.py` (the Ask search past the cap red, an unhandled database error, before the change), `tests/test_ask_search_filters.py`, `tests/test_semantic_search.py`, `tests/test_ask_context.py`, `tests/test_api_ask.py`, `tests/test_household_search.py`, both isolation passes (the Ask probes red in the `bypass` pass before the change) and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -117,6 +117,23 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    service, `search.hybrid_search`, which the MCP `semantic_search` tool
    calls too ([mcp.md §1.3](mcp.md)); the tool embeds the question itself
    and turns an embedding failure into a tool result.
+
+   **Per household.** Both legs search only the household the question is
+   asked in, and each says so in its own query as well as through row-level
+   security ([architecture.md §1.5.3](architecture.md)). The vector leg puts
+   `document_chunks.household_id` inside the nearest-neighbour prefetch,
+   before its `LIMIT`, and turns on `hnsw.iterative_scan = relaxed_order`
+   beside `hnsw.ef_search`. A filter applied after the prefetch would keep
+   only the household's share of the globally nearest chunks, so a small
+   household in a large archive would find nothing; with the iterative scan
+   the HNSW index keeps reading until it has the household's own nearest
+   chunks. The full-text leg matches through `documents_matching`, which keeps
+   the full-text index in use under row-level security. The coverage counts
+   and the documents loaded for the hits name the household too. A query of
+   more than 4,000 terms and operators (about 2,000 words) is too long for
+   the full-text leg: the tool returns `{"error": "This search has too many
+   terms to run: …"}` for the model to act on. Only the search runs in a
+   savepoint and is rolled back, so the rest of the turn carries on.
 3. **Structured query** (`query_documents`). Aggregations over the extracted
    columns: distinct senders, summed amounts (by currency, optionally grouped by
    sender/kind), and document lists. Filters are the list API's
@@ -179,7 +196,7 @@ calls things. Each turn, `library.ask.context` reads the user's name
 (`display_name`, falling back to the username), the recipient names linked to
 that user in the household asked in (`Recipient.user_id` — the "this is me"
 link ingestion maintains; a user in two households has a recipient in each),
-and the archive's vocabulary — every kind (slug and name), up to 100 tags
+and the household's vocabulary — every kind (slug and name), up to 100 tags
 (alphabetical by slug), the active projects with their descriptions and the
 active matters with their classifier hints (each capped at 50, alphabetical by
 slug: Ask's own write tool can create both, so nothing else bounds them), the
@@ -193,7 +210,10 @@ model to use those exact slugs in tool calls and to read "my"/"me"/"I" as that
 user, so "who was my energy provider" can filter on the user's own recipient
 names rather than answering for the whole household, and "what did the
 kitchen project cost" can pass the real project slug instead of guessing one.
-Archived projects and matters are omitted (nobody files under them any more).
+Archived projects and matters are omitted (nobody files under them any more). Every
+one of these reads names the household asked in, so a user in two
+households is told only that household's kinds, tags, projects, matters,
+facets and senders.
 
 The block also carries the user's own **"About you" notes** when they have
 written any (**Settings → Ask**, `PUT /api/settings/ask-profile`,
@@ -931,6 +951,17 @@ Each question is a **turn** within a persistent **thread**. Threads are stored
 server-side in two tables: `ask_threads` (one conversation, with a title and
 owner) and `ask_turns` (one Q&A turn, recording the question, answer, citations,
 token cost, and the full serialized Anthropic message blocks this turn produced).
+
+**Per household.** A thread belongs to a user *and* to the household it was
+started in (`ask_threads.household_id`, and each turn's `household_id`). The
+thread list shows the user's threads in the household the request works in;
+reading, continuing, retrying, renaming or deleting a thread of another
+household answers `404`, exactly like an id no thread has. So a user who
+belongs to two households sees each household's conversations only there,
+and a conversation is never continued in another household: its replayed
+history, which holds earlier tool results, stays in the household that
+produced it. The write tool and `get_document` load a document only from the
+household asked in, and so do the citations.
 
 **Conversation titles.** A new thread is created with a placeholder title (the
 truncated first question) so it always has *something* to show, then — after the

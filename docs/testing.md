@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4: `matching.user` left `ledger.py`, which holds 5; §1.5: `matching.recipient` left `RLS_ONLY`, which holds 23, the bypass ledger 28, and what the `bypass` pass proves covers 95 surfaces). Earlier the same day (§1.1: `second_household` is seeded as a new household is; §1.2: households A and B are too; §1.3: the taxonomy names, slugs and keys left twin pending, which is now empty; §1.4: the taxonomy collisions and `matching.recipient` left `ledger.py`, which holds 6; §1.5: the taxonomy, projects, matters, facets and admin taxonomy routes and six MCP list tools left `RLS_ONLY`, `matching.recipient` joined it, and it holds 24, the bypass ledger 30; what the `bypass` pass proves). Earlier the same day: the money routes left `RLS_ONLY` and a chart's name left twin pending; the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's ledger count, leak list and `matching.user` paragraph, and §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `ledger.py`, `ledger_bypass.py` and `recipes_pipeline.py`; ran both passes with the two entries taken out and the app unchanged (`matching.user` red in both, `matching.recipient` red in the `bypass` pass) and after the change (green); counted the ledgers from the code; ran the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5: the Ask and saved-views routes and the MCP `search_documents`, `semantic_search` and `get_library_context` tools left `RLS_ONLY`, which holds 10, the bypass ledger 15, and what the `bypass` pass proves covers 108 surfaces). Earlier the same day (§1.4: `matching.user` left `ledger.py`, which holds 5; §1.5: `matching.recipient` left `RLS_ONLY`, which holds 23, the bypass ledger 28, and what the `bypass` pass proves covers 95 surfaces). Earlier the same day (§1.1: `second_household` is seeded as a new household is; §1.2: households A and B are too; §1.3: the taxonomy names, slugs and keys left twin pending, which is now empty; §1.4: the taxonomy collisions and `matching.recipient` left `ledger.py`, which holds 6; §1.5: the taxonomy, projects, matters, facets and admin taxonomy routes and six MCP list tools left `RLS_ONLY`, `matching.recipient` joined it, and it holds 24, the bypass ledger 30; what the `bypass` pass proves). Earlier the same day: the money routes left `RLS_ONLY` and a chart's name left twin pending; the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `ledger_bypass.py`, `recipes_activity.py` and `recipes_mcp.py`; ran the `bypass` pass with the ten Ask and saved-view entries taken out and the app unchanged (all ten red) and after the change (green, the three MCP search and context tools with them); counted the ledgers from the code; ran the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -361,18 +361,16 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 23 surfaces, grouped by router in the file: the held-mail,
-Ask and saved-views routes and the recent email skips; and 8 MCP tools, the
-document, search, statistics, library-context and money tools, which read
+this one. It holds 10 surfaces, grouped by router in the file: the four
+held-mail routes and the recent email skips; and 5 MCP tools, the document,
+document file, metadata update, statistics and money tools, which read
 through a session with no household predicate of their own (`money_query`'s
 total is filtered by household, but its sender and list answers are not
-yet). The Ask and saved-views routes filter by user but not by household, so
-only M's probes see them leak. This ledger holds 28: the 5 of `ledger.py`
-and the 23.
+yet). This ledger holds 15: the 5 of `ledger.py` and the 10.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 95
+pairing, a job's household and the catalog check (§1.4), that covers 108
 surfaces:
 
 - The 19 documents, notes and comments routes that read, write or list
@@ -410,6 +408,14 @@ surfaces:
   `get_in_household`, and every insert names the household
   ([architecture.md §1.5.2](architecture.md)). Names, slugs and keys are
   unique per household (migration 0052), so B creates or renames to A's.
+- The 5 Ask routes and the 5 saved-views routes. A thread, its turns and a
+  saved view load and list by household and user, so M, a member of both,
+  reaches in A none of what it owns in B, and a new view is numbered among
+  M's views in A only ([architecture.md §1.5.2](architecture.md)).
+- The MCP `search_documents`, `semantic_search` and `get_library_context`
+  tools. They share `search.py` and `ask/context.py`, which name the
+  household in every statement: the document query, both legs of the hybrid
+  retrieval, its coverage counts and the vocabulary.
 
 In this pass a write on another household's document by a route still in
 `RLS_ONLY` often fails with a `500` instead of succeeding: the composite

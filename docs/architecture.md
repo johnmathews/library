@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: matching a name or an address to a user looks only at the household's members, a member's recipient is per household, and seeding a household with its founder makes the founder's recipient; §1.6: the `households` row says so). Earlier the same day (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's household paragraph and §1.6's `households` row. Read `extraction/apply.py`, `households/seed.py`, the `Recipient` model and migration 0053; ran `tests/test_identity_matching.py`, `tests/test_household_seed.py`, `tests/test_migrations.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: search, Ask and saved views filter by household too; §1.5.3: full-text search keeps its index under row-level security through `documents_matching`, with the measurements behind it). Earlier the same day (§1.3: matching a name or an address to a user looks only at the household's members, a member's recipient is per household, and seeding a household with its founder makes the founder's recipient; §1.6: the `households` row says so). Earlier the same day (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's list of filtered modules and §1.5.3's "Cost" and "Full-text search" paragraphs. Read `search.py`, `api/ask.py`, `api/saved_views.py`, `ask/context.py`, `ask/engine.py` and migration 0054; measured the search and count statements with `EXPLAIN (ANALYZE, BUFFERS)` on the app role over 4, 16 and 17 households; ran `tests/test_household_search.py`, `tests/test_household_ask_views.py`, `tests/test_migrations.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -583,7 +583,14 @@ facets routers, the admin taxonomy routes and the services behind them
 (`taxonomy`, `projects`, `matters`, `filter_vocabulary`, the `facets`
 package, and the sender, recipient, tag and kind lookups in
 `extraction/apply.py`): every select by name, slug or key carries the
-household, and every row they create names it. The admin taxonomy and
+household, and every row they create names it. So do search, Ask and saved
+views: `search.py` names the household in the document list and search, in
+both legs of the hybrid retrieval and in its coverage counts; `api/ask.py`
+loads and lists a user's threads and turns in the household worked in, and
+`ask/context.py` and `ask/engine.py` read its vocabulary, documents and
+citations there; `api/saved_views.py` lists, edits and numbers a user's
+views per household. A thread or saved view belongs to a user in one
+household, and another household's reads like an id no row has. The admin taxonomy and
 currency routes take their advisory locks per household, through `lock_in_household`, as
 `pg_advisory_xact_lock(key, household_id)`. Code that needs the household itself, for a
 list or an aggregate, reads it with `household_of(session)`, which follows the
@@ -699,12 +706,53 @@ therefore refuse to start in either case
 **Cost.** Every query on a household table carries one more condition,
 `household_id = app_household_id()`. Measured on 4,000 documents in one
 household, the document list, document detail and money totals cost at most
-1.2 times what they did. Full-text search loses its index: the `@@` operator
-is not `LEAKPROOF`, so Postgres will not evaluate it in an index scan ahead
-of the policy, and it scans the documents table instead. On that corpus a
-search's count query went from 0.05 ms to 1.4 ms, and it now grows with the
-whole table, every household included. The vector index of semantic search
-is still used.
+1.2 times what they did. The vector index of semantic search is still used:
+the household condition sits inside its nearest-neighbour prefetch
+([ask.md §1.2](ask.md)). Full-text search needs the function below.
+
+**Full-text search.** The `@@` operator is not `LEAKPROOF`, so Postgres
+will not evaluate it in an index scan ahead of the policy. A plain search
+reads every row of the household and tests each one. The cost does not
+grow as households are added, but it grows with the household. Measured
+with `EXPLAIN (ANALYZE, BUFFERS)` on the app role, a search's count query in
+a household of 2,000 documents took 6.6 ms, 6.2 ms and 6.6 ms with 8,000,
+32,000 and 50,000 documents in all; in a household of 20,000 it took
+139 ms. With the index it takes 0.15 ms and 0.7 ms. The first page of
+results took 9.5 ms and 141 ms.
+
+So search matches through one function, `documents_matching(query_nl,
+query_en)` (migration 0054). It returns the ids of the documents, in the
+household `app_household_id()` names, whose Dutch or English search vector
+matches. `search.py` keeps the rest: it asks the function which documents
+match, and computes rank and snippet on those rows. On the same corpus the
+count takes 0.3 ms in the household of 2,000 and 1.2 ms in the one of
+20,000, and the first page 3.4 ms and 5.7 ms. Its safety rests on these
+points:
+
+- It is `SECURITY DEFINER`, owned by `library_system`, which bypasses
+  row-level security but is not a superuser, so its query can use the GIN
+  indexes. It applies the policy's own condition, `household_id =
+  app_household_id()`, on the same setting. It can return no row the policy
+  would hide, and nothing with no household.
+- Only `library_app` (and its owner) may call it; `EXECUTE` is revoked from
+  `PUBLIC`. Its `search_path` is `pg_catalog, pg_temp`, and every object of
+  the schema is named with it.
+- It takes two `tsquery` values and refuses one of more than 4,000 nodes
+  with `statement_too_complex` before it reads a row. Evaluating a query
+  recurses once per level of its tree and stops on `stack depth limit
+  exceeded`. Inside the index scan that can happen on another household's
+  rows, so whether it happens could depend on what they hold. The cap keeps
+  every query far below that depth.
+- `pg_dump` and `pg_upgrade` keep a function's owner, grants and settings.
+
+Two other ways were measured and rejected. Marking `ts_match_vq` (the
+function behind `@@`) `LEAKPROOF` gives back the index everywhere, but it is
+a promise about every query on every table that the stack-depth error does
+not keep, and an attribute changed on a built-in function is not carried by
+`pg_dump` or `pg_upgrade`, so a restore would silently drop it. A
+`btree_gin` index on `(household_id, search_vector)` changes nothing: the
+planner still will not use `@@` as an index condition, and the count stayed
+at 6.3 ms.
 
 ## 1.6 Module map
 
