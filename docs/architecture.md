@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's household paragraph, §1.5.2's taxonomy sentence and §1.6's `households` row. Read `households/seed.py`, `taxonomy.py`, `projects.py`, `matters.py`, `filter_vocabulary.py`, the `facets` package, `extraction/apply.py` and migration 0052; ran `tests/test_household_loads_guard.py` (red on `importer/runner.py` when the taxonomy modules were added to it), `tests/test_household_seed.py`, `tests/test_taxonomy_households.py`, both isolation passes and the full backend suite. Earlier the same day: partial, scoped to §1.5.2's money paragraph and §1.5.3's views paragraph. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: matching a name or an address to a user looks only at the household's members, a member's recipient is per household, and seeding a household with its founder makes the founder's recipient; §1.6: the `households` row says so). Earlier the same day (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's household paragraph and §1.6's `households` row. Read `extraction/apply.py`, `households/seed.py`, the `Recipient` model and migration 0053; ran `tests/test_identity_matching.py`, `tests/test_household_seed.py`, `tests/test_migrations.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -194,7 +194,13 @@ instance-wide uniques; 0047's per-household ones stay), so two households can
 each have a sender or a kind of the same name, and every lookup, list and
 write names its household. A new household gets the default kinds and the
 shipped facet vocabulary from `library.households.seed.seed_household`;
-household 1 has them from its migrations.
+household 1 has them from its migrations. A user belongs to no household of
+their own (`users` has no `household_id`): matching a name or an address to a
+user looks only at the members of the household (`household_memberships`),
+and a member's recipient is per household, at most one each (migration
+0053), so a user in two households has a recipient in each. Seeding a
+household with its founding member creates that member's recipient too
+([ingestion.md](ingestion.md), "Applying results").
 
 **Collections:**
 
@@ -714,7 +720,7 @@ top-level modules.
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
-| `src/library/households/` | What a household starts with: `seed_household` gives a new one the default kinds and the shipped facet vocabulary, idempotently. |
+| `src/library/households/` | What a household starts with: `seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently. |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
 | `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |

@@ -7,15 +7,16 @@ into household 1. :func:`seed_household` gives it the same starting set:
 * :data:`DEFAULT_KINDS`, the fifteen kinds the migrations seed (0001, 0010
   and 0017), which are also every slug extraction may assign
   (``extraction.schema.KIND_SLUGS``);
-* the shipped facet vocabulary (``facets.seed.SEED_VOCABULARY``).
-
-It does not create the founder's recipient. Linking a user to a recipient is
-identity matching, and ``extraction.apply.get_or_create_user_recipient`` does
-it, once it looks only in the household it works in.
+* the shipped facet vocabulary (``facets.seed.SEED_VOCABULARY``);
+* given a founding member (``founder_user_id``), that member's recipient in
+  the household (``extraction.apply.get_or_create_user_recipient``), so
+  documents addressed to them resolve to it from the first one. A user who is
+  not a member of the household gets none.
 
 Seeding is additive and idempotent: it creates only what the household is
 missing, by slug or key, and never renames or deletes. Household 1 already
-has everything from its migrations, so seeding it changes nothing there.
+has everything from its migrations, so seeding it changes nothing there. The
+founder's recipient is found, not made again, when it exists.
 Every row it reads or writes names ``household_id`` explicitly, so it seeds
 the household it is given on any role and in any context, the system role
 and a context set to another household included.
@@ -26,8 +27,9 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.extraction.apply import get_or_create_user_recipient
 from library.facets.seed import seed_vocabulary
-from library.models import Kind
+from library.models import Kind, User
 from library.tenancy import lock_in_household
 
 #: ``(slug, name)`` of each kind a household starts with, in the order the
@@ -62,6 +64,9 @@ class SeedResult:
 
     kinds: int
     facet_values: int
+    #: The founding member's recipient in the household, made or found; ``None``
+    #: when no founder was given, or the founder is not a member.
+    founder_recipient_id: int | None = None
 
 
 async def seed_kinds(session: AsyncSession, household_id: int) -> int:
@@ -82,8 +87,13 @@ async def seed_kinds(session: AsyncSession, household_id: int) -> int:
     return len(missing)
 
 
-async def seed_household(session: AsyncSession, household_id: int) -> SeedResult:
+async def seed_household(
+    session: AsyncSession, household_id: int, *, founder_user_id: int | None = None
+) -> SeedResult:
     """Give ``household_id`` the default kinds and facet vocabulary it lacks.
+
+    With ``founder_user_id``, also the founding member's recipient, when that
+    user is a member of the household.
 
     Flushes and does not commit: the caller decides the transaction, so a
     household and its starting set can be created together. Serialised per
@@ -92,4 +102,15 @@ async def seed_household(session: AsyncSession, household_id: int) -> SeedResult
     await lock_in_household(session, SEED_LOCK_KEY, household_id=household_id)
     kinds = await seed_kinds(session, household_id)
     facet_values = await seed_vocabulary(session, household_id=household_id)
-    return SeedResult(kinds=kinds, facet_values=facet_values)
+    founder_recipient_id: int | None = None
+    if founder_user_id is not None:
+        founder = await session.get(User, founder_user_id)
+        recipient = (
+            None
+            if founder is None
+            else await get_or_create_user_recipient(session, founder, household_id=household_id)
+        )
+        founder_recipient_id = None if recipient is None else recipient.id
+    return SeedResult(
+        kinds=kinds, facet_values=facet_values, founder_recipient_id=founder_recipient_id
+    )

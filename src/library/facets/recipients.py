@@ -125,6 +125,14 @@ async def merge_recipients(session: AsyncSession, keep_id: int, drop_ids: Sequen
                 f"than drop recipients {conflicting}"
             )
         if keep_user_id is None:
+            # Unlink the drops first: a user has at most one recipient per
+            # household (migration 0053), so the survivor cannot take the link
+            # while a drop still holds it. The drops are deleted below.
+            await session.execute(
+                update(Recipient)
+                .where(Recipient.household_id == household, Recipient.id.in_(targets))
+                .values(user_id=None)
+            )
             await session.execute(
                 update(Recipient)
                 .where(Recipient.household_id == household, Recipient.id == keep_id)

@@ -1,7 +1,7 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.1, §1.2.3: projects, matters, recipients, senders and kinds belong to a household, their names and slugs are unique within it, and a new household starts with the default kinds and facet vocabulary; §1.2.2: the taxonomy and currency locks are per household). Earlier the same day (§1.2.5, §1.2.6: the currency list, the rename and the FX status list count and rewrite only the household's documents). Earlier the same day, §1.1: the admin routes also need a household; and §1.2.2: a user created with `POST /api/admin/users` joins household 1. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the household sentences of §1.2.1, §1.2.2 and §1.2.3. Read `taxonomy.py`, `projects.py`, `matters.py`, `api/projects.py`, `api/matters.py`, `api/admin/taxonomy.py`, `api/admin/_base.py`, `api/admin/fx.py` and `households/seed.py`; ran `tests/test_taxonomy_households.py`, `tests/test_household_seed.py`, `tests/test_admin_api.py`, the taxonomy and admin isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.2.5 and §1.2.6. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.1: a new household's only recipient is its founder's; §1.2.4: a user has a recipient in each household they belong to, at most one each, and dual-name matching looks only at the members of the document's household). Earlier the same day (§1.2.1, §1.2.3: projects, matters, recipients, senders and kinds belong to a household, their names and slugs are unique within it, and a new household starts with the default kinds and facet vocabulary; §1.2.2: the taxonomy and currency locks are per household). Earlier the same day (§1.2.5, §1.2.6: the currency list, the rename and the FX status list count and rewrite only the household's documents). Earlier the same day, §1.1: the admin routes also need a household; and §1.2.2: a user created with `POST /api/admin/users` joins household 1. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.1's new-household sentence and §1.2.4's pairing paragraph and its first two items. Read `extraction/apply.py` (`get_or_create_user_recipient`, `_match_user`), `api/admin/users.py` (`create_user`, unchanged: it adds the household 1 membership before linking the recipient), `cli.py` (`user add`), `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py`, `tests/test_household_seed.py`, `tests/test_admin_api.py`, `tests/test_cli.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
@@ -118,8 +118,9 @@ the same household too (another household's id or slug is answered as
 unknown). A new household starts with the default kinds (the fifteen
 `extraction/schema.py` lists) and the shipped facet vocabulary
 ([facets.md](facets.md) §2), seeded by
-`library.households.seed.seed_household`; it starts with no senders,
-recipients, tags, projects or matters. Two endpoints back the
+`library.households.seed.seed_household`; it starts with no senders, tags,
+projects or matters, and with no recipient but its founding member's, when
+it is seeded with one. Two endpoints back the
 **Metadata** admin tab (§1.3); the services live in `library/taxonomy.py` and own
 their own transaction (a single commit per call). Document counts here exclude
 soft-deleted documents (matching `GET /api/recipients`), but every reassignment
@@ -167,19 +168,25 @@ the public `POST /api/kinds`. Deleting any reference row never deletes documents
 ### 1.2.4 Users ↔ recipients (auto-link, dual-name matching, delete)
 
 Each user is paired with a **recipient** (the "who a document is addressed to"
-lookup, §1.2.3) via `recipients.user_id` (nullable FK → `users.id`,
-`ON DELETE SET NULL`, migration `0020`). This lets one recipient row stand in
-for a user under either of their names.
+lookup, §1.2.3) in each household they belong to, via `recipients.user_id`
+(nullable FK → `users.id`, `ON DELETE SET NULL`, migration `0020`), at most one
+per household (`UNIQUE (household_id, user_id)`, migration `0053`). This lets
+one recipient row stand in for a member under either of their names, and a
+user in two households has a recipient in each.
 
 - **Auto-create on user create.** `POST /api/admin/users` (and `library user
   add`) upsert a recipient named by the user's **display name** — falling back
   to the **username** when the display name is empty — and link it via
-  `user_id`. If a recipient with that name already exists *unlinked*, it is
-  adopted (its `user_id` is set) rather than duplicated.
+  `user_id`, in the household the user joins. If a recipient with that name
+  already exists there *unlinked*, it is adopted (its `user_id` is set) rather
+  than duplicated. No recipient is made in a household the user is not a
+  member of.
 - **Dual-name matching at ingestion.** When extraction resolves a document's
-  recipient, a name matching a user's **username OR display name**
-  (case-insensitive) resolves to that user's linked recipient (created or
-  adopted as needed). So a document addressed to `john` and one addressed to
+  recipient, a name matching the **username OR display name** of a member of
+  the document's household (case-insensitive) resolves to that member's
+  recipient in the household (created or adopted as needed). A user of
+  another household never matches; when two members match, the lower user
+  id wins. So a document addressed to `john` and one addressed to
   `John Smith` both land on the same recipient when that user has username
   `john` / display name `John Smith`. A name that matches **no** user is created
   as a plain recipient **only when the extraction is high-confidence** (rung 1 of

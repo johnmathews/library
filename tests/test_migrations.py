@@ -1468,3 +1468,92 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
             assert default == "1", table
     for table in ("api_tokens", "oauth_grants"):
         assert by_table[table][:3] == ("YES", "bigint", None)
+
+
+# --- A user's recipient per household (0053) ---------------------------------
+
+#: Every unique constraint on ``recipients``, with its definition.
+_RECIPIENT_UNIQUES_STATE = """
+SELECT con.conname, pg_get_constraintdef(con.oid)
+FROM pg_constraint con
+WHERE con.contype = 'u' AND con.conrelid = CAST('recipients' AS regclass)
+ORDER BY con.conname
+"""
+
+#: 0053's unique: at most one recipient per user in each household.
+_RECIPIENT_USER_UNIQUE: tuple[str, str] = (
+    "uq_recipients_household_id_user_id",
+    "UNIQUE (household_id, user_id)",
+)
+
+
+def test_0053_round_trip_adds_and_removes_the_recipient_user_unique(
+    admin_database_url: str,
+) -> None:
+    """0053 -> 0052 -> 0053, twice. The upgrade adds only the one unique; the
+    downgrade gives back exactly what 0052 has. The model declares it too."""
+    url = create_database(admin_database_url, "library_recipient_user_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    at_0052 = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+    command.upgrade(config, "0053")
+    at_0053 = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+    assert sorted(at_0053) == sorted([*at_0052, _RECIPIENT_USER_UNIQUE])
+
+    for _ in range(2):
+        command.downgrade(config, "0052")
+        assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == at_0052
+        command.upgrade(config, "0053")
+        assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == at_0053
+
+    declared = {
+        (str(constraint.name), tuple(column.name for column in constraint.columns))
+        for constraint in models.Recipient.__table__.constraints
+        if str(constraint.name) == _RECIPIENT_USER_UNIQUE[0]
+    }
+    assert declared == {(_RECIPIENT_USER_UNIQUE[0], ("household_id", "user_id"))}
+
+
+def test_0053_refuses_a_user_with_two_recipients_in_one_household(
+    admin_database_url: str,
+) -> None:
+    """A user linked to two recipients of household 1 cannot keep both: the
+    upgrade refuses, names the recipients, and changes nothing. A user with one
+    recipient in each of two households, and recipients linked to no one, are
+    no such pair. Once the pair is undone the upgrade runs, and the unique then
+    refuses a second recipient for a user in one household."""
+    url = create_database(admin_database_url, "library_recipient_user_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'second')",
+                "INSERT INTO users (id, username, password_hash, display_name) VALUES "
+                "(901, 'twice', 'x', ''), (902, 'two-households', 'x', '')",
+                "INSERT INTO recipients (id, household_id, name, user_id) VALUES "
+                "(9001, 1, 'Twice A', 901), (9002, 1, 'Twice B', 901), "
+                "(9003, 1, 'Both', 902), (9004, 2, 'Both', 902), "
+                "(9005, 1, 'Nobody one', NULL), (9006, 1, 'Nobody two', NULL)",
+            ],
+        )
+    )
+    before = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+
+    with pytest.raises(RuntimeError, match=r"user 901 in household 1: recipients 9001, 9002"):
+        command.upgrade(config, "0053")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0052",)]
+    assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == before
+
+    asyncio.run(_execute(url, ["UPDATE recipients SET user_id = NULL WHERE id = 9002"]))
+    command.upgrade(config, "0053")
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0053",)]
+    with pytest.raises(IntegrityError, match="uq_recipients_household_id_user_id"):
+        asyncio.run(
+            _execute(
+                url,
+                ["INSERT INTO recipients (household_id, name, user_id) VALUES (2, 'Again', 902)"],
+            )
+        )

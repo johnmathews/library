@@ -16,7 +16,9 @@ from tests.isolation import ledger
 #: Ids the default pass no longer ledgers because row-level security closes
 #: them, while the app's own filters do not yet. Each has a recipe: it left
 #: the default ledger only by passing its probe there. An id leaves this set
-#: when the app filters it itself, and its probe then passes here too.
+#: when the app filters it itself, and its probe then passes here too:
+#: ``matching.recipient`` left when a member's own recipient was looked up in
+#: the household worked in, not by user alone.
 RLS_ONLY: frozenset[str] = frozenset(
     {
         # The documents, notes and comments routes load their rows through
@@ -57,11 +59,6 @@ RLS_ONLY: frozenset[str] = frozenset(
         "mcp.library_stats",
         "mcp.get_library_context",
         "mcp.money_query",
-        # matching: a member's own recipient is found by user alone
-        # (get_or_create_user_recipient), so M's recipient in B is M's in A.
-        # The names it files are unique per household, so it no longer
-        # collides in the default pass.
-        "matching.recipient",
     }
 )
 
@@ -72,7 +69,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 30
+LEDGER_BASELINE: int = 28
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

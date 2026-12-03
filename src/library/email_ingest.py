@@ -107,6 +107,7 @@ from library.models import (
     HeldEmail,
     HeldEmailStatus,
     Household,
+    HouseholdMembership,
     IngestionEvent,
     User,
 )
@@ -114,7 +115,7 @@ from library.notifications import (
     dispatch_attachments_dropped_notification,
     dispatch_email_held_notification,
 )
-from library.tenancy import household_context, household_id_default
+from library.tenancy import household_context, household_id_default, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -1575,22 +1576,41 @@ def poll_mailbox(
 
 
 async def resolve_sender_owner(
-    session: AsyncSession, sender: str | None, *, default_owner_username: str | None = None
+    session: AsyncSession,
+    sender: str | None,
+    *,
+    household_id: int | None = None,
+    default_owner_username: str | None = None,
 ) -> int | None:
-    """Resolve an email sender address to the owning user's id.
+    """Resolve an email sender to the id of the member of the message's household who owns it.
 
-    Matches the (lowercased) sender against any user's
-    ``preferences.notifications.email_forward_addresses`` (via the shared
-    ``match_user_by_email`` helper); on no match, falls back to
-    ``default_owner_username`` (if configured); otherwise ``None`` (the document
-    stays unowned, as before this feature).
+    ``household_id`` is the household the message is filed into, else the
+    one the session works in. Deciding it is the caller's job, done before
+    this: today the poll files every message into the household
+    ``LIBRARY_EMAIL_HOUSEHOLD_ID`` names, and ingest-anyway into the held
+    row's. Ownership looks only there.
+
+    Matches the (lowercased) sender against the members' forwarding addresses
+    (``preferences.notifications.email_forward_addresses``, via the shared
+    ``match_user_by_email`` helper, lowest id first); on no match, falls back
+    to ``default_owner_username`` (if configured) when that user is a member
+    of the household; otherwise ``None`` (the document stays unowned, as
+    before this feature). A user who is not a member never owns the message.
     """
-    user_id = await match_user_by_email(session, sender or "")
+    household = household_of(session) if household_id is None else household_id
+    user_id = await match_user_by_email(session, sender or "", household_id=household)
     if user_id is not None:
         return user_id
     if default_owner_username:
         return (
-            await session.execute(select(User.id).where(User.username == default_owner_username))
+            await session.execute(
+                select(User.id)
+                .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
+                .where(
+                    User.username == default_owner_username,
+                    HouseholdMembership.household_id == household,
+                )
+            )
         ).scalar_one_or_none()
     return None
 
@@ -1599,8 +1619,15 @@ async def _ingest_candidate(
     session_factory: async_sessionmaker[AsyncSession],
     candidate: IngestCandidate,
     *,
+    household_id: int,
     default_owner_username: str | None = None,
 ) -> IngestResult:
+    """File one candidate into ``household_id``, owned by the sender's member there.
+
+    The caller runs this inside ``household_id`` (``_in_household``, or the
+    held-mail job's household), so the document lands where its owner was
+    looked for.
+    """
     async with session_factory() as session:
         # `event_detail` is `dict[str, object]` (it carries addresses, subjects
         # and lists), so reading a value back gives no type. `_event_detail`
@@ -1611,6 +1638,7 @@ async def _ingest_candidate(
         owner_id = await resolve_sender_owner(
             session,
             email_from if isinstance(email_from, str) else None,
+            household_id=household_id,
             default_owner_username=default_owner_username,
         )
         # Carry the To: addresses onto Document.extra so extraction can use them
@@ -1641,21 +1669,26 @@ async def _notify_dropped(
     subject: str | None,
     skipped: list[SkippedAttachment],
     *,
+    household_id: int,
     default_owner_username: str | None,
     document_url_base: str | None,
 ) -> None:
     """Resolve the sender's owner and push a best-effort "attachments dropped" alert.
 
     Fired once per message with user-facing drops. Resolves the owner exactly
-    like an attachment would (so the right person is told), then delegates to the
-    notifications module, which respects the owner's opt-in and never raises.
+    like an attachment would, in the message's household (so the right person
+    is told), then delegates to the notifications module, which respects the
+    owner's opt-in and never raises.
     """
     dropped = [item for item in skipped if item.reason in _USER_FACING_DROP_REASONS]
     if not dropped:
         return
     async with session_factory() as session:
         owner_id = await resolve_sender_owner(
-            session, sender, default_owner_username=default_owner_username
+            session,
+            sender,
+            household_id=household_id,
+            default_owner_username=default_owner_username,
         )
     await dispatch_attachments_dropped_notification(
         session_factory,
@@ -1788,7 +1821,10 @@ async def _persist_held_email(
                 )
                 return
         owner_id = await resolve_sender_owner(
-            session, record.sender, default_owner_username=default_owner_username
+            session,
+            record.sender,
+            household_id=household_id,
+            default_owner_username=default_owner_username,
         )
         session.add(
             HeldEmail(
@@ -1891,7 +1927,12 @@ async def poll_mailbox_async(
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
-                _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+                _ingest_candidate(
+                    session_factory,
+                    candidate,
+                    household_id=household_id,
+                    default_owner_username=default_owner,
+                ),
             ),
             loop,
         )
@@ -1915,6 +1956,7 @@ async def poll_mailbox_async(
                     sender,
                     subject,
                     skipped,
+                    household_id=household_id,
                     default_owner_username=default_owner,
                     document_url_base=url_base,
                 ),
@@ -2154,12 +2196,19 @@ async def ingest_held_email_async(
 
     loop = asyncio.get_running_loop()
     default_owner = settings.email_default_owner
+    # The held row's household: the job runs in it, so the documents land there.
+    household_id = row.household_id
     factory = mailbox_factory or (lambda: _connect(settings))
     criteria = str(AND(header=H("Message-ID", message_id)))
 
     def ingest_on_loop(candidate: IngestCandidate) -> IngestResult:
         future = asyncio.run_coroutine_threadsafe(
-            _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+            _ingest_candidate(
+                session_factory,
+                candidate,
+                household_id=household_id,
+                default_owner_username=default_owner,
+            ),
             loop,
         )
         try:

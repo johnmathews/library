@@ -336,3 +336,27 @@ async def test_loading_twice_renders_byte_identical_blocks(api_database_url: str
         await engine.dispose()
 
     assert first == second
+
+
+@pytest.mark.asyncio
+async def test_load_names_only_the_users_recipients_in_the_household_asked_in(
+    api_database_url: str, second_household: int
+) -> None:
+    """M has a recipient in each of two households, B's made first. Asked in
+    household 1, the context names only household 1's; asked in B, only B's."""
+    async with _open_session(api_database_url) as session:
+        user = await _user(session, "two-households", display_name="Ada Example")
+        session.add_all(
+            [
+                Recipient(household_id=second_household, name="Ada in B", user_id=user.id),
+                Recipient(household_id=1, name="Ada in A", user_id=user.id),
+            ]
+        )
+        await session.commit()
+
+        in_a = await load_archive_context(session, user)
+        session.info["household_id"] = second_household
+        in_b = await load_archive_context(session, user)
+
+    assert in_a.own_recipients == ("Ada in A",)
+    assert in_b.own_recipients == ("Ada in B",)

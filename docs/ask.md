@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-03 (the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in). Earlier the same day: `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `filter_vocabulary.py` change: `unknown_filter_values` names the household in each lookup, so a value only another household has is unknown, as the money-tool paragraph of the tool list now says. Read the diff; ran `tests/test_ask_tool_filters.py`, the MCP isolation probes in both passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (the archive context names only the user's own recipients in the household asked in). Earlier the same day (the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in). Earlier the same day: `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `ask/context.py` change: `load_archive_context` names the household in the own-recipients lookup, as the "Archive context" paragraph now says. Read the diff; ran `tests/test_ask_context.py` (the two-household test red before the change), `tests/test_household_loads_guard.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -177,7 +177,8 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
 **Archive context.** The model is told who is asking and what the archive
 calls things. Each turn, `library.ask.context` reads the user's name
 (`display_name`, falling back to the username), the recipient names linked to
-that user (`Recipient.user_id` — the "this is me" link ingestion maintains),
+that user in the household asked in (`Recipient.user_id` — the "this is me"
+link ingestion maintains; a user in two households has a recipient in each),
 and the archive's vocabulary — every kind (slug and name), up to 100 tags
 (alphabetical by slug), the active projects with their descriptions and the
 active matters with their classifier hints (each capped at 50, alphabetical by

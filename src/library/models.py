@@ -716,12 +716,15 @@ class Recipient(Base):
     and ingestion resolves a document to that recipient when the extracted name
     matches the user's username *or* display name. ``ON DELETE SET NULL`` keeps
     the recipient (and the documents addressed to it) when its user is deleted.
+    A user has at most one recipient per household (migration 0053), so a user
+    in two households has one in each.
     """
 
     __tablename__ = "recipients"
     __table_args__ = (
         _household_parent_key("recipients"),
         _household_unique("recipients", "name"),
+        UniqueConstraint("household_id", "user_id", name="uq_recipients_household_id_user_id"),
     )
 
     household_id: Mapped[int] = _household_id()

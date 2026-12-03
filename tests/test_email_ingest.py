@@ -25,7 +25,7 @@ import pytest
 from imap_tools import MailMessage
 from PIL import Image
 from procrastinate.testing import InMemoryConnector
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -2292,7 +2292,7 @@ async def _make_user(
     forward_addresses: list[str] | None = None,
     notifications: dict[str, object] | None = None,
 ) -> int:
-    from library.models import User
+    from library.models import HouseholdMembership, HouseholdRole, User
 
     async with session_factory() as session:
         notification_prefs: dict[str, object] = {}
@@ -2305,6 +2305,10 @@ async def _make_user(
         )
         user = User(username=username, password_hash="x", preferences=prefs)
         session.add(user)
+        await session.flush()
+        # A member of household 1, the one the poll files into: a sender, a
+        # To: address and the default owner resolve only among its members.
+        session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
         await session.commit()
         return user.id
 
@@ -2332,6 +2336,45 @@ async def test_email_attributes_document_to_forwarding_user(
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     assert documents[0].uploader_id == owner_id
+
+
+async def test_email_from_a_user_of_another_household_is_not_theirs(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    second_household: int,
+) -> None:
+    """The poll files into household 1. A user of the second household only, who
+    forwards from the sender's address and is the default owner too, owns
+    nothing there: the document stays unowned."""
+    from library.models import HouseholdMembership
+
+    username = f"elsewhere-{uuid.uuid4().hex[:8]}"
+    outsider = await _make_user(
+        session_factory, username=username, forward_addresses=["jane@example.org"]
+    )
+    async with session_factory() as session:
+        await session.execute(
+            update(HouseholdMembership)
+            .where(HouseholdMembership.user_id == outsider)
+            .values(household_id=second_household)
+        )
+        await session.commit()
+    name = f"elsewhere-{uuid.uuid4().hex[:8]}.pdf"
+    raw = make_raw_mail(
+        from_addr="Jane Voorbeeld <jane@example.org>",
+        attachments=[(name, make_pdf(), "application", "pdf")],
+    )
+    mailbox = FakeMailBox([mail_message(raw, uid="1")])
+    with_default = settings.model_copy(update={"email_default_owner": username})
+
+    await poll_mailbox_async(with_default, session_factory, mailbox_factory=lambda: mailbox)
+
+    documents = await documents_named(session_factory, name)
+    assert len(documents) == 1
+    assert documents[0].uploader_id is None
+    assert documents[0].household_id == 1
 
 
 async def test_email_unknown_sender_falls_back_to_default_owner(

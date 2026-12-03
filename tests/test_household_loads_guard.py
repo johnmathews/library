@@ -14,7 +14,10 @@ notes and comments modules were first; the money modules (payments, charts,
 spend lines, currencies and the money total) followed, then the taxonomy and
 vocabulary (kinds, senders, recipients, tags, projects, matters and facets,
 their routes, the admin taxonomy routes, the extraction and import paths
-that file a document under them, and household seeding).
+that file a document under them, and household seeding), then the Ask
+archive context, which names a user's own recipients in the household.
+``email_ingest.py`` is not guarded yet: it matches a sender only among the
+household's members, but still loads held mail by key.
 ``money/backfill.py`` is not guarded: the amount backfill is an operator
 command that works across every household on the system role.
 """
@@ -69,6 +72,7 @@ GUARDED: tuple[str, ...] = (
     "src/library/extraction/apply.py",
     "src/library/importer/runner.py",
     "src/library/households/seed.py",
+    "src/library/ask/context.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

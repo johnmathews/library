@@ -42,6 +42,7 @@ from library.models import (
     User,
 )
 from library.schemas import resolve_preferences
+from library.tenancy import household_of
 
 # Frequent-sender cap. Membership of the top-N changes rarely; the rendered
 # order is alphabetical, so a shuffle in document counts within the set does
@@ -65,8 +66,9 @@ class ArchiveContext:
     """What the model is told about the user and the archive's vocabulary."""
 
     user_name: str
-    # Recipient names linked to this user (``Recipient.user_id``): documents
-    # addressed to any of these are the user's own.
+    # Recipient names linked to this user (``Recipient.user_id``) in the household
+    # asked in: documents addressed to any of these are the user's own. A user
+    # in two households has a recipient in each, and only this one's is named.
     own_recipients: tuple[str, ...]
     kinds: tuple[tuple[str, str], ...]  # (slug, name)
     tags: tuple[tuple[str, str], ...]  # (slug, name)
@@ -102,7 +104,11 @@ async def load_archive_context(
     profile = resolve_preferences(user.preferences).ask_profile
 
     recipients = (
-        await session.execute(select(Recipient.name).where(Recipient.user_id == user.id))
+        await session.execute(
+            select(Recipient.name).where(
+                Recipient.household_id == household_of(session), Recipient.user_id == user.id
+            )
+        )
     ).scalars()
     kinds = (await session.execute(select(Kind.slug, Kind.name))).all()
     tags = (

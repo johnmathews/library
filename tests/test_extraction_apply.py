@@ -45,6 +45,8 @@ from library.models import (
     DocumentStatus,
     Facet,
     FacetValueSuggestion,
+    HouseholdMembership,
+    HouseholdRole,
     IngestionEvent,
     Recipient,
     Sender,
@@ -169,6 +171,18 @@ async def make_document(
         session.add(document)
         await session.commit()
         return document.id
+
+
+async def _member(session: AsyncSession, user: User) -> None:
+    """Add ``user`` and make them a member of household 1, the suite's household.
+
+    A name or an address resolves only to a member of the household worked in,
+    and a user's recipient is made only in a household they are a member of.
+    """
+    session.add(user)
+    await session.flush()
+    session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
+    await session.flush()
 
 
 async def get_events(
@@ -936,8 +950,7 @@ async def test_upsert_recipient_matches_username(
     """A name equal to a user's username resolves to that user's linked recipient."""
     async with session_factory() as session:
         user = User(username="alice", password_hash="x", display_name="Alice Smith")
-        session.add(user)
-        await session.flush()
+        await _member(session, user)
 
         recipient = await upsert_recipient(session, "Alice")  # case-insensitive username
         await session.commit()
@@ -953,8 +966,7 @@ async def test_upsert_recipient_matches_display_name_same_row(
     """Username and display name resolve to one and the same recipient row."""
     async with session_factory() as session:
         user = User(username="bob", password_hash="x", display_name="Bob Jones")
-        session.add(user)
-        await session.flush()
+        await _member(session, user)
 
         by_username = await upsert_recipient(session, "bob")
         by_display = await upsert_recipient(session, "BOB JONES")
@@ -985,8 +997,7 @@ async def test_match_existing_recipient_matches_user_by_name(
     """A name equal to a user's username/display name resolves to their recipient."""
     async with session_factory() as session:
         user = User(username=f"mer-{uuid.uuid4().hex[:8]}", password_hash="x", display_name="Carol")
-        session.add(user)
-        await session.flush()
+        await _member(session, user)
 
         matched = await match_existing_recipient(session, "carol")  # case-insensitive
         await session.commit()
@@ -1044,7 +1055,7 @@ async def _make_user_with_forward(
             display_name=display_name,
             preferences={"notifications": {"email_forward_addresses": forward_addresses}},
         )
-        session.add(user)
+        await _member(session, user)
         await session.commit()
         return user.id
 
@@ -1215,7 +1226,7 @@ async def test_apply_falls_back_to_uploader_when_nothing_else_resolves(
     """
     async with session_factory() as session:
         owner = User(username=f"owner-{uuid.uuid4().hex[:8]}", password_hash="x", display_name="")
-        session.add(owner)
+        await _member(session, owner)
         await session.commit()
         owner_id = owner.id
         owner_username = owner.username
@@ -1258,7 +1269,7 @@ async def test_apply_email_to_wins_over_uploader_fallback(
     )
     async with session_factory() as session:
         owner = User(username=f"owner-{uuid.uuid4().hex[:8]}", password_hash="x", display_name="")
-        session.add(owner)
+        await _member(session, owner)
         await session.commit()
         owner_id = owner.id
 

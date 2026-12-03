@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the sections named above. Read `storage.py`, `ingest_file` in `ingest.py` and `_persist_held_email` in `email_ingest.py`; ran `tests/test_storage.py`, `tests/test_ingest_api.py`, `tests/test_email_ingest.py` (the race-fallback test seen red with either dedup lookup unfiltered) and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 ("Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -767,12 +767,14 @@ On success:
 - **Recipient** resolution follows a **priority ladder**: the recipient named in
   the document itself is the overriding signal, and the contextual fallbacks only
   fire when the document names nobody. All tiers are **fill-only** and skipped
-  once a user has edited `recipient_id`:
+  once a user has edited `recipient_id`. Every tier looks only in the
+  document's household (see "Within the household" below):
   1. **Document-stated recipient (rung 1).** The LLM's `recipient_name` (or the
      verbatim `addressee_raw` when it gave only that) is resolved by
-     `match_existing_recipient` (`extraction/apply.py`): first against known users
-     (by username / display name → that user's linked recipient), then against
-     existing recipients by case-insensitive name. A match is always assigned. If
+     `match_existing_recipient` (`extraction/apply.py`): first against the
+     household's members (by username / display name → that member's recipient
+     in the household), then against the household's recipients by
+     case-insensitive name. A match is always assigned. If
      the name matches **nothing**, a plain recipient is **created**
      (`upsert_recipient`) — but only when the extraction is **high-confidence**,
      so a garbled-OCR guess can't seed a junk row (it drops through instead). This
@@ -780,15 +782,16 @@ On success:
      "heer de Vries" even if that person was previously unknown.
   2. **Email `To:` (rung 2).** When the document named nobody usable,
      `resolve_recipient_from_email` (`extraction/apply.py`) matches the `To:`
-     addresses on `extra["email_to"]` against users' `email_forward_addresses`
-     (case-insensitive, via `match_user_by_email`) and sets that user's linked
-     recipient. For forwarded mail the outer `To:` is the dropbox, so ingest also
+     addresses on `extra["email_to"]` against the `email_forward_addresses` of
+     the household's members (case-insensitive, via `match_user_by_email`) and
+     sets that member's recipient in the household. For forwarded mail the outer `To:` is the dropbox, so ingest also
      parses the **original** `To:`/`Aan:` from the forwarded body
      (`_forwarded_to_addresses` in `email_ingest`) and lists it **first**, so the
      earliest known recipient in the chain wins.
   3. **Owner (uploader) (rung 3).** If recipient is *still* unset and the document
-     has an `uploader_id`, it is attributed to that owner's linked recipient
-     (`get_or_create_user_recipient`). For email, `uploader_id` comes from the
+     has an `uploader_id`, it is attributed to that owner's recipient in the
+     household (`get_or_create_user_recipient`). An uploader who is no longer a
+     member of the household gets none, and the recipient stays unset. For email, `uploader_id` comes from the
      forwarder's `From:` (`resolve_sender_owner`); for the **consume folder** and
      **paperless importer** — which have no inherent uploader — it comes from the
      `import_default_owner` setting (unset = the document stays unowned and relies
@@ -797,6 +800,22 @@ On success:
   The **manual** edit path (`apply_document_update`, `PATCH /api/documents/{id}`)
   also uses `upsert_recipient`, unconditionally — a user assigning a recipient by
   hand always creates it if new.
+
+  **Within the household.** `users` belongs to no household: a user is in a
+  household through `household_memberships`, and may be in several. So a name
+  or an address resolves to a user only through the members of the document's
+  household. A user of another household never matches, even when no member
+  has that name and they are the only user who does. When two members match
+  one name (one's username is the other's display name) or one forwarding
+  address, the lower user id wins. A member's recipient is the one linked to
+  them **in that household**: a user who belongs to two households has a
+  recipient in each, at most one per household (`UNIQUE (household_id,
+  user_id)` on `recipients`, migration 0053), and a document resolves to the
+  one in its own household. `get_or_create_user_recipient` makes it when it is
+  missing, adopting an unlinked recipient of the member's name, and makes none
+  for a user who is not a member. A new household seeded with a founding member
+  (`seed_household(..., founder_user_id=...)`) starts with that member's
+  recipient.
 - **Kind** is resolved by slug to the seeded `kinds` row.
 - **Tags** are get-or-created by slug and merged into the document's
   tag set (never removed).
@@ -1708,11 +1727,15 @@ Details and decisions:
   untouched, so nothing is moved until the setting is fixed.
 - **Sender → owner attribution.** Before ingesting, the poller resolves
   the sender address to a user (`resolve_sender_owner`): the document is
-  owned by (`uploader_id`) the user whose
+  owned by (`uploader_id`) the member of the message's household whose
   `preferences.notifications.email_forward_addresses` contains the
-  lowercased sender. On no match it falls back to the user named by
-  `LIBRARY_EMAIL_DEFAULT_OWNER`, and on no fallback the document stays
-  unowned (the pre-feature behaviour). Ownership is what routes the
+  lowercased sender, the lowest user id when several do. On no match it
+  falls back to the user named by `LIBRARY_EMAIL_DEFAULT_OWNER`, if that
+  user is a member of the household, and otherwise the document stays
+  unowned (the pre-feature behaviour). A sender only another household's
+  member forwards from owns nothing here. The message's household is
+  settled before this, and passed in: today it is the one
+  `LIBRARY_EMAIL_HOUSEHOLD_ID` names. Ownership is what routes the
   success/error **Pushover notification** to the right person — see
   [jobs-and-notifications.md](jobs-and-notifications.md) §1.5. Note: if
   you forward from your own mail client the `From:` header becomes *your*
@@ -1726,9 +1749,9 @@ Details and decisions:
   dropbox, so `_event_detail` also parses the **original** `To:`/`Aan:` header out
   of the forwarded body (`_forwarded_to_addresses`) and lists it **first**, so the
   person the mail was really sent to — the earliest known recipient in the chain —
-  is chosen over the dropbox. Each address is matched against users'
-  `email_forward_addresses` (case-insensitive) and, on a hit, sets that user's
-  linked recipient. If none match, the **owner (uploader) fallback (rung 3)**
+  is chosen over the dropbox. Each address is matched against the
+  `email_forward_addresses` of the household's members (case-insensitive) and,
+  on a hit, sets that member's recipient in the household. If none match, the **owner (uploader) fallback (rung 3)**
   attributes the document to whoever forwarded it (resolved from `From:`). Net
   effect for emails: the recipient comes from the document's own salutation first,
   else the earliest known email `To:` user, else the forwarding owner. It is
