@@ -9,23 +9,12 @@
  * Mirrors library.spec.ts: env-driven self-skip, shared sign-in helper, and the
  * API-seeding trick (POST /api/documents with the CSRF cookie).
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('topics render read-only — no topics editor in edit mode', async ({ page }, testInfo) => {
   await signIn(page)

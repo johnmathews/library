@@ -34,30 +34,20 @@
  * on `sender-row-` also matched nested `sender-{id}-*` testids and inflated a
  * count; exact `getByTestId` sidesteps that class of bug entirely.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
+import { E2E_ADMIN_PASSWORD, E2E_ADMIN_USERNAME, signIn } from './fixtures/auth'
 
 // Signs in as the household's owner (`e2e-admin`, see .github/workflows/ci.yml):
 // renaming, aliasing, merging and deleting facet values are a household admin's (docs/admin.md §1.1.3), and the plain `e2e` user is a member.
-const USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('the vocabulary panel journey: create, rename, alias, colour, label, merge, delete', async ({
   page,
 }, testInfo) => {
-  await signIn(page)
+  await signIn(page, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD)
 
   // Run-unique, invented-only identifiers. `run` seeds the facet key and both
   // value keys so a collision with another project's leftovers (or a prior

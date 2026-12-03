@@ -14,23 +14,15 @@
  * Requires the real stack and the `e2e-admin` operator (ci.yml). Skips
  * locally when E2E_BASE_URL is unset.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { expectNoAxeViolations, signInApi } from './fixtures/households'
 import { expectNoHorizontalOverflow } from './fixtures/layout'
 import { requireStack } from './fixtures/require-stack'
+import { E2E_ADMIN_PASSWORD as ADMIN_PASSWORD, E2E_ADMIN_USERNAME as ADMIN_USERNAME, fillSignIn } from './fixtures/auth'
 
 const BASE_URL = requireStack()
-const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 const PASSWORD = 'invite-password-123'
-
-async function fillSignIn(page: Page, username: string): Promise<void> {
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(username)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-}
 
 test('a second person joins through an invite link, and sees only the inviting household', async ({
   page,
@@ -80,7 +72,7 @@ test('a second person joins through an invite link, and sees only the inviting h
   await page.goto(path)
   await expect(page).toHaveURL(/\/login\?redirect=(%2F|\/)invite$/)
   expect(page.url()).not.toContain(tokenValue)
-  await fillSignIn(page, inviteeName)
+  await fillSignIn(page, inviteeName, PASSWORD)
   await expect(page).toHaveURL(/\/invite$/)
   await expect(page.getByRole('heading', { name: `Join ${garden}?` })).toBeVisible()
   await expect(page.getByTestId('invite-signed-in-as')).toContainText(inviteeName)

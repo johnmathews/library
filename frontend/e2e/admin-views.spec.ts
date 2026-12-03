@@ -15,25 +15,18 @@
  * admin `e2e-admin` user (see .github/workflows/ci.yml). Skips itself entirely
  * when E2E_BASE_URL is unset.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
-const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
+import {
+  E2E_ADMIN_PASSWORD as ADMIN_PASSWORD,
+  E2E_ADMIN_USERNAME as ADMIN_USERNAME,
+  E2E_PASSWORD as PASSWORD,
+  E2E_USERNAME as USERNAME,
+  signIn,
+} from './fixtures/auth'
 
 requireStack()
-
-async function signIn(page: Page, username: string, password: string): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(username)
-  await page.locator('#password').fill(password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('a normal user has no admin link and is redirected away from /admin', async ({ page }) => {
   await signIn(page, USERNAME, PASSWORD)

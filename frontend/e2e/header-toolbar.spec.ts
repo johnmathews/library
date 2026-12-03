@@ -51,26 +51,12 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 import { expectNoHorizontalOverflow, rectOf } from './fixtures/layout'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 const CONTROLS = '[data-testid="page-header-controls"]'
 const ACTIONS = '[data-testid="page-header-actions"]'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  // Wait for the auth guard to land before filling: the form remounts across
-  // that redirect and takes the typed values with it, so a fill that races it
-  // submits an empty form and never reaches the API.
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 /** Set the sidebar state the way the app persists it, then reload to apply it. */
 async function setSidebar(page: Page, expanded: boolean): Promise<void> {

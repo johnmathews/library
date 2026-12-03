@@ -33,23 +33,12 @@ import {
   rectOf,
   viewportOf,
 } from './fixtures/layout'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 const COMPOSER = '[data-testid="ask-form"]'
 const TRANSCRIPT = '[data-testid="ask-transcript"]'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 /** Stub the answer so the layout can be measured without an API key. */
 async function stubAsk(page: Page, answer: string): Promise<void> {

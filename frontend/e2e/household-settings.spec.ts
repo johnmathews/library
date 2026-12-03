@@ -20,19 +20,21 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectNoAxeViolations, signInApi } from './fixtures/households'
 import { expectNoHorizontalOverflow } from './fixtures/layout'
 import { requireStack } from './fixtures/require-stack'
+import {
+  E2E_ADMIN_PASSWORD as ADMIN_PASSWORD,
+  E2E_ADMIN_USERNAME as ADMIN_USERNAME,
+  E2E_PASSWORD as MEMBER_PASSWORD,
+  E2E_USERNAME as MEMBER_USERNAME,
+  fillSignIn,
+} from './fixtures/auth'
 
 const BASE_URL = requireStack()
-const MEMBER_USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const MEMBER_PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
-const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 const PASSWORD = 'household-settings-password-123'
 
+/** Sign in wherever it lands: a person in no household lands on /households/new. */
 async function signIn(page: Page, username: string, password: string): Promise<void> {
   await page.goto('/login')
-  await page.locator('#username').fill(username)
-  await page.locator('#password').fill(password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await fillSignIn(page, username, password)
 }
 
 async function checkPage(page: Page, label: string, chromium: boolean): Promise<void> {

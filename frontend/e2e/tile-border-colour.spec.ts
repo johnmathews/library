@@ -21,9 +21,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { pinDashboardLayout } from './fixtures/layout'
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 // #ff2d55 — a colour no neutral edge or default kind colour ever uses, so a
 // match proves the per-kind override (not a utility or a default) painted.
@@ -31,15 +29,6 @@ const OVERRIDE_HEX = '#ff2d55'
 const OVERRIDE_RGB = 'rgb(255, 45, 85)'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 async function csrfHeader(page: Page): Promise<Record<string, string>> {
   const csrf = (await page.context().cookies()).find((c) => c.name === 'library_csrftoken')

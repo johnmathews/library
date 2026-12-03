@@ -22,10 +22,9 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { expectInViewport, expectNoAxeViolations, signInApi as signInAt, type Api } from './fixtures/households'
 import { requireStack } from './fixtures/require-stack'
+import { E2E_ADMIN_PASSWORD as ADMIN_PASSWORD, E2E_ADMIN_USERNAME as ADMIN_USERNAME, fillSignIn } from './fixtures/auth'
 
 const BASE_URL = requireStack()
-const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 const PASSWORD = 'household-switch-password-123'
 const signInApi = (username: string, password: string): Promise<Api> => signInAt(BASE_URL, username, password)
 
@@ -110,15 +109,7 @@ async function buildWorld(token: string): Promise<World> {
 
 async function signIn(page: Page, username: string): Promise<void> {
   await page.goto('/login')
-  await fillSignIn(page, username)
-}
-
-/** Sign in on the sign-in page already showing, without loading a new one. */
-async function fillSignIn(page: Page, username: string): Promise<void> {
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(username)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await fillSignIn(page, username, PASSWORD)
 }
 
 /**
@@ -306,7 +297,7 @@ test('signing out, then in as someone else, shows none of the first person\'s ho
   await expect(page).toHaveURL(/\/login/)
   await expectFreshPage(page, 'after signing out')
   await plantProbe(page)
-  await fillSignIn(page, world.other.username)
+  await fillSignIn(page, world.other.username, PASSWORD)
 
   await expect(dashboardList(page).getByText(world.other.planted.noteTitle)).toBeVisible()
   await expectFreshPage(page, 'after signing in')
