@@ -17,13 +17,13 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 
 from library.config import LLMBackend, Settings
 from library.facets.vocabulary import VocabularyFacet
 from library.llm import subscription
 from library.llm.envelope import strip_json_envelope
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client
 
 logger = logging.getLogger(__name__)
 
@@ -218,8 +218,9 @@ async def label_document(
     vocabulary: Sequence[VocabularyFacet],
     fields: DocumentFields,
     *,
-    client: AsyncAnthropic | None = None,
+    client: MeteredClient | None = None,
     backend: LLMBackend = "api",
+    document_id: int | None = None,
 ) -> tuple[list[LabelProposal], int, int] | None:
     """``(proposals, input_tokens, output_tokens)``, or None when unrunnable.
 
@@ -236,14 +237,21 @@ async def label_document(
     backend returns free text and cannot use ``parse()``, so it still goes
     through :func:`parse_label_response` directly, which is why that function
     also tolerates a fenced/prose-wrapped payload on its own.
+
+    Either backend is metered as ``facet_label`` against the household's
+    monthly cap (docs/llm-backends.md §9); over it,
+    :class:`~library.llm.metering.HouseholdBudgetExhausted` is raised before
+    the call.
     """
     prompt = build_labelling_prompt(vocabulary, fields)
+    meter = Meter(Surface.FACET_LABEL, document_id=document_id)
     if backend == "subscription":
         result = await subscription.text_call(
             config_dir=settings.claude_config_dir,
             model=settings.extraction_model,
             system_prompt=LABELLER_SYSTEM_PROMPT,
             prompt=prompt,
+            meter=meter,
         )
         return (
             parse_label_response(result.text, vocabulary),
@@ -251,7 +259,7 @@ async def label_document(
             result.usage.output_tokens,
         )
 
-    async def _call(anthropic: AsyncAnthropic) -> tuple[list[LabelProposal], int, int]:
+    async def _call(anthropic: MeteredClient) -> tuple[list[LabelProposal], int, int]:
         response = await anthropic.messages.parse(
             model=settings.extraction_model,
             max_tokens=MAX_LABEL_TOKENS,
@@ -272,5 +280,5 @@ async def label_document(
         return await _call(client)
     if settings.anthropic_api_key is None:
         return None
-    async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as owned:
+    async with metered_client(settings, meter) as owned:
         return await _call(owned)

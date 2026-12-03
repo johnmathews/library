@@ -1,10 +1,12 @@
-"""Admin-only views: system/infra context, architecture docs, test coverage,
+"""Admin views: system/infra context, architecture docs, test coverage,
 user management, reference-entity (recipient/sender/kind) CRUD, and currency/FX.
 
-The whole router is gated by ``require_admin`` (attached at include level in
-app.py), so every endpoint here is admin-only; ``current_user`` still runs
-first, so anonymous requests get 401 and merely non-admin requests get 403.
-See docs/admin.md.
+Who may call each endpoint is the route policy's (``library.auth.route_policy``,
+checked on the ``/api`` router in app.py): the system pages, users, FX seeding
+are the operator's; renaming, merging and deleting senders, recipients and
+kinds, and the currencies, a household admin's; creating a sender, recipient
+or kind, any member's. ``current_user`` still runs first, so anonymous
+requests get 401 and refused ones 403. See docs/admin.md §1.1.
 
 Structure: the single ``router`` and the cross-cutting helpers live in
 ``_base``; the domain submodules hang their ``@router.<verb>`` routes on it.

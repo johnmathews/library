@@ -27,7 +27,7 @@ export function listMatters(
   return apiFetch<MatterOption[]>(`/api/matters${qs}`, { signal })
 }
 
-/** POST /api/matters — create a matter by name (admin only). */
+/** POST /api/matters — create a matter by name (member role or above; not viewers). */
 export function createMatter(name: string, hint?: string): Promise<MatterOption> {
   return apiFetch<MatterOption>('/api/matters', {
     method: 'POST',
@@ -35,7 +35,7 @@ export function createMatter(name: string, hint?: string): Promise<MatterOption>
   })
 }
 
-/** PATCH /api/matters/{slug} — rename, edit hint, or (un)archive (admin only). */
+/** PATCH /api/matters/{slug} — rename, edit hint, or (un)archive (household admins and owners). */
 export function updateMatter(
   slug: string,
   patch: { name?: string; hint?: string | null; archived?: boolean },
@@ -43,7 +43,7 @@ export function updateMatter(
   return apiFetch<MatterOption>(`/api/matters/${slug}`, { method: 'PATCH', body: patch })
 }
 
-/** DELETE /api/matters/{slug} — hard delete; memberships cascade (admin only). */
+/** DELETE /api/matters/{slug} — hard delete; memberships cascade (household admins and owners). */
 export function deleteMatter(slug: string): Promise<void> {
   return apiFetch<void>(`/api/matters/${slug}`, { method: 'DELETE' })
 }

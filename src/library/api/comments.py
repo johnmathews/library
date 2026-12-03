@@ -21,13 +21,14 @@ from library.document_reads import load_comments
 from library.jobs import defer_for_document, embed_document
 from library.models import Document, DocumentComment, IngestionEvent, User
 from library.schemas import CommentIn, CommentOut
+from library.tenancy import get_in_household
 
 router: APIRouter = APIRouter(prefix="/documents/{document_id}/comments", tags=["comments"])
 
 
 async def _get_document_or_404(session: AsyncSession, document_id: int) -> Document:
-    """The document, or 404 if it does not exist or is deleted."""
-    document = await session.get(Document, document_id)
+    """The document, or 404 if it does not exist, is in another household, or is deleted."""
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
     return document
@@ -36,8 +37,8 @@ async def _get_document_or_404(session: AsyncSession, document_id: int) -> Docum
 async def _get_comment_or_404(
     session: AsyncSession, document_id: int, comment_id: int
 ) -> DocumentComment:
-    """The comment scoped to its document, or 404 if either is unknown."""
-    comment = await session.get(DocumentComment, comment_id)
+    """The comment scoped to its document, or 404 if either is unknown or in another household."""
+    comment = await get_in_household(session, DocumentComment, comment_id)
     if comment is None or comment.document_id != document_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="comment not found")
     return comment

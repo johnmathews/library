@@ -23,7 +23,7 @@ Which tasks retry, and why not the rest, is pinned by
 every task in this module, so a new task cannot be added without an explicit
 decision. Two groups deliberately do not retry: ``generate_thumbnail`` (a
 deterministic render of one file; a failure is a bad file, not bad luck, and the
-thumbnail is best-effort) and the four ``@job_app.periodic`` tasks, where the
+thumbnail is best-effort) and the seven ``@job_app.periodic`` tasks, where the
 next scheduled tick *is* the retry and adding a second recovery mechanism would
 race the schedule.
 
@@ -36,7 +36,9 @@ belongs to. A job whose household is not its document's fails closed with
 :class:`HouseholdMismatchError`. Jobs are queued only through
 :func:`defer_for_document` and :func:`defer_in_household`, which put the
 household into the arguments. The periodic tasks work across households on
-system sessions (``docs/jobs-and-notifications.md`` §1.2.3).
+system sessions (``docs/jobs-and-notifications.md`` §1.2.3). No job starts work
+in a household that is being erased (:class:`~library.tenancy.HouseholdErasingError`),
+except the erasure itself.
 """
 
 import asyncio
@@ -50,6 +52,7 @@ from typing import Any
 import anthropic
 import httpx
 from procrastinate import App, PsycopgConnector, RetryStrategy
+from procrastinate.exceptions import AlreadyEnqueued
 from procrastinate.tasks import Task
 from sqlalchemy import Select, delete, select
 from sqlalchemy import text as sql_text
@@ -64,6 +67,8 @@ from library.embedding import EmbeddingError, embed_texts
 from library.embedding.chunker import chunker_for_mime
 from library.extraction.apply import apply_extraction, flag_textless_document
 from library.extraction.repair import maybe_repair_extraction
+from library.households import erase as household_erase
+from library.households import export as household_export
 from library.markdown.apply import apply_markdown
 from library.matter_classifier import PROMPT_VERSION as MATTER_CLASSIFIER_PROMPT_VERSION
 from library.matter_classifier import apply_matter_classification
@@ -72,6 +77,8 @@ from library.models import (
     DocumentChunk,
     DocumentStatus,
     HeldEmail,
+    Household,
+    HouseholdExport,
     IngestionEvent,
     ReviewStatus,
 )
@@ -84,6 +91,7 @@ from library.schemas import NotificationEvent
 from library.storage import derived_dir, path_for
 from library.storage import remove as remove_stored_files
 from library.tenancy import (
+    HouseholdErasingError,
     current_household,
     household_context,
     system_session,
@@ -129,9 +137,14 @@ async def notify_document_event(
     event: str,
     status: str,
     *,
+    household_id: int,
     title: str | None = None,
 ) -> None:
     """Best-effort Postgres NOTIFY so the SSE endpoint can push live updates.
+
+    The payload names the document's household: a NOTIFY reaches every
+    listener, and the api's broker (``library.events_broker``) gives it only
+    to the streams of that household.
 
     Runs on its own short-lived session, fully decoupled from the pipeline's
     unit of work: a NOTIFY failure is isolated to this session (the ``async
@@ -140,7 +153,13 @@ async def notify_document_event(
     guard. Crosses the worker→api process boundary via Postgres itself.
     """
     payload = json.dumps(
-        {"document_id": document_id, "event": event, "status": status, "title": title}
+        {
+            "document_id": document_id,
+            "household_id": household_id,
+            "event": event,
+            "status": status,
+            "title": title,
+        }
     )
     try:
         async with session_factory() as session:
@@ -172,18 +191,25 @@ class HouseholdMismatchError(RuntimeError):
 
 
 async def defer_in_household(
-    task: Task[Any, Any, Any], *, household_id: int | None, **task_kwargs: Any
+    task: Task[Any, Any, Any],
+    *,
+    household_id: int | None,
+    options: dict[str, Any] | None = None,
+    **task_kwargs: Any,
 ) -> int:
     """Queue ``task`` with ``household_id`` among its arguments; the job id.
 
     The one place a job is queued, so every job that acts on a household's
     data names it. ``None`` leaves the argument out: the job then reads the
     household from its row when it runs, as a job queued before households
-    did. :func:`defer_for_document` is the usual way in.
+    did. ``options`` are Procrastinate's ``configure`` options (a lock, a
+    queueing lock, a delay). :func:`defer_for_document` is the usual way in.
     """
     if household_id is not None:
         task_kwargs["household_id"] = household_id
-    return await task.defer_async(**task_kwargs)
+    # Without options, the task's own ``defer_async``, which tests replace to make queueing fail.
+    deferrer = task.configure(**options) if options else task
+    return await deferrer.defer_async(**task_kwargs)
 
 
 async def _household_of(statement: Select[tuple[int]], session: AsyncSession | None) -> int | None:
@@ -232,13 +258,24 @@ async def _in_household_of(
 ) -> AsyncIterator[None]:
     """Run a job's body in the household of the row it acts on.
 
-    One lookup on the system role reads the row's household. A job queued
-    without one (before households were job arguments) takes it from there. A
-    job that names another household raises :class:`HouseholdMismatchError`
-    before doing anything. A row that is gone leaves the body to fail or skip
-    as it always has, in the job's household if it names one.
+    One system-role session reads the row's household. A job queued without
+    one (before households were job arguments) takes it from there. A job
+    that names another household raises :class:`HouseholdMismatchError`, and
+    one whose household is being erased raises
+    :class:`~library.tenancy.HouseholdErasingError`, before doing anything. A
+    row that is gone leaves the body to fail or skip as it always has, in the
+    job's household if it names one.
     """
-    actual = await _household_of(statement, None)
+    async with system_session() as system:
+        actual = await _household_of(statement, system)
+        effective = household_id if household_id is not None else actual
+        erasing = (
+            effective is not None
+            and (
+                await system.execute(select(Household.erasing_at).where(Household.id == effective))
+            ).scalar_one_or_none()
+            is not None
+        )
     if household_id is not None and actual is not None and household_id != actual:
         logger.error(
             "%s: job for %s %s names household %s, but it belongs to household %s; not processing",
@@ -251,7 +288,13 @@ async def _in_household_of(
         raise HouseholdMismatchError(
             f"{what} {row_id} belongs to household {actual}, not {household_id}"
         )
-    with household_context(household_id if household_id is not None else actual):
+    if erasing:
+        assert effective is not None
+        logger.warning(
+            "%s: household %s is being erased; not processing %s %s", task, effective, what, row_id
+        )
+        raise HouseholdErasingError(effective)
+    with household_context(effective):
         yield
 
 
@@ -321,8 +364,8 @@ async def run_ocr(session: AsyncSession, document: Document) -> None:
     ``ocr_failed`` event is committed and the error re-raised (the pipeline's
     generic failure handling then marks the document failed).
     """
-    original_path = path_for(document.sha256)
-    derived = derived_dir(document.sha256)
+    original_path = path_for(document.sha256, household_id=document.household_id)
+    derived = derived_dir(document.sha256, household_id=document.household_id)
     try:
         result = await asyncio.to_thread(ocr_router.run_ocr, document, original_path, derived)
     except Exception as exc:
@@ -690,6 +733,9 @@ async def advance_pipeline(
         if document.status in _TERMINAL_STATUSES:
             logger.info("document %s already %s; nothing to do", document_id, document.status)
             return
+        # Read once: the failure path below runs after a rollback, and the
+        # events and pushes it sends must still name the household.
+        household_id = document.household_id
 
         try:
             if document.status is not DocumentStatus.RECEIVED:
@@ -716,6 +762,7 @@ async def advance_pipeline(
                     document.id,
                     "status_changed",
                     document.status.value,
+                    household_id=household_id,
                     title=document.title,
                 )
                 await _run_stage_hook(session, document, document.status)
@@ -724,6 +771,7 @@ async def advance_pipeline(
             await dispatch_document_completion(
                 session_factory,
                 document.id,
+                household_id=household_id,
                 needs_review=document.review_status == ReviewStatus.NEEDS_REVIEW,
                 document_url_base=get_settings().public_base_url,
             )
@@ -740,12 +788,18 @@ async def advance_pipeline(
             )
             await session.commit()
             await notify_document_event(
-                session_factory, document.id, "failed", "failed", title=document.title
+                session_factory,
+                document.id,
+                "failed",
+                "failed",
+                household_id=household_id,
+                title=document.title,
             )
             await dispatch_document_notification(
                 session_factory,
                 document.id,
                 NotificationEvent.PROCESSING_ERROR,
+                household_id=household_id,
                 document_url_base=get_settings().public_base_url,
             )
             logger.exception("document %s failed during %s", document_id, failed_in.value)
@@ -775,8 +829,8 @@ async def run_generate_thumbnail(
         target = await asyncio.to_thread(
             thumbnails.render_thumbnail,
             document.mime_type,
-            path_for(document.sha256),
-            derived_dir(document.sha256),
+            path_for(document.sha256, household_id=document.household_id),
+            derived_dir(document.sha256, household_id=document.household_id),
         )
         if target is None:
             event = "thumbnail_skipped"
@@ -976,6 +1030,31 @@ async def sweep_stalled_jobs(timestamp: int) -> None:
         )
 
 
+@job_app.periodic(cron="*/5 * * * *")
+@job_app.task(name="library.jobs.sweep_llm_reservations")
+async def sweep_llm_reservations(timestamp: int) -> None:
+    """Periodic task: charge AI spend reservations no call settled their estimate.
+
+    A worker killed mid-call, or a settle that could not be written, leaves its
+    ``llm_spend`` row ``reserved``. Each tick settles every reservation older
+    than ``metering.RESERVATION_TTL`` (36 minutes, longer than any call can
+    run) at its estimate, marked ``estimated``, in every household, on the
+    system role (docs/llm-backends.md §9.2): the call may well have been
+    billed, so it keeps counting against the cap and the daily budgets. A call
+    that does answer after that still settles its row at its real cost.
+    """
+    from library.llm.metering import settle_stale_reservations
+
+    charged = await settle_stale_reservations()
+    if charged:
+        logger.warning(
+            "sweep_llm_reservations (scheduled for %s): charged %s stale reservation(s) "
+            "their estimate",
+            timestamp,
+            charged,
+        )
+
+
 @job_app.periodic(cron="17 3 * * *")
 @job_app.task(name="library.jobs.backfill_budget_skipped")
 async def backfill_budget_skipped(timestamp: int) -> None:
@@ -984,9 +1063,16 @@ async def backfill_budget_skipped(timestamp: int) -> None:
     A burst can exhaust the per-day extraction/markdown budget, leaving documents
     ``indexed`` but without LLM metadata (an ``extraction_skipped`` /
     ``markdown_skipped`` event with ``reason: budget``). The budget resets daily,
-    so this runs in the small hours and re-enqueues those documents — reusing the
+    so this runs in the small hours and re-enqueues those documents, and those a
+    household's monthly AI cap skipped (``reason: household_budget``) once that
+    household is under its cap again — reusing the
     same ``extract_document`` + ``markdown_document`` path as the backfill CLI, so
     it honours ``extra["user_edited_fields"]`` and re-checks the budget itself.
+    A matter classification the cap skipped is re-queued on its own
+    (``classify_document_matters``) once the household is under its cap. Facet
+    labelling and the fill-only repair are not: they have no job of their own,
+    and re-running them means re-paying the extraction or markdown they follow
+    (docs/llm-backends.md §9.3).
     Opt-in: instant no-op unless ``budget_backfill_enabled`` is set (it spends).
     """
     settings = get_settings()
@@ -995,15 +1081,30 @@ async def backfill_budget_skipped(timestamp: int) -> None:
     # Imported lazily: budget_backfill only needs models, but keeping the import
     # local mirrors poll_email_inbox and avoids widening this module's import at
     # start-up for an opt-in feature.
-    from library.budget_backfill import budget_skipped_documents
+    from library.budget_backfill import budget_skipped_documents, cap_skipped_matter_documents
 
     # Across every household, so on the system role; each document's jobs
     # carry its own household.
     async with system_session() as session:
         documents = await budget_skipped_documents(session)
+        matters = await cap_skipped_matter_documents(session)
     for document_id, household_id in documents:
         for task in (extract_document, markdown_document):
             await defer_for_document(task, document_id=document_id, household_id=household_id)
+    for document_id, household_id in matters:
+        await defer_for_document(
+            classify_document_matters,
+            document_id=document_id,
+            household_id=household_id,
+            skip_if_classified=True,
+        )
+    if matters:
+        logger.info(
+            "backfill_budget_skipped (scheduled for %s): re-enqueued matter classification "
+            "for %s document(s) the household cap skipped",
+            timestamp,
+            len(matters),
+        )
     if documents:
         logger.info(
             "backfill_budget_skipped (scheduled for %s): re-enqueued %s budget-skipped document(s)",
@@ -1036,7 +1137,7 @@ async def purge_deleted_documents(timestamp: int) -> None:
     async with system_session() as session:
         expired = (
             await session.execute(
-                select(Document.id, Document.sha256).where(
+                select(Document.id, Document.household_id, Document.sha256).where(
                     Document.deleted_at.is_not(None), Document.deleted_at < cutoff
                 )
             )
@@ -1045,10 +1146,12 @@ async def purge_deleted_documents(timestamp: int) -> None:
             return
         await session.execute(delete(Document).where(Document.id.in_([row.id for row in expired])))
         await session.commit()
-    # Files are content-addressed and sha256 is unique per document, so each
-    # digest belongs to exactly the row we just deleted — unlink is unconditional.
+    # Each household stores its files under its own root, and sha256 is
+    # unique within a household, so the files under the row's household and
+    # digest belong to exactly the row just deleted: unlink is unconditional.
+    # Another household with the same bytes has its own copy, untouched.
     for row in expired:
-        remove_stored_files(row.sha256)
+        remove_stored_files(row.sha256, household_id=row.household_id)
     logger.info(
         "purge_deleted_documents (scheduled for %s): hard-deleted %s expired document(s)",
         timestamp,
@@ -1116,3 +1219,128 @@ async def ingest_held_email(
         await ingest_held_email_async(
             settings, get_sessionmaker(), held_email_id, resolved_by_id=resolved_by_id
         )
+
+
+# ------------------------------------------------------- household export and erasure
+
+
+@job_app.task(name="library.jobs.export_household", retry=TRANSIENT_RETRY)
+async def export_household(export_id: int, *, household_id: int | None = None) -> None:
+    """On-demand task: make one household export's zip file (docs/api.md §1.26.4).
+
+    Deferred by ``POST /api/household/export``. Runs in the export's
+    household, and not at all in one being erased. Idempotent: an export
+    already made or failed is left alone, and one interrupted is made again.
+    """
+    async with _in_household_of(
+        "export_household",
+        "household export",
+        export_id,
+        select(HouseholdExport.household_id).where(HouseholdExport.id == export_id),
+        household_id,
+    ):
+        effective = current_household.get()
+        assert effective is not None
+        await household_export.run_export(export_id, effective)
+
+
+#: How long an erasure waiting for the household's running jobs waits before looking again.
+ERASURE_RECHECK_SECONDS: int = 30
+
+#: How long after a household is marked the hourly sweep treats its erasure as lost.
+ERASURE_RESUME_AFTER: timedelta = timedelta(minutes=10)
+
+
+def _erasure_lock(household_id: int) -> str:
+    return f"erase-household-{household_id}"
+
+
+async def defer_erasure(household_id: int, *, schedule_in: int | None = None) -> bool:
+    """Queue the erasure of ``household_id``; ``False`` when one is queued already.
+
+    One lock per household, so two erasures of it never run at once, and one
+    queueing lock, so it is queued at most once.
+    """
+    lock = _erasure_lock(household_id)
+    options: dict[str, Any] = {"lock": lock, "queueing_lock": lock}
+    if schedule_in is not None:
+        options["schedule_in"] = {"seconds": schedule_in}
+    try:
+        await defer_in_household(erase_household, household_id=household_id, options=options)
+    except AlreadyEnqueued:
+        return False
+    return True
+
+
+@job_app.task(name="library.jobs.erase_household", retry=TRANSIENT_RETRY)
+async def erase_household(*, household_id: int) -> None:
+    """On-demand task: erase one household marked for erasure (docs/architecture.md §1.3.3).
+
+    Deferred by ``DELETE /api/household`` and by deleting the last member's
+    account. While a job of the household is running it queues itself again
+    :data:`ERASURE_RECHECK_SECONDS` later. Idempotent and resumable.
+    """
+    report = await household_erase.run_erasure(household_id)
+    if report.outcome is household_erase.ErasureOutcome.WAITING:
+        logger.info(
+            "erase_household: household %s has a running job; looking again in %ss",
+            household_id,
+            ERASURE_RECHECK_SECONDS,
+        )
+        await defer_erasure(household_id, schedule_in=ERASURE_RECHECK_SECONDS)
+
+
+@job_app.periodic(cron="53 3 * * *")
+@job_app.task(name="library.jobs.purge_expired_exports")
+async def purge_expired_exports(timestamp: int) -> None:
+    """Daily task: delete household exports past their expiry, and export files with no row.
+
+    Across every household, on a system session (docs/jobs-and-notifications.md §1.2.3).
+    """
+    rows, files = await household_export.purge_expired_exports()
+    if rows or files:
+        logger.info(
+            "purge_expired_exports (scheduled for %s): deleted %s export(s) and %s file(s)",
+            timestamp,
+            rows,
+            files,
+        )
+
+
+#: The households marked for erasure long enough ago that have no erasure job
+#: queued or running. ``CAST``, not ``::type``.
+_LOST_ERASURES = sql_text(
+    """
+    SELECT h.id FROM households h
+    WHERE h.erasing_at IS NOT NULL AND h.erasing_at < :cutoff
+      AND NOT EXISTS (
+        SELECT 1 FROM procrastinate_jobs j
+        WHERE j.task_name = 'library.jobs.erase_household'
+          AND j.status IN ('todo', 'doing')
+          AND j.args ->> 'household_id' = CAST(h.id AS text)
+      )
+    ORDER BY h.id
+    """
+)
+
+
+@job_app.periodic(cron="23 * * * *")
+@job_app.task(name="library.jobs.resume_household_erasures")
+async def resume_household_erasures(timestamp: int) -> None:
+    """Hourly task: queue the erasure again of each household whose erasure job was lost.
+
+    A household marked for erasure more than :data:`ERASURE_RESUME_AFTER` ago,
+    with no erasure job queued or running: the queueing after the mark failed,
+    or the job failed for good. Across every household, on a system session.
+    """
+    cutoff = datetime.now(UTC) - ERASURE_RESUME_AFTER
+    async with system_session() as session:
+        lost = list((await session.execute(_LOST_ERASURES, {"cutoff": cutoff})).scalars().all())
+    for household_id in lost:
+        if await defer_erasure(int(household_id)):
+            logger.warning(
+                "resume_household_erasures (scheduled for %s): queued the erasure of household %s "
+                "again",
+                timestamp,
+                household_id,
+            )

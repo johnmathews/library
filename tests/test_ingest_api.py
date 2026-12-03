@@ -5,6 +5,7 @@ import io
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 import pytest
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from library.docx import DOCX_MIME
-from tests.conftest import fetch_all
+from tests.conftest import create_user, fetch_all, login
 from tests.docx_fixtures import make_docx
 from tests.ocr_fixtures import encrypt_pdf, make_text_pdf
 from tests.test_images import make_heic
@@ -48,7 +49,7 @@ def test_upload_pdf_full_flow(
     document_id = body["id"]
 
     # File exists content-addressed under the overridden data_dir.
-    stored = tmp_path / "originals" / PDF_SHA[0:2] / PDF_SHA[2:4] / PDF_SHA
+    stored = tmp_path / "households" / "1" / "originals" / PDF_SHA[0:2] / PDF_SHA[2:4] / PDF_SHA
     assert stored.read_bytes() == PDF_CONTENT
 
     # Document row with status=received and the original filename.
@@ -98,7 +99,11 @@ def test_duplicate_upload_returns_existing(
         sha=sha,
     )
     assert count == [(1,)]
-    files = [p for p in (tmp_path / "originals").rglob("*") if p.is_file() and p.name == sha]
+    files = [
+        p
+        for p in (tmp_path / "households" / "1" / "originals").rglob("*")
+        if p.is_file() and p.name == sha
+    ]
     assert len(files) == 1
 
     # A duplicate_upload event was logged against the existing document.
@@ -121,11 +126,13 @@ def test_heic_upload_stores_original_and_derived_jpeg(
     assert body["sha256"] == sha
 
     # Original HEIC bytes are what got content-addressed.
-    stored = tmp_path / "originals" / sha[0:2] / sha[2:4] / sha
+    stored = tmp_path / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha
     assert stored.read_bytes() == heic
 
     # The JPEG conversion is a derived artifact.
-    converted = tmp_path / "derived" / sha[0:2] / sha[2:4] / sha / "converted.jpg"
+    converted = (
+        tmp_path / "households" / "1" / "derived" / sha[0:2] / sha[2:4] / sha / "converted.jpg"
+    )
     image = Image.open(io.BytesIO(converted.read_bytes()))
     assert image.format == "JPEG"
     assert image.size == (8, 4)
@@ -146,11 +153,13 @@ def test_docx_upload_stores_original_and_derived_markdown(
     assert body["sha256"] == sha  # content-addressed over the .docx original
 
     # The .docx original is the stored source of truth.
-    stored = tmp_path / "originals" / sha[0:2] / sha[2:4] / sha
+    stored = tmp_path / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha
     assert stored.read_bytes() == docx
 
     # The Markdown conversion is a derived artifact.
-    converted = tmp_path / "derived" / sha[0:2] / sha[2:4] / sha / "converted.md"
+    converted = (
+        tmp_path / "households" / "1" / "derived" / sha[0:2] / sha[2:4] / sha / "converted.md"
+    )
     markdown = converted.read_text(encoding="utf-8")
     assert "# Enrolment Form" in markdown
     assert "Please fill in your details." in markdown
@@ -182,8 +191,12 @@ def test_docx_conversion_failure_still_creates_document(
     assert body["sha256"] == sha
 
     # Original stored; no derived markdown artifact.
-    assert (tmp_path / "originals" / sha[0:2] / sha[2:4] / sha).read_bytes() == docx
-    assert not (tmp_path / "derived" / sha[0:2] / sha[2:4] / sha / "converted.md").exists()
+    assert (
+        tmp_path / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha
+    ).read_bytes() == docx
+    assert not (
+        tmp_path / "households" / "1" / "derived" / sha[0:2] / sha[2:4] / sha / "converted.md"
+    ).exists()
 
 
 def test_unsupported_mime_rejected(api_client: TestClient) -> None:
@@ -315,8 +328,10 @@ def test_jobs_endpoint_collapses_to_one_row_per_document(
 
 
 def test_jobs_endpoint_hides_system_tasks_by_default(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    # System tasks belong to no household: the operator alone sees them.
+    api_client = admin_client
     # A routine (succeeded) email-poll heartbeat carries no document_id...
     ok_poll = _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
     # ...but a failed system job must still surface so a broken poller is visible.
@@ -338,8 +353,9 @@ def test_jobs_endpoint_hides_system_tasks_by_default(
 
 
 def test_jobs_endpoint_surfaces_started_and_finished_timestamps(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # a system task: the operator's to see
     # A document-less system task with a recorded run window: started at, then
     # succeeded a minute later. The endpoint should surface both timestamps so
     # the UI can show a "when" and compute a duration.
@@ -381,8 +397,9 @@ def test_jobs_endpoint_document_filter_returns_full_history(
 
 
 def test_jobs_endpoint_task_name_filter_surfaces_system_tasks(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # a system task: the operator's to see
     # A succeeded poll heartbeat is hidden by default; filtering to its task must
     # surface it even without include_system.
     ok_poll = _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
@@ -418,8 +435,9 @@ def test_jobs_endpoint_task_name_filter_matches_documents_by_task(
 
 
 def test_jobs_task_names_endpoint_lists_distinct_tasks(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
+    api_client = admin_client  # the operator: the poll's name is listed too
     _insert_job(api_database_url, "library.jobs.poll_email_inbox", "succeeded")
     upload(api_client, b"%PDF-1.4 names " + b"z" * 32, filename="names.pdf")  # process_document
 
@@ -617,7 +635,7 @@ def test_encrypted_pdf_is_unlocked_and_stored_decrypted(
     # (not the uploaded ciphertext) and the file reopens without a password.
     sha = body["sha256"]
     assert sha != hashlib.sha256(encrypted).hexdigest()
-    stored = (tmp_path / "originals" / sha[0:2] / sha[2:4] / sha).read_bytes()
+    stored = (tmp_path / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha).read_bytes()
     with pikepdf.open(io.BytesIO(stored)):
         pass  # opens with no password → truly unlocked
     assert _pdf_unlocked_flag(api_database_url, document_id) is True
@@ -646,6 +664,56 @@ def test_encrypted_pdf_with_unknown_password_is_stored_as_is(
 
     sha = body["sha256"]
     assert sha == hashlib.sha256(encrypted).hexdigest()  # stored unchanged
-    stored = (tmp_path / "originals" / sha[0:2] / sha[2:4] / sha).read_bytes()
+    stored = (tmp_path / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha).read_bytes()
     with pytest.raises(pikepdf.PasswordError):
         pikepdf.open(io.BytesIO(stored))
+
+
+def test_the_same_bytes_in_two_households_are_two_documents(
+    api_client: TestClient,
+    api_database_url: str,
+    second_household: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B uploading bytes A holds gets a new document and a file of its own.
+
+    Nothing reaches A: no ``duplicate_upload`` event on A's document and no
+    duplicate notification. Within B, the same bytes again are a duplicate of
+    B's document, never of A's.
+    """
+    from library import ingest
+
+    notified: list[tuple[int, object]] = []
+
+    async def record(session: Any, document: Any, event: object, **kwargs: object) -> None:
+        notified.append((document.id, event))
+
+    monkeypatch.setattr(ingest, "dispatch_loaded_document_notification", record)
+    content = b"%PDF-1.4 two households " + uuid.uuid4().hex.encode()
+    sha = hashlib.sha256(content).hexdigest()
+
+    a_status, a_body = upload(api_client, content, filename="a.pdf")
+    # Signing in as a member of B switches the client to B's household.
+    login(api_client, create_user(api_database_url, household_id=second_household))
+    b_status, b_body = upload(api_client, content, filename="b.pdf")
+    again_status, again_body = upload(api_client, content, filename="b-again.pdf")
+
+    assert (a_status, b_status) == (201, 201)
+    assert b_body["duplicate"] is False and b_body["id"] != a_body["id"]
+    assert fetch_all(
+        api_database_url,
+        "SELECT id, household_id FROM documents WHERE sha256 = :sha ORDER BY id",
+        sha=sha,
+    ) == [(a_body["id"], 1), (b_body["id"], second_household)]
+    assert fetch_all(
+        api_database_url,
+        "SELECT event FROM ingestion_events WHERE document_id = :id ORDER BY id",
+        id=a_body["id"],
+    ) == [("received",)]
+    # B's second upload is B's own duplicate: B's document, B's event, B's push.
+    assert (again_status, again_body["id"], again_body["duplicate"]) == (200, b_body["id"], True)
+    assert [document_id for document_id, _ in notified] == [b_body["id"]]
+    for household_id in (1, second_household):
+        stored = tmp_path / "households" / str(household_id) / "originals"
+        assert (stored / sha[0:2] / sha[2:4] / sha).read_bytes() == content

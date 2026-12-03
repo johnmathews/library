@@ -36,7 +36,9 @@ _PRICED_MODEL_FIELDS: tuple[str, ...] = (
 class Settings(BaseSettings):
     """Runtime configuration for the Library backend."""
 
-    model_config = SettingsConfigDict(env_prefix="LIBRARY_")
+    # hide_input_in_errors: a bad value never reaches the start-up error and so
+    # the container log; some of these values are secrets (LIBRARY_SECRET_KEY).
+    model_config = SettingsConfigDict(env_prefix="LIBRARY_", hide_input_in_errors=True)
 
     # The role the api, worker and CLI connect as. In a compose deployment it
     # is library_app, which is not a superuser and has no BYPASSRLS, so
@@ -49,6 +51,13 @@ class Settings(BaseSettings):
     # The owner, which `alembic upgrade head` runs as (migrations/env.py).
     # Empty: database_url.
     migrate_database_url: str = ""
+    # DEVELOPMENT ONLY, UNSAFE. The api and worker refuse to start when
+    # database_url is a superuser or BYPASSRLS role, or system_database_url
+    # lacks BYPASSRLS (library.db.check_database_roles). True turns that into
+    # a warning, for a local run against one role. Never set it in a
+    # deployment: a superuser app sees every household's data
+    # (docs/deployment.md §1.1.3).
+    unsafe_skip_db_role_check: bool = False
     data_dir: Path = Path("/data")
     environment: str = "production"
     max_upload_bytes: int = 100 * 1024 * 1024
@@ -118,6 +127,9 @@ class Settings(BaseSettings):
     pdf_unlock_passwords: Annotated[list[str], NoDecode] = []
     # Claude metadata extraction (see docs/ingestion.md, "Extraction" section).
     anthropic_api_key: SecretStr | None = None
+    # The Fernet key that encrypts the secrets kept for a household, such as
+    # its PDF passwords (library.secret_box). Made with `library secret-key`.
+    secret_key: SecretStr | None = None
     # Where the Claude CLI's OAuth credentials are mounted, for any surface whose
     # backend is "subscription". Must be writable: refreshed tokens are written
     # back, and a read-only mount silently degrades to re-refreshing every call
@@ -145,6 +157,11 @@ class Settings(BaseSettings):
     # scanned letters ~2700 and contracts ~10000 must stay on text.
     extraction_vision_min_chars_per_page: int = 800
     extraction_daily_budget_usd: float = 5.0
+    # Each household's AI spend cap per calendar month (UTC), for a household
+    # whose ``households.monthly_ai_cap_usd`` is NULL. Every model call counts
+    # against it, on either backend (docs/llm-backends.md §9.3). This is the
+    # one place the default is set.
+    household_monthly_ai_cap_usd: float = 5.0
     extraction_validation_ocr_floor: float = 50.0
     extraction_judge_model: str = "claude-sonnet-4-6"
     extraction_judge_inline: bool = False  # reserved; judge is batch-only this phase
@@ -460,6 +477,42 @@ class Settings(BaseSettings):
             value = value.split(",")
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
+        return value
+
+    @field_validator("secret_key", mode="before")
+    @classmethod
+    def _secret_key_is_a_fernet_key(cls, value: object) -> object:
+        """An empty key is no key; any other must be a Fernet key, or start-up stops."""
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, str):
+            from cryptography.fernet import Fernet
+
+            try:
+                Fernet(value.strip().encode())
+            except ValueError:
+                raise ValueError(
+                    "secret_key: LIBRARY_SECRET_KEY is not a Fernet key (32 bytes, URL-safe "
+                    "base64). Make one with `library secret-key`."
+                ) from None
+            return value.strip()
+        return value
+
+    @field_validator("anthropic_api_key", mode="before")
+    @classmethod
+    def _blank_api_key_is_no_key(cls, value: object) -> object:
+        """An empty or blank key is no key.
+
+        Compose passes an unset ``${LIBRARY_ANTHROPIC_API_KEY:-}`` through as an
+        empty string; read as a key, every ``is None`` check would pass and the
+        call would fail at Anthropic instead of being refused here.
+        """
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @model_validator(mode="after")

@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library import notes_service
@@ -36,24 +36,34 @@ from library.models import (
     User,
 )
 from library.schemas import DocumentDetail, NoteCreate, NoteUpdate, NoteVersionOut
+from library.tenancy import get_in_household
 
 router: APIRouter = APIRouter(tags=["notes"])
 
 
 async def _get_note_or_404(session: AsyncSession, document_id: int) -> Document:
-    """The note, or 404 if it does not exist, is deleted, or is not a note."""
-    document = await session.get(Document, document_id)
+    """The note, or 404 if it does not exist, is in another household, is deleted,
+    or is not a note."""
+    document = await get_in_household(session, Document, document_id)
     is_note = document is not None and document.source == DocumentSource.NOTE
     if document is None or document.deleted_at is not None or not is_note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="note not found")
     return document
 
 
-async def _next_version_no(session: AsyncSession, document_id: int) -> int:
+def _versions_of(document: Document) -> list[ColumnElement[bool]]:
+    """The conditions that pick ``document``'s versions, in its household."""
+    return [
+        NoteVersion.household_id == document.household_id,
+        NoteVersion.document_id == document.id,
+    ]
+
+
+async def _next_version_no(session: AsyncSession, document: Document) -> int:
     """The next monotonic ``version_no`` for a note's history (1-based)."""
     current_max = (
         await session.execute(
-            select(func.max(NoteVersion.version_no)).where(NoteVersion.document_id == document_id)
+            select(func.max(NoteVersion.version_no)).where(*_versions_of(document))
         )
     ).scalar()
     return (current_max or 0) + 1
@@ -68,7 +78,7 @@ async def _snapshot_current(session: AsyncSession, document: Document) -> None:
     session.add(
         NoteVersion(
             document_id=document.id,
-            version_no=await _next_version_no(session, document.id),
+            version_no=await _next_version_no(session, document),
             title=document.title,
             body=document.ocr_text or "",
         )
@@ -171,12 +181,12 @@ async def list_note_versions(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> list[NoteVersionOut]:
     """Every prior (title, body) snapshot for the note, newest first."""
-    await _get_note_or_404(session, document_id)
+    document = await _get_note_or_404(session, document_id)
     rows = (
         (
             await session.execute(
                 select(NoteVersion)
-                .where(NoteVersion.document_id == document_id)
+                .where(*_versions_of(document))
                 .order_by(NoteVersion.version_no.desc())
             )
         )
@@ -213,10 +223,7 @@ async def restore_note_version(
     document = await _get_note_or_404(session, document_id)
     target = (
         await session.execute(
-            select(NoteVersion).where(
-                NoteVersion.document_id == document_id,
-                NoteVersion.version_no == version_no,
-            )
+            select(NoteVersion).where(*_versions_of(document), NoteVersion.version_no == version_no)
         )
     ).scalar_one_or_none()
     if target is None:

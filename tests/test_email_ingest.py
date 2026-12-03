@@ -25,7 +25,7 @@ import pytest
 from imap_tools import MailMessage
 from PIL import Image
 from procrastinate.testing import InMemoryConnector
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -50,8 +50,8 @@ from library.email_ingest import (
     poll_mailbox_async,
 )
 from library.email_label import EmailLabelResult, ItemLabel, LabelOutcome
-from library.extraction.apply import todays_spend_usd
 from library.ingest import IngestResult, ingest_file
+from library.llm.metering import Surface, instance_spend_today_usd
 from library.models import (
     Document,
     DocumentSource,
@@ -61,6 +61,7 @@ from library.models import (
     IngestionEvent,
     ReviewStatus,
 )
+from library.tenancy import household_context
 from tests.docx_fixtures import make_docx
 
 pytestmark = pytest.mark.integration
@@ -375,7 +376,7 @@ _MANIFEST_ITEM_RE = re.compile(r"\[(\d+)\](?: kind=\w+)? filename=(?:'([^']*)'|N
 
 
 class FakeAnthropic:
-    """Stands in for ``library.email_ingest.AsyncAnthropic``.
+    """Stands in for the Anthropic client the poller gets through metering.
 
     Mirrors ``tests/test_email_label.py::_FakeClient`` — ``messages.parse``
     returns a ``SimpleNamespace(parsed_output=EmailLabelResult(...), usage=...)``
@@ -397,7 +398,7 @@ class FakeAnthropic:
         self.messages = SimpleNamespace(parse=self._parse)
 
     def constructor(self, *, api_key: str) -> Self:
-        """The ``AsyncAnthropic(api_key=...)`` call the poller makes."""
+        """The ``new_anthropic_client(api_key=...)`` call metering makes for the poller."""
         self.api_keys.append(api_key)
         return self
 
@@ -436,10 +437,14 @@ class FakeAnthropic:
 
 
 @pytest.fixture
-def patched_anthropic(monkeypatch: pytest.MonkeyPatch) -> FakeAnthropic:
-    """Replace the poller's AsyncAnthropic with a recording fake client."""
+def patched_anthropic(monkeypatch: pytest.MonkeyPatch, runtime_engines: None) -> FakeAnthropic:
+    """Replace the Anthropic client metering builds with a recording fake.
+
+    Each label call is metered, so the AI spend ledger's sessions run on the
+    test database (``runtime_engines``).
+    """
     fake = FakeAnthropic()
-    monkeypatch.setattr("library.email_ingest.AsyncAnthropic", fake.constructor)
+    monkeypatch.setattr("library.llm.metering.new_anthropic_client", fake.constructor)
     return fake
 
 
@@ -2175,6 +2180,64 @@ async def test_concurrent_same_content_ingest_returns_duplicate(
     assert duplicate_events[0].detail["filename"] == name
 
 
+async def test_the_race_fallback_finds_the_winner_in_its_own_household(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    second_household: int,
+) -> None:
+    """The dedup race in household 1 while another household holds the same bytes.
+
+    This session is the owner's, so row-level security hides nothing: only
+    ingest's own household filter keeps the other household's row out. Its
+    pre-check must miss it (or the loser would be told it is the other
+    household's document), and so must the fallback after the unique
+    violation (or it would find two rows and raise).
+    """
+    content = make_pdf()
+    sha256 = hashlib.sha256(content).hexdigest()
+    name = f"race-two-{uuid.uuid4().hex[:8]}.pdf"
+    async with session_factory() as other:
+        with household_context(second_household):
+            theirs = await ingest_file(
+                other, content=content, filename=name, source=DocumentSource.EMAIL
+            )
+    assert theirs.duplicate is False
+
+    async with session_factory() as session:
+        real_flush = session.flush
+        raced = False
+
+        async def racing_flush(*args: object, **kwargs: object) -> None:
+            nonlocal raced
+            if not raced:
+                raced = True
+                async with session_factory() as rival:
+                    await ingest_file(
+                        rival, content=content, filename=name, source=DocumentSource.EMAIL
+                    )
+            await real_flush(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(session, "flush", racing_flush)
+        result = await ingest_file(
+            session, content=content, filename=name, source=DocumentSource.EMAIL
+        )
+
+    assert raced, "the pre-check found the other household's document"
+    assert result.duplicate is True
+    assert result.document.household_id == 1
+    assert result.document.id != theirs.document.id
+    async with session_factory() as check:
+        rows = (
+            await check.execute(
+                select(Document.household_id, Document.id).where(Document.sha256 == sha256)
+            )
+        ).all()
+    assert sorted(household for household, _ in rows) == sorted([1, second_household])
+    assert await events_for(session_factory, theirs.document.id, "duplicate_upload") == []
+
+
 def test_poller_disabled_when_host_unset() -> None:
     def explode() -> FakeMailBox:
         raise AssertionError("mailbox must not be opened when the poller is off")
@@ -2233,7 +2296,7 @@ async def _make_user(
     forward_addresses: list[str] | None = None,
     notifications: dict[str, object] | None = None,
 ) -> int:
-    from library.models import User
+    from library.models import HouseholdMembership, HouseholdRole, User
 
     async with session_factory() as session:
         notification_prefs: dict[str, object] = {}
@@ -2246,6 +2309,10 @@ async def _make_user(
         )
         user = User(username=username, password_hash="x", preferences=prefs)
         session.add(user)
+        await session.flush()
+        # A member of household 1, the one the poll files into: a sender, a
+        # To: address and the default owner resolve only among its members.
+        session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
         await session.commit()
         return user.id
 
@@ -2273,6 +2340,45 @@ async def test_email_attributes_document_to_forwarding_user(
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     assert documents[0].uploader_id == owner_id
+
+
+async def test_email_from_a_user_of_another_household_is_not_theirs(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    second_household: int,
+) -> None:
+    """The poll files into household 1. A user of the second household only, who
+    forwards from the sender's address and is the default owner too, owns
+    nothing there: the document stays unowned."""
+    from library.models import HouseholdMembership
+
+    username = f"elsewhere-{uuid.uuid4().hex[:8]}"
+    outsider = await _make_user(
+        session_factory, username=username, forward_addresses=["jane@example.org"]
+    )
+    async with session_factory() as session:
+        await session.execute(
+            update(HouseholdMembership)
+            .where(HouseholdMembership.user_id == outsider)
+            .values(household_id=second_household)
+        )
+        await session.commit()
+    name = f"elsewhere-{uuid.uuid4().hex[:8]}.pdf"
+    raw = make_raw_mail(
+        from_addr="Jane Voorbeeld <jane@example.org>",
+        attachments=[(name, make_pdf(), "application", "pdf")],
+    )
+    mailbox = FakeMailBox([mail_message(raw, uid="1")])
+    with_default = settings.model_copy(update={"email_default_owner": username})
+
+    await poll_mailbox_async(with_default, session_factory, mailbox_factory=lambda: mailbox)
+
+    documents = await documents_named(session_factory, name)
+    assert len(documents) == 1
+    assert documents[0].uploader_id is None
+    assert documents[0].household_id == 1
 
 
 async def test_email_unknown_sender_falls_back_to_default_owner(
@@ -2573,7 +2679,7 @@ async def test_label_budget_round_trip(
     )
     mailbox = FakeMailBox([mail_message(raw, uid="100")])
     async with session_factory() as session:
-        spend_before = await todays_spend_usd(session, "email_label_completed")
+        spend_before = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
 
     await poll_mailbox_async(label_settings(), session_factory, mailbox_factory=lambda: mailbox)
 
@@ -2585,7 +2691,7 @@ async def test_label_budget_round_trip(
     cost = label_events[0].detail["cost_usd"]
     assert cost > 0
     async with session_factory() as session:
-        spend_after = await todays_spend_usd(session, "email_label_completed")
+        spend_after = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
     assert spend_after - spend_before == pytest.approx(cost)
     assert len(patched_anthropic.calls) == 1
 
@@ -2617,10 +2723,11 @@ async def test_held_email_spend_counts_toward_label_budget(
     patched_anthropic: FakeAnthropic,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # A held email's label call is billed into the held row's trace, not an
-    # email_label_completed event — the budget gate must count it anyway, or a
-    # stream of held newsletters could run the label pass indefinitely past the
-    # cap. The DB is shared across tests, so only spend DELTAS are asserted.
+    # A held email's label call has no email_label_completed event (its usage
+    # rides in the held row's trace), but it is in the AI spend ledger like any
+    # call, so the budget gate counts it: a stream of held newsletters cannot
+    # run the label pass past the cap. The DB is shared across tests, so only
+    # spend DELTAS are asserted.
     patched_anthropic.email_verdict = "hold"
     patched_anthropic.email_reason = "newsletter blast"
     tag = uuid.uuid4().hex[:8]
@@ -2631,6 +2738,8 @@ async def test_held_email_spend_counts_toward_label_budget(
         attachments=[(f"digest-{tag}.pdf", make_pdf(tag), "application", "pdf")],
     )
     mailbox = FakeMailBox([mail_message(raw, uid="160")])
+    async with session_factory() as session:
+        spend_before = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
 
     await poll_mailbox_async(label_settings(), session_factory, mailbox_factory=lambda: mailbox)
 
@@ -2640,10 +2749,11 @@ async def test_held_email_spend_counts_toward_label_budget(
     assert held_cost > 0
     assert len(patched_anthropic.calls) == 1
     async with session_factory() as session:
-        filed_spend = await todays_spend_usd(session, "email_label_completed")
+        spend_after = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
+    assert spend_after - spend_before == pytest.approx(held_cost)
 
-    # Poll 2, fresh mail. The budget sits ABOVE today's filed (event) spend but
-    # BELOW filed + held spend: the gate binds only if held spend counts.
+    # Poll 2, fresh mail. The budget sits ABOVE today's spend before the held
+    # email but BELOW it after: the gate binds only if held spend counts.
     patched_anthropic.email_verdict = "file"
     patched_anthropic.email_reason = None
     patched_anthropic.noise_markers.append("heldbudget-")  # a labelled poll would flag
@@ -2656,7 +2766,7 @@ async def test_held_email_spend_counts_toward_label_budget(
 
     with caplog.at_level(logging.INFO, logger="library.email_label"):
         await poll_mailbox_async(
-            label_settings(email_label_daily_budget_usd=filed_spend + held_cost / 2),
+            label_settings(email_label_daily_budget_usd=spend_before + held_cost / 2),
             session_factory,
             mailbox_factory=lambda: mailbox_two,
         )
@@ -2818,17 +2928,18 @@ async def test_notify_dropped_integration(
         ],
     )
     mailbox = FakeMailBox([mail_message(raw, uid="122")])
-    recorded: list[tuple[int | None, str | None, list[str | None]]] = []
+    recorded: list[tuple[int | None, int, str | None, list[str | None]]] = []
 
     async def spy_dispatch(
         session_factory_: object,
         owner: int | None,
         *,
+        household_id: int,
         subject: str | None,
         filenames: list[str | None],
         document_url_base: str | None,
     ) -> None:
-        recorded.append((owner, subject, filenames))
+        recorded.append((owner, household_id, subject, filenames))
 
     monkeypatch.setattr(
         "library.email_ingest.dispatch_attachments_dropped_notification", spy_dispatch
@@ -2836,7 +2947,8 @@ async def test_notify_dropped_integration(
 
     summary = await poll_mailbox_async(settings, session_factory, mailbox_factory=lambda: mailbox)
 
-    assert recorded == [(owner_id, f"notify {tag}", ["secret.docx"])]
+    # The push names the household the message was filed into (1, the poll's).
+    assert recorded == [(owner_id, 1, f"notify {tag}", ["secret.docx"])]
     assert summary.attachments_dropped == 1
     assert mailbox.moved == [("122", PROCESSED_FOLDER)]
 
@@ -3001,6 +3113,7 @@ async def test_move_failure_message_retried_without_duplicates_or_repeat_notific
         session_factory_: object,
         owner: int | None,
         *,
+        household_id: int,
         subject: str | None,
         filenames: list[str | None],
         document_url_base: str | None,

@@ -25,18 +25,20 @@ from sqlalchemy.ext.asyncio import (
 from library import jobs
 from library.config import Settings, get_settings
 from library.extraction import repair as repair_module
-from library.extraction.apply import todays_spend_usd
+from library.extraction.apply import EXTRACTION_SPEND_SURFACES
 from library.extraction.repair import (
     REPAIR_PROMPT_VERSION,
     RepairMetadata,
     RepairOutcome,
     maybe_repair_extraction,
 )
+from library.llm.metering import HouseholdBudgetExhausted, instance_spend_today_usd
 from library.models import (
     Document,
     DocumentSource,
     IngestionEvent,
     Kind,
+    LlmSpend,
     ReviewStatus,
     Sender,
 )
@@ -502,24 +504,30 @@ async def test_budget_exhausted_skips_and_counts_repair_spend(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Repair cost counts toward the extraction budget: a prior repair event's
-    cost pushes today's spend over the gate and the next repair skips."""
+    """Repair cost counts toward the extraction budget: a prior repair call's
+    cost in the AI spend ledger pushes today's spend over the gate and the next
+    repair skips."""
     calls = patch_repair(monkeypatch, RuntimeError("must not be called"))
     document_id = await make_doc150_document(
         session_factory, f"repair-budget-{uuid.uuid4().hex[:8]}"
     )
     async with session_factory() as session:
-        spent_before = await todays_spend_usd(session)
+        spent_before = await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
         session.add(
-            IngestionEvent(
+            LlmSpend(
+                household_id=1,
                 document_id=document_id,
-                event="extraction_repair_completed",
-                detail={"cost_usd": 5.0},
+                surface="extraction_repair",
+                model="claude-haiku-4-5",
+                backend="api",
+                status="settled",
+                cost_usd=Decimal(5),
             )
         )
         await session.commit()
-        # The gate's own accounting includes the repair completion event.
-        assert await todays_spend_usd(session) == pytest.approx(spent_before + 5.0)
+        # The gate's own accounting includes the repair surface.
+        spent = await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
+        assert spent == pytest.approx(spent_before + 5.0)
 
     # A budget the extraction events alone would NOT exhaust, but the repair
     # event pushes over.
@@ -535,6 +543,27 @@ async def test_budget_exhausted_skips_and_counts_repair_spend(
     assert skipped[0]["reason"] == "budget"
     assert skipped[0]["spent_usd"] >= spent_before + 5.0
     assert skipped[0]["budget_usd"] == pytest.approx(spent_before + 4.0)
+
+
+async def test_a_household_over_its_cap_skips_repair(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_repair(monkeypatch, HouseholdBudgetExhausted(1, 5.5, 5.0))
+    document_id = await make_doc150_document(
+        session_factory, f"repair-capped-{uuid.uuid4().hex[:8]}"
+    )
+
+    await run_repair(session_factory, document_id, settings)
+
+    events = await get_repair_events(session_factory, document_id)
+    assert events == [
+        (
+            "extraction_repair_skipped",
+            {"reason": "household_budget", "spent_usd": 5.5, "cap_usd": 5.0},
+        )
+    ]
 
 
 async def test_second_run_same_prompt_version_skips_already_repaired(

@@ -18,9 +18,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library import projects as projects_service
-from library.auth.deps import require_admin
 from library.db import get_session
-from library.models import Document, Project, User, document_projects
+from library.models import Document, Project, document_projects
+from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["projects"])
 
@@ -71,7 +71,11 @@ def _out(project: Project, document_count: int) -> ProjectOut:
 
 async def _get_project_or_404(session: AsyncSession, slug: str) -> Project:
     project = (
-        await session.execute(select(Project).where(Project.slug == slug))
+        await session.execute(
+            select(Project).where(
+                Project.household_id == household_of(session), Project.slug == slug
+            )
+        )
     ).scalar_one_or_none()
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
@@ -87,7 +91,10 @@ async def _document_count(session: AsyncSession, project_id: int) -> int:
             Document,
             (Document.id == document_projects.c.document_id) & Document.deleted_at.is_(None),
         )
-        .where(document_projects.c.project_id == project_id)
+        .where(
+            Document.household_id == household_of(session),
+            document_projects.c.project_id == project_id,
+        )
     )
     return (await session.execute(statement)).scalar_one()
 
@@ -104,7 +111,14 @@ async def list_projects(
     archived_ids: set[int] = set()
     if include_archived:
         archived_ids = set(
-            (await session.execute(select(Project.id).where(Project.archived_at.is_not(None))))
+            (
+                await session.execute(
+                    select(Project.id).where(
+                        Project.household_id == household_of(session),
+                        Project.archived_at.is_not(None),
+                    )
+                )
+            )
             .scalars()
             .all()
         )
@@ -127,25 +141,29 @@ async def list_projects(
     status_code=status.HTTP_201_CREATED,
     summary="Create a project",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Your role in this household is viewer"},
         409: {"description": "A project with this slug already exists"},
     },
 )
 async def create_project(
     payload: ProjectCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> ProjectOut:
-    """Create a project; the slug defaults to ``slugify(name)`` and is unique."""
+    """Create a project; the slug defaults to ``slugify(name)`` and is unique in the household."""
     slug = projects_service.slugify(payload.slug or payload.name)
+    household = household_of(session)
     existing = (
-        await session.execute(select(Project).where(Project.slug == slug))
+        await session.execute(
+            select(Project).where(Project.household_id == household, Project.slug == slug)
+        )
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=f"project slug already exists: {slug!r}"
         )
-    project = Project(slug=slug, name=payload.name, description=payload.description)
+    project = Project(
+        household_id=household, slug=slug, name=payload.name, description=payload.description
+    )
     session.add(project)
     await session.commit()
     await session.refresh(project)
@@ -172,7 +190,7 @@ async def get_project(
     response_model=ProjectOut,
     summary="Edit a project",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown project"},
     },
 )
@@ -180,7 +198,6 @@ async def update_project(
     slug: str,
     payload: ProjectUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> ProjectOut:
     """Update name/description and/or toggle archived; the slug never changes."""
     project = await _get_project_or_404(session, slug)
@@ -201,14 +218,13 @@ async def update_project(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a project",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown project"},
     },
 )
 async def delete_project(
     slug: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> None:
     """Hard-delete a project; memberships cascade, documents are untouched."""
     project = await _get_project_or_404(session, slug)

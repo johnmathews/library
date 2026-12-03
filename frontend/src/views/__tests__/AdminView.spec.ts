@@ -61,7 +61,7 @@ import { createKind, listKinds, listSenders } from '@/api/taxonomy'
 import { refreshTaxonomyOptions } from '@/composables/taxonomyOptions'
 import { ApiError } from '@/api/client'
 import AdminView from '../AdminView.vue'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 import { usePageTitle } from '@/composables/usePageTitle'
 
 const systemInfo = {
@@ -197,14 +197,19 @@ function seedDefaults(): void {
   vi.mocked(listFxRates).mockResolvedValue(structuredClone(fxList))
 }
 
-function mountView() {
+/**
+ * Mount as user id 1 ("root"). By default the operator who owns the household
+ * being worked in, as on today's instance, so every tab shows.
+ */
+function mountView(operator = true, role: HouseholdRole | null = 'owner') {
   const auth = useAuthStore()
-  // The current admin user is id 1 ("root").
   auth.user = {
     id: 1,
     username: 'root',
     display_name: 'Root',
-    is_admin: true,
+    is_operator: operator,
+    is_admin: operator,
+    active_household: role === null ? null : { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: [] },
   }
   return mount(AdminView, { global: { stubs: { RouterLink: true } } })
@@ -227,6 +232,32 @@ describe('AdminView', () => {
     const root = wrapper.find('#admin-page')
     expect(root.exists()).toBe(true)
     expect(root.classes().some((cls) => cls.startsWith('max-w-'))).toBe(false)
+  })
+
+  it('shows a household admin only the Metadata tab, and asks for nothing else', async () => {
+    const wrapper = mountView(false, 'admin')
+    await flushPromises()
+    const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
+    expect(labels).toEqual(['Metadata'])
+    expect(wrapper.find('[data-testid="admin-tab-metadata-btn"]').attributes('aria-selected')).toBe(
+      'true',
+    )
+    // The operator's panels are not mounted, so their endpoints are never called.
+    expect(wrapper.find('[data-testid="admin-tab-users"]').exists()).toBe(false)
+    expect(listUsers).not.toHaveBeenCalled()
+    expect(getSystemInfo).not.toHaveBeenCalled()
+    // FX seeding is the operator's: the status shows, the controls do not.
+    expect(wrapper.find('[data-testid="fx-status-EUR"]').text()).toContain('No rate')
+    expect(wrapper.find('[data-testid="fx-fetch-EUR"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="fx-manual-toggle-EUR"]').exists()).toBe(false)
+  })
+
+  it('shows the operator who is only a member the four operator tabs, not Metadata', async () => {
+    const wrapper = mountView(true, 'member')
+    await flushPromises()
+    const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
+    expect(labels).toEqual(['Users', 'Architecture', 'Coverage', 'System'])
+    expect(wrapper.find('[data-testid="admin-tab-metadata"]').exists()).toBe(false)
   })
 
   it('orders the tabs Users · Metadata · Architecture · Coverage · System with Users selected by default', async () => {

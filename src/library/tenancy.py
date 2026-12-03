@@ -31,13 +31,14 @@ writes rows sets one; :data:`STRICT` turns the fallback into an error.
 """
 
 import logging
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
-from sqlalchemy import Connection, event, text
+from sqlalchemy import Connection, event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import Session, SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction, class_mapper
+from sqlalchemy.sql.base import ExecutableOption
 
 from library.db import get_sessionmaker, get_system_engine, get_system_sessionmaker
 
@@ -63,6 +64,21 @@ _SET_HOUSEHOLD = text("SELECT set_config('app.household_id', CAST(:h AS text), t
 
 class NoHouseholdError(RuntimeError):
     """Work that needs a household found none set."""
+
+
+class HouseholdErasingError(RuntimeError):
+    """Work asked for in a household that is being erased (``households.erasing_at`` is set).
+
+    Raised before anything is written: by a job about to start in it, and by
+    adding a member to it. Never on the transient allowlist: the household is
+    not coming back.
+    """
+
+    def __init__(self, household_id: int) -> None:
+        super().__init__(
+            f"household {household_id} is being erased, so nothing new can be done in it"
+        )
+        self.household_id = household_id
 
 
 def _session_household(session: Session) -> int | None:
@@ -117,6 +133,44 @@ def household_context(household_id: int | None) -> Iterator[None]:
         current_household.reset(token)
 
 
+#: The household the open transaction works in, as Postgres has it: ``''`` or
+#: ``NULL`` for none.
+_READ_HOUSEHOLD = text("SELECT current_setting('app.household_id', true)")
+
+
+@asynccontextmanager
+async def transaction_in_household(session: AsyncSession, household_id: int) -> AsyncIterator[None]:
+    """For the block, ``session``'s open transaction works in ``household_id``; then as before.
+
+    For the few writes that must land in a household the request is not
+    working in, inside the request's own transaction so they commit or roll
+    back with it: creating a household and seeding it, adding a member with
+    their recipient, accepting an invite. Row-level security then checks every
+    row against ``household_id``, as for any other write. Sets the Postgres
+    setting (opening a transaction if none is open) and
+    :data:`current_household`, flushes before leaving, and puts both back.
+    ``session.info`` is untouched, so the session's later transactions work
+    where they did. A system session gets only the context variable: it has
+    no household setting to change.
+
+    When the block raises, the setting is left as the block had it: the
+    caller rolls the transaction back, which discards it (it was set with
+    ``set_config(..., true)``), and a transaction that failed in the database
+    could not run the statement that puts it back anyway.
+    """
+    system = bool(session.info.get("system"))
+    previous: str | None = None
+    if not system:
+        await session.connection()
+        previous = (await session.execute(_READ_HOUSEHOLD)).scalar_one_or_none()
+        await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
+    with household_context(household_id):
+        yield
+        await session.flush()
+    if not system:
+        await session.execute(_SET_HOUSEHOLD, {"h": previous or ""})
+
+
 @asynccontextmanager
 async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
     """A session on the app role that works in ``household_id``.
@@ -162,6 +216,92 @@ def require_household() -> int:
             "household_session() or apply_household()"
         )
     return household_id
+
+
+def household_of(session: AsyncSession | Session) -> int:
+    """The household ``session`` works in, for an app query's own household predicate.
+
+    The session's own (``session.info["household_id"]``, set by
+    :func:`apply_household`), else :data:`current_household`: the household
+    the ``after_begin`` listener hands Postgres, so an app filter and
+    row-level security agree. With neither it raises
+    :class:`NoHouseholdError` rather than let a query run unfiltered.
+    """
+    household_id: int | None = session.info.get("household_id")
+    return household_id if household_id is not None else require_household()
+
+
+#: ``pg_advisory_xact_lock(key, household)``: the two-key form, so a lock is
+#: per household. ``CAST``, not ``::integer``: ``text()`` leaves a
+#: ``:param::type`` unbound.
+_HOUSEHOLD_LOCK = text(
+    "SELECT pg_advisory_xact_lock(CAST(:key AS integer), CAST(:household_id AS integer))"
+)
+
+
+async def lock_in_household(
+    session: AsyncSession, key: int, *, household_id: int | None = None
+) -> None:
+    """Take the transaction-scoped advisory lock ``(key, household_id)``.
+
+    Work that must not interleave within one household (two merges into one
+    sender, two seeds of one household) takes it, and work in another
+    household is not held up. Postgres keeps the two-key locks apart from the
+    one-key ones, so ``(key, h)`` never waits on a one-key lock of the same
+    ``key``. Released at commit or rollback.
+
+    ``household_id`` defaults to the session's (:func:`household_of`). Both
+    ``key`` and the household must fit Postgres's ``integer``.
+    """
+    household = household_of(session) if household_id is None else household_id
+    await session.execute(_HOUSEHOLD_LOCK, {"key": key, "household_id": household})
+
+
+async def get_in_household[T](
+    session: AsyncSession,
+    model: type[T],
+    ident: int,
+    *,
+    options: Sequence[ExecutableOption] = (),
+    with_for_update: bool = False,
+) -> T | None:
+    """The ``model`` row with primary key ``ident``, if it is in the household worked in.
+
+    App code loads a household's row by id with this, never with
+    ``session.get``, which has no household filter: row-level security is
+    the floor, and this is the app's own filter on top of it. Another
+    household's row comes back as ``None``, exactly like an id no row has,
+    so a route's 404 does not tell the two apart.
+
+    The household is the session's own (``session.info["household_id"]``,
+    set by :func:`apply_household`), else :data:`current_household`. With
+    neither it raises :class:`NoHouseholdError` rather than load unfiltered.
+
+    Unlike ``session.get`` it always queries, even when the row is already
+    in the session's identity map. ``options`` (loader options such as
+    ``selectinload``) and ``with_for_update`` work as they do for
+    ``session.get``.
+
+    Raises ``TypeError`` for a model with no ``household_id`` column or a
+    primary key of more than one column: calling it on one is a mistake in
+    the caller, not a row to miss.
+    """
+    mapper = class_mapper(model)
+    household_column = mapper.columns.get("household_id")
+    if household_column is None:
+        raise TypeError(f"{model.__name__} has no household_id column")
+    if len(mapper.primary_key) != 1:
+        raise TypeError(f"{model.__name__} has a composite primary key; load it with a query")
+    household_id = household_of(session)
+    statement = (
+        select(model)
+        .where(mapper.primary_key[0] == ident, household_column == household_id)
+        .options(*options)
+    )
+    if with_for_update:
+        statement = statement.with_for_update()
+    result = await session.execute(statement)
+    return result.scalar_one_or_none()
 
 
 def household_id_default() -> int:

@@ -72,10 +72,20 @@ describe('authGuard', () => {
     expect(router.currentRoute.value.name).toBe('login')
   })
 
-  it('redirects non-admins away from an admin-only route', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({ id: 1, username: 'anna', display_name: 'Anna', is_admin: false, preferences: { dashboard_fields: [] } }),
-    )
+  function me(operator: boolean, role: string | null): Response {
+    return jsonResponse({
+      id: 1,
+      username: 'anna',
+      display_name: 'Anna',
+      is_operator: operator,
+      is_admin: operator,
+      active_household: role === null ? null : { id: 1, name: 'Home', role },
+      preferences: { dashboard_fields: [] },
+    })
+  }
+
+  it('redirects a member who is not the operator away from an admin-only route', async () => {
+    fetchMock.mockResolvedValue(me(false, 'member'))
     const router = makeRouter()
 
     await router.push('/admin')
@@ -83,10 +93,17 @@ describe('authGuard', () => {
     expect(router.currentRoute.value.name).toBe('documents')
   })
 
-  it('lets admins reach an admin-only route', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({ id: 2, username: 'root', display_name: 'Root', is_admin: true, preferences: { dashboard_fields: [] } }),
-    )
+  it('lets a household admin reach an admin-only route', async () => {
+    fetchMock.mockResolvedValue(me(false, 'admin'))
+    const router = makeRouter()
+
+    await router.push('/admin')
+
+    expect(router.currentRoute.value.name).toBe('admin')
+  })
+
+  it('lets the operator reach an admin-only route', async () => {
+    fetchMock.mockResolvedValue(me(true, null))
     const router = makeRouter()
 
     await router.push('/admin')

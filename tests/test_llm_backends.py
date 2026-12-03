@@ -74,7 +74,7 @@ async def test_no_override_falls_back_to_the_environment(db_session: AsyncSessio
     """An empty table must behave exactly as the deployed configuration says."""
     settings = _settings(ask_llm_backend="subscription")
 
-    assert await backends.resolve_backend(db_session, "ask", settings) == "subscription"
+    assert await backends.instance_backend(db_session, "ask", settings) == "subscription"
 
 
 async def test_a_stored_override_wins(db_session: AsyncSession, tmp_path: Path) -> None:
@@ -83,7 +83,7 @@ async def test_a_stored_override_wins(db_session: AsyncSession, tmp_path: Path) 
 
     await backends.set_backend(db_session, "ask", "subscription", settings)
 
-    assert await backends.resolve_backend(db_session, "ask", settings) == "subscription"
+    assert await backends.instance_backend(db_session, "ask", settings) == "subscription"
 
 
 async def test_clearing_an_override_restores_the_environment(
@@ -95,7 +95,7 @@ async def test_clearing_an_override_restores_the_environment(
 
     await backends.clear_backend(db_session, "ask")
 
-    assert await backends.resolve_backend(db_session, "ask", settings) == "api"
+    assert await backends.instance_backend(db_session, "ask", settings) == "api"
 
 
 async def test_setting_the_same_surface_twice_updates_in_place(
@@ -111,7 +111,7 @@ async def test_setting_the_same_surface_twice_updates_in_place(
 
     rows = await backends.list_overrides(db_session)
     assert len(rows) == 1
-    assert await backends.resolve_backend(db_session, "ask", settings) == "api"
+    assert await backends.instance_backend(db_session, "ask", settings) == "api"
 
 
 async def test_an_unrecognised_stored_value_degrades_to_the_default(
@@ -122,13 +122,13 @@ async def test_an_unrecognised_stored_value_degrades_to_the_default(
     await db_session.commit()
     settings = _settings(ask_llm_backend="api")
 
-    assert await backends.resolve_backend(db_session, "ask", settings) == "api"
+    assert await backends.instance_backend(db_session, "ask", settings) == "api"
 
 
 async def test_unknown_surfaces_are_rejected(db_session: AsyncSession) -> None:
     settings = _settings()
     with pytest.raises(backends.UnknownSurfaceError):
-        await backends.resolve_backend(db_session, "telepathy", settings)
+        await backends.instance_backend(db_session, "telepathy", settings)
     with pytest.raises(backends.UnknownSurfaceError):
         await backends.set_backend(db_session, "telepathy", "api", settings)
 
@@ -189,7 +189,7 @@ async def test_an_expired_token_with_a_refresh_token_is_still_allowed(
 
     await backends.set_backend(db_session, "ask", "subscription", settings)
 
-    assert await backends.resolve_backend(db_session, "ask", settings) == "subscription"
+    assert await backends.instance_backend(db_session, "ask", settings) == "subscription"
 
 
 # --------------------------------------------------------------------------
@@ -208,7 +208,9 @@ def test_get_reports_every_surface(api_client: TestClient, with_api_key: None) -
     assert surfaces["ask"]["overridden"] is False
     assert surfaces["ask"]["label"]
     assert surfaces["ask"]["description"]
-    assert body["credentials_status"] in {"healthy", "degraded", "unhealthy"}
+    # How the operator's host is set up is the operator's (this user is not).
+    assert body["credentials_status"] is None
+    assert body["credentials_detail"] is None
 
 
 def test_get_names_the_model_each_surface_answers_with(

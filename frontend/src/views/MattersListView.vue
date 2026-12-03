@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
  * Matters index (route `/matters`): lists every business matter with its
- * document count, links each to the matter-filtered dashboard, and — for
- * admins — supports create, rename/hint edit, archive toggle, and delete via
- * the matters REST API. Non-admins get a read-only list.
+ * document count, links each to the matter-filtered dashboard, and supports
+ * create (any member), rename/hint edit, archive toggle, and delete (a
+ * household admin) via the matters REST API. A viewer gets a read-only list.
  *
  * Mirrors ProjectsListView. The one substantive difference: a matter carries a
  * `hint` (not a `description`) — the free text the LLM classifier reads when
@@ -31,7 +31,10 @@ import {
 } from '@/components/app'
 
 const auth = useAuthStore()
-const isAdmin = computed(() => auth.isAdmin)
+// Creating is any member's; editing, archiving and deleting a household
+// admin's (docs/admin.md §1.2.1).
+const canWrite = computed(() => auth.canWrite)
+const isHouseholdAdmin = computed(() => auth.isHouseholdAdmin)
 
 const matters = ref<MatterOption[]>([])
 const loading = ref(true)
@@ -201,7 +204,7 @@ async function confirmDelete(slug: string): Promise<void> {
       </template>
       <template #actions>
         <AppButton
-          v-if="isAdmin && !showCreate"
+          v-if="canWrite && !showCreate"
           variant="primary"
           type="button"
           data-testid="matter-new-button"
@@ -212,7 +215,7 @@ async function confirmDelete(slug: string): Promise<void> {
       </template>
     </PageHeader>
 
-    <!-- Create form (admins only). -->
+    <!-- Create form (members and above). -->
     <form
       v-if="showCreate"
       data-testid="matter-create-form"
@@ -361,7 +364,7 @@ async function confirmDelete(slug: string): Promise<void> {
             </p>
           </div>
 
-          <div v-if="isAdmin" class="flex flex-wrap items-center gap-2 shrink-0">
+          <div v-if="isHouseholdAdmin" class="flex flex-wrap items-center gap-2 shrink-0">
             <AppButton
               variant="secondary"
               size="sm"

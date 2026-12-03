@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import (
 
 from library.config import Settings, get_settings
 from library.docx import DOCX_MIME
-from library.markdown import apply as markdown_apply
+from library.llm import metering
 from library.markdown.apply import apply_markdown
 from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
 
@@ -111,12 +111,12 @@ async def get_pages(
 
 
 def _forbid_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make any AsyncAnthropic construction an immediate test failure."""
+    """Make building an Anthropic client an immediate test failure."""
 
     def _boom(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("AsyncAnthropic must not be constructed for born-digital markdown")
+        raise AssertionError("no Anthropic client may be built for born-digital markdown")
 
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _boom)
+    monkeypatch.setattr(metering, "new_anthropic_client", _boom)
 
 
 @pytest.mark.parametrize("mime_type", ["text/markdown", "text/plain", DOCX_MIME])

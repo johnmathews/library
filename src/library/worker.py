@@ -13,7 +13,7 @@ import logging
 
 from library.config import Settings, get_settings
 from library.consume import ConsumeHouseholdError, ConsumeWatcher
-from library.db import get_sessionmaker
+from library.db import DatabaseRoleError, check_database_roles, get_sessionmaker
 from library.jobs import job_app
 from library.telemetry import configure_logging
 
@@ -61,9 +61,19 @@ async def run_worker_with_consume(settings: Settings) -> None:
 
 
 def main() -> None:
-    """Open the job app and run the worker (plus watcher) until interrupted."""
+    """Open the job app and run the worker (plus watcher) until interrupted.
+
+    First the database role check (docs/deployment.md §1.1.3): a worker whose
+    app role bypasses row-level security, or whose system role does not, exits
+    with status 1 before taking a job.
+    """
     configure_logging(logging.INFO)
     settings = get_settings()
+    try:
+        asyncio.run(check_database_roles(settings))
+    except DatabaseRoleError as error:
+        logger.critical("%s", error)
+        raise SystemExit(1) from None
     if settings.consume_dir is None:
         with job_app.open():
             job_app.run_worker(

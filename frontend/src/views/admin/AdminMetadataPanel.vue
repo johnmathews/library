@@ -39,6 +39,7 @@ import {
   type KindOption,
   type SenderOption,
 } from '@/api/taxonomy'
+import { useAuthStore } from '@/stores/auth'
 import TaxonomyCrudPanel from './TaxonomyCrudPanel.vue'
 import type { TaxonomyDescriptor, TaxonomyMergeTarget } from './taxonomyCrud'
 
@@ -191,6 +192,9 @@ async function confirmNormalize(): Promise<void> {
 // Conversion needs one fx_rates row per currency; this subsection seeds them.
 // A "Fetch rate" button pulls the live USD-per-unit rate; if the provider is
 // down or lacks the code, a manual-entry fallback lets the admin type a rate.
+// Seeding is the operator's (every household converts through the same
+// rates), so the Fetch/Refresh/Enter-manually controls show only for them.
+const auth = useAuthStore()
 const fxRates = ref<FxRateStatus[]>([])
 const fxLoading = ref(false)
 const fxLoaded = ref(false)
@@ -268,6 +272,9 @@ watch(
     if (!currenciesLoaded.value && !currenciesLoading.value) void loadCurrencies()
     if (!fxLoaded.value && !fxLoading.value) void loadFxRates()
   },
+  // Immediate: the panel may mount already active (Metadata is the only tab a
+  // household admin sees, so it opens selected).
+  { immediate: true },
 )
 </script>
 
@@ -473,6 +480,7 @@ watch(
                   <AppBadge colour="green">Rate {{ fx.rate_to_base }}</AppBadge>
                   <span class="text-ink-secondary">as of {{ fx.as_of }}</span>
                   <button
+                    v-if="auth.isOperator"
                     type="button"
                     :data-testid="`fx-fetch-${fx.code}`"
                     class="text-brand hover:underline disabled:opacity-50"
@@ -489,6 +497,7 @@ watch(
                 >
                   <AppBadge colour="yellow">No rate</AppBadge>
                   <button
+                    v-if="auth.isOperator"
                     type="button"
                     :data-testid="`fx-fetch-${fx.code}`"
                     class="font-medium text-brand hover:underline disabled:opacity-50"
@@ -498,6 +507,7 @@ watch(
                     {{ fxBusyCode === fx.code ? 'Fetching…' : 'Fetch rate' }}
                   </button>
                   <button
+                    v-if="auth.isOperator"
                     type="button"
                     :data-testid="`fx-manual-toggle-${fx.code}`"
                     class="text-brand hover:underline"

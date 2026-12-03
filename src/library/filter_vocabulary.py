@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.models import Facet, FacetValue, Kind, Matter, Project, Tag
 from library.search import DocumentFilters
 from library.structured_query import CONCEPT_TO_KIND
+from library.tenancy import household_of
 
 
 @dataclass(frozen=True)
@@ -37,11 +38,18 @@ async def unknown_filter_values(
     session: AsyncSession, filters: DocumentFilters
 ) -> UnknownFilterValues:
     """The kind, tag, project, matter, facet key and facet value in ``filters``
-    that the archive does not have."""
+    that the household's archive does not have.
+
+    Each lookup is limited to the household the session works in: a value
+    only another household has is unknown here.
+    """
+    household = household_of(session)
     kind: str | None = None
     suggestion: str | None = None
     if filters.kind_slug is not None:
-        known_kind = await session.scalar(select(Kind.id).where(Kind.slug == filters.kind_slug))
+        known_kind = await session.scalar(
+            select(Kind.id).where(Kind.household_id == household, Kind.slug == filters.kind_slug)
+        )
         if known_kind is None:
             kind = filters.kind_slug
             suggestion = CONCEPT_TO_KIND.get(kind.strip().lower())
@@ -53,14 +61,20 @@ async def unknown_filter_values(
     ):
         if not slugs:
             continue
-        known = set((await session.scalars(select(model.slug).where(model.slug.in_(slugs)))).all())
+        known = set(
+            (
+                await session.scalars(
+                    select(model.slug).where(model.household_id == household, model.slug.in_(slugs))
+                )
+            ).all()
+        )
         others.extend(f"unknown {label} '{slug}'" for slug in slugs if slug not in known)
     if filters.facets:
         pairs = (
             await session.execute(
                 select(Facet.key, FacetValue.key)
                 .outerjoin(FacetValue, FacetValue.facet_id == Facet.id)
-                .where(Facet.key.in_(list(filters.facets)))
+                .where(Facet.household_id == household, Facet.key.in_(list(filters.facets)))
             )
         ).all()
         facets = {facet for facet, _ in pairs}

@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-11-07 (§3 rewritten: the CLI offers only library's tools — `tools=[]`, `strict_mcp_config=True`, `skills=[]` — closing access to the claude.ai account's connectors and cutting the fixed cost of a call from ~100k tokens to a few hundred; §3.3: subscription cost is the API rate card applied to the token split, 1-hour cache writes at 2x). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to §3 and §7's tool note. §3.1 figures are live calls from the production container, before and after the lockdown options; the after-lockdown tool list is asserted against the real bundled CLI by `tests/test_llm_subscription_cli.py`, seen red against the old options. §3.1.1 is read from `ask_turns` and the `library_ask_tokens_total` counter, which agreed to the token. §3.3's weights are pinned by `tests/test_ask_backend.py::test_a_subscription_turn_is_priced_by_the_api_rate_card_for_its_split`, seen red first.
+**Status:** active. **Last updated:** 2026-12-03 (§9.3: household 1 starts with a $50 cap of its own. Earlier the same day: §2.1 and §4.1: the backend tab is the operator's, in Admin, and a household reads only which backend answers it; an empty API key counts as none. Earlier the same day: new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the household 1 sentence of §9.3 read against migration 0060, with its three tests in `tests/test_migrations.py` run. Earlier the same day: partial, scoped to §2.1, §4.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -35,6 +35,31 @@ outputs:
 | --- | --- | --- |
 | `ask` tool loop + thread titles | `LIBRARY_ASK_LLM_BACKEND` | `subscription` |
 
+### 2.1 Which households may use it
+
+The subscription is the operator's own Claude login. Anthropic's terms do not
+let it serve other people: "Anthropic does not permit third-party developers
+to ... route requests through Free, Pro, Max, or Ultra plan credentials on
+behalf of their users" ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
+So a surface set to `subscription` uses it only in a
+household the operator allowed, `households.allow_subscription`; everywhere
+else it uses `api`, the instance's API key (`resolve_backend` in
+`llm/backends.py`).
+
+- Household 1, the operator's own, is allowed by migration 0058. No other
+  household is, until the operator says so:
+
+  ```console
+  library household subscription --household 7 --allow   # or --deny
+  ```
+
+- A household without it, on an instance with no API key, gets Ask's `503`
+  (api.md §1.11). It never falls back to the subscription.
+- A household's members read which backend answers them and whether their
+  household may use the subscription (`GET /api/settings/llm-backends`); the
+  operator's Admin → LLM backend shows the instance's setting (api.md
+  §1.10.8).
+
 There were two until 2026-08-31: `series_insight` (`LIBRARY_SERIES_INSIGHT_LLM_BACKEND`,
 defaulting to `api`) generated the one-line description shown above a legacy
 series chart, and it went with the rest of the series stack. **The mechanism did
@@ -44,8 +69,11 @@ cost of making another surface switchable — the table is one row long because
 only one surface qualifies today, not because the layer collapsed into a
 single-purpose switch.
 
+Whichever backend answers, the call is metered the same way and counts
+against the household's monthly cap (§9).
+
 That value is a **default**, not the control. An admin changes the live value in
-**Settings → LLM backend** (§4), which takes effect on the next request without
+**Admin → LLM backend** (§4), which takes effect on the next request without
 a restart. Nothing may read `settings.ask_llm_backend` to decide a live request
 — call `library.llm.backends.resolve_backend` instead.
 
@@ -197,7 +225,7 @@ refuse to switch a surface onto a backend that cannot authenticate.
    right.
 
 3. **Nothing else is needed to *enable* it** — `ask` ships defaulting to
-   `subscription`. To change a surface later, use Settings → LLM backend (§4.1)
+   `subscription`. To change a surface later, use Admin → LLM backend (§4.1)
    rather than editing `.env`; a stored override wins over the environment.
 
 4. **Verify** — `/healthz` reports credential status whenever a surface uses
@@ -210,18 +238,20 @@ refuse to switch a surface onto a backend that cannot authenticate.
    `claude_credentials: "healthy"` means the next call will authenticate. Then
    ask a real question, because health checks the credentials, not the path.
 
-### 4.1 Changing a backend later (Settings → LLM backend)
+### 4.1 Changing a backend later (Admin → LLM backend)
 
 The live value is an admin-editable instance setting, stored in
 `instance_settings` and resolved per request — so a change applies to the next
 question with no restart and no redeploy.
 
-**Settings → LLM backend** shows, for each switchable surface, the backend in
+**Admin → LLM backend** shows, for each switchable surface, the backend in
 force, whether it overrides the deployed default, and what that default is. It
 also shows whether an API key is configured and the subscription credential
 status, so you can tell *before* switching whether the target backend would
-work. Any signed-in user can read the tab — it explains why Ask behaves as it
-does; only an admin sees editable controls.
+work. The tab is in the Admin view and reads `GET /api/admin/llm-backends`,
+the instance's setting, which only the operator may read or change. A
+household's members read which backend answers *them* (the Ask composer shows
+it), without the credential status or the instance's setting.
 
 - Changing a surface: pick a backend from its dropdown. If the chosen backend
   cannot authenticate the API returns `409` and the tab shows the reason (e.g.
@@ -414,7 +444,206 @@ titles included.
 ## 8. Licensing
 
 Anthropic's consumer subscription terms cover use through the Claude apps and
-Claude Code. Using a subscription as the billing backend for a self-hosted
-service is not clearly within them. This is flagged, not resolved — check the
-current terms if it matters to you. It is a reason to keep the batch pipeline on
+Claude Code, and they do not let a subscription serve other people's requests.
+That is why the subscription reaches only the households the operator allowed
+(§2.1), household 1 by default, and every other household runs on an API key
+under the Commercial Terms. It is a reason to keep the batch pipeline on
 metered API billing quite apart from the technical ones in §2 and §3.
+
+## 9. The spend ledger and household caps
+
+Every model call, on either backend, goes through one wrapper,
+`src/library/llm/metering.py`. Nothing else constructs an Anthropic client,
+calls `metering.new_anthropic_client`, reaches past a metered client to its
+bare one (`client.inner.messages`) or calls the Agent SDK's `query()`;
+`tests/test_every_llm_call_site_metered.py` reads every module under `src/`
+and `scripts/` and fails on any of those.
+
+### 9.1 The ledger
+
+`llm_spend` holds one row per call:
+
+- the household, the user (when a person asked), the document (when there is
+  one), the **surface** (below), the model and the backend;
+- the input, output, cache-read and cache-write token counts;
+- `reserved_usd`, the estimate held while the call runs, and `cost_usd`, what
+  the call cost once it answered;
+- `status`: `reserved`, `settled` or `released`;
+- `estimated`: true when `cost_usd` is the reservation's estimate rather than
+  an answer's usage (the sweep charged it, or the answer carried no usage;
+  §9.2);
+- `backfilled`: true only for the rows migration 0057 copied from the older
+  records (§9.6).
+
+A row holds no content: no prompt, question, answer, title or filename.
+`household_id` has no foreign key, so when a household is erased its rows stay,
+with the household's id (`SURVIVES_ERASURE` in `households/erase.py`). The
+user and the document are `ON DELETE SET NULL`. Row-level security binds it as
+it binds every household table; the `eval` rows (no household) are written on
+the system role.
+
+The surfaces:
+
+| Surface | What calls the model |
+| --- | --- |
+| `extraction` | metadata extraction, and its escalation |
+| `extraction_repair` | the fill-only repair pass over the markdown layer |
+| `markdown` | page-image markdown generation |
+| `facet_label` | the facet labeller |
+| `matter_classifier` | filing a document into matters |
+| `email_label` | labelling an email's attachments and deciding file or hold |
+| `chart_draft` | drafting a chart rule from a question |
+| `amount_backfill` | `library backfill-amounts` |
+| `ask` | the Ask tool loop |
+| `ask_title` | naming a new Ask conversation, and `scripts/backfill_ask_titles.py` |
+| `eval` | the extraction judge (`library eval-extractions`), `eval-disclosure`, `eval-recall` and `scripts/record_golden_extractions.py`; no household |
+
+### 9.2 One call: reserve, call, settle
+
+1. **Reserve.** In one transaction holding
+   `pg_advisory_xact_lock(LEDGER_KEY, household)`, the wrapper adds the
+   household's month-to-date spend (settled `cost_usd` plus open
+   `reserved_usd`) to an estimate for this call. Over the cap, it raises
+   `HouseholdBudgetExhausted` and **the model is never called**. Otherwise it
+   writes a `reserved` row and commits, so every other worker sees the
+   reservation before the call starts. The estimate is the model's price for
+   `max_tokens` of output plus the request's text at four characters a token,
+   1,600 tokens for each image and 3,000 for each page of a PDF (5,000 when
+   its pages cannot be counted). A subscription run takes no `max_tokens`: it
+   is estimated at 4,096 output tokens and its whole input for each of its
+   `max_turns` turns.
+2. **Call.** The request goes out.
+3. **Settle.** The cost comes from the response's `usage`, priced from
+   `MODEL_PRICING_USD_PER_MTOK` with the same cache weights as §3.3. The
+   wrapper reads `usage` from the HTTP response itself, before the SDK parses
+   the body, so a call that was billed and whose output then failed to parse
+   (`messages.parse` raising a validation error) still records its cost.
+4. **Release.** A call that gets no answer (a network error, an error status)
+   marks its row `released` and costs nothing.
+
+An answer that carries no `usage` is charged its estimate (`estimated`), and
+the wrapper logs a warning naming the surface and the row, never the content.
+A subscription run that breaks before its result message (which carries the
+run's total) is settled from the usage of the turns it already answered, each
+API message counted once; from its estimate when those carry none; and
+released only when it answered nothing.
+
+The ledger is written in short sessions of its own, never the caller's, so its
+commits never commit the caller's work. Each write is shielded from
+cancellation: an Ask request whose client went away, or a worker shutting down
+and cancelling its task (more than once), still leaves the row settled or
+released, and the cancellation then goes on.
+
+A subscription call (§1) is reserved and settled the same way, for the
+API-equivalent cost of its tokens (§3.3), with `backend` set to
+`subscription`. Caps apply to it exactly as to the API.
+
+How long a call can take, and so how long a reservation lives:
+
+| | Bound |
+| --- | --- |
+| An API call | 600 s per attempt (`API_TIMEOUT_S`), 2 retries (`API_MAX_RETRIES`), set on the client; 31 minutes with the back-off |
+| A subscription run | stopped after 20 minutes (`AGENT_RUN_TIMEOUT`), every turn included; the run then fails as Ask's other subscription errors do (`503`) |
+| A reservation (`RESERVATION_TTL`) | the longer of the two, plus 5 minutes: 36 minutes |
+
+A reservation still `reserved` after that belongs to a call that died with its
+worker, or whose settle could not be written. The periodic task
+`sweep_llm_reservations` (docs/jobs-and-notifications.md §1.2.3) settles it at
+its estimate, marked `estimated`: the call may well have been billed, so it
+keeps counting against the cap and the daily budgets rather than costing
+nothing. A call that does answer after that settles its row at its real cost.
+`tests/test_llm_metering.py` ties the TTL to the timeout and retries, so they
+cannot drift apart.
+
+### 9.3 The monthly cap
+
+Each household has a cap per calendar month (UTC): `households.monthly_ai_cap_usd`
+when the operator set one, else `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`
+(docs/deployment.md). The operator's household, household 1, starts with a cap
+of $50 of its own (migration 0060), because it already had a month of spend
+when caps arrived; every other household starts on the setting. Setting a
+household's cap very high turns it off for that household. One household reaching its cap stops only that household's
+calls; the others carry on.
+
+Over the cap:
+
+- **Background work skips the call** and records why. Extraction, its repair
+  pass and markdown record `extraction_skipped`, `extraction_repair_skipped`
+  and `markdown_skipped`, and facet labelling and matter classification
+  `facet_labelling_skipped` and `matter_classification_skipped`, each with
+  `{"reason": "household_budget", "spent_usd": …, "cap_usd": …}`; the email
+  labeller keeps every attachment and files the email, as for its daily
+  budget. The document still reaches `indexed`.
+- **An escalation refused by the cap keeps the first result.** When
+  extraction's first call answered with low confidence and the escalation is
+  refused, the first call's metadata is applied, the document is set to
+  `needs_review`, `extraction_completed` carries `escalation_refused`, and an
+  `extraction_escalation_skipped` event records the refusal. Only when the
+  first call left nothing usable (its output did not parse) is the extraction
+  skipped; that call's cost stays in the ledger.
+- **Markdown refused part-way re-pays.** A document whose pages go to the
+  model in several batches and is refused after the first keeps those
+  batches' cost in the ledger but writes no pages (a partial markdown layer
+  would be stamped as done); a later run generates every page again.
+- **The daily backfill** (when `LIBRARY_BUDGET_BACKFILL_ENABLED` is on)
+  re-queues the extraction and markdown skips, and the matter classification
+  skips (`classify_document_matters`), once the household is under its cap
+  again. Facet labelling and the repair pass are not re-queued: neither has a
+  job of its own, and re-running them would re-pay the extraction or markdown
+  they follow. `library label-archive --household N` labels every document
+  that has no labels.
+- **The operator's backfill commands** (`library backfill-amounts`, `library
+  label-archive`) stop calling for a household at its first refusal, and
+  print one line with the cap, the month's spend and the date it resets.
+  `backfill-amounts` runs across households and bills each document to its
+  own.
+- **Ask and chart drafting answer `429`** with the body below, when the cap
+  refuses their first call. A title call refused after the answer keeps the
+  placeholder title, and the log line names the cap.
+- **An Ask turn the cap stops part-way stands.** Its first call has read the
+  archive and been paid for, so when the cap refuses a later call of the tool
+  loop, the turn ends there with an answer that opens `I had to stop before I
+  could finish this answer.` and goes on with the cap's message. It is saved
+  with the cost of the calls it made, it cites nothing, and no title call
+  follows it. A turn on the subscription is reserved as one call before it
+  starts, so the cap stops it only before it begins.
+
+  The body:
+
+  ```json
+  {
+    "detail": "This household has used its AI budget for this month ($5.02 of $5.00). It starts again on the 1st; the operator can raise it.",
+    "code": "household_ai_budget_exhausted"
+  }
+  ```
+
+### 9.4 The instance's daily budgets
+
+`LIBRARY_EXTRACTION_DAILY_BUDGET_USD`, `LIBRARY_MARKDOWN_DAILY_BUDGET_USD`,
+`LIBRARY_EMAIL_LABEL_DAILY_BUDGET_USD` and
+`LIBRARY_MATTER_CLASSIFICATION_DAILY_BUDGET_USD` stay as the operator's circuit
+breaker across every household. They now read the ledger: today's (UTC) spend
+on their surfaces, settled plus reserved, in every household, through the
+function `llm_spend_today(surfaces)` (`SECURITY DEFINER`, owned by
+`library_system`, callable by `library_app`), so a household's session can read
+the instance's total without seeing any household's rows. A budget skip still
+records `{"reason": "budget"}`.
+
+### 9.5 Reading it
+
+- `GET /api/household/ai-usage` (a member or above): the household's month to
+  date, settled and reserved, its cap, and the spend by surface
+  (docs/api.md §1.26.6).
+- `GET /api/admin/ai-usage` (the operator): every household's month, erased
+  households included, and the `eval` spend.
+- `PATCH /api/admin/households/{household_id}/ai-cap` (the operator): set a
+  household's cap, or `null` for the default.
+
+### 9.6 The rows from before the ledger
+
+Migration 0057 copies the current month's spend from where it was recorded
+before: the `cost_usd` of the completion events in `ingestion_events`, the
+label usage in `held_emails.trace` and `ask_turns.cost_usd` (an Ask turn's
+row carries its title call too). Each becomes a `settled` row with
+`backfilled = true`. A cost of 0, and spend from earlier months, are not
+copied.

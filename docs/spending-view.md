@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-11-22 (§4: empty periods stay on the axis with a stub; y ticks as money; band order and the whole-bar tooltip; the chart's text sizes; §7: the stub's colour). Earlier entries are in this file's history.
-**Last verified:** 2026-11-22 — method: partial, scoped to the chart paragraphs of §4 and to §7. Read `SpendingChart.vue`, `spending/periods.ts`, `spending/palette.ts` (band order) and `spending/money.ts` (`formatTick`) and their specs in the working tree. Other sections were not re-checked.
+**Status:** active. **Last updated:** 2026-12-03 (§3: the AI budget banner when a draft answers `429`). Earlier, 2026-11-22 (§4: empty periods stay on the axis with a stub; y ticks as money; band order and the whole-bar tooltip; the chart's text sizes; §7: the stub's colour). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §3's AI budget paragraph read against `AiBudgetBanner.vue` and `QuestionDraft.vue` at commit `137ee43` (the frontend's household pages, not yet on main) and the `429` of `api/spending.py`. Before that the same day, partial, scoped to the covered `api/spending.py` change: the chart, spend-lines and footer routes now load and list only the caller's household's rows, and a rename onto a name the household uses is a 409 again rather than a 500. No response shape changed, so nothing in this file did. Ran `tests/test_api_spending.py`. Earlier, 2026-11-22: partial, scoped to the chart paragraphs of §4 and to §7. Other sections were not re-checked.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -81,6 +81,12 @@ translation, the rule left over would match *every* row in the archive — so
 previewing it would answer a narrow question with your total spending, which
 is the most confidently wrong answer this feature could give. It shows you
 nothing instead, and tells you which words it did not recognise.
+
+Drafting asks Claude, so it counts against the household's monthly AI budget
+([llm-backends.md §9.3](llm-backends.md)). When that is used up the draft
+answers `429`, and the view shows an **AI budget used** banner with the
+server's message (what was spent, and when it starts again) instead of a form
+error. A member or above also gets a link to the household's AI usage tab.
 
 ## 4. The workspace (`/charts/:id`)
 

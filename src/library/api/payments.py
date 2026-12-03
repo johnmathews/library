@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.db import get_session
 from library.models import AmountKind, Document
 from library.money.payments import add_override, payment_group, payment_id_for
+from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["payments"])
 
@@ -61,13 +62,15 @@ async def _require_both_exist(session: AsyncSession, doc_a: int, doc_b: int) -> 
     ``IntegrityError`` (a 500). These endpoints are the only way to correct
     payment identity, so a routine operator mistake must get a 404, not a
     crash. A soft-deleted document is treated as absent, same as everywhere
-    else in this API.
+    else in this API, and so is another household's.
     """
     found = (
         (
             await session.execute(
                 select(Document.id).where(
-                    Document.id.in_((doc_a, doc_b)), Document.deleted_at.is_(None)
+                    Document.id.in_((doc_a, doc_b)),
+                    Document.household_id == household_of(session),
+                    Document.deleted_at.is_(None),
                 )
             )
         )
@@ -89,7 +92,14 @@ async def _refuse_mixed_sign(session: AsyncSession, doc_a: int, doc_b: int) -> N
     a group holding both +X and -X has no defined contribution to a total.
     """
     rows = (
-        (await session.execute(select(Document.amount_kind).where(Document.id.in_((doc_a, doc_b)))))
+        (
+            await session.execute(
+                select(Document.amount_kind).where(
+                    Document.id.in_((doc_a, doc_b)),
+                    Document.household_id == household_of(session),
+                )
+            )
+        )
         .scalars()
         .all()
     )
@@ -117,7 +127,7 @@ async def _payment_body(session: AsyncSession, document_id: int) -> PaymentOut:
                 Document.amount_kind,
                 Document.reference,
             )
-            .where(Document.id.in_(ids))
+            .where(Document.id.in_(ids), Document.household_id == household_of(session))
             .order_by(Document.id)
         )
     ).all()
@@ -168,6 +178,11 @@ async def split_payment(
 async def list_duplicates(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> DuplicatesOut:
+    """The household's payments documented more than once.
+
+    ``payments`` answers for the household the session works in (migration
+    0051), so this adds no household predicate of its own.
+    """
     result = await session.execute(
         text(
             "SELECT payment_id, array_agg(document_id ORDER BY document_id) AS ids, "

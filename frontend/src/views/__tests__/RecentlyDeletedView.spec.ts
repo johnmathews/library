@@ -5,6 +5,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import RecentlyDeletedView from '../RecentlyDeletedView.vue'
 import type { DeletedDocumentItem, DeletedDocumentListResponse } from '@/api/documents'
 import { useFlashStore } from '@/stores/flash'
+import { ApiError } from '@/api/client'
 
 vi.mock('@/api/documents', () => ({
   listDeletedDocuments: vi.fn(),
@@ -193,6 +194,22 @@ describe('RecentlyDeletedView', () => {
 
     expect(w.findAll('[data-testid="doc-card"]')).toHaveLength(1)
     expect(w.find('[data-testid="flash-banner"]').text()).toContain('could not be deleted')
+  })
+
+  it('shows the server refusal when permanent delete needs a household admin', async () => {
+    const refusal =
+      'Library refused "Permanently delete a soft-deleted document": in this household ' +
+      'that needs the admin role or higher, and yours is member.'
+    listMock.mockResolvedValue(listBody([makeItem()]))
+    purgeMock.mockRejectedValue(new ApiError(403, refusal))
+    const w = await mountView()
+
+    await w.find('[data-testid="purge-12"]').trigger('click')
+    await w.find('[data-testid="confirm-accept"]').trigger('click')
+    await flushPromises()
+
+    expect(w.findAll('[data-testid="doc-card"]')).toHaveLength(1)
+    expect(w.find('[data-testid="flash-banner"]').text()).toContain(refusal)
   })
 
   it('renders the empty state when nothing is deleted', async () => {

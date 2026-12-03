@@ -304,7 +304,7 @@ async def test_get_document_file_non_utf8_text_is_a_blob(
     exact bytes in a blob resource, not as text with replacement characters."""
     content = "Caf\u00e9 cr\u00e8me, r\u00e9sum\u00e9\n".encode("latin-1")
     sha = hashlib.sha256(content).hexdigest()
-    store(content)
+    store(content, household_id=1)
     document_id = await _seed_document(
         api_database_url, "mcp-file-latin1", sha256=sha, mime_type="text/plain"
     )
@@ -322,7 +322,7 @@ async def test_get_document_file_roundtrip(
     plus the metadata part; the bytes are not repeated in the metadata."""
     content = b"%PDF-1.4 mcp file roundtrip " + bytes(range(256))
     sha = hashlib.sha256(content).hexdigest()
-    store(content)
+    store(content, household_id=1)
     document_id = await _seed_document(
         api_database_url, "mcp-file-pdf", sha256=sha, original_filename="verzekering.pdf"
     )
@@ -352,9 +352,9 @@ async def test_get_document_file_searchable_pdf_variant(
 ) -> None:
     content = b"original bytes for searchable variant test"
     sha = hashlib.sha256(content).hexdigest()
-    store(content)
+    store(content, household_id=1)
     pdf_bytes = b"%PDF-1.4 searchable layer"
-    (derived_dir(sha) / SEARCHABLE_PDF_NAME).write_bytes(pdf_bytes)
+    (derived_dir(sha, household_id=1) / SEARCHABLE_PDF_NAME).write_bytes(pdf_bytes)
     document_id = await _seed_document(
         api_database_url,
         "mcp-file-searchable",
@@ -389,7 +389,7 @@ async def test_get_document_file_image_returns_image_content(
     png = b"\x89PNG\r\n\x1a\n mcp image block"
     tiff = b"II*\x00 mcp tiff resource"
     for content in (png, tiff):
-        store(content)
+        store(content, household_id=1)
     png_id = await _seed_document(
         api_database_url,
         "mcp-file-png",
@@ -453,8 +453,10 @@ async def test_file_result_includes_download_url(
     on ``public_base_url``; ``null`` when that is not configured."""
     content = b"%PDF-1.4 download url test"
     sha = hashlib.sha256(content).hexdigest()
-    store(content)
-    (derived_dir(sha) / SEARCHABLE_PDF_NAME).write_bytes(b"%PDF-1.4 searchable download")
+    store(content, household_id=1)
+    (derived_dir(sha, household_id=1) / SEARCHABLE_PDF_NAME).write_bytes(
+        b"%PDF-1.4 searchable download"
+    )
     document_id = await _seed_document(
         api_database_url, "mcp-file-url", sha256=sha, searchable_pdf=True
     )
@@ -483,7 +485,7 @@ async def test_get_document_file_size_cap(
     at_cap = b"%PDF-1.4 " + b"y" * (TWO_MB - 9)
     assert (len(over), len(at_cap)) == (TWO_MB + 1, TWO_MB)
     for content in (over, at_cap):
-        store(content)
+        store(content, household_id=1)
     over_id = await _seed_document(
         api_database_url, "mcp-file-over", sha256=hashlib.sha256(over).hexdigest()
     )
@@ -513,7 +515,7 @@ async def test_get_document_file_over_cap_without_public_url_says_web_app(
 ) -> None:
     """With no link to give, the note sends the user to the web app."""
     over = b"%PDF-1.4 " + b"z" * TWO_MB
-    store(over)
+    store(over, household_id=1)
     document_id = await _seed_document(
         api_database_url, "mcp-file-over-nourl", sha256=hashlib.sha256(over).hexdigest()
     )
@@ -531,7 +533,7 @@ async def test_get_document_file_missing_variant(
     """A searchable PDF that was never produced, or an original that is gone
     from disk, is a tool error, not an empty result."""
     content = b"original bytes without a searchable variant"
-    store(content)
+    store(content, household_id=1)
     document_id = await _seed_document(
         api_database_url,
         "mcp-missing-variant",

@@ -21,8 +21,13 @@ from claude_agent_sdk.types import (
     UserMessage,
 )
 
-from library.llm import subscription
+from library.llm import metering, subscription
+from library.llm.metering import Meter, Surface
 from library.llm.subscription import SubscriptionBackendError, Usage
+
+#: These test the transport: the meter records nothing, so no database is needed.
+#: Metering a run is ``tests/test_llm_metering.py``'s.
+UNRECORDED = Meter(Surface.EVAL, recorded=False)
 
 
 def _assistant(*blocks: Any) -> AssistantMessage:
@@ -50,7 +55,10 @@ def _result(
 
 
 def _stub_query(monkeypatch: pytest.MonkeyPatch, messages: list[Message]) -> list[dict[str, Any]]:
-    """Replace ``query`` with a stub yielding ``messages``; record its kwargs."""
+    """Replace the Agent SDK's ``query``, called through metering, with a stub.
+
+    Records its kwargs.
+    """
     seen: list[dict[str, Any]] = []
 
     def fake_query(*, prompt: Any, options: Any, **_: Any) -> AsyncIterator[Message]:
@@ -61,7 +69,7 @@ def _stub_query(monkeypatch: pytest.MonkeyPatch, messages: list[Message]) -> lis
 
         return gen()
 
-    monkeypatch.setattr(subscription, "query", fake_query)
+    monkeypatch.setattr(metering, "query", fake_query)
     return seen
 
 
@@ -212,7 +220,7 @@ async def test_usage_counts_the_model_calls_the_cli_made(
     _stub_query(monkeypatch, [_assistant(TextBlock(text="a")), _result(num_turns=3)])
 
     out = await subscription.text_call(
-        config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
     )
 
     assert out.usage.model_calls == 3
@@ -237,7 +245,11 @@ async def test_text_call_returns_text_and_usage(
     )
 
     result = await subscription.text_call(
-        config_dir=tmp_path, model="claude-haiku-4-5", system_prompt="sys", prompt="describe"
+        meter=UNRECORDED,
+        config_dir=tmp_path,
+        model="claude-haiku-4-5",
+        system_prompt="sys",
+        prompt="describe",
     )
 
     assert result.text == "Quarterly gas bills from Octopus."
@@ -252,7 +264,9 @@ async def test_error_result_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
 
     with pytest.raises(SubscriptionBackendError, match="CLI exited 1"):
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )
 
 
 async def test_error_is_raised_after_the_stream_is_drained(
@@ -279,10 +293,12 @@ async def test_error_is_raised_after_the_stream_is_drained(
 
         return gen()
 
-    monkeypatch.setattr(subscription, "query", fake_query)
+    monkeypatch.setattr(metering, "query", fake_query)
 
     with pytest.raises(SubscriptionBackendError, match="boom"):
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )
 
     assert drained, "the SDK stream must be drained before the failure is raised"
 
@@ -300,6 +316,7 @@ async def test_max_turns_result_does_not_raise(
     )
 
     result = await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -349,6 +366,7 @@ async def test_tool_loop_bridges_to_the_callers_dispatcher(
     monkeypatch.setattr(subscription, "_build_mcp_server", capture)
 
     await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -383,6 +401,7 @@ async def test_tool_loop_reports_used_tools_deduplicated(
     monkeypatch.setattr(subscription, "_build_mcp_server", capture)
 
     result = await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -427,6 +446,7 @@ async def test_tool_loop_rebuilds_anthropic_blocks(
     )
 
     result = await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -480,6 +500,7 @@ async def test_turn_ending_on_a_tool_result_is_closed_with_an_assistant_block(
     )
 
     result = await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -499,6 +520,7 @@ async def test_images_are_sent_as_content_blocks(
     seen = _stub_query(monkeypatch, [_assistant(TextBlock(text="ok")), _result()])
 
     await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -569,6 +591,7 @@ async def test_history_is_prepended_to_the_question(
     seen = _stub_query(monkeypatch, [_assistant(TextBlock(text="ok")), _result()])
 
     await subscription.tool_loop(
+        meter=UNRECORDED,
         config_dir=tmp_path,
         model="m",
         system_prompt="s",
@@ -612,10 +635,12 @@ async def test_an_sdk_error_becomes_an_actionable_backend_error(
 
         return gen()
 
-    monkeypatch.setattr(subscription, "query", fake_query)
+    monkeypatch.setattr(metering, "query", fake_query)
 
     with pytest.raises(SubscriptionBackendError) as excinfo:
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )
 
     message = str(excinfo.value)
     assert "could not authenticate" in message
@@ -646,10 +671,12 @@ async def test_an_auth_failure_names_the_host_directory_not_the_container_path(
 
         return gen()
 
-    monkeypatch.setattr(subscription, "query", fake_query)
+    monkeypatch.setattr(metering, "query", fake_query)
 
     with pytest.raises(SubscriptionBackendError) as excinfo:
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )
 
     message = str(excinfo.value)
     assert "CLAUDE_CONFIG_DIR=/srv/apps/library/claude claude auth login --claudeai" in message
@@ -678,10 +705,12 @@ async def test_a_failure_with_healthy_credentials_does_not_blame_auth(
 
         return gen()
 
-    monkeypatch.setattr(subscription, "query", fake_query)
+    monkeypatch.setattr(metering, "query", fake_query)
 
     with pytest.raises(SubscriptionBackendError) as excinfo:
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )
 
     message = str(excinfo.value)
     assert "CLI segfaulted" in message
@@ -716,4 +745,6 @@ async def test_an_error_result_is_also_translated(
     )
 
     with pytest.raises(SubscriptionBackendError, match="CLI exited 1"):
-        await subscription.text_call(config_dir=tmp_path, model="m", system_prompt="s", prompt="p")
+        await subscription.text_call(
+            meter=UNRECORDED, config_dir=tmp_path, model="m", system_prompt="s", prompt="p"
+        )

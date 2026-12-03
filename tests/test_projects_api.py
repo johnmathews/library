@@ -128,16 +128,22 @@ def test_projects_require_authentication(anon_client: TestClient) -> None:
     assert anon_client.get("/api/projects/anything").status_code == 401
 
 
-def test_project_mutations_require_admin(api_client: TestClient, admin_client: TestClient) -> None:
-    """Normal authenticated users can read projects but cannot mutate them."""
-    # A normal user can still list/read (GET is open to all authenticated users).
-    assert api_client.get("/api/projects").status_code == 200
+def test_a_member_creates_projects_and_only_a_household_admin_changes_them(
+    api_client: TestClient, admin_client: TestClient
+) -> None:
+    """Creating is any member's; editing and deleting a household admin's (docs/admin.md §1.2.1).
 
-    # ...but every mutation is admin-only.
-    assert api_client.post("/api/projects", json={"name": "W3 Forbidden"}).status_code == 403
-    # Seed a real project as admin so PATCH/DELETE hit the guard, not a 404.
+    ``api_client`` is a member of household 1, ``admin_client`` its owner.
+    """
+    assert api_client.get("/api/projects").status_code == 200
+    created = api_client.post("/api/projects", json={"name": "W3 By Member"})
+    assert created.status_code == 201, created.text
+
     create_project(admin_client, "W3 Gated")
-    assert api_client.patch("/api/projects/w3-gated", json={"name": "x"}).status_code == 403
-    assert api_client.delete("/api/projects/w3-gated").status_code == 403
-    # The project is untouched by the rejected mutations.
+    edit = api_client.patch("/api/projects/w3-gated", json={"name": "x"})
+    delete = api_client.delete("/api/projects/w3-gated")
+    assert edit.status_code == delete.status_code == 403
+    assert "needs the admin role or higher, and yours is member" in edit.json()["detail"]
+    # The project is untouched by the refused changes, and its owner may make them.
     assert admin_client.get("/api/projects/w3-gated").json()["name"] == "W3 Gated"
+    assert admin_client.delete("/api/projects/w3-gated").status_code == 204

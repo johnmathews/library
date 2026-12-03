@@ -1,9 +1,10 @@
 """Row-level security is forced, with a policy, on every tenant table.
 
-Row-level security does not exist yet, so ``rls.catalog`` is in the ledger and
-this asserts the opposite: no tenant table has it. The migration that turns it
-on makes this fail until the entry leaves the ledger; from then on it asserts
-every table is covered. Never skipped either way.
+``rls.catalog`` was ledgered until migration 0049 turned row-level security on,
+and this asserted the opposite while it was: no tenant table had it. It left
+the ledger in the same change, and from then on this asserts every table is
+covered. The branch for a ledgered ``rls.catalog`` stays so the test cannot
+pass silently if the entry were ever put back. Never skipped either way.
 """
 
 import pytest

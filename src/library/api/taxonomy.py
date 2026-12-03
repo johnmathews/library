@@ -16,6 +16,7 @@ from library import taxonomy
 from library.db import get_session
 from library.models import Sender
 from library.schemas import Colour
+from library.tenancy import get_in_household
 
 router: APIRouter = APIRouter(tags=["taxonomy"])
 
@@ -168,7 +169,7 @@ async def patch_sender(
     An absent `colour` leaves it alone; an explicit `null` clears it, returning
     the sender to a palette slot derived from its id.
     """
-    sender = await session.get(Sender, sender_id)
+    sender = await get_in_household(session, Sender, sender_id)
     if sender is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no sender with id {sender_id}"

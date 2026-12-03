@@ -31,6 +31,9 @@ def spa_dist(tmp_path: Path) -> Path:
 
 def _client_with_dist(dist: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("LIBRARY_FRONTEND_DIST", str(dist))
+    # No database here: let the lifespan start without the role check's
+    # refusal (docs/deployment.md §1.1.3), as the `app` fixture does.
+    monkeypatch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
     get_settings.cache_clear()
     try:
         with (

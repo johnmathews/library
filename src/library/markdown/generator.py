@@ -13,11 +13,11 @@ import logging
 from dataclasses import dataclass
 from typing import cast
 
-from anthropic import AsyncAnthropic
 from anthropic.types import ContentBlockParam
 
 from library.config import Settings
 from library.extraction.extractor import estimate_cost_usd
+from library.llm.metering import MeteredClient
 from library.markdown.schema import DocumentMarkdown
 from library.models import Document
 
@@ -91,7 +91,7 @@ async def generate_markdown(
     ocr_text: str,
     page_images: list[bytes],
     *,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     settings: Settings,
 ) -> MarkdownResult:
     """Render ``page_images`` to per-page markdown; raise MarkdownSkipped if none."""

@@ -9,7 +9,6 @@ import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from anthropic import AsyncAnthropic
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, literal, select, tuple_
@@ -19,12 +18,14 @@ from library import telemetry
 from library.ask import run_ask
 from library.ask.context import load_archive_context, render_archive_context
 from library.ask.engine import _NO_ANSWER, generate_thread_title
-from library.auth.deps import current_user
+from library.auth.deps import HouseholdAccess, current_household_access, current_user
 from library.config import get_settings
 from library.db import get_session
 from library.llm.backends import resolve_backend
+from library.llm.metering import HouseholdBudgetExhausted, Meter, Surface, metered_client
 from library.llm.subscription import SubscriptionBackendError
-from library.models import AskThread, AskTurn, User
+from library.models import AskThread, AskTurn, HouseholdRole, User
+from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -157,10 +158,14 @@ async def _history_messages(
     """The last ``turns`` turns' message blocks, chronological, flattened.
 
     ``before`` limits history to turns earlier than that position, so a turn
-    being replaced never appears in the context of its own replacement."""
+    being replaced never appears in the context of its own replacement. Only
+    turns of the household worked in: a thread's history is never replayed in
+    another household."""
     if turns <= 0:
         return []
-    query = select(AskTurn.messages).where(AskTurn.thread_id == thread_id)
+    query = select(AskTurn.messages).where(
+        AskTurn.household_id == household_of(session), AskTurn.thread_id == thread_id
+    )
     if before is not None:
         query = query.where(_turn_order() < _position(before))
     rows = (
@@ -183,30 +188,43 @@ async def ask(
     request: AskRequest,
     user: Annotated[User, Depends(current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
 ) -> AskResponse:
     """Answer a natural-language question from the document archive.
 
     Returns a prose answer grounded in retrieved documents plus the citations
     it used. Requires an Anthropic API key on the ``api`` backend (503
     otherwise); the ``subscription`` backend authenticates through the Claude
-    CLI instead. The answer cost is recorded but not budget-gated in this
-    release — under a subscription it is notional (see docs/llm-backends.md).
+    CLI instead. Each model call is metered against the household's monthly
+    AI cap, on either backend (docs/llm-backends.md §9): over it the answer is
+    ``429`` (``household_ai_budget_exhausted``) and nothing is saved.
+
+    A viewer may ask, but their Ask is not given the tool that edits
+    documents (docs/ask.md §1.8).
     """
     settings = get_settings()
-    ask_backend = await resolve_backend(session, "ask", settings)
+    household_id = access.household_id
+    # The subscription only where the operator allowed it (llm/backends.py);
+    # everywhere else the API key, so no key means no Ask.
+    ask_backend = await resolve_backend(session, "ask", settings, household_id=household_id)
     if ask_backend == "api" and settings.anthropic_api_key is None:
         raise HTTPException(
             status_code=503, detail="Ask is unavailable: no Anthropic API key configured."
         )
 
+    # A thread belongs to its user in one household: the one worked in when it
+    # was started. Another household's thread reads as one that does not exist,
+    # even the user's own.
     if request.thread_id is None:
-        thread = AskThread(user_id=user.id, title=_thread_title(request.question))
+        thread = AskThread(
+            household_id=household_id, user_id=user.id, title=_thread_title(request.question)
+        )
         session.add(thread)
         await session.flush()
     else:
         # Bound through a separate name so the `is None` check narrows: assigning
         # the Optional straight back into `thread` widens the branch above.
-        existing = await session.get(AskThread, request.thread_id)
+        existing = await get_in_household(session, AskThread, request.thread_id)
         if existing is None or existing.user_id != user.id:
             raise HTTPException(status_code=404, detail="Conversation not found.")
         thread = existing
@@ -228,7 +246,7 @@ async def ask(
     # the turn that creates it.
     replace_from: _TurnKey | None = None
     if request.replace_from_turn_id is not None:
-        target = await session.get(AskTurn, request.replace_from_turn_id)
+        target = await get_in_household(session, AskTurn, request.replace_from_turn_id)
         if target is None or target.thread_id != thread_id:
             raise HTTPException(status_code=404, detail="Turn not found in this conversation.")
         # Plain values, for the same reason as `thread_id` above: a rollback
@@ -255,7 +273,8 @@ async def ask(
     # Instrumented HERE rather than inside `run_ask` because this is where the
     # two backends converge: whatever `ask_backend` is, the result has the same
     # shape by this line, so one call site covers both and they stay comparable.
-    async with AsyncAnthropic(api_key=api_key) as client:
+    meter = Meter(Surface.ASK, household_id=household_id, user_id=user.id)
+    async with metered_client(settings, meter, api_key=api_key) as client:
         with telemetry.timed() as clock:
             try:
                 result = await run_ask(
@@ -268,6 +287,7 @@ async def ask(
                     backend=ask_backend,
                     archive_context=archive_context,
                     user_id=user.id,
+                    can_edit=access.role.at_least(HouseholdRole.MEMBER),
                 )
             except SubscriptionBackendError as exc:
                 # 503, not 500: this is a configuration/credential problem an
@@ -277,6 +297,12 @@ async def ask(
                 telemetry.record_error(backend=ask_backend, kind="subscription_auth")
                 logger.warning("Ask failed on the subscription backend: %s", exc)
                 raise HTTPException(status_code=503, detail=f"Ask is unavailable: {exc}") from exc
+            except HouseholdBudgetExhausted:
+                # Not a fault: the household's month is used up, and the app
+                # answers 429 (app.py). The refused call was not made, but a
+                # turn refused part-way through its tool loop keeps the calls
+                # it already made in the ledger; no ask_turns row is saved.
+                raise
             except Exception:
                 # Anything else is a real fault. Recorded before re-raising so a
                 # spike in 500s is visible as a metric and not only in the logs.
@@ -301,7 +327,13 @@ async def ask(
             # of turns without an answer. Distinguishing that from a real answer
             # is the whole point of raising the ceiling from 4 to 8 — without it
             # the metric cannot show whether the new headroom is enough.
-            outcome="no_answer" if result.answer == _NO_ANSWER else "ok",
+            outcome=(
+                "budget_stopped"
+                if result.budget_stopped
+                else "no_answer"
+                if result.answer == _NO_ANSWER
+                else "ok"
+            ),
         )
         telemetry.record_call_size(
             backend=ask_backend,
@@ -314,7 +346,8 @@ async def ask(
         # placeholder title. Upgrade it to a concise generated title from the
         # first exchange. This must never fail or block the answer, which is
         # already rendered: on any error we keep the placeholder and move on.
-        if request.thread_id is None:
+        # Not after a turn the cap stopped: the title call would be refused too.
+        if request.thread_id is None and not result.budget_stopped:
             try:
                 title = await generate_thread_title(
                     client,
@@ -327,6 +360,11 @@ async def ask(
                 if title.title:
                     thread.title = title.title
                 turn_cost += title.cost_usd
+            except HouseholdBudgetExhausted as exc:
+                # The answer used up the month: no title call was made.
+                logger.warning(
+                    "Ask thread title skipped, keeping placeholder title: %s", exc.notice()
+                )
             except Exception:
                 logger.warning(
                     "Ask thread title generation failed; keeping placeholder title",
@@ -344,10 +382,13 @@ async def ask(
     if replace_from is not None:
         await session.execute(
             delete(AskTurn).where(
-                AskTurn.thread_id == thread_id, _turn_order() >= _position(replace_from)
+                AskTurn.household_id == household_id,
+                AskTurn.thread_id == thread_id,
+                _turn_order() >= _position(replace_from),
             )
         )
     new_turn = AskTurn(
+        household_id=household_id,
         thread_id=thread_id,
         query=request.question,
         answer=result.answer,
@@ -404,8 +445,12 @@ async def list_threads(
                 func.count(AskTurn.id),
                 func.coalesce(func.sum(AskTurn.cost_usd), 0.0),
             )
-            .outerjoin(AskTurn, AskTurn.thread_id == AskThread.id)
-            .where(AskThread.user_id == user.id)
+            .outerjoin(
+                AskTurn,
+                (AskTurn.thread_id == AskThread.id)
+                & (AskTurn.household_id == AskThread.household_id),
+            )
+            .where(AskThread.household_id == household_of(session), AskThread.user_id == user.id)
             .group_by(AskThread.id)
             .order_by(AskThread.updated_at.desc())
         )
@@ -424,7 +469,8 @@ async def list_threads(
 
 
 async def _owned_thread(session: AsyncSession, thread_id: int, user: User) -> AskThread:
-    thread: AskThread | None = await session.get(AskThread, thread_id)
+    """The user's thread in the household worked in; 404 for any other, alike."""
+    thread: AskThread | None = await get_in_household(session, AskThread, thread_id)
     if thread is None or thread.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     return thread
@@ -441,7 +487,7 @@ async def get_thread(
         (
             await session.execute(
                 select(AskTurn)
-                .where(AskTurn.thread_id == thread_id)
+                .where(AskTurn.household_id == thread.household_id, AskTurn.thread_id == thread_id)
                 .order_by(AskTurn.created_at, AskTurn.id)
             )
         )
@@ -502,8 +548,12 @@ async def rename_thread(
                 func.count(AskTurn.id),
                 func.coalesce(func.sum(AskTurn.cost_usd), 0.0),
             )
-            .outerjoin(AskTurn, AskTurn.thread_id == AskThread.id)
-            .where(AskThread.id == thread_id)
+            .outerjoin(
+                AskTurn,
+                (AskTurn.thread_id == AskThread.id)
+                & (AskTurn.household_id == AskThread.household_id),
+            )
+            .where(AskThread.household_id == household_of(session), AskThread.id == thread_id)
             .group_by(AskThread.id)
         )
     ).one()

@@ -5,6 +5,12 @@ their SHA-256 hex digest (``token_hash``), so a database leak does not
 leak credentials. Validation refreshes sliding expiry / last-used
 timestamps, write-throttled to roughly once per ``TOUCH_INTERVAL`` so
 every request does not become an UPDATE.
+
+An API token, like an OAuth grant, is tied to one household
+(``household_id``), named when it is created. One made before tokens named a
+household is tied at its first validation to its user's household, when the
+user has exactly one (:func:`only_household_of`), and keeps it from then on:
+a token never moves to another household on its own.
 """
 
 import hashlib
@@ -19,6 +25,7 @@ from library.auth.passwords import hash_password, verify_password
 from library.config import get_settings
 from library.models import (
     ApiToken,
+    HouseholdMembership,
     OAuthAuthorizationCode,
     OAuthGrant,
     OAuthToken,
@@ -200,13 +207,45 @@ async def remember_device(
     return token
 
 
+# ------------------------------------------------------------------ households
+
+
+async def only_household_of(db: AsyncSession, user_id: int) -> int | None:
+    """The household ``user_id`` is a member of when there is exactly one; else None.
+
+    What a token or grant made before they named a household is tied to at
+    its first use: with one household there is no doubt which was meant, and
+    with none or several Library does not guess.
+    """
+    households = (
+        (
+            await db.execute(
+                select(HouseholdMembership.household_id)
+                .where(HouseholdMembership.user_id == user_id)
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return households[0] if len(households) == 1 else None
+
+
 # ------------------------------------------------------------------ API tokens
 
 
-async def create_api_token(db: AsyncSession, user: User, name: str) -> tuple[str, ApiToken]:
-    """Create a named API token; returns (one-time secret, token row)."""
+async def create_api_token(
+    db: AsyncSession, user: User, name: str, *, household_id: int
+) -> tuple[str, ApiToken]:
+    """Create a named API token tied to ``household_id``; returns (one-time secret, token row).
+
+    The caller has checked that ``user`` is a member of the household: the
+    route passes the household its request works in.
+    """
     raw = API_TOKEN_PREFIX + secrets.token_urlsafe(_TOKEN_BYTES)
-    token = ApiToken(user_id=user.id, name=name, token_hash=sha256_hex(raw))
+    token = ApiToken(
+        user_id=user.id, name=name, token_hash=sha256_hex(raw), household_id=household_id
+    )
     db.add(token)
     await db.commit()
     return raw, token
@@ -219,7 +258,12 @@ async def validate_api_token(db: AsyncSession, raw: str) -> User | None:
 
 
 async def validate_api_token_record(db: AsyncSession, raw: str) -> ApiToken | None:
-    """As :func:`validate_api_token`, but the token row, with its ``user`` loaded."""
+    """As :func:`validate_api_token`, but the token row, with its ``user`` loaded.
+
+    A token with no household is tied here to its user's only household
+    (:func:`only_household_of`); with none or several it stays untied, and
+    the caller refuses it when it needs a household.
+    """
     token = (
         await db.execute(
             select(ApiToken)
@@ -229,9 +273,17 @@ async def validate_api_token_record(db: AsyncSession, raw: str) -> ApiToken | No
     ).scalar_one_or_none()
     if token is None or token.revoked_at is not None or not token.user.is_active:
         return None
+    changed = False
+    if token.household_id is None:
+        household_id = await only_household_of(db, token.user_id)
+        if household_id is not None:
+            token.household_id = household_id
+            changed = True
     now = _now()
     if token.last_used_at is None or now - token.last_used_at >= TOUCH_INTERVAL:
         token.last_used_at = now
+        changed = True
+    if changed:
         await db.commit()
     return token
 
@@ -249,6 +301,55 @@ async def revoke_api_token(db: AsyncSession, user: User, token_id: int) -> bool:
         token.revoked_at = _now()
         await db.commit()
     return True
+
+
+async def revoke_household_credentials(db: AsyncSession, user_id: int, household_id: int) -> None:
+    """Take a user's credentials out of a household they are leaving, or are removed from.
+
+    - API tokens and OAuth grants bound to ``household_id`` get ``revoked_at``,
+      and so do the OAuth access and refresh tokens under those grants; their
+      unredeemed authorization codes are deleted.
+    - So are the user's tokens and grants bound to no household. Each was
+      made before tokens named a household, and would be tied at its next use
+      to the user's only household, which may now be another one: a credential
+      never moves to another household on its own (:func:`only_household_of`).
+    - Browser sessions working in ``household_id`` are kept, and their choice
+      cleared (``active_household_id`` set to ``NULL``): the user is still
+      signed in, and works next in their only household, or chooses again.
+
+    Flushes and does not commit: the caller removes the membership in the
+    same transaction, so the two happen together or not at all.
+    """
+    moment = _now()
+    bound_here = (ApiToken.household_id == household_id) | ApiToken.household_id.is_(None)
+    await db.execute(
+        update(ApiToken)
+        .where(ApiToken.user_id == user_id, ApiToken.revoked_at.is_(None), bound_here)
+        .values(revoked_at=moment)
+    )
+    grants = select(OAuthGrant.id).where(
+        OAuthGrant.user_id == user_id,
+        (OAuthGrant.household_id == household_id) | OAuthGrant.household_id.is_(None),
+    )
+    await db.execute(
+        update(OAuthToken)
+        .where(OAuthToken.grant_id.in_(grants), OAuthToken.revoked_at.is_(None))
+        .values(revoked_at=moment)
+    )
+    await db.execute(
+        delete(OAuthAuthorizationCode).where(OAuthAuthorizationCode.grant_id.in_(grants))
+    )
+    await db.execute(
+        update(OAuthGrant)
+        .where(OAuthGrant.id.in_(grants), OAuthGrant.revoked_at.is_(None))
+        .values(revoked_at=moment)
+    )
+    await db.execute(
+        update(SessionModel)
+        .where(SessionModel.user_id == user_id, SessionModel.active_household_id == household_id)
+        .values(active_household_id=None)
+    )
+    await db.flush()
 
 
 async def revoke_all_credentials(db: AsyncSession, user_id: int) -> None:

@@ -31,15 +31,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 
 #: How many routes each class holds. A new route changes one of these on purpose.
 CLASS_COUNTS: dict[RouteClass, int] = {
-    RouteClass.PUBLIC: 7,
-    RouteClass.SELF: 16,
-    RouteClass.HOUSEHOLD: 80,
-    RouteClass.HOUSEHOLD_ADMIN: 21,
-    RouteClass.OPERATOR: 10,
+    RouteClass.PUBLIC: 13,
+    RouteClass.SELF: 22,
+    RouteClass.HOUSEHOLD: 88,
+    RouteClass.HOUSEHOLD_ADMIN: 30,
+    RouteClass.OPERATOR: 13,
 }
 
 #: The ``/api`` method and path pairs, as the evaluation counted them.
-API_ROUTE_PAIRS: int = 127
+API_ROUTE_PAIRS: int = 153
 
 
 def ratchet_failure(count: int, baseline: int, what: str, where: str) -> str | None:
@@ -70,8 +70,8 @@ def test_every_live_route_has_exactly_one_class(isolation_world: World) -> None:
     assert repeated == [], f"routes registered twice: {repeated}"
     unclassified = sorted(set(live) - set(ROUTE_CLASSES))
     assert unclassified == [], (
-        f"routes with no class: {unclassified}. Add each to ROUTE_CLASSES in "
-        "tests/isolation/route_classes.py (docs/testing.md §1.3)."
+        f"routes with no class: {unclassified}. Add each to ROUTE_POLICY in "
+        "src/library/auth/route_policy.py (docs/testing.md §1.3)."
     )
     gone = sorted(set(ROUTE_CLASSES) - set(live))
     assert gone == [], f"classes for routes the app no longer has: {gone}"

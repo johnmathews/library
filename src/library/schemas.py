@@ -934,7 +934,13 @@ class LLMSurfaceOut(BaseModel):
     surface: str
     label: str
     description: str
+    #: What this surface uses in the household the request works in.
     backend: Literal["api", "subscription"]
+    #: What the operator set for the instance (the override, else the
+    #: environment). ``backend`` is ``api`` instead wherever the household may
+    #: not use the subscription (docs/llm-backends.md §2.1). ``None`` for
+    #: anyone but the operator.
+    instance_backend: Literal["api", "subscription"] | None
     # What the environment would give if the override row were deleted, so the
     # UI can show "overridden" rather than leaving the admin guessing whether a
     # value is deployed config or something a person changed.
@@ -957,10 +963,14 @@ class LLMBackendsOut(BaseModel):
     # "healthy" / "degraded" / "unhealthy" plus a human-readable reason. Present
     # regardless of the current backend so an admin can tell *before* switching
     # whether the subscription would work.
-    credentials_status: str
-    credentials_detail: str
+    # ``None`` for anyone but the operator: how the host is set up is theirs.
+    credentials_status: str | None
+    credentials_detail: str | None
     api_key_configured: bool
     editable: bool
+    #: Whether the household the request works in may use the operator's
+    #: subscription; ``None`` when it works in no household.
+    subscription_allowed: bool | None = None
 
 
 class LLMBackendIn(BaseModel):
@@ -1113,13 +1123,38 @@ class EmailRecentSkipsOut(BaseModel):
     recent_skips: list[EmailRecentSkipOut]
 
 
+class ActiveHouseholdIn(BaseModel):
+    """Body of POST /api/auth/active-household."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: int = Field(ge=1, description="A household you are a member of.")
+
+
+class ActiveHouseholdOut(BaseModel):
+    """The household the user's requests work in, and their role there."""
+
+    id: int
+    name: str
+    role: str = Field(description="viewer, member, admin or owner")
+
+
 class UserOut(BaseModel):
     """The authenticated user (login response and GET /api/auth/me)."""
 
     id: int
     username: str
     display_name: str
-    is_admin: bool
+    is_operator: bool = Field(
+        description="Whether this user runs the instance (docs/admin.md §1.1.1)."
+    )
+    is_admin: bool = Field(
+        description="Deprecated: the same value as is_operator, kept for one release."
+    )
+    active_household: ActiveHouseholdOut | None = Field(
+        description="The household requests work in and the user's role there; null when "
+        "there is none to work in (no membership, or several and none chosen)."
+    )
     preferences: UserPreferences
 
 
@@ -1136,6 +1171,9 @@ class TokenCreatedResponse(BaseModel):
     name: str
     token: str = Field(description="The bearer secret. Shown once; store it now.")
     created_at: datetime
+    household_id: int = Field(
+        description="The household the token works in: the one the request worked in."
+    )
 
 
 class TokenInfo(BaseModel):
@@ -1146,14 +1184,21 @@ class TokenInfo(BaseModel):
     created_at: datetime
     last_used_at: datetime | None
     revoked_at: datetime | None
+    household_id: int | None = Field(
+        description="The household the token works in; null for a token made before "
+        "tokens named one and not used since."
+    )
+
+
+class HouseholdChoice(BaseModel):
+    """A household the signed-in user can connect an app to."""
+
+    id: int
+    name: str
 
 
 class OAuthRequestOut(BaseModel):
-    """GET /api/oauth/requests/{id}: what the consent page shows.
-
-    These routes take no request body (the request id is in the path), so
-    there is no body model to forbid extra fields on.
-    """
+    """GET /api/oauth/requests/{id}: what the consent page shows."""
 
     client_id: str
     client_name: str | None = Field(description="As the client registered it; may be absent.")
@@ -1162,6 +1207,27 @@ class OAuthRequestOut(BaseModel):
     scopes: list[str]
     expires_at: datetime
     expired: bool = Field(description="True once past expires_at; approving then answers 410.")
+    households: list[HouseholdChoice] = Field(
+        description="The signed-in user's households, in id order: the app is connected to "
+        "one of them. With several, approving needs household_id."
+    )
+
+
+class OAuthApproveIn(BaseModel):
+    """Optional body of POST /api/oauth/requests/{id}/approve.
+
+    ``extra="forbid"``: a misspelt field is a 422, never a silently
+    ignored choice that connects the app to another household.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: int | None = Field(
+        default=None,
+        ge=1,
+        le=2**63 - 1,
+        description="The household to connect the app to; omit when the user has only one.",
+    )
 
 
 class OAuthRedirectOut(BaseModel):
@@ -1180,6 +1246,10 @@ class OAuthGrantOut(BaseModel):
     client_name: str | None
     created_at: datetime
     last_used_at: datetime | None
+    household_id: int | None = Field(
+        description="The household the app works in; null for a connection made before "
+        "connections named one and not used since."
+    )
 
 
 class JobInfo(BaseModel):

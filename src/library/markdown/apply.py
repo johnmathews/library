@@ -7,15 +7,20 @@ skip/failed audit event and a normal return, so the pipeline continues.
 
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from sqlalchemy import Numeric, delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
 from library.docx import DOCX_MIME
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    Surface,
+    instance_spend_today_usd,
+    metered_client,
+)
 from library.markdown.generator import (
     PROMPT_VERSION,
     MarkdownSkipped,
@@ -23,7 +28,8 @@ from library.markdown.generator import (
 )
 from library.markdown.renderer import render_page_images
 from library.models import Document, DocumentPage, IngestionEvent
-from library.storage import derived_dir, path_for
+from library.storage import derived_path, path_for
+from library.tenancy import household_of
 
 logger = logging.getLogger(__name__)
 
@@ -43,16 +49,8 @@ def document_markdown_text(page_markdowns: Sequence[str]) -> str | None:
 
 
 async def todays_markdown_spend_usd(session: AsyncSession) -> float:
-    """Sum today's (UTC) estimated markdown spend from markdown_completed events."""
-    start_of_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    statement = select(
-        func.coalesce(func.sum(IngestionEvent.detail["cost_usd"].astext.cast(Numeric)), 0)
-    ).where(
-        IngestionEvent.event == "markdown_completed",
-        IngestionEvent.detail.has_key("cost_usd"),
-        IngestionEvent.created_at >= start_of_day,
-    )
-    return float((await session.execute(statement)).scalar_one())
+    """Today's (UTC) markdown spend in every household, from the AI spend ledger."""
+    return await instance_spend_today_usd(session, (Surface.MARKDOWN,))
 
 
 async def _record_event(
@@ -174,8 +172,10 @@ async def apply_markdown(
     try:
         images = render_page_images(
             document.mime_type,
-            path_for(document.sha256),
-            derived_dir(document.sha256),
+            path_for(document.sha256, household_id=document.household_id),
+            # Read only (a TIFF's searchable PDF, a HEIC's JPEG): the directory
+            # that has them, the legacy one for an unmoved household-1 document.
+            derived_path(document.sha256, household_id=document.household_id),
             max_pages=settings.markdown_max_pages,
             long_side_px=settings.markdown_image_long_side_px,
         )
@@ -198,8 +198,9 @@ async def apply_markdown(
         )
         return
 
+    meter = Meter(Surface.MARKDOWN, household_id=household_of(session), document_id=document.id)
     try:
-        async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client:
+        async with metered_client(settings, meter) as client:
             result = await generate_markdown(
                 document, document.ocr_text or "", images, client=client, settings=settings
             )
@@ -207,6 +208,9 @@ async def apply_markdown(
         await _record_event(
             session, document, "markdown_skipped", {"reason": exc.reason, "detail": str(exc)}
         )
+        return
+    except HouseholdBudgetExhausted as exc:
+        await _record_event(session, document, "markdown_skipped", exc.skip_detail())
         return
     except Exception as exc:
         logger.exception("markdown generation failed for document %s", document.id)

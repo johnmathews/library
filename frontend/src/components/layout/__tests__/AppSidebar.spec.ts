@@ -4,7 +4,7 @@ import { listSavedViews } from '@/api/savedViews'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import AppSidebar from '../AppSidebar.vue'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 import { useSavedViewsStore } from '@/stores/savedViews'
 import type { SavedView } from '@/api/savedViews'
 
@@ -33,14 +33,19 @@ const router = createRouter({
   ],
 })
 
-/** Seed an active auth store; `admin` controls the is_admin flag. */
-function seedAuth(admin: boolean): void {
+/**
+ * Seed an active auth store: `operator` is the operator flag, `role` the
+ * user's role in the household being worked in.
+ */
+function seedAuth(operator: boolean, role: HouseholdRole = 'member'): void {
   const auth = useAuthStore()
   auth.user = {
     id: 1,
     username: 'a',
     display_name: 'A',
-    is_admin: admin,
+    is_operator: operator,
+    is_admin: operator,
+    active_household: { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: [] },
   }
 }
@@ -335,8 +340,8 @@ describe('AppSidebar', () => {
     expect(document.body.classList.contains('sidebar-expanded')).toBe(true)
   })
 
-  it('hides the Admin nav link from non-admins', async () => {
-    seedAuth(false)
+  it('hides the Admin nav link from a member who is not the operator', async () => {
+    seedAuth(false, 'member')
     router.push('/')
     await router.isReady()
     const wrapper = mount(AppSidebar, {
@@ -346,8 +351,19 @@ describe('AppSidebar', () => {
     expect(wrapper.find('[data-testid="sidebar-admin-link"]').exists()).toBe(false)
   })
 
-  it('shows the Admin nav link to admins, linking to /admin', async () => {
-    seedAuth(true)
+  it('shows the Admin nav link to a household admin who is not the operator', async () => {
+    seedAuth(false, 'admin')
+    router.push('/')
+    await router.isReady()
+    const wrapper = mount(AppSidebar, {
+      props: { sidebarOpen: false },
+      global: { plugins: [router] },
+    })
+    expect(wrapper.find('[data-testid="sidebar-admin-link"]').exists()).toBe(true)
+  })
+
+  it('shows the Admin nav link to the operator, linking to /admin', async () => {
+    seedAuth(true, 'member')
     router.push('/')
     await router.isReady()
     const wrapper = mount(AppSidebar, {

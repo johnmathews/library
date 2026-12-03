@@ -17,17 +17,29 @@ Search semantics (see docs/api.md §1.3.3)
   ``HEADLINE_OPTIONS``. The default ``<b>``/``</b>`` markers are kept; the
   text is NOT HTML-escaped, so clients must render snippets as text and
   interpret only the ``<b>`` markers.
+
+Households
+----------
+Every statement here names the household it searches, on top of row-level
+security (docs/architecture.md §1.5.2): ``build_document_query`` takes the
+current household (``tenancy.require_household``), and the retrieval
+functions the household their session works in (``tenancy.household_of``).
+The full-text match goes through ``documents_matching`` (migration 0054), the
+one way it keeps its GIN index under row-level security
+(docs/architecture.md §1.5.3).
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Select, case, cast, exists, func, literal, or_, select
+from sqlalchemy import Select, case, cast, exists, func, literal, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import REGCONFIG
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -48,6 +60,7 @@ from library.models import (
     Sender,
     Tag,
 )
+from library.tenancy import household_of, require_household
 
 # ts_headline options: fragment mode, short fragments, default <b>/</b> markers.
 HEADLINE_OPTIONS: str = (
@@ -84,6 +97,45 @@ VECTOR_CANDIDATE_FANOUT: int = 5
 # bias, and a remedy applied to the vector side alone risks over-correcting past
 # neutral. See docs/ask.md §1.2 and journal/260903-recall-corpus-multichunk.md.
 FTS_RANK_NORMALIZATION: int = 1
+
+#: The most nodes (lexemes and operators) ``documents_matching`` takes in either
+#: query. Migration 0054 holds the same number; a test pins the two together.
+MAX_QUERY_NODES: int = 4000
+
+#: What a search past :data:`MAX_QUERY_NODES` tells the user, on every surface.
+SEARCH_TOO_COMPLEX_MESSAGE: str = (
+    "This search has too many terms to run: the limit is 4,000 terms and operators, "
+    "about 2,000 words. Use fewer words or a shorter phrase."
+)
+
+#: ``statement_too_complex``, which ``documents_matching`` raises past the cap.
+_STATEMENT_TOO_COMPLEX: str = "54001"
+
+
+class SearchTooComplexError(Exception):
+    """A full-text search had more terms than ``documents_matching`` takes."""
+
+    def __init__(self) -> None:
+        super().__init__(SEARCH_TOO_COMPLEX_MESSAGE)
+
+
+@asynccontextmanager
+async def full_text_refusals(session: AsyncSession) -> AsyncIterator[None]:
+    """Run full-text statements in a savepoint; a query past the cap raises
+    :class:`SearchTooComplexError`.
+
+    The savepoint is what keeps the caller's transaction usable: the refusal
+    rolls back only the statements inside, so a route can answer and an Ask
+    turn can carry on with what it did before. Only ``statement_too_complex``
+    is translated; every other database error propagates unchanged.
+    """
+    try:
+        async with session.begin_nested():
+            yield
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _STATEMENT_TOO_COMPLEX:
+            raise
+        raise SearchTooComplexError() from exc
 
 
 class DocumentSort(StrEnum):
@@ -217,6 +269,31 @@ def filter_conditions(filters: DocumentFilters) -> list[Any]:
     return conditions
 
 
+def household_conditions(household_id: int, filters: DocumentFilters) -> list[Any]:
+    """``filter_conditions`` for the documents of one household.
+
+    The household predicate comes first, so a caller can tell the caller's own
+    filters apart from the two always-on conditions (``[2:]``).
+    """
+    return [Document.household_id == household_id, *filter_conditions(filters)]
+
+
+#: How many conditions ``household_conditions`` holds before any user filter.
+_BASE_CONDITIONS: int = 2
+
+
+def full_text_match(tsq_nl: Any, tsq_en: Any) -> Any:
+    """The documents whose Dutch or English search vector matches, as a condition.
+
+    A plain ``search_vector @@ query`` loses the GIN index under row-level
+    security: ``@@`` is not ``LEAKPROOF``, so Postgres tests it row by row
+    after the policy. ``documents_matching`` (migration 0054) runs the match
+    with the index, for the household the session works in, and returns the
+    ids; rank and snippet are still computed here, on those rows only.
+    """
+    return Document.id.in_(select(func.public.documents_matching(tsq_nl, tsq_en)))
+
+
 def _order_by(filters: DocumentFilters) -> list[Any]:
     """ORDER BY terms for the non-search branch, honouring sort + direction.
 
@@ -244,8 +321,13 @@ def build_document_query(q: str | None, filters: DocumentFilters) -> DocumentQue
     it, plain ``Document`` rows ordered by ``filters.sort``/``direction``,
     defaulting to document_date (newest first, unknown dates last), then
     created_at.
+
+    Both statements are the current household's documents only; with no
+    household set this raises ``tenancy.NoHouseholdError``. With ``q``, run
+    them inside :func:`full_text_refusals`, so a query past the cap is a
+    :class:`SearchTooComplexError` and not an aborted transaction.
     """
-    conditions = filter_conditions(filters)
+    conditions = household_conditions(require_household(), filters)
 
     if q:
         dutch = cast("dutch", REGCONFIG)
@@ -258,12 +340,7 @@ def build_document_query(q: str | None, filters: DocumentFilters) -> DocumentQue
         tsq_en = func.websearch_to_tsquery(english, folded)
         rank_nl = func.ts_rank(Document.search_vector_nl, tsq_nl, FTS_RANK_NORMALIZATION)
         rank_en = func.ts_rank(Document.search_vector_en, tsq_en, FTS_RANK_NORMALIZATION)
-        conditions.append(
-            or_(
-                Document.search_vector_nl.bool_op("@@")(tsq_nl),
-                Document.search_vector_en.bool_op("@@")(tsq_en),
-            )
-        )
+        conditions.append(full_text_match(tsq_nl, tsq_en))
         rank = func.greatest(rank_nl, rank_en).label("rank")
         # Prefer the vision "understood layer" (pages_markdown) and fall back to
         # raw OCR — the same source the generated tsvector columns index — so an
@@ -315,6 +392,7 @@ class SemanticHit:
 
 async def _vector_candidates(
     session: AsyncSession,
+    household_id: int,
     conditions: list[Any],
     query_embedding: Sequence[float],
     pool: int,
@@ -357,6 +435,18 @@ async def _vector_candidates(
       are applied **before** the limit (joining ``documents``), so a restrictive
       filter can't under-fetch. This forgoes the index scan, but the filter
       itself narrows the rows the sort touches.
+
+    **The household is applied inside the prefetch on both paths**, on
+    ``document_chunks.household_id``, which needs no join. Applied after it, a
+    small household would lose its documents to a larger one's nearer chunks:
+    the prefetch would fill with the other household's rows and the filter keep
+    none. Inside it, the HNSW index scan meets the filter row by row, so
+    ``hnsw.iterative_scan`` is on (``relaxed_order``): without it the scan
+    stops after ``ef_search`` rows, filtered or not, and a household with few
+    of the nearest chunks would again come back short. ``relaxed_order`` may
+    return the rows slightly out of order; the ``ORDER BY distance`` above it
+    sorts them again. The planner may still choose the household's btree
+    instead of the HNSW index for a small household, and that is exact.
     """
     distance = DocumentChunk.embedding.cosine_distance(query_embedding).label("distance")
     prefetch_query = select(
@@ -365,7 +455,7 @@ async def _vector_candidates(
         DocumentChunk.page_number.label("page_number"),
         DocumentChunk.text.label("text"),
         distance,
-    )
+    ).where(DocumentChunk.household_id == household_id)
     if has_user_filters:
         prefetch_query = prefetch_query.join(
             Document, Document.id == DocumentChunk.document_id
@@ -424,6 +514,7 @@ async def _vector_candidates(
     ef_search = pool * VECTOR_CANDIDATE_FANOUT
     assert isinstance(ef_search, int)
     await session.execute(sql_text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
+    await session.execute(sql_text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
     order: list[int] = []
     best_chunk: dict[int, tuple[int, str, int | None]] = {}
     for document_id, chunk_index, page_number, text in (await session.execute(statement)).all():
@@ -448,17 +539,12 @@ async def _fts_candidates(
     )
     statement = (
         select(Document.id)
-        .where(
-            *conditions,
-            or_(
-                Document.search_vector_nl.bool_op("@@")(tsq_nl),
-                Document.search_vector_en.bool_op("@@")(tsq_en),
-            ),
-        )
+        .where(*conditions, full_text_match(tsq_nl, tsq_en))
         .order_by(rank.desc(), Document.id.desc())
         .limit(pool)
     )
-    return list((await session.execute(statement)).scalars().all())
+    async with full_text_refusals(session):
+        return list((await session.execute(statement)).scalars().all())
 
 
 async def _chunks_per_document(
@@ -489,7 +575,11 @@ async def _chunks_per_document(
             rownum,
         )
         .join(Document, Document.id == DocumentChunk.document_id)
-        .where(*conditions, DocumentChunk.document_id.in_(document_ids))
+        .where(
+            *conditions,
+            DocumentChunk.household_id == Document.household_id,
+            DocumentChunk.document_id.in_(document_ids),
+        )
         .subquery()
     )
     statement = (
@@ -524,15 +614,20 @@ async def search_reach(session: AsyncSession, filters: DocumentFilters) -> Searc
     Same shape as ``structured_query.count_coverage``: ``count(*)`` for the
     denominator and a ``FILTER``ed ``count(*)`` for the subset, so the two can
     never disagree by being computed against different snapshots.
+
+    Both count the documents of the household ``session`` works in.
     """
-    has_chunk = exists().where(DocumentChunk.document_id == Document.id)
+    has_chunk = exists().where(
+        DocumentChunk.document_id == Document.id,
+        DocumentChunk.household_id == Document.household_id,
+    )
     statement = (
         select(
             func.count().label("matched"),
             func.count().filter(~has_chunk).label("unembedded"),
         )
         .select_from(Document)
-        .where(*filter_conditions(filters))
+        .where(*household_conditions(household_of(session), filters))
     )
     row = (await session.execute(statement)).one()
     return SearchReach(matched=int(row.matched), unembedded=int(row.unembedded))
@@ -554,18 +649,21 @@ async def semantic_search(
     ``query_embedding``; the FTS retriever ranks by ``ts_rank`` over the query
     text (skipped when ``query`` is blank). Both honour ``filters``. Results
     are combined with Reciprocal Rank Fusion and the top ``top_k`` returned,
-    each carrying its nearest chunk for citation.
+    each carrying its nearest chunk for citation. Only the documents of the
+    household ``session`` works in. A query past the full-text cap raises
+    :class:`SearchTooComplexError`, and the session's transaction stays usable.
     """
     filters = filters or DocumentFilters()
-    conditions = filter_conditions(filters)
-    # filter_conditions always begins with exactly the soft-delete base condition
-    # and appends one or more per user-set filter, so len > 1 ⟺ the caller set
-    # metadata filters. This gates the HNSW-index fast path in _vector_candidates.
-    has_user_filters = len(conditions) > 1
+    household_id = household_of(session)
+    conditions = household_conditions(household_id, filters)
+    # household_conditions always begins with exactly the household and the
+    # soft-delete conditions and appends one or more per user-set filter. This
+    # gates the HNSW-index fast path in _vector_candidates.
+    has_user_filters = len(conditions) > _BASE_CONDITIONS
     pool = candidate_pool if candidate_pool is not None else max(top_k * 5, 50)
 
     vector_order, best_chunk = await _vector_candidates(
-        session, conditions, query_embedding, pool, has_user_filters=has_user_filters
+        session, household_id, conditions, query_embedding, pool, has_user_filters=has_user_filters
     )
     fts_order = await _fts_candidates(session, conditions, query, pool) if query.strip() else []
 
@@ -582,7 +680,15 @@ async def semantic_search(
     )[:top_k]
 
     documents = (
-        (await session.execute(select(Document).where(Document.id.in_(ranked)))).scalars().all()
+        (
+            await session.execute(
+                select(Document).where(
+                    Document.household_id == household_id, Document.id.in_(ranked)
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
     by_id = {document.id: document for document in documents}
 

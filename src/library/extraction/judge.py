@@ -9,12 +9,12 @@ import json
 import logging
 from typing import Any, Literal, cast
 
-from anthropic import AsyncAnthropic
 from anthropic.types import ContentBlockParam
 from pydantic import BaseModel, ConfigDict
 
 from library.config import Settings
 from library.extraction.extractor import MAX_TEXT_CHARS
+from library.llm.metering import MeteredClient
 from library.models import Document
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ def _extracted_fields(document: Document) -> dict[str, Any]:
     }
 
 
-async def judge(document: Document, *, client: AsyncAnthropic, settings: Settings) -> JudgeResult:
+async def judge(document: Document, *, client: MeteredClient, settings: Settings) -> JudgeResult:
     """Grade one document's extraction against its source text."""
     text = (document.ocr_text or "")[:MAX_TEXT_CHARS]
     extracted = _extracted_fields(document)

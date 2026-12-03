@@ -146,6 +146,14 @@ def test_pdf_unlock_passwords_env_split_is_case_sensitive(
     assert Settings(_env_file=None).pdf_unlock_passwords == ["openSesame", "Hunter2", "letmeIN"]
 
 
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_anthropic_api_key_is_no_key(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Compose passes an unset ``${LIBRARY_ANTHROPIC_API_KEY:-}`` as an empty string.
+    Read as a key, every ``is None`` check passes and the call fails at Anthropic."""
+    monkeypatch.setenv("LIBRARY_ANTHROPIC_API_KEY", value)
+    assert Settings(_env_file=None).anthropic_api_key is None
+
+
 def test_env_example_documents_every_setting() -> None:
     """`.env.example` must list every setting the app reads.
 

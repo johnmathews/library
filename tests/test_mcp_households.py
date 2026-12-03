@@ -4,7 +4,9 @@ A middleware next to ``ToolCallMetrics`` picks the household once per tool
 call: a static token bound to a household uses it while the user is still a
 member, any other token the user's only household. With none to use, the call
 is a tool error whose text says what failed and why, and nothing runs
-(docs/mcp.md §1.4, "Household").
+(docs/mcp.md §1.4, "Household"). The same middleware reads the caller's role
+there: a viewer's call to a tool not marked read-only is refused the same
+way (docs/mcp.md §1.4, "Viewers").
 
 Household 2 is inserted directly as the owner. Nothing filters by household
 yet, so the tests read every row back from the owner's connection.
@@ -41,15 +43,17 @@ NO_HOUSEHOLD = (
     "so there is no library to work in. Ask whoever runs this Library to add you to a "
     "household."
 )
+#: The two refusals of a static token; OAuth connections have their own
+#: (tests/test_mcp_oauth.py), which say to reconnect instead.
 SEVERAL_HOUSEHOLDS = (
-    "Library could not run this tool: your account belongs to several households and "
-    "this connection is not tied to one of them, so Library cannot tell which household "
-    "to work in. A connection cannot choose a household yet; ask whoever runs this "
-    "Library for help."
+    "Library could not run this tool: this API token is not tied to a household and your "
+    "account belongs to several, so Library cannot tell which one to work in. Create a new "
+    "API token in Library while working in the household you want, and connect with it."
 )
 LEFT_HOUSEHOLD = (
-    "Library could not run this tool: this connection was set up for a household your "
-    "account is no longer a member of. Create a new API token and connect with it."
+    "Library could not run this tool: this API token was created for a household your "
+    "account is no longer a member of. Create a new API token in Library while working in "
+    "a household you belong to, and connect with it."
 )
 
 
@@ -261,6 +265,32 @@ async def test_a_token_bound_to_a_household_the_user_left_is_a_tool_error(
     assert await _document_count(api_database_url) == 0
 
 
+async def test_an_mcp_call_in_a_household_being_erased_is_refused(
+    connect: Connector, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """From the mark on, a token bound to the household reads as one for a household left."""
+    await _join(api_database_url, auth_user.id, second_household)
+    token = await _token(api_database_url, auth_user.id, second_household)
+    await _execute_sql(
+        api_database_url,
+        "UPDATE households SET erasing_at = now() WHERE id = :h",
+        h=second_household,
+    )
+
+    async with connect(token) as session:
+        result = await session.call_tool(
+            "create_note", {"title": "Late", "body_markdown": "Filed while erasing."}
+        )
+
+    assert error_text(result) == LEFT_HOUSEHOLD
+    documents = await _households(
+        api_database_url,
+        "SELECT count(*) FROM documents WHERE household_id = :h",
+        h=second_household,
+    )
+    assert documents == [0]
+
+
 def test_a_tool_session_outside_a_tool_call_has_no_household_to_fall_back_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,3 +304,97 @@ def test_a_tool_session_outside_a_tool_call_has_no_household_to_fall_back_to(
     monkeypatch.setattr(mcp_server, "get_sessionmaker", no_engine)
     with pytest.raises(NoHouseholdError):
         mcp_server._session()
+
+
+# ------------------------------------------------------------------ viewers
+
+
+def _viewer_refusal(tool: str) -> str:
+    return (
+        f"Library could not run {tool}: it changes the household's documents, and your role "
+        "in this household is viewer, which can only read. Ask an owner or admin of this "
+        "household to make you a member."
+    )
+
+
+async def _set_role(database_url: str, user_id: int, household_id: int, role: str) -> None:
+    await _execute_sql(
+        database_url,
+        "UPDATE household_memberships SET role = :r WHERE user_id = :u AND household_id = :h",
+        r=role,
+        u=user_id,
+        h=household_id,
+    )
+
+
+async def test_a_viewer_reads_and_is_refused_every_write_tool(
+    connect: Connector, api_database_url: str, auth_user: AuthUser
+) -> None:
+    """Every tool not marked read-only refuses a viewer before it runs; the reads answer.
+
+    The four write tools are called with arguments they accept from a
+    member, so the refusal is the role's and nothing else's. Nothing is
+    written: no document or comment appears, and the edit's preview is
+    refused too.
+    """
+    token = await _token(api_database_url, auth_user.id, 1)
+    async with connect(token) as session:
+        document_id = payload(
+            await session.call_tool(
+                "create_note", {"title": "Lease", "body_markdown": "Signed in May."}
+            )
+        )["id"]
+    await _set_role(api_database_url, auth_user.id, 1, "viewer")
+    before = await _document_count(api_database_url)
+    calls: dict[str, dict[str, object]] = {
+        "create_note": {"title": "Viewer note", "body_markdown": "Should not exist."},
+        "ingest_document": {
+            "filename": "viewer.txt",
+            "content_base64": base64.b64encode(b"viewer text").decode(),
+        },
+        "add_comment": {"document_id": document_id, "body": "Should not exist."},
+        "update_document_metadata": {"document_id": document_id, "sender": "Viewer Sender"},
+    }
+
+    async with connect(token) as session:
+        document = payload(await session.call_tool("get_document", {"document_id": document_id}))
+        refused = {name: await session.call_tool(name, args) for name, args in calls.items()}
+        listed = {tool.name for tool in (await session.list_tools()).tools}
+
+    assert document["id"] == document_id
+    assert {name: error_text(result) for name, result in refused.items()} == {
+        name: _viewer_refusal(name) for name in calls
+    }
+    assert await _document_count(api_database_url) == before
+    assert await _fetch_all(api_database_url, "SELECT count(*) FROM document_comments") == [(0,)]
+    # Refused, not hidden: the tools stay listed, so the model hears why.
+    assert set(calls) <= listed
+
+
+async def test_a_viewer_made_a_member_writes_at_the_next_call(
+    connect: Connector, api_database_url: str, auth_user: AuthUser
+) -> None:
+    """The role is read on every call, not when the connection opened."""
+    await _set_role(api_database_url, auth_user.id, 1, "viewer")
+    token = await _token(api_database_url, auth_user.id, 1)
+    note = {"title": "Call notes", "body_markdown": "Agreed a date."}
+    async with connect(token) as session:
+        refused = await session.call_tool("create_note", note)
+        await _set_role(api_database_url, auth_user.id, 1, "member")
+        written = payload(await session.call_tool("create_note", note))
+
+    assert error_text(refused) == _viewer_refusal("create_note")
+    assert await _households(
+        api_database_url, "SELECT household_id FROM documents WHERE id = :id", id=written["id"]
+    ) == [1]
+
+
+async def test_the_tools_a_viewer_is_refused_are_the_ones_not_marked_read_only() -> None:
+    """The refusal reads the tools' own marks; today those are the four write tools."""
+    tools = await mcp_server.mcp.list_tools()
+    unmarked = {
+        tool.name
+        for tool in tools
+        if not (tool.annotations is not None and tool.annotations.readOnlyHint)
+    }
+    assert unmarked == {"update_document_metadata", "add_comment", "create_note", "ingest_document"}

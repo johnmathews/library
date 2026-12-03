@@ -79,6 +79,7 @@ def _document_for(name: str, snapshot: dict[str, Any]) -> Document:
     read (the same trap ``tests/test_extraction_validation.py`` documents).
     """
     return Document(
+        household_id=1,
         sha256=snapshot["sha256"],
         mime_type="application/pdf",
         source=DocumentSource.UPLOAD,
@@ -147,7 +148,7 @@ async def test_extraction_matches_snapshot(
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     source = corpus_dir() / name
-    stored = path_for(document.sha256)
+    stored = path_for(document.sha256, household_id=1)
     stored.parent.mkdir(parents=True, exist_ok=True)
     stored.write_bytes(source.read_bytes())
 

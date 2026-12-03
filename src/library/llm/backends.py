@@ -1,13 +1,18 @@
 """Resolving which LLM backend a surface uses, at request time.
 
-Two layers, in order of precedence:
+Two layers, in order of precedence, give the instance's backend:
 
-1. An ``instance_settings`` row, written by an admin through the API. Absent by
-   default.
+1. An ``instance_settings`` row, written by the operator through the API.
+   Absent by default.
 2. The ``Settings`` value from the environment.
 
 The DB is an *override*, so an empty table behaves exactly as the environment
 says — which is what every deployment gets before an admin touches anything.
+
+Then the household: the subscription is the operator's own Claude login, which
+Anthropic's terms do not let serve other people, so only a household the
+operator allowed (``households.allow_subscription``, household 1 from migration
+0058) uses it. Every other household gets ``api`` (docs/llm-backends.md §2.1).
 
 **Why this is resolved per request rather than at startup.** The whole point of
 the toggle is that it changes without a restart, so a value read once into a
@@ -28,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import LLMBackend, Settings
 from library.llm import oauth
-from library.models import InstanceSetting
+from library.models import Household, InstanceSetting
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +75,33 @@ def config_default(surface: str, settings: Settings) -> LLMBackend:
     return cast(LLMBackend, getattr(settings, field))
 
 
-async def resolve_backend(session: AsyncSession, surface: str, settings: Settings) -> LLMBackend:
-    """Return the backend in force for ``surface`` right now.
+async def subscription_allowed(session: AsyncSession, household_id: int) -> bool:
+    """Whether ``household_id`` may use the operator's subscription.
+
+    ``False`` for a household that does not exist.
+    """
+    allowed = await session.scalar(
+        select(Household.allow_subscription).where(Household.id == household_id)
+    )
+    return bool(allowed)
+
+
+async def resolve_backend(
+    session: AsyncSession, surface: str, settings: Settings, *, household_id: int
+) -> LLMBackend:
+    """The backend ``surface`` uses in ``household_id`` right now.
+
+    The instance's backend (:func:`instance_backend`), except that a household
+    the operator has not allowed the subscription gets ``api`` instead.
+    """
+    backend = await instance_backend(session, surface, settings)
+    if backend == "subscription" and not await subscription_allowed(session, household_id):
+        return "api"
+    return backend
+
+
+async def instance_backend(session: AsyncSession, surface: str, settings: Settings) -> LLMBackend:
+    """The instance's backend for ``surface`` right now, before any household's say.
 
     Falls back to the environment default when no override row exists, and also
     when the stored value is not a backend we recognise — a row left behind by a
@@ -93,10 +123,21 @@ async def resolve_backend(session: AsyncSession, surface: str, settings: Setting
     return cast(LLMBackend, stored.value)
 
 
-async def get_backends(session: AsyncSession, settings: Settings) -> dict[str, LLMBackend]:
-    """Resolve every switchable surface at once, for the settings view."""
+async def get_backends(
+    session: AsyncSession, settings: Settings, *, household_id: int | None
+) -> dict[str, LLMBackend]:
+    """Every switchable surface's backend in ``household_id``, for the settings view.
+
+    ``None`` (the operator, working in no household) gives the instance's.
+    """
+    if household_id is None:
+        return {
+            surface: await instance_backend(session, surface, settings)
+            for surface in BACKEND_SURFACES
+        }
     return {
-        surface: await resolve_backend(session, surface, settings) for surface in BACKEND_SURFACES
+        surface: await resolve_backend(session, surface, settings, household_id=household_id)
+        for surface in BACKEND_SURFACES
     }
 
 

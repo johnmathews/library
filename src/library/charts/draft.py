@@ -30,7 +30,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +37,7 @@ from library.charts.query import SENDER_SPLIT
 from library.charts.rule import Clause, Rule
 from library.config import LLMBackend, Settings, get_settings
 from library.facets.vocabulary import VocabularyFacet, load_vocabulary
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,7 @@ async def draft_rule(
     question: str,
     *,
     settings: Settings | None = None,
-    client: AsyncAnthropic | None = None,
+    client: MeteredClient | None = None,
     backend: LLMBackend = "api",
 ) -> DraftResult:
     """Draft a chart rule for ``question`` against the vocabulary in ``session``.
@@ -293,6 +293,10 @@ async def draft_rule(
     backend returns free text and cannot use ``parse()``; rather than adding a
     second, untested tolerant-JSON path whose failure mode is an empty rule (=
     "all spending"), it raises :class:`DraftError`.
+
+    The call is metered as ``chart_draft`` against the household's monthly cap;
+    over it, :class:`~library.llm.metering.HouseholdBudgetExhausted` is raised
+    before the call (the route answers ``429``).
     """
     resolved_settings = settings if settings is not None else get_settings()
     if backend != "api":
@@ -303,7 +307,7 @@ async def draft_rule(
     vocabulary = await load_vocabulary(session)
     prompt = build_draft_prompt(vocabulary, question)
 
-    async def _call(anthropic: AsyncAnthropic) -> DraftedRule:
+    async def _call(anthropic: MeteredClient) -> DraftedRule:
         response = await anthropic.messages.parse(
             model=resolved_settings.extraction_model,
             max_tokens=MAX_DRAFT_TOKENS,
@@ -327,7 +331,6 @@ async def draft_rule(
         # request from the owner, so an unrunnable model must reach them.
         raise DraftError("no Anthropic API key is configured; cannot draft a rule")
     else:
-        api_key = resolved_settings.anthropic_api_key.get_secret_value()
-        async with AsyncAnthropic(api_key=api_key) as owned:
+        async with metered_client(resolved_settings, Meter(Surface.CHART_DRAFT)) as owned:
             drafted = await _call(owned)
     return filter_drafted_rule(drafted, vocabulary)

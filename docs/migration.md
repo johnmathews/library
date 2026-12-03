@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2: `--household` names the household the import files into, default 1). Earlier, 2026-11-06, §1.3.3: the import analyses the money tables when it has written documents. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's flags paragraph and the covered `src/library/cli.py` change: `import paperless` runs on the app role in the household `--household` names, and every other command is now either an operator command on the system role or a household command (none of the others is in this doc). Read `import_paperless` and `_run_household` in `cli.py`; ran `tests/test_entry_point_households.py` and `tests/test_cli.py`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3.1: senders, kinds and tags are found or created in the household being imported into). Earlier the same day: a paperless id is unique within a household, and the importer looks for an earlier import only in that household; §1.2: `--household` names the household the import files into, default 1. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `importer/runner.py` change: the tag and kind lookups and the tag insert name the household, the sender goes through `extraction.apply.upsert_sender`, which does too, and the linked-documents pass loads each document through `tenancy.get_in_household`. Read the diff; ran `tests/test_importer.py`, `tests/test_household_loads_guard.py` and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running
@@ -116,6 +116,10 @@ Downloads run with small concurrency (4); trashed documents
 | paperless id, document type name | always in `extra["paperless"]` as `id`; `document_type` when the document has one |
 | trashed (`deleted_at` set) | skipped |
 
+Senders, kinds and tags are the household's: a correspondent, document type
+or tag is matched against, and created in, the household being imported into
+only, so another household's sender or tag of the same name is never reused.
+
 Every field migrated from paperless is listed in
 `extra["user_edited_fields"]`, so later Claude extraction fills gaps but never
 overwrites curated paperless values. The entries are **column** names, not the
@@ -145,9 +149,11 @@ the measurement are in [money-facts.md](money-facts.md) §6.2.
 Two keys make re-runs safe:
 
 1. **paperless id** — each imported document stores its
-   `paperless_id` (unique column). A re-run skips these before
-   downloading anything.
-2. **content hash** — if the same bytes already exist in Library (e.g.
+   `paperless_id` (unique within a household). A re-run skips these before
+   downloading anything. Only the household being imported into is
+   searched: another household holding the same paperless id does not
+   stop the import.
+2. **content hash** — if the same bytes already exist in the household (e.g.
    you had also uploaded the file manually), no second document is
    created; the existing document is linked to the paperless id so the
    next run skips it by key 1. Its existing metadata is left untouched.

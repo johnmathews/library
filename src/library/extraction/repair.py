@@ -22,7 +22,8 @@ Same invariant as extraction and markdown: **repair never fails a document.**
 Every outcome ends in an ``extraction_repair_completed`` /
 ``extraction_repair_skipped`` audit event and a normal return. Repair spend
 counts toward the EXTRACTION daily budget (see
-:data:`library.extraction.apply.EXTRACTION_SPEND_EVENTS`).
+:data:`library.extraction.apply.EXTRACTION_SPEND_SURFACES`), and to the
+household's monthly AI cap as the surface ``extraction_repair``.
 """
 
 import logging
@@ -31,14 +32,13 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
 from library.extraction.apply import (
+    EXTRACTION_SPEND_SURFACES,
     revalidate_document,
-    todays_spend_usd,
     upsert_sender,
 )
 from library.extraction.extractor import (
@@ -52,7 +52,16 @@ from library.extraction.schema import (
     normalize_currency_code,
 )
 from library.extraction.validation import _GENERIC_SENDER_NAMES, derive_review_status
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    MeteredClient,
+    Surface,
+    instance_spend_today_usd,
+    metered_client,
+)
 from library.models import Document, IngestionEvent, Sender
+from library.tenancy import household_of
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +158,7 @@ class RepairOutcome:
 
 
 async def repair_extract(
-    document: Document, *, client: AsyncAnthropic, settings: Settings
+    document: Document, *, client: MeteredClient, settings: Settings
 ) -> RepairOutcome:
     """One structured-output call over ``document.pages_markdown``.
 
@@ -314,7 +323,7 @@ async def maybe_repair_extraction(
         await _record_event(session, document, "extraction_repair_skipped", {"reason": "no_gaps"})
         return
 
-    spent = await todays_spend_usd(session)
+    spent = await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
     if spent >= settings.extraction_daily_budget_usd:
         await _record_event(
             session,
@@ -328,10 +337,16 @@ async def maybe_repair_extraction(
         )
         return
 
+    meter = Meter(
+        Surface.EXTRACTION_REPAIR, household_id=household_of(session), document_id=document.id
+    )
     try:
-        async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client:
+        async with metered_client(settings, meter) as client:
             outcome = await repair_extract(document, client=client, settings=settings)
         fields_filled = await _apply_repair(session, document, outcome)
+    except HouseholdBudgetExhausted as exc:
+        await _record_event(session, document, "extraction_repair_skipped", exc.skip_detail())
+        return
     except Exception as exc:
         logger.exception("extraction repair failed for document %s", document.id)
         # Drop any partial state, then un-expire the document (rollback expires

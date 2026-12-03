@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 (the consume folder files into `LIBRARY_CONSUME_HOUSEHOLD_ID`'s household and the email poll into `LIBRARY_EMAIL_HOUSEHOLD_ID`'s, both default 1; "Households in jobs" says so). Earlier the same day, new "Households in jobs": each document job carries its household and runs in it. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the "Household" bullets of "Consume folder" and "Email-in", the last paragraph of "Households in jobs" and the two new rows of "Configuration". Read `ConsumeWatcher` in `consume.py`, `poll_mailbox_async` in `email_ingest.py` and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, each test seen red first, `tests/test_consume.py`, `tests/test_email_ingest.py` and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -26,9 +26,9 @@ The request handler runs these steps in order:
 2. **MIME detection** — sniff content, fall back to the client-declared type; `415` if unsupported.
 3. **PDF unlock** — if the content is an encrypted PDF, try to decrypt it (see [PDF unlock](#pdf-unlock-librarypdf_unlock)); a success replaces `content` with the decrypted bytes before hashing.
 4. **Hash** — compute `sha256(content)`.
-5. **Duplicate check** — a non-deleted document with the same `sha256`? If so, log a `duplicate_upload` event and return `200 {duplicate: true}`.
-6. **Store original** — atomic, idempotent write to `/data/originals/ab/cd/<sha256>`.
-7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/derived/ab/cd/<sha256>/converted.jpg`.
+5. **Duplicate check** — a non-deleted document **in the same household** with the same `sha256`? If so, log a `duplicate_upload` event and return `200 {duplicate: true}`. Another household's document with the same bytes is not a duplicate: it is never looked at.
+6. **Store original** — atomic, idempotent write to the household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
+7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/households/<h>/derived/ab/cd/<sha256>/converted.jpg`.
 8. **Insert row** — `documents` row with `status=received` + a `received` ingestion event (whose detail records `pdf_unlocked`).
 9. **Commit & defer** — commit, then defer `process_document(document_id, household_id)`: the job carries the document's household (see [Households in jobs](#households-in-jobs)).
 10. **Respond** — `201 {id, sha256, status, duplicate: false}`.
@@ -51,12 +51,17 @@ event with the error detail.
 
 ## Content-addressed storage (`library.storage`)
 
-Originals are stored by SHA-256 digest, fanned out over two directory
-levels to keep directories small:
+Originals are stored by SHA-256 digest under the root of the household the
+document belongs to, fanned out over two directory levels to keep directories
+small:
 
 ```
-{LIBRARY_DATA_DIR}/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
+{LIBRARY_DATA_DIR}/households/<h>/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
 ```
+
+The same bytes in two households are two files, one under each root, so
+removing one household's copy never touches the other's
+([architecture.md §1.3.2](architecture.md)).
 
 - **No file extension.** The MIME type and the original filename live in
   the `documents` row (`mime_type`, `original_filename`); the file on
@@ -67,22 +72,39 @@ levels to keep directories small:
 - **Idempotent.** `store()` returns `created=False` when the hash
   already exists on disk and does not rewrite the file.
 
-API (all functions accept an optional `data_dir` override; the default
-comes from settings):
+API. Every function takes a required keyword `household_id`: the household
+of the document the caller works on (at ingest, the household the new row is
+written in). Each also accepts an optional `data_dir` override; the default
+comes from settings.
 
 | Function | Behaviour |
 | --- | --- |
-| `store(content) -> StoreResult(sha256, path, created)` | Hash and persist bytes; no-op if already stored. |
-| `path_for(sha256) -> Path` | Path of an original (validates the digest format; does not touch disk). |
-| `open_original(sha256) -> BinaryIO` | Open an original for reading; `FileNotFoundError` if absent. |
-| `derived_dir(sha256) -> Path` | Create (if needed) and return the derived-artifacts directory. |
+| `store(content, *, household_id) -> StoreResult(sha256, path, created)` | Hash and persist bytes under the household's root; no-op if already stored there. |
+| `original_path(sha256, *, household_id) -> Path` | Where the original is written (validates the digest format; does not touch disk). |
+| `path_for(sha256, *, household_id) -> Path` | Where to read the original: `original_path`, or for household 1 the legacy path when only that has the file. |
+| `open_original(sha256, *, household_id) -> BinaryIO` | Open an original for reading (with the same fallback); `FileNotFoundError` if absent. |
+| `derived_dir(sha256, *, household_id) -> Path` | Create (if needed) and return the derived-artifacts directory, at the new path: the pipeline writes there. |
+| `derived_path(sha256, *, household_id) -> Path` | The derived directory to read from, without creating it: the new one, or for household 1 the legacy one when only that exists. |
+| `derived_file(sha256, name, *, household_id) -> Path` | One derived artifact to read: the new path, or for household 1 the legacy one when only that has the file. |
+| `remove(sha256, *, household_id) -> None` | Delete the original and every derived artifact; for household 1 the legacy copies too. Idempotent. |
 
-Derived artifacts (conversions, future `searchable.pdf`, `thumb.webp`,
-…) live next to — never inside — the originals tree:
+Derived artifacts (conversions, `searchable.pdf`, `thumb.webp`, …) live next
+to — never inside — the originals tree:
 
 ```
-{LIBRARY_DATA_DIR}/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
+{LIBRARY_DATA_DIR}/households/<h>/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
 ```
+
+**The legacy layout.** A store from before the per-household roots holds
+household 1's files at `{LIBRARY_DATA_DIR}/originals/...` and
+`{LIBRARY_DATA_DIR}/derived/...`. Reads for household 1 fall back there, file
+by file, until `library storage adopt-legacy` has moved them
+([deployment.md §1.7.4](deployment.md)). Writes never go there. While a
+legacy file is still in place, reprocessing that document writes its new
+artifacts at the new path, and a step that reads an artifact from the
+directory the pipeline writes to (OCR of a HEIC original reads
+`converted.jpg` there) can miss the legacy copy and fail the document. Move
+the files first, then reprocess, or retry it after the move.
 
 ## MIME detection and the allowed set
 
@@ -184,11 +206,23 @@ so the **decrypted PDF becomes the source of truth** — dedup, OCR, thumbnails,
 the viewer, and the *Download original* link all see a normal unlocked file.
 This is safe because the library app is itself behind authentication.
 
-The passwords tried come from `LIBRARY_PDF_UNLOCK_PASSWORDS`
-(`Settings.pdf_unlock_passwords`, comma-separated, **case-sensitive**, **empty
-by default** — so on a stock install a genuinely password-protected PDF is
-rejected at ingest until you configure one). The **empty password is always
-tried first**, covering PDFs with
+The passwords tried are those of the **household the document is filed
+into**, and no other household's (`library.households.pdf_passwords`). A
+household admin sets them (`PUT /api/household/pdf-passwords`,
+[api.md §1.26.7](api.md)); they are stored in `household_pdf_passwords`
+(migration 0059, under row-level security), each encrypted with
+`LIBRARY_SECRET_KEY` (`library.secret_box`), and tried in the order given.
+They are **case-sensitive** and none are set by default, so a genuinely
+password-protected PDF stays locked until its household adds one. A stored
+password that does not decrypt (no key, or another key) is logged and left
+out, never an error.
+
+For one release, `LIBRARY_PDF_UNLOCK_PASSWORDS` (the instance-wide list from
+before, comma-separated) is still tried after household 1's own passwords,
+and for household 1 alone. `library household import-pdf-passwords
+--household 1` moves it into household 1's list; then unset it.
+
+The **empty password is always tried first**, covering PDFs with
 only an owner password or an empty user password. `unlock_pdf` uses `pikepdf`
 (already in the tree via OCRmyPDF) and:
 
@@ -207,8 +241,8 @@ When no password unlocks the file, ingest stores the **encrypted original** as
 usual and the pipeline runs; the OCR router (`library.ocr.router._route_pdf`)
 detects the still-encrypted PDF and raises `EncryptedPdfError`, which the worker
 turns into a `failed` document with a clear reason — **visible and retryable**
-in the app. Adding the right password to `LIBRARY_PDF_UNLOCK_PASSWORDS` and
-re-processing then unlocks it on retry.
+in the app. Adding the right password to the household's list and running
+`library sweep-encrypted` then unlocks it in place.
 
 ## Ingestion service (`library.ingest`)
 
@@ -226,16 +260,19 @@ append a `received` ingestion event → **commit** → defer
 
 Decisions:
 
-- **Dedup:** an existing, non-deleted document with the same sha256 is
-  returned with `duplicate=True`; a `duplicate_upload` ingestion event
+- **Dedup:** an existing, non-deleted document with the same sha256, in the
+  household the file is being filed into, is returned with `duplicate=True`
+  (only that household is searched, both before the insert and in the
+  fallback when two ingests race); a `duplicate_upload` ingestion event
   is recorded against it (with the attempted filename/source), and no
   file or row is written. **Notes are exempt** — they are authored, not
   uploaded, through the `/api/notes` router rather than `ingest_file`, and
   their `sha256` is a salted digest so identical/edited-back-to-identical
   bodies coexist (see "Notes" below).
-- **Soft-deleted collision:** if the only match is soft-deleted, ingest
-  raises `DeletedDuplicateError` (HTTP **409**) — `sha256` is unique in
-  the schema, so re-inserting is impossible; restoring or purging the
+- **Soft-deleted collision:** if the only match in the household is
+  soft-deleted, ingest raises `DeletedDuplicateError` (HTTP **409**) —
+  `sha256` is unique per household in the schema, so re-inserting is
+  impossible; restoring or purging the
   deleted document is a deliberate user action, not an upload side
   effect.
 - **Commit before defer:** the job is deferred only after the document
@@ -742,12 +779,14 @@ On success:
 - **Recipient** resolution follows a **priority ladder**: the recipient named in
   the document itself is the overriding signal, and the contextual fallbacks only
   fire when the document names nobody. All tiers are **fill-only** and skipped
-  once a user has edited `recipient_id`:
+  once a user has edited `recipient_id`. Every tier looks only in the
+  document's household (see "Within the household" below):
   1. **Document-stated recipient (rung 1).** The LLM's `recipient_name` (or the
      verbatim `addressee_raw` when it gave only that) is resolved by
-     `match_existing_recipient` (`extraction/apply.py`): first against known users
-     (by username / display name → that user's linked recipient), then against
-     existing recipients by case-insensitive name. A match is always assigned. If
+     `match_existing_recipient` (`extraction/apply.py`): first against the
+     household's members (by username / display name → that member's recipient
+     in the household), then against the household's recipients by
+     case-insensitive name. A match is always assigned. If
      the name matches **nothing**, a plain recipient is **created**
      (`upsert_recipient`) — but only when the extraction is **high-confidence**,
      so a garbled-OCR guess can't seed a junk row (it drops through instead). This
@@ -755,15 +794,16 @@ On success:
      "heer de Vries" even if that person was previously unknown.
   2. **Email `To:` (rung 2).** When the document named nobody usable,
      `resolve_recipient_from_email` (`extraction/apply.py`) matches the `To:`
-     addresses on `extra["email_to"]` against users' `email_forward_addresses`
-     (case-insensitive, via `match_user_by_email`) and sets that user's linked
-     recipient. For forwarded mail the outer `To:` is the dropbox, so ingest also
+     addresses on `extra["email_to"]` against the `email_forward_addresses` of
+     the household's members (case-insensitive, via `match_user_by_email`) and
+     sets that member's recipient in the household. For forwarded mail the outer `To:` is the dropbox, so ingest also
      parses the **original** `To:`/`Aan:` from the forwarded body
      (`_forwarded_to_addresses` in `email_ingest`) and lists it **first**, so the
      earliest known recipient in the chain wins.
   3. **Owner (uploader) (rung 3).** If recipient is *still* unset and the document
-     has an `uploader_id`, it is attributed to that owner's linked recipient
-     (`get_or_create_user_recipient`). For email, `uploader_id` comes from the
+     has an `uploader_id`, it is attributed to that owner's recipient in the
+     household (`get_or_create_user_recipient`). An uploader who is no longer a
+     member of the household gets none, and the recipient stays unset. For email, `uploader_id` comes from the
      forwarder's `From:` (`resolve_sender_owner`); for the **consume folder** and
      **paperless importer** — which have no inherent uploader — it comes from the
      `import_default_owner` setting (unset = the document stays unowned and relies
@@ -772,6 +812,22 @@ On success:
   The **manual** edit path (`apply_document_update`, `PATCH /api/documents/{id}`)
   also uses `upsert_recipient`, unconditionally — a user assigning a recipient by
   hand always creates it if new.
+
+  **Within the household.** `users` belongs to no household: a user is in a
+  household through `household_memberships`, and may be in several. So a name
+  or an address resolves to a user only through the members of the document's
+  household. A user of another household never matches, even when no member
+  has that name and they are the only user who does. When two members match
+  one name (one's username is the other's display name) or one forwarding
+  address, the lower user id wins. A member's recipient is the one linked to
+  them **in that household**: a user who belongs to two households has a
+  recipient in each, at most one per household (`UNIQUE (household_id,
+  user_id)` on `recipients`, migration 0053), and a document resolves to the
+  one in its own household. `get_or_create_user_recipient` makes it when it is
+  missing, adopting an unlinked recipient of the member's name, and makes none
+  for a user who is not a member. A new household seeded with a founding member
+  (`seed_household(..., founder_user_id=...)`) starts with that member's
+  recipient.
 - **Kind** is resolved by slug to the seeded `kinds` row.
 - **Tags** are get-or-created by slug and merged into the document's
   tag set (never removed).
@@ -1056,6 +1112,8 @@ seeded sampling is a documented follow-up.
 | No `LIBRARY_ANTHROPIC_API_KEY` | `extraction_skipped` `{reason: "missing_api_key"}` | continues to `indexed` |
 | Already extracted at the current `PROMPT_VERSION` (pipeline resume) | `extraction_skipped` `{reason: "already_extracted", prompt_version}` | continues to `indexed`, metadata untouched |
 | Daily budget spent | `extraction_skipped` `{reason: "budget", spent_usd, budget_usd}` | continues to `indexed` |
+| The household's monthly AI cap is used up | `extraction_skipped` `{reason: "household_budget", spent_usd, cap_usd}` | continues to `indexed` |
+| The cap refuses the escalation after a usable low-confidence first call | `extraction_escalation_skipped` `{reason: "household_budget", spent_usd, cap_usd}`, then `extraction_completed` with `escalation_refused` | the first call's metadata applied, `review_status: needs_review` |
 | Unusable/oversized input | `extraction_skipped` `{reason: "input_unusable" \| "file_too_large"}` | continues to `indexed` |
 | API error after SDK retries, double parse failure | `extraction_failed` `{error, prompt_version}` | continues to `indexed` |
 | Success | `extraction_completed` `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode}` | metadata populated |
@@ -1067,23 +1125,34 @@ note-edit reprocess, the importer, and `library backfill` (including
 `--include-current`) all re-extract exactly as before.
 
 **Cost guard:** every completed call stores its estimated cost
-(`cost_usd`, from the pricing constants above) in the event detail.
-Before each extraction, one query sums today's `cost_usd` across
-`ingestion_events` — over both `extraction_completed` **and**
-`extraction_repair_completed` events (the fill-only repair pass draws on this
-same budget; see "Fill-only extraction repair" under the Markdown layer); at
-or over `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` (default 5.0) extraction is
-skipped with `reason: "budget"` until the next UTC day.
+(`cost_usd`, from the pricing constants above) in the event detail, and every
+model call is a row of the AI spend ledger
+([llm-backends.md §9](llm-backends.md)). Before each extraction, one query sums
+today's spend in the ledger, across every household, on the surfaces
+`extraction` **and** `extraction_repair` (the fill-only repair pass draws on
+this same budget; see "Fill-only extraction repair" under the Markdown layer);
+at or over `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` (default 5.0) extraction is
+skipped with `reason: "budget"` until the next UTC day. The markdown, email
+label and matter classification budgets read the ledger the same way, each on
+its own surface.
+
+The household's **monthly AI cap** is checked at each call: over it, the call
+is not made, and extraction, repair and markdown record their `*_skipped`
+event with `reason: "household_budget"` (facet labelling records
+`facet_labelling_skipped`, matter classification
+`matter_classification_skipped`). The document continues to `indexed`.
 
 **Budget-skip visibility & recovery.** A burst that exhausts the daily budget
 leaves documents `indexed` but without LLM metadata. These are surfaced so they
 are not lost silently: the admin **System** view reports
 `stats.documents_budget_skipped` — the count of documents whose *latest*
-extraction or markdown outcome was a budget skip (a later success clears it),
-computed by `library.budget_backfill`. Recover them by running `library
+extraction or markdown outcome was a budget skip, for the daily budget or the
+household's monthly cap (a later success clears it), computed by
+`library.budget_backfill`. Recover them by running `library
 backfill` (see "Backfill" above), or set `LIBRARY_BUDGET_BACKFILL_ENABLED=true`
 to let the daily `backfill_budget_skipped` task (03:17 UTC, after the budget
-resets) re-enqueue them automatically. The auto-backfill is **off by default**
+resets) re-enqueue them automatically; a document its household's cap skipped
+is re-queued only once that household is under its cap again. The auto-backfill is **off by default**
 because it spends money.
 
 Every configured `*_model` knob (extraction, escalation, judge, markdown,
@@ -1683,11 +1752,15 @@ Details and decisions:
   untouched, so nothing is moved until the setting is fixed.
 - **Sender → owner attribution.** Before ingesting, the poller resolves
   the sender address to a user (`resolve_sender_owner`): the document is
-  owned by (`uploader_id`) the user whose
+  owned by (`uploader_id`) the member of the message's household whose
   `preferences.notifications.email_forward_addresses` contains the
-  lowercased sender. On no match it falls back to the user named by
-  `LIBRARY_EMAIL_DEFAULT_OWNER`, and on no fallback the document stays
-  unowned (the pre-feature behaviour). Ownership is what routes the
+  lowercased sender, the lowest user id when several do. On no match it
+  falls back to the user named by `LIBRARY_EMAIL_DEFAULT_OWNER`, if that
+  user is a member of the household, and otherwise the document stays
+  unowned (the pre-feature behaviour). A sender only another household's
+  member forwards from owns nothing here. The message's household is
+  settled before this, and passed in: today it is the one
+  `LIBRARY_EMAIL_HOUSEHOLD_ID` names. Ownership is what routes the
   success/error **Pushover notification** to the right person — see
   [jobs-and-notifications.md](jobs-and-notifications.md) §1.5. Note: if
   you forward from your own mail client the `From:` header becomes *your*
@@ -1701,9 +1774,9 @@ Details and decisions:
   dropbox, so `_event_detail` also parses the **original** `To:`/`Aan:` header out
   of the forwarded body (`_forwarded_to_addresses`) and lists it **first**, so the
   person the mail was really sent to — the earliest known recipient in the chain —
-  is chosen over the dropbox. Each address is matched against users'
-  `email_forward_addresses` (case-insensitive) and, on a hit, sets that user's
-  linked recipient. If none match, the **owner (uploader) fallback (rung 3)**
+  is chosen over the dropbox. Each address is matched against the
+  `email_forward_addresses` of the household's members (case-insensitive) and,
+  on a hit, sets that member's recipient in the household. If none match, the **owner (uploader) fallback (rung 3)**
   attributes the document to whoever forwarded it (resolved from `From:`). Net
   effect for emails: the recipient comes from the document's own salutation first,
   else the earliest known email `To:` user, else the forwarding owner. It is
@@ -1884,7 +1957,10 @@ the rollback lever and restores the pre-hold behaviour exactly.
   `held_emails` row is committed *first* (raising on failure, so the message
   stays in the inbox for the next idempotent poll), then the message is moved
   to the Held folder. A failed move retries against the existing row (one open
-  row per Message-ID, enforced by a partial unique index). IMAP UIDs are
+  row per Message-ID in a household, enforced by a partial unique index). The
+  "already held?" check looks only in the household the message is filed
+  into: the same message held by another household is not a reason to skip
+  it. IMAP UIDs are
   folder-scoped and change on move, so the stored `imap_uid` is only a hint —
   resolution re-fetches by `Message-ID` header search.
 - ***Held* is not `needs_review`.** They answer different doubts:
@@ -1973,11 +2049,12 @@ Ingest-time [PDF unlock](#pdf-unlock-librarypdf_unlock) only helps documents
 uploaded *after* the feature shipped. `library sweep-encrypted` is the backfill
 for encrypted PDFs already filed: an encrypted PDF cannot be OCR'd (pypdfium2
 cannot read it without the password), so it always landed in `failed`. The
-command re-examines those with the configured `LIBRARY_PDF_UNLOCK_PASSWORDS`.
+command re-examines each with its own household's PDF passwords (and, for
+household 1, `LIBRARY_PDF_UNLOCK_PASSWORDS`).
 
 Candidates are non-deleted `application/pdf` documents in `failed` whose stored
-original is encrypted; each is classified `unlockable` (a configured password
-opens it) or `locked` (none do). Passwords are never printed.
+original is encrypted; each is classified `unlockable` (one of its household's
+passwords opens it) or `locked` (none do). Passwords are never printed.
 
 ```sh
 library sweep-encrypted                     # DRY RUN: list encrypted candidates + totals
@@ -2124,11 +2201,12 @@ Append-only audit trail in `ingestion_events`:
 | `status_changed` | pipeline | `{from, to}` |
 | `ocr_completed` | OCR stage | `{engine, confidence, pages, characters}`; plus `gate: {tesseract_confidence, rapidocr_confidence}` when the confidence gate retried |
 | `ocr_failed` | OCR stage | `{error}` |
-| `extraction_completed` | extraction stage | `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode, fields_set}`, plus `skipped_fields` when a write was withheld (see "Allocated amounts are withheld") |
-| `extraction_skipped` | extraction stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_extracted`, `budget`, `input_unusable`, `file_too_large` |
+| `extraction_completed` | extraction stage | `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode, fields_set}`, plus `skipped_fields` when a write was withheld (see "Allocated amounts are withheld"), and `escalation_refused` when the household's monthly AI cap refused the escalation |
+| `extraction_escalation_skipped` | extraction stage | `{reason: "household_budget", spent_usd, cap_usd}`: the first call's result was applied for review instead ([llm-backends.md §9.3](llm-backends.md)) |
+| `extraction_skipped` | extraction stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_extracted`, `budget`, `household_budget`, `input_unusable`, `file_too_large` |
 | `extraction_failed` | extraction stage | `{error, prompt_version}` |
 | `markdown_completed` | markdown stage | `{model, prompt_version, pages, input_tokens, output_tokens, cost_usd}`; born-digital text instead records `{engine: "passthrough", model: null, pages: 1, cost_usd: 0.0}` |
-| `markdown_skipped` | markdown stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_generated`, `budget`, `input_unusable`, `no_text` |
+| `markdown_skipped` | markdown stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_generated`, `budget`, `household_budget`, `input_unusable`, `no_text` |
 | `markdown_failed` | markdown stage | `{error, prompt_version}` |
 | `extraction_repair_completed` | markdown stage (repair pass) | `{model, prompt_version, input: "markdown", confidence, input_tokens, output_tokens, cost_usd, fields_filled, gaps}` — counts toward the **extraction** daily budget (see "Fill-only extraction repair") |
 | `extraction_repair_skipped` | markdown stage (repair pass) | `{reason, ...}` — `disabled`, `missing_api_key`, `no_markdown`, `no_extraction`, `already_repaired`, `no_gaps`, `budget`, `error` |
@@ -2243,7 +2321,8 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | --- | --- | --- |
 | `LIBRARY_DATA_DIR` | `/data` | Root of `originals/` and `derived/` |
 | `LIBRARY_MAX_UPLOAD_BYTES` | `104857600` (100 MB) | Upload size cap |
-| `LIBRARY_PDF_UNLOCK_PASSWORDS` | *(empty)* | Comma-separated passwords tried when unlocking an encrypted PDF. Empty by default, so an encrypted PDF is rejected at ingest until one is configured |
+| `LIBRARY_PDF_UNLOCK_PASSWORDS` | *(empty)* | Comma-separated passwords tried, after household 1's own, on household 1's encrypted PDFs, for one more release; move them with `library household import-pdf-passwords --household 1` |
+| `LIBRARY_SECRET_KEY` | *(unset)* | The Fernet key that encrypts each household's PDF passwords; make one with `library secret-key`. Unset: no household can store a password ([deployment.md §1.7.6](deployment.md)) |
 | `LIBRARY_DATABASE_URL` | (see `config.py`) | Database + job queue (translated for psycopg) |
 | `LIBRARY_OCR_LANGUAGES` | `nld+eng` | Tesseract language pack(s) (`-l` value) |
 | `LIBRARY_OCR_CONFIDENCE_THRESHOLD` | `65.0` | Below this mean word confidence, retry via the photo path |

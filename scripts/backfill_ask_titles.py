@@ -22,7 +22,6 @@ import argparse
 import asyncio
 import logging
 
-from anthropic import AsyncAnthropic
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +29,7 @@ from library.api.ask import _thread_title
 from library.ask.engine import generate_thread_title
 from library.config import get_settings
 from library.db import get_sessionmaker
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client
 from library.models import AskThread, AskTurn
 
 logger = logging.getLogger("backfill_ask_titles")
@@ -71,7 +71,8 @@ async def backfill(*, dry_run: bool, limit: int | None) -> int:
         )
 
     changed = 0
-    async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client:
+    # Each title bills its thread's household (below); this meter is never used.
+    async with metered_client(settings, Meter(Surface.ASK_TITLE)) as client:
         for thread_id in thread_ids:
             if limit is not None and changed >= limit:
                 break
@@ -87,8 +88,13 @@ async def backfill(*, dry_run: bool, limit: int | None) -> int:
                     continue
 
                 try:
+                    meter = Meter(
+                        Surface.ASK_TITLE,
+                        household_id=thread.household_id,
+                        user_id=thread.user_id,
+                    )
                     result = await generate_thread_title(
-                        client,
+                        MeteredClient(client.inner, meter),
                         model=settings.ask_title_model,
                         question=question,
                         answer=answer,

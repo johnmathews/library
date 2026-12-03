@@ -140,6 +140,8 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
     "library.jobs.classify_document_matters": (True, "Anthropic call; prompt-version guarded"),
     "library.jobs.embed_document": (True, "embedder HTTP; deletes and re-inserts chunks"),
     "library.jobs.ingest_held_email": (True, "human-triggered override; losing it is visible"),
+    "library.jobs.export_household": (True, "idempotent: rewrites the zip; DB blips only"),
+    "library.jobs.erase_household": (True, "idempotent and resumable; DB blips only"),
     # No retry, deliberately.
     "library.jobs.generate_thumbnail": (
         False,
@@ -148,8 +150,11 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
         "design — the defer failure is already recorded as an event.",
     ),
     "library.jobs.sweep_stalled_jobs": (False, "periodic: the next tick is the retry"),
+    "library.jobs.sweep_llm_reservations": (False, "periodic: the next tick is the retry"),
     "library.jobs.backfill_budget_skipped": (False, "periodic: the next tick is the retry"),
     "library.jobs.purge_deleted_documents": (False, "periodic: the next tick is the retry"),
+    "library.jobs.purge_expired_exports": (False, "periodic: the next tick is the retry"),
+    "library.jobs.resume_household_erasures": (False, "periodic: the next tick is the retry"),
     "library.jobs.poll_email_inbox": (
         False,
         "periodic: the next tick is the retry. Also the one task carrying both "
@@ -571,7 +576,9 @@ async def _seed_deleted_document(
     content = marker.encode()
     sha = hashlib.sha256(content).hexdigest()
     if store_file:
-        store(content)  # writes under get_settings().data_dir (tmp via data_dir fixture)
+        store(
+            content, household_id=1
+        )  # writes under get_settings().data_dir (tmp via data_dir fixture)
     async with session_factory() as session:
         document = Document(
             sha256=sha,
@@ -606,7 +613,7 @@ async def test_purge_hard_deletes_expired_and_keeps_recent(
         session_factory, "purge-recent", deleted_at=now - timedelta(days=5)
     )
     live_id, live_sha = await _seed_deleted_document(session_factory, "purge-live", deleted_at=None)
-    assert path_for(expired_sha).is_file()
+    assert path_for(expired_sha, household_id=1).is_file()
 
     await purge_deleted_documents(timestamp=0)
 
@@ -614,9 +621,9 @@ async def test_purge_hard_deletes_expired_and_keeps_recent(
         assert await session.get(Document, expired_id) is None  # hard-deleted
         assert await session.get(Document, recent_id) is not None  # inside window
         assert await session.get(Document, live_id) is not None  # not deleted
-    assert not path_for(expired_sha).exists()  # original unlinked
-    assert path_for(recent_sha).is_file()  # survivor's file untouched
-    assert path_for(live_sha).is_file()
+    assert not path_for(expired_sha, household_id=1).exists()  # original unlinked
+    assert path_for(recent_sha, household_id=1).is_file()  # survivor's file untouched
+    assert path_for(live_sha, household_id=1).is_file()
 
 
 async def test_purge_is_noop_when_disabled(
@@ -636,7 +643,7 @@ async def test_purge_is_noop_when_disabled(
         await purge_deleted_documents(timestamp=0)
         async with session_factory() as session:
             assert await session.get(Document, expired_id) is not None
-        assert path_for(expired_sha).is_file()
+        assert path_for(expired_sha, household_id=1).is_file()
     finally:
         get_settings.cache_clear()
 
@@ -1091,8 +1098,12 @@ async def test_pipeline_runs_markdown_stage_between_extract_and_embed(
 
 
 async def _make_owner(session_factory: async_sessionmaker[AsyncSession], *events: str) -> int:
-    """Insert a user opted into ``events`` with valid Pushover credentials."""
-    from library.models import User
+    """Insert a user opted into ``events`` with valid Pushover credentials.
+
+    A member of household 1, as every user is: a push goes only to a member of
+    the document's household.
+    """
+    from library.models import HouseholdMembership, HouseholdRole, User
 
     async with session_factory() as session:
         user = User(
@@ -1108,6 +1119,8 @@ async def _make_owner(session_factory: async_sessionmaker[AsyncSession], *events
             },
         )
         session.add(user)
+        await session.flush()
+        session.add(HouseholdMembership(household_id=1, user_id=user.id, role=HouseholdRole.MEMBER))
         await session.commit()
         return user.id
 

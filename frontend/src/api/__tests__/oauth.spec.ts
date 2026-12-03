@@ -23,6 +23,7 @@ const REQUEST = {
   scopes: ['library'],
   expires_at: '2026-11-04T19:00:00Z',
   expired: false,
+  households: [{ id: 1, name: 'Home' }],
 }
 
 describe('oauth api', () => {
@@ -66,6 +67,15 @@ describe('oauth api', () => {
     expect(init.body).toBeUndefined()
   })
 
+  it('POST …/approve with a household sends it as the JSON body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ redirect_to: 'https://claude.ai/cb?code=x' }))
+    await approveAuthorizationRequest('req-1', 2)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(String(url)).toBe('/api/oauth/requests/req-1/approve')
+    expect(JSON.parse(init.body as string)).toEqual({ household_id: 2 })
+    expect((init.headers as Headers).get('Content-Type')).toBe('application/json')
+  })
+
   it('POST …/deny sends the CSRF header and returns the redirect', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ redirect_to: 'https://claude.ai/cb?error=access_denied' }),
@@ -95,6 +105,7 @@ describe('oauth api', () => {
         client_name: 'Claude',
         created_at: '2026-11-01T10:00:00Z',
         last_used_at: null,
+        household_id: 1,
       },
     ]
     fetchMock.mockResolvedValue(jsonResponse(grants))

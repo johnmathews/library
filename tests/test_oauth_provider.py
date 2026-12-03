@@ -41,6 +41,10 @@ from library.auth.oauth_provider import LibraryOAuthClient, LibraryOAuthProvider
 from library.auth.oauth_service import (
     AuthorizationRequestExpired,
     AuthorizationRequestNotFound,
+    ConsentHouseholdError,
+    HouseholdChoiceRequired,
+    NoHouseholdToConnect,
+    NotAMemberOfHousehold,
     approve_authorization_request,
     binding_cookie_name,
     deny_authorization_request,
@@ -53,6 +57,9 @@ from library.auth.service import sha256_hex
 from library.config import Settings, get_settings
 from library.db import dispose_engine, get_sessionmaker
 from library.models import (
+    Household,
+    HouseholdMembership,
+    HouseholdRole,
     OAuthAuthorizationCode,
     OAuthAuthorizationRequest,
     OAuthClient,
@@ -99,10 +106,18 @@ def _provider(
 # --------------------------------------------------------------------- helpers
 
 
-async def _user(*, active: bool = True) -> User:
+async def _user(*, active: bool = True, households: tuple[int, ...] = (1,)) -> User:
+    """A user who is a member of ``households`` (household 1 by default)."""
     async with get_sessionmaker()() as session:
         user = User(username=f"oauth-{uuid4().hex[:12]}", password_hash="x", is_active=active)
         session.add(user)
+        await session.flush()
+        for household_id in households:
+            session.add(
+                HouseholdMembership(
+                    household_id=household_id, user_id=user.id, role=HouseholdRole.MEMBER
+                )
+            )
         await session.commit()
         return user
 
@@ -167,9 +182,15 @@ async def _authorize(
 
 
 async def _approve(
-    provider: LibraryOAuthProvider, user: User, pending: Pending, *, binding: str | None = None
+    provider: LibraryOAuthProvider,
+    user: User,
+    pending: Pending,
+    *,
+    binding: str | None = None,
+    household_id: int | None = None,
 ) -> str:
-    """Approve as ``user`` from the browser holding ``pending``'s binding (or ``binding``)."""
+    """Approve as ``user`` from the browser holding ``pending``'s binding (or
+    ``binding``), choosing ``household_id`` when given."""
     async with get_sessionmaker()() as session:
         return await approve_authorization_request(
             session,
@@ -177,6 +198,7 @@ async def _approve(
             request_id=pending.id,
             binding=pending.binding if binding is None else binding,
             issuer=provider.issuer,
+            household_id=household_id,
         )
 
 
@@ -198,9 +220,11 @@ async def _code(
     client: OAuthClientInformationFull,
     user: User,
     params: AuthorizationParams | None = None,
+    *,
+    household_id: int | None = None,
 ) -> tuple[Pending, str]:
     pending = await _authorize(provider, client, params)
-    redirect = await _approve(provider, user, pending)
+    redirect = await _approve(provider, user, pending, household_id=household_id)
     return pending, _query(redirect)["code"][0]
 
 
@@ -208,11 +232,13 @@ async def _flow(
     provider: LibraryOAuthProvider,
     client: OAuthClientInformationFull | None = None,
     user: User | None = None,
+    *,
+    household_id: int | None = None,
 ) -> Flow:
     """register → authorize → approve → token, as the SDK handlers would."""
     client = client or await _register(provider)
     user = user or await _user()
-    pending, code = await _code(provider, client, user)
+    pending, code = await _code(provider, client, user, household_id=household_id)
     loaded = await provider.load_authorization_code(client, code)
     assert loaded is not None
     tokens = await provider.exchange_authorization_code(client, loaded)
@@ -658,6 +684,8 @@ async def test_access_token_claims_carry_user_id(provider: LibraryOAuthProvider)
         "user_id": flow.user.id,
         "username": flow.user.username,
         "auth": "oauth",
+        # The grant's household: the user's only one, chosen at consent.
+        "household_id": 1,
     }
     assert isinstance(token.claims["user_id"], int)
     assert token.client_id == flow.client.client_id
@@ -956,3 +984,128 @@ async def test_client_reregistration_updates_in_place(provider: LibraryOAuthProv
     client = await provider.get_client(info.client_id)
     assert client is not None and client.client_name == "new"
     assert await _count(OAuthClient) == 1
+
+
+# ------------------------------------------------------------------ households
+
+
+@pytest.fixture
+async def household_2(provider: LibraryOAuthProvider) -> AsyncIterator[int]:
+    """A second household, removed after the test with whatever was tied to it."""
+    async with get_sessionmaker()() as session:
+        household = Household(name="Second")
+        session.add(household)
+        await session.commit()
+        household_id = household.id
+    yield household_id
+    await _execute(
+        text("DELETE FROM household_memberships WHERE household_id = :h").bindparams(h=household_id)
+    )
+    await _execute(text("DELETE FROM households WHERE id = :h").bindparams(h=household_id))
+
+
+async def _grant_household(user: User) -> int | None:
+    async with get_sessionmaker()() as session:
+        household_id: int | None = (
+            await session.execute(
+                select(OAuthGrant.household_id).where(OAuthGrant.user_id == user.id)
+            )
+        ).scalar_one()
+        return household_id
+
+
+async def test_approval_ties_the_grant_to_the_only_household(
+    provider: LibraryOAuthProvider,
+) -> None:
+    flow = await _flow(provider)
+    assert await _grant_household(flow.user) == 1
+
+
+async def test_approval_ties_the_grant_to_the_household_chosen(
+    provider: LibraryOAuthProvider, household_2: int
+) -> None:
+    user = await _user(households=(1, household_2))
+    flow = await _flow(provider, user=user, household_id=household_2)
+    token = await provider.load_access_token(flow.tokens.access_token)
+    assert token is not None and token.claims["household_id"] == household_2
+    assert await _grant_household(user) == household_2
+
+
+@pytest.mark.parametrize(
+    ("households", "chosen", "error"),
+    [
+        ((1, "h2"), None, HouseholdChoiceRequired),
+        ((1,), "h2", NotAMemberOfHousehold),
+        ((), None, NoHouseholdToConnect),
+        ((), 1, NotAMemberOfHousehold),
+    ],
+    ids=["several-unchosen", "not-a-member", "no-household", "none-but-chosen"],
+)
+async def test_a_refused_approval_grants_nothing_and_leaves_the_request_pending(
+    provider: LibraryOAuthProvider,
+    household_2: int,
+    households: tuple[int | str, ...],
+    chosen: int | str | None,
+    error: type[ConsentHouseholdError],
+) -> None:
+    def resolve(value: int | str) -> int:
+        return household_2 if value == "h2" else int(value)
+
+    user = await _user(households=tuple(resolve(h) for h in households))
+    client = await _register(provider)
+    pending = await _authorize(provider, client)
+    with pytest.raises(error):
+        await _approve(
+            provider, user, pending, household_id=None if chosen is None else resolve(chosen)
+        )
+    assert await _count(OAuthGrant) == 0
+    assert await _count(OAuthAuthorizationCode) == 0
+    async with get_sessionmaker()() as session:
+        info = await get_authorization_request(session, pending.id, binding=pending.binding)
+    assert info is not None
+
+
+async def test_approving_again_for_another_household_revokes_the_earlier_tokens(
+    provider: LibraryOAuthProvider, household_2: int
+) -> None:
+    """The same app for the same user moves to household 2: one grant, and the
+    tokens issued for household 1 die with the move, refresh tokens included."""
+    user = await _user(households=(1, household_2))
+    first = await _flow(provider, user=user, household_id=1)
+    second = await _flow(provider, client=first.client, user=user, household_id=household_2)
+
+    assert await _count(OAuthGrant) == 1
+    assert await provider.load_access_token(first.tokens.access_token) is None
+    assert first.tokens.refresh_token is not None
+    assert await provider.load_refresh_token(first.client, first.tokens.refresh_token) is None
+    token = await provider.load_access_token(second.tokens.access_token)
+    assert token is not None and token.claims["household_id"] == household_2
+
+
+async def test_an_untied_grant_is_tied_at_first_use_to_the_only_household(
+    provider: LibraryOAuthProvider,
+) -> None:
+    """A grant made before grants named a household keeps working, and keeps
+    household 1 from then on."""
+    flow = await _flow(provider)
+    await _execute(
+        update(OAuthGrant).where(OAuthGrant.user_id == flow.user.id).values(household_id=None)
+    )
+    token = await provider.load_access_token(flow.tokens.access_token)
+    assert token is not None and token.claims["household_id"] == 1
+    assert await _grant_household(flow.user) == 1
+
+
+async def test_an_untied_grant_of_a_user_in_several_households_stays_untied(
+    provider: LibraryOAuthProvider, household_2: int
+) -> None:
+    """Library cannot tell which household was meant, so it picks none: the
+    claims carry no household, and the MCP call is refused (test_mcp_oauth.py)."""
+    user = await _user(households=(1, household_2))
+    flow = await _flow(provider, user=user, household_id=1)
+    await _execute(
+        update(OAuthGrant).where(OAuthGrant.user_id == user.id).values(household_id=None)
+    )
+    token = await provider.load_access_token(flow.tokens.access_token)
+    assert token is not None and token.claims["household_id"] is None
+    assert await _grant_household(user) is None

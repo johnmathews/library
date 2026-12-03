@@ -7,13 +7,14 @@ Search semantics live in ``library.search`` (shared with the MCP server);
 see docs/api.md §1.3.3 for the user-facing description.
 """
 
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, func, inspect, select
+from sqlalchemy import and_, delete, func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.auth.deps import current_user
@@ -50,14 +51,18 @@ from library.schemas import (
 from library.search import (
     DEFAULT_DOCUMENT_SORT,
     DEFAULT_SORT_DIRECTION,
+    SEARCH_TOO_COMPLEX_MESSAGE,
     DocumentFilters,
     DocumentSort,
+    SearchTooComplexError,
     SortDirection,
     build_document_query,
+    full_text_refusals,
 )
 from library.spend_lines import AllocationError
-from library.storage import derived_path, path_for
+from library.storage import derived_file, path_for
 from library.storage import remove as remove_stored_files
+from library.tenancy import get_in_household, require_household
 from library.thumbnails import THUMBNAIL_NAME
 
 router: APIRouter = APIRouter(tags=["documents"])
@@ -272,18 +277,30 @@ async def list_documents(
         ),
     )
 
-    total = (await session.execute(query.count)).scalar_one()
-    result = await session.execute(query.statement.limit(limit).offset(offset))
-
-    if query.has_rank:
-        items = [
-            DocumentListItem(**list_item_fields(document), snippet=snippet_value, rank=rank_value)
-            for document, rank_value, snippet_value in result.all()
-        ]
-    else:
-        items = [
-            DocumentListItem(**list_item_fields(document)) for document in result.scalars().all()
-        ]
+    # The household is the route's own filter; row-level security is the floor under it.
+    in_household = Document.household_id == require_household()
+    try:
+        async with full_text_refusals(session) if query.has_rank else nullcontext():
+            total = (await session.execute(query.count.where(in_household))).scalar_one()
+            result = await session.execute(
+                query.statement.where(in_household).limit(limit).offset(offset)
+            )
+            if query.has_rank:
+                items = [
+                    DocumentListItem(
+                        **list_item_fields(document), snippet=snippet_value, rank=rank_value
+                    )
+                    for document, rank_value, snippet_value in result.all()
+                ]
+            else:
+                items = [
+                    DocumentListItem(**list_item_fields(document))
+                    for document in result.scalars().all()
+                ]
+    except SearchTooComplexError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=SEARCH_TOO_COMPLEX_MESSAGE
+        ) from exc
     return DocumentListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
@@ -306,7 +323,7 @@ async def list_deleted_documents(
     retention_days = get_settings().deleted_retention_days
     now = datetime.now(UTC)
 
-    condition = Document.deleted_at.is_not(None)
+    condition = and_(Document.household_id == require_household(), Document.deleted_at.is_not(None))
     total = (
         await session.execute(select(func.count()).select_from(Document).where(condition))
     ).scalar_one()
@@ -493,13 +510,16 @@ async def purge_document(
     identical ordering to ``purge_deleted_documents`` in jobs.py.
     """
     document = await _get_deleted_document_or_404(session, document_id)
-    sha256 = document.sha256
+    sha256, household_id = document.sha256, document.household_id
     # Core bulk delete (not session.delete) so children cascade at the DB level,
     # exactly like the purge job — and so it never triggers an ORM lazy-load of a
     # lazy="raise" relationship (e.g. comments) on the way out.
-    await session.execute(delete(Document).where(Document.id == document.id))
+    await session.execute(
+        delete(Document).where(Document.id == document.id, Document.household_id == household_id)
+    )
     await session.commit()
-    remove_stored_files(sha256)
+    # Only this household's copy: another household with the same bytes keeps its own.
+    remove_stored_files(sha256, household_id=household_id)
 
 
 @router.post(
@@ -566,7 +586,7 @@ async def download_original(
     soft-deleted document's file so the read-only trash view can preview it.
     """
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = path_for(document.sha256)
+    path = path_for(document.sha256, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="original file missing from storage"
@@ -598,7 +618,7 @@ async def download_searchable_pdf(
     ``include_deleted=true`` serves it for a soft-deleted document (trash view).
     """
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = derived_path(document.sha256) / SEARCHABLE_PDF_NAME
+    path = derived_file(document.sha256, SEARCHABLE_PDF_NAME, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="no searchable PDF for this document"
@@ -632,7 +652,7 @@ async def get_thumbnail(
     ``include_deleted=true`` serves a soft-deleted document's thumbnail so the
     read-only trash view can show its poster image."""
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = derived_path(document.sha256) / THUMBNAIL_NAME
+    path = derived_file(document.sha256, THUMBNAIL_NAME, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="no thumbnail for this document"
@@ -643,24 +663,24 @@ async def get_thumbnail(
 async def _get_document_or_404(
     session: AsyncSession, document_id: int, *, include_deleted: bool = False
 ) -> Document:
-    """The document, or 404 if it does not exist.
+    """The document, or 404 if it does not exist or is in another household.
 
     Soft-deleted documents also 404 unless ``include_deleted`` is set — the
     opt-in used by the Recently-Deleted read path to view a trashed document.
     """
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or (document.deleted_at is not None and not include_deleted):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
     return document
 
 
 async def _get_deleted_document_or_404(session: AsyncSession, document_id: int) -> Document:
-    """The document, or 404 unless it exists and is *currently* soft-deleted.
+    """The document, or 404 unless it exists in this household and is *currently* soft-deleted.
 
     The inverse of ``_get_document_or_404``: used by restore, where a live (or
     unknown) document is not a valid target.
     """
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="deleted document not found"

@@ -24,6 +24,7 @@ from library.auth.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
 from library.config import get_settings
 from library.models import (
     ApiToken,
+    HouseholdRole,
     OAuthAuthorizationCode,
     OAuthClient,
     OAuthGrant,
@@ -156,32 +157,74 @@ def test_me_returns_current_user(api_client: TestClient, auth_user: AuthUser) ->
     assert "password" not in body and "password_hash" not in body
 
 
-def test_me_reports_is_admin_false_for_normal_user(api_client: TestClient) -> None:
-    assert api_client.get("/api/auth/me").json()["is_admin"] is False
+def _household_name(database_url: str, household_id: int) -> str:
+    rows = fetch_all(database_url, "SELECT name FROM households WHERE id = :h", h=household_id)
+    return str(rows[0][0])
 
 
-def test_me_reports_is_admin_true_for_admin_user(admin_client: TestClient) -> None:
-    assert admin_client.get("/api/auth/me").json()["is_admin"] is True
+def test_me_reports_a_member_and_their_household(
+    api_client: TestClient, api_database_url: str
+) -> None:
+    body = api_client.get("/api/auth/me").json()
+    assert body["is_operator"] is False
+    assert body["is_admin"] is False
+    assert body["active_household"] == {
+        "id": 1,
+        "name": _household_name(api_database_url, 1),
+        "role": "member",
+    }
 
 
-async def test_require_admin_allows_admin() -> None:
-    from library.auth.deps import require_admin
-    from library.models import User
+def test_me_reports_the_operator(admin_client: TestClient) -> None:
+    """``is_admin`` stays, with the same value, for one release."""
+    body = admin_client.get("/api/auth/me").json()
+    assert body["is_operator"] is True
+    assert body["is_admin"] is True
+    assert body["active_household"]["role"] == "owner"
 
-    admin = User(id=1, username="a", password_hash="x", is_admin=True)
-    assert await require_admin(admin) is admin
+
+def test_me_and_login_report_a_viewer(
+    api_app: FastAPI, api_database_url: str, anon_client: TestClient
+) -> None:
+    viewer = create_user(api_database_url, role=HouseholdRole.VIEWER)
+    response = anon_client.post(
+        "/api/auth/login", json={"username": viewer.username, "password": viewer.password}
+    )
+    assert response.status_code == 200
+    assert response.json()["active_household"]["role"] == "viewer"
+    assert anon_client.get("/api/auth/me").json()["active_household"]["role"] == "viewer"
 
 
-async def test_require_admin_rejects_non_admin() -> None:
-    from fastapi import HTTPException
+def test_me_answers_with_no_household_to_work_in(
+    api_database_url: str, anon_client: TestClient
+) -> None:
+    """``/api/auth/me`` works without a household: ``active_household`` is null."""
+    user = create_user(api_database_url, is_admin=True)
+    execute_sql(api_database_url, "DELETE FROM household_memberships WHERE user_id = :u", u=user.id)
+    login(anon_client, user)
+    response = anon_client.get("/api/auth/me")
+    assert response.status_code == 200
+    assert response.json()["active_household"] is None
+    assert response.json()["is_operator"] is True
 
-    from library.auth.deps import require_admin
-    from library.models import User
 
-    normal = User(id=2, username="b", password_hash="x", is_admin=False)
-    with pytest.raises(HTTPException) as excinfo:
-        await require_admin(normal)
-    assert excinfo.value.status_code == 403
+def test_choosing_the_active_household_needs_a_signed_in_member(
+    api_database_url: str, anon_client: TestClient
+) -> None:
+    """Signed out: 401. Signed in: the household must be one of yours, and
+    ``/api/auth/me`` then names it (docs/api.md §1.9.5)."""
+    assert (
+        anon_client.post("/api/auth/active-household", json={"household_id": 1}).status_code == 401
+    )
+    user = create_user(api_database_url)
+    login(anon_client, user)
+    chosen = anon_client.post("/api/auth/active-household", json={"household_id": 1})
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["active_household"]["id"] == 1
+    assert anon_client.get("/api/auth/me").json()["active_household"]["id"] == 1
+    assert (
+        anon_client.post("/api/auth/active-household", json={"household_id": 0}).status_code == 422
+    )
 
 
 def test_me_includes_default_preferences(api_client: TestClient) -> None:
@@ -317,7 +360,8 @@ def test_create_token_returns_secret_once(
     body = make_token(api_client, "ios-shortcut")
     secret = body["token"]
     assert isinstance(secret, str) and secret.startswith("library_")
-    assert set(body) == {"id", "name", "token", "created_at"}
+    assert set(body) == {"id", "name", "token", "created_at", "household_id"}
+    assert body["household_id"] == 1
 
     # Only the hash is stored.
     [(stored_hash,)] = fetch_all(
@@ -329,7 +373,8 @@ def test_create_token_returns_secret_once(
     # And the list never shows it again.
     listed = api_client.get("/api/auth/tokens").json()
     [item] = [entry for entry in listed if entry["id"] == body["id"]]
-    assert set(item) == {"id", "name", "created_at", "last_used_at", "revoked_at"}
+    assert set(item) == {"id", "name", "created_at", "last_used_at", "revoked_at", "household_id"}
+    assert item["household_id"] == 1
     assert secret not in str(listed) and stored_hash not in str(listed)
 
 
@@ -534,7 +579,7 @@ async def test_validate_api_token_accepts_then_rejects_revoked(
 ) -> None:
     async with _service_session(api_database_url) as db:
         user = await _load_user(db, auth_user.id)
-        raw, token = await service.create_api_token(db, user, "unit-token")
+        raw, token = await service.create_api_token(db, user, "unit-token", household_id=1)
 
         accepted = await service.validate_api_token(db, raw)
         assert accepted is not None and accepted.id == auth_user.id
@@ -610,8 +655,8 @@ async def test_revoke_all_credentials_deletes_sessions_and_revokes_live_tokens(
         other_grant = await _seed_oauth(db, bystander.id, client_id)
         raw_a = await service.create_session(db, user)
         raw_b = await service.create_session(db, user)
-        _, live = await service.create_api_token(db, user, "live-token")
-        _, already = await service.create_api_token(db, user, "already-revoked")
+        _, live = await service.create_api_token(db, user, "live-token", household_id=1)
+        _, already = await service.create_api_token(db, user, "already-revoked", household_id=1)
 
         # Pre-revoke one token so we can assert revoke_all leaves its stamp alone.
         await service.revoke_api_token(db, user, already.id)

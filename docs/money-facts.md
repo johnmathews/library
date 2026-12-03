@@ -1,8 +1,8 @@
 # Money facts and payment identity
 
-**Status:** active. **Last updated:** 2026-11-07 (§5.2: the twin order lives in the view only, as `spend_facts.twin_rank` (migration 0042), and `sum_amount` ranks the twins within its filter by it). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to §5.2. Read migration 0042's view and `structured_query._payment_choices` and `_facet_match`; the twin-order pins in `tests/test_structured_query.py` passed on the old three-term order and on `twin_rank`, and were seen red with the order reversed, with the group key dropped and with the view's rank replaced. The rest carries its earlier verifications forward.
-**Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py
+**Status:** active. **Last updated:** 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
+**Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
 > reference number below is invented.
@@ -111,9 +111,10 @@ database as a write failure.
 
 Two documents describe one payment when one of three automatic rules fires
 and the veto does not. All of this lives in the `payment_edges` SQL view
-(introduced in `migrations/versions/0033_money_facts.py` and **recreated in
-full, with the sign guard, by `0034_refund_amount_kind.py` — 0034 is the live
-definition**), not in Python, so any future
+(introduced in `migrations/versions/0033_money_facts.py`, **recreated in
+full, with the sign guard, by `0034_refund_amount_kind.py`**, and recreated
+again per household by `0051_money_views_household.py`, §4.4 — **0051 is the
+live definition**), not in Python, so any future
 consumer — a chart query, a report — can join payment identity without
 reimplementing it. `src/library/money/payments.py` is the read API over the
 view plus the one write path (an override row).
@@ -287,6 +288,71 @@ regression test for this (`tests/test_payment_identity.py`) seeds two
 documents that no automatic rule connects, joins them only by a `MERGE`
 override, then soft-deletes one side and asserts the survivor's `payment_id`
 is its own id, not the deleted document's.
+
+### 4.4 Money is per household
+
+A payment's documents always belong to one household, and every money view
+answers for the household the session works in and no other: the one
+`app_household_id()` returns ([architecture.md §1.5.3](architecture.md)).
+Row-level security already limits the views' tables to that household for
+the app role. Migration `0051_money_views_household.py` writes the household
+into the views as well, so they hold on a role that bypasses row-level
+security too, such as the system role:
+
+- **Every table the views read is filtered on
+  `household_id = app_household_id()`.** That is `documents` on both sides of
+  `pairs` and `sym`, the documents `payments` starts its closure from,
+  `payment_overrides` and the two documents of each override, and in
+  `spend_facts` the documents, spend lines, document and line labels, facets
+  and facet values.
+- **Every join matches `household_id` as well as the id.** That includes the
+  `pairs` and `sym` self-joins, an override to its two documents, a label to
+  its facet and value, and a line to its document. Two documents of different
+  households never pair, even through a sender id they share.
+- **Each view ends with a `household_id` column.** `payments` follows
+  `payment_edges` and `spend_facts` joins `payments` on
+  `(household_id, document_id)`.
+
+With no household set, `app_household_id()` is `NULL`, which no row's
+`household_id` equals, so the views return no rows on any role, the owner
+and the system role included. Nothing reads them without one: requests, Ask,
+MCP tool calls and jobs each work in a household.
+
+The money routes add the household to what they read beside the views. The
+merge and split routes look up both documents in the caller's household, so
+another household's document gets the same 404 as an unknown id, and an
+override is written in the caller's household. `sum_amount` filters its
+documents by household too, so its coverage counts only the household's
+documents, and so do the other two answers of `structured_query`,
+`distinct_senders` and `list`, behind MCP's `money_query` and Ask's
+`query_documents`: their rows and coverage are the household's alone.
+
+Two households may hold the same documents: the same sender name, amount,
+date and reference on an invoice and its receipt. Each pair is one payment of
+its own household, with one canonical document there.
+`tests/test_money_households.py` holds that with the composite household keys
+dropped as well, for a February due date, a soft-deleted twin and a merge
+undone by a split and merged again.
+
+**Cost.** Measured on 4,000 synthetic documents in household 1, with a
+household of 42 beside it, as the app role, median of seven runs, back to
+back before and after migration 0051:
+
+| Statement | Household | JIT on | JIT off |
+| --- | --- | --- | --- |
+| Canonical sum over `spend_facts` | 4,000 docs | 207 → 243 ms | 38 → 43 ms |
+| `sum_amount` rows | 4,000 docs | 460 → 539 ms | 86 → 99 ms |
+| `sum_amount` coverage | 4,000 docs | 261 → 302 ms | 47 → 54 ms |
+| Canonical sum over `spend_facts` | 42 docs | 4.1 → 4.1 ms | 3.7 → 3.9 ms |
+| `sum_amount` rows | 42 docs | 7.9 → 9.1 ms | 7.7 → 8.8 ms |
+
+That is 1.1 to 1.2 times what they cost before (one earlier run measured up
+to 1.25). The planner's estimates fall slightly, and JIT fires where it did
+before and nowhere new: on every 4,000-document total, where it is most of
+the time and predates this migration, and on none of the small household's.
+Writing the household as a scalar subquery, `(SELECT app_household_id())`,
+so that it is evaluated once, made `sum_amount` take seconds instead: the
+planner no longer knows the value when it plans.
 
 ## 5. Known limits
 
@@ -541,7 +607,15 @@ classified 5, empty 0, skipped 0
   between selection and lookup, the call could not even be attempted (no
   client and no API key configured), or classifying it raised, most likely a
   network error. A savepoint rollback discards only that document's writes;
-  the run continues with the next one.
+  the run continues with the next one. A document whose household has used
+  its monthly AI cap is skipped too, without a call.
+
+The command runs across every household. Each call is billed to the
+document's own household in the AI spend ledger, as the surface
+`amount_backfill` ([llm-backends.md §9](llm-backends.md)). When a household's
+monthly AI cap refuses a call, the command prints one line naming the cap,
+the month's spend and the date it resets, and passes over that household's
+remaining documents; the other households carry on.
 
 ### 6.1 How the classifier is asked
 
@@ -628,9 +702,11 @@ the *third* correction on a pair (merge, split, merge again) land rather than
 silently keep the second one's outcome.
 
 The REST surface (§8) enforces two safety checks before writing an override:
-both documents must exist and be non-deleted (404 otherwise), and the two
-ids must differ (422 otherwise) — a typo'd id or a same-document override
-would otherwise reach the database as a raw constraint violation.
+both documents must exist, be non-deleted and belong to the caller's
+household (404 otherwise, the same for each), and the two ids must differ
+(422 otherwise) — a typo'd id or a same-document override would otherwise
+reach the database as a raw constraint violation. The override row is
+written in the caller's household (§4.4).
 
 ## 8. REST surface
 
@@ -640,10 +716,10 @@ payment group a document belongs to — every document sharing its
 `payment_id`, sorted by id. `POST /api/payments/merge` and
 `POST /api/payments/split` each write one override row (§7) and return the
 resulting group, anchored on the first document in the request body.
-`GET /api/payments/duplicates` is the review surface: every payment with
-more than one document, largest group first, capped at 100 with no
-pagination — the list a person works through to find and correct a bad
-collapse.
+`GET /api/payments/duplicates` is the review surface: every payment of the
+caller's household with more than one document, largest group first, capped
+at 100 with no pagination — the list a person works through to find and
+correct a bad collapse.
 
 On the document-detail page, `PaymentGroup.vue`
 (`frontend/src/components/payments/`) renders this group whenever it holds

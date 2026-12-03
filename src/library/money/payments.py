@@ -39,6 +39,11 @@ later) pairs off by one cycle. See docs/money-facts.md §5.
 Human corrections beat the rules, and the LATEST correction on a pair wins:
 a SPLIT suppresses the rule-derived edge outright, and a MERGE recorded after
 it re-adds an explicit one (see ``add_override``).
+
+Everything here is one household's: the views read and pair only the
+household the session works in (migration 0051, docs/money-facts.md §4.4),
+so the reads below add no household predicate of their own, and an override
+is written in that household.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import PaymentOverride
+from library.tenancy import household_of
 
 OverrideKind = Literal["MERGE", "SPLIT"]
 
@@ -93,15 +99,22 @@ async def add_override(session: AsyncSession, kind: OverrideKind, doc_a: int, do
     because the second MERGE would still carry the first one's timestamp. The
     outcome of repeating a correction with no opposite one in between is
     unchanged, which is the sense in which it stays idempotent.
+
+    The row is the session's household's (:func:`~library.tenancy.household_of`),
+    and only a row of that household is refreshed: the composite household
+    keys refuse an override naming another household's document.
     """
     if doc_a == doc_b:
         raise ValueError("an override needs two distinct documents")
     low, high = (doc_a, doc_b) if doc_a < doc_b else (doc_b, doc_a)
+    household_id = household_of(session)
     await session.execute(
         pg_insert(PaymentOverride)
-        .values(kind=kind, doc_a=low, doc_b=high)
+        .values(household_id=household_id, kind=kind, doc_a=low, doc_b=high)
         .on_conflict_do_update(
-            constraint="payment_overrides_unique", set_={"created_at": func.now()}
+            constraint="payment_overrides_unique",
+            set_={"created_at": func.now()},
+            where=PaymentOverride.household_id == household_id,
         )
     )
 

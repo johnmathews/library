@@ -8,9 +8,13 @@ from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
+from starlette.requests import Request as StarletteRequest
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 import library
@@ -24,6 +28,7 @@ from library.api import (
     events,
     facets,
     held_emails,
+    households,
     jobs,
     matters,
     notes,
@@ -35,12 +40,20 @@ from library.api import (
     spending,
     taxonomy,
 )
-from library.auth.deps import csrf_protect, current_household, current_user, require_admin
+from library.auth.deps import (
+    HOUSEHOLD_HEADER,
+    HouseholdChanged,
+    csrf_protect,
+    current_user,
+    enforce_route_policy,
+    household_for_route,
+)
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
 from library.jobs import job_app, procrastinate_conninfo
 from library.llm import oauth as llm_oauth
+from library.llm.metering import HouseholdBudgetExhausted
 from library.mcp_rejected_log import McpRejectedLog
 from library.mcp_server import build_mcp_auth, create_mcp_http_app, oauth_provider_of
 
@@ -67,6 +80,13 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": (
             "Login/logout (cookie sessions), the current user, and API-token "
             "management. Accounts are created with the `library user` CLI."
+        ),
+    },
+    {
+        "name": "households",
+        "description": (
+            "Your households and switching between them; the household you work "
+            "in, its members and their roles; invites, and accepting one."
         ),
     },
     {
@@ -282,37 +302,19 @@ def warn_if_client_ip_header_without_proxies(
         )
 
 
-#: How long the startup role probe waits for the database before giving up.
-DB_ROLE_PROBE_TIMEOUT_S: float = 5.0
+async def check_db_roles_or_refuse(settings: Settings) -> db.DbRole | None:
+    """Run the database role check at startup; log its refusal before raising it.
 
-
-async def probe_db_role() -> db.DbRole | None:
-    """Read, once at startup, what kind of role the api connects as.
-
-    ``/healthz`` reports the answer as ``db_role``. A superuser or a
-    ``BYPASSRLS`` role is logged as a warning and nothing more: a deployment
-    still on the owner role must keep serving until its operator gives the
-    app ``library_app`` (docs/deployment.md §1.1.1). ``None`` when the
-    database cannot be reached in time, also logged; the app starts anyway,
-    as the events broker does.
+    The api must not serve a request when row-level security would bind
+    nothing or the system role would see nothing (:func:`db.check_database_roles`,
+    docs/deployment.md §1.1.3). The refusal is logged on its own line, so it
+    reads plainly above the traceback uvicorn prints as it exits.
     """
     try:
-        role = await asyncio.wait_for(
-            db.connected_role(db.get_engine()), timeout=DB_ROLE_PROBE_TIMEOUT_S
-        )
-    except Exception:
-        logger.warning(
-            "could not read the database role at startup; /healthz reports db_role null",
-            exc_info=True,
-        )
-        return None
-    if role.super or role.bypassrls:
-        logger.warning(
-            "the api connects to the database as a %s, so row-level security will not "
-            "apply to it. Connect as library_app (docs/deployment.md §1.1.1).",
-            "superuser" if role.super else "BYPASSRLS role",
-        )
-    return role
+        return await db.check_database_roles(settings)
+    except db.DatabaseRoleError as error:
+        logger.critical("%s", error)
+        raise
 
 
 class HashedStaticFiles(StaticFiles):
@@ -435,7 +437,7 @@ def create_app() -> FastAPI:
             settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
         )
         _configure_telemetry_from_settings(settings)
-        app.state.db_role = await probe_db_role()
+        app.state.db_role = await check_db_roles_or_refuse(settings)
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
@@ -472,18 +474,72 @@ def create_app() -> FastAPI:
     # issuer it puts on the redirect is the one the metadata advertises.
     setattr(app.state, oauth.APP_STATE_KEY, oauth_provider_of(mcp_auth))
 
-    # Auth gate + CSRF for the whole /api surface, attached at include level
-    # so future routers are protected by default. current_user runs first:
-    # anonymous requests get 401, not a confusing CSRF 403.
+    @app.exception_handler(HouseholdBudgetExhausted)
+    async def household_budget_exhausted(
+        request: StarletteRequest, exc: HouseholdBudgetExhausted
+    ) -> JSONResponse:
+        """A household over its monthly AI cap: ``429`` with a code the client can act on.
+
+        Raised by ``library.llm.metering`` before any model call, from Ask and
+        chart drafting (docs/llm-backends.md §9.3). ``detail`` is the message,
+        as every other error's is.
+        """
+        return JSONResponse(
+            {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_failed(
+        request: StarletteRequest, exc: RequestValidationError
+    ) -> Response:
+        """FastAPI's ``422``, without what was sent on a route whose body is a secret.
+
+        For a route named in ``households.INPUT_HIDDEN_ON_422`` each error keeps
+        its ``loc``, ``msg``, ``type`` and ``ctx`` but loses ``input``, so a
+        refused PDF password list is never echoed back (docs/api.md §1.26.7).
+        """
+        route = request.scope.get("route")
+        if getattr(route, "name", None) not in households.INPUT_HIDDEN_ON_422:
+            return await request_validation_exception_handler(request, exc)
+        errors = [
+            {key: value for key, value in error.items() if key != "input"} for error in exc.errors()
+        ]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+
+    @app.exception_handler(HouseholdChanged)
+    async def household_changed(request: StarletteRequest, exc: HouseholdChanged) -> JSONResponse:
+        """A write from a page showing another household: ``409`` before any work.
+
+        Raised by ``auth.deps.refuse_stale_write`` (docs/api.md §1.9.5). The
+        ``code`` tells the web app to reload; ``X-Library-Household`` names the
+        household the session works in now.
+        """
+        return JSONResponse(
+            {"detail": str(exc), "code": HouseholdChanged.code},
+            status_code=409,
+            headers={HOUSEHOLD_HEADER: str(exc.household_id)},
+        )
+
+    # Auth gate, CSRF and the route policy for the whole /api surface,
+    # attached at include level so future routers are protected by default.
+    # current_user runs first: anonymous requests get 401, not a confusing
+    # CSRF 403. enforce_route_policy then checks what the route needs
+    # (auth/route_policy.py, docs/admin.md §1.1.3), and refuses a route the
+    # table does not list.
     api_router = APIRouter(
-        prefix="/api", dependencies=[Depends(current_user), Depends(csrf_protect)]
+        prefix="/api",
+        dependencies=[
+            Depends(current_user),
+            Depends(csrf_protect),
+            Depends(enforce_route_policy),
+        ],
     )
     # Every data route works in one household (docs/architecture.md §1.5.2):
-    # current_household runs after current_user and hands the household to the
-    # request's database session. A router added here gets it by default.
-    # Nothing filters by household yet, so any member still sees the whole
-    # library (§1.5.1).
-    household_router = APIRouter(dependencies=[Depends(current_household)])
+    # household_for_route runs after current_user and hands the household to
+    # the request's database session. A router added here gets it by default.
+    # The operator's routes are the one exception: they need no household, so
+    # an operator in none still reaches them, and sees no household's rows.
+    household_router = APIRouter(dependencies=[Depends(household_for_route)])
     household_router.include_router(documents.router)
     household_router.include_router(notes.router)
     household_router.include_router(payments.router)
@@ -499,15 +555,19 @@ def create_app() -> FastAPI:
     household_router.include_router(events.router)
     household_router.include_router(settings.router)
     household_router.include_router(ask.router)
-    # Admin surface: additionally gated by require_admin (which layers on the
-    # already-attached current_user, so anon → 401, non-admin → 403).
-    household_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    household_router.include_router(households.router)
+    # Admin surface: household-admin routes and the operator's, each as the
+    # route policy says (enforce_route_policy, above).
+    household_router.include_router(admin.router)
     api_router.include_router(household_router)
     # Without a household: the account itself (who am I, sign out, API
     # tokens) and OAuth consent, so a user who has no household, or has not
     # chosen one, can still see who they are and sign out.
     api_router.include_router(auth.router)
     api_router.include_router(oauth.router)
+    # Also without a household: listing and creating your households, and
+    # opening or accepting an invite to one you are not in yet.
+    api_router.include_router(households.account_router)
     app.include_router(api_router)
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).
@@ -540,8 +600,12 @@ def create_app() -> FastAPI:
         here, unauthenticated, so a deploy can be verified with a single curl:
         compare it to the commit CI promoted (see docs/deployment.md).
 
-        ``db_role`` is what the lifespan's one startup probe read
-        (:func:`probe_db_role`), so this endpoint still queries nothing.
+        ``db_role`` is the app role the lifespan's startup check read
+        (:func:`check_db_roles_or_refuse`), so this endpoint still queries
+        nothing. A running api reports it as neither superuser nor
+        ``BYPASSRLS``, or the check refused to start it; ``None`` only when
+        ``unsafe_skip_db_role_check`` let it start without reaching the
+        database.
         """
         settings = get_settings()
         role: db.DbRole | None = getattr(app.state, "db_role", None)

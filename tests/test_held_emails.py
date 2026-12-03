@@ -1,8 +1,10 @@
 """Model/migration tests for ``held_emails`` (hold-for-review queue).
 
 Exercises the migration via the shared migrated database and the partial
-unique index ``ix_held_emails_message_id_held``: at most one *open* (``held``)
-row per ``message_id``, with resolved rows and NULL ``message_id`` rows exempt.
+unique index ``ix_held_emails_household_id_message_id_held``: at most one *open*
+(``held``) row per ``message_id`` in a household, with resolved rows and NULL
+``message_id`` rows exempt. Two households may each hold the same message
+(``tests/test_tenancy_schema.py``).
 The database is session-scoped and shared, so every test uses unique
 ``message_id`` values instead of truncating the table.
 """
@@ -96,7 +98,7 @@ async def test_duplicate_held_message_id_rejected(session: AsyncSession) -> None
     await session.commit()
 
     session.add(_held_email(message_id=message_id))
-    with pytest.raises(IntegrityError, match="ix_held_emails_message_id_held"):
+    with pytest.raises(IntegrityError, match="ix_held_emails_household_id_message_id_held"):
         await session.commit()
     await session.rollback()
 

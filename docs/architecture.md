@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household; §1.3: every path that writes rows now sets one). Earlier the same day, §1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's "Other entry points" and resolving bullets, and the last paragraph but one of §1.3's households block. Read `_run_system`, `_run_household` and `_run_rolled_back` in `cli.py`, `HouseholdContext` in `mcp_server.py`, `ConsumeWatcher` and `poll_mailbox_async`; ran `tests/test_entry_point_households.py`, `tests/test_mcp_households.py` and `tests/test_migrations.py`, each new test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: `household_pdf_passwords`; §1.3.3: export leaves the PDF passwords out; §1.5.3: 33 tables under the policy; §1.6: `secret_box.py` and `households/pdf_passwords.py`. Earlier the same day: §1.3.3: the AI spend ledger survives erasure; §1.5.3: the ledger is under the household policy, outside `TENANT_TABLES`; §1.6: `llm/` holds the metering wrapper. Earlier the same day: new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the `household_pdf_passwords` bullet, §1.3.3's export sentence, §1.5.3's table count and the two §1.6 rows read against `models.py`, migration 0059, `households/export.py`, `households/pdf_passwords.py` and `secret_box.py`, with `tests/test_migrations.py` (0059 and the tenant-table catalog) and `tests/test_household_export.py` passing. Earlier the same day: partial, §1.3.3's "Which tables" paragraph, §1.5.3's ledger paragraph and §1.6's `llm/` row read against `households/erase.py`, `models.py`, `llm/metering.py` and migration 0057, with `tests/test_household_erasure.py`, `tests/test_rls.py` and the 0057 tests in `tests/test_migrations.py` passing. Earlier the same day: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -34,7 +34,7 @@ one shared data volume. `migrate` runs as the database owner; `api` and
                 └────────────────────────────────────────┘ │ + job queue   │
                             │                              └──────────────┘
                             ▼
-                /data: content-addressed originals + derived artifacts
+                /data/households/<h>: each household's originals + derived artifacts
 ```
 
 - **api** — FastAPI app. Serves the REST API under `/api`, the MCP server
@@ -71,9 +71,11 @@ row: `received → ocr → extract → markdown → embed → indexed` (or `fail
 at any stage, with the reason in `ingestion_events`).
 
 1. **Ingest** (any channel: web upload, consume folder, email, REST, MCP).
-   The file is hashed (SHA-256) and stored content-addressed under
-   `/data/originals/ab/cd/<sha256>`; duplicate content is detected by hash
-   and not re-ingested. HEIC is converted to JPEG (original kept).
+   The file is hashed (SHA-256) and stored content-addressed under its
+   household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
+   Duplicate content is detected by hash within the household and not
+   re-ingested; another household holding the same bytes gets a document and a
+   file of its own (§1.3.2). HEIC is converted to JPEG (original kept).
 2. **OCR** — routed by input type:
    - Born-digital `text/plain`/`text/markdown` → passthrough read, no OCR
      (the file content becomes the text layer directly).
@@ -176,13 +178,29 @@ re-derivable artifact.
   owner — creating a plain recipient from a high-confidence document-stated name
   when it matches no known person (see ingestion.md, "Applying results", and
   admin.md §1.2.4).
-- `kinds` — document type. Seeded: invoice, receipt, certificate, utility
-  bill, parking ticket, warranty, manual, reference, research, note, letter,
-  contract, ticket, other (general-reference kinds added in migration 0010
+- `kinds` — document type. Seeded in every household: invoice, receipt,
+  certificate, utility bill, parking ticket, warranty, manual, reference,
+  research, note, letter, contract, ticket, other (general-reference kinds added in migration 0010
   alongside `topics`), and `quote` (migration 0017). Users can add kinds
   inline via `POST /api/kinds` (slugified, case-insensitively deduped, with a
   near-duplicate guard). Quotes are estimates, **not** real expenditure, so
   they are excluded from spend totals (see [ask.md](ask.md)).
+
+**Per household.** The lookup tables (`senders`, `recipients`, `kinds`), the
+collections below (`tags`, `projects`, `matters`) and the facet vocabulary
+(§1.3.1) belong to a household, like the documents that point at them. A name,
+slug or facet key is unique within its household (migration 0052 dropped the
+instance-wide uniques; 0047's per-household ones stay), so two households can
+each have a sender or a kind of the same name, and every lookup, list and
+write names its household. A new household gets the default kinds and the
+shipped facet vocabulary from `library.households.seed.seed_household`;
+household 1 has them from its migrations. A user belongs to no household of
+their own (`users` has no `household_id`): matching a name or an address to a
+user looks only at the members of the household (`household_memberships`),
+and a member's recipient is per household, at most one each (migration
+0053), so a user in two households has a recipient in each. Seeding a
+household with its founding member creates that member's recipient too
+([ingestion.md](ingestion.md), "Applying results").
 
 **Collections:**
 
@@ -305,10 +323,22 @@ are stored as SHA-256 digests only:
 - `household_memberships` — which users belong to which household, keyed by
   `(household_id, user_id)`, each with a role: `owner`, `admin`, `member` or
   `viewer`. 0046 made every existing user a member of household 1: `owner` if
-  `users.is_admin`, otherwise `member`. `library user add` and
-  `POST /api/admin/users` add a new user to household 1 the same way.
+  `users.is_admin`, otherwise `member`. A user joins a household when it is
+  made for them (`library user add --new-household`, `POST /api/households`,
+  `POST /api/admin/users` with `new_household_name`), when the operator adds
+  them (`library user add`, `library household add-member`,
+  `POST /api/admin/users`), or by accepting an invite. Every household keeps
+  at least one owner (admin.md §1.1.4).
+- `household_invites` (migration 0055) — a household's pending and spent
+  invites: the invitee's email, the role, the SHA-256 of the token, who
+  invited, and when it expires, was accepted (and by whom) or was withdrawn.
+  A household's own rows, under row-level security like the others.
 - `household_settings` — one row per household, keyed by `household_id`. It
   has no setting columns yet.
+- `household_pdf_passwords` (migration 0059) — a household's PDF passwords,
+  one row each, encrypted with `LIBRARY_SECRET_KEY` (`secret_box.py`), with
+  the order to try them in. A household's own rows, under row-level
+  security; never exported, kept by a reset, deleted by erasure.
 
 Every table that holds a household's data has a `household_id` column:
 `NOT NULL`, `DEFAULT 1`, and a foreign key to `households` with
@@ -335,14 +365,19 @@ row the ORM writes for a document's tags, projects or matters gets its
 Names are unique per household (also migration 0047): sender and recipient
 names, the tag, kind, project and matter slugs, facet keys, chart names, a
 document's `sha256` and `paperless_id`, and the one open held email per
-Message-ID. The older single-column references and the instance-wide uniques
-are still in place alongside them, so for now each of those names is still
-unique across the whole instance.
+Message-ID. Migration 0050 dropped the instance-wide uniques on the last three,
+so two households can hold the same file, the same paperless id and the same
+open Message-ID (§1.3.2). The older single-column references and the other
+instance-wide uniques are still in place alongside the per-household ones, so
+for now each of those names is still unique across the whole instance.
 
 `sessions.active_household_id`, `api_tokens.household_id` and
-`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.
-Deleting a household clears a session's active household and deletes the API
-tokens and OAuth grants bound to it.
+`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows,
+and every token and grant created since names its household (§1.5.2). One
+left with none, made by an older image, is tied to its user's household the
+first time it is used, when the user has exactly one. Deleting a household
+clears a session's active household and deletes the API tokens and OAuth
+grants bound to it.
 
 A new row's `household_id` comes from the household the code is working in
 (§1.5.2), through a Python-side default on every `household_id` column, the
@@ -353,9 +388,128 @@ database default does. `library.tenancy.STRICT` turns that fallback into an
 error. It is off by default; tests turn it on to show that each of those
 paths sets a household.
 
-Nothing filters by `household_id` yet. Each API request knows its household,
-but no query uses it, so the live behaviour is still the one §1.5.1
-describes.
+Every query a request makes is limited to its household twice: row-level
+security in the database (§1.5.3), and an explicit `household_id` filter
+in the app.
+
+### 1.3.2 Files and duplicates per household
+
+Each household has a storage root of its own, `{data_dir}/households/<h>/`,
+with the same two trees the store has always had:
+
+```
+{data_dir}/households/<h>/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
+{data_dir}/households/<h>/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
+```
+
+Every function in `library.storage` takes a required `household_id`, and every
+caller passes the household of the row it works on: the document's, or, at
+ingest, the household the new row is written in. So the same bytes uploaded in
+two households are two files, and deleting one never touches the other. The
+alternative, one shared tree with a count of the documents using each file,
+was rejected: one missed decrement deletes another household's file, and
+erasing a household could not be a directory removal.
+
+Duplicates are detected per household. Ingest looks for a document with the
+same `sha256` in the household it is filing into, and so does its fallback
+when two ingests race. The paperless importer's "already imported?" lookup is
+scoped the same way, and so is the email poll's "is this message already held
+for review?" check. B uploading a file A holds gets a new document, exactly as
+for a file no household holds: A's document gets no event and A's uploader no
+notification.
+
+**The legacy layout.** Before households had roots, files lived at
+`{data_dir}/originals/...` and `{data_dir}/derived/...`. Those files are
+household 1's. Until they are moved, reads for household 1 fall back to the
+legacy path when the new one has no file, per file, and `remove` deletes both
+copies. Writes always go to the new path. `library storage adopt-legacy`
+moves the legacy files into household 1's root
+([deployment.md §1.7.4](deployment.md)); once its `--check` passes on the
+host, the fallback can go.
+
+### 1.3.3 Exporting and erasing a household
+
+**Export** (`households/export.py`). A job on the app role, in the
+household (`tenancy.household_session`), reads every table in
+`TENANT_TABLES` with an explicit `household_id` predicate on top of
+row-level security, so two layers keep another household's rows out (§1.5.3).
+It writes one JSON object per row into a zip with the household's stored
+files and its member list. Rows that belong to one user (Ask threads and
+turns, saved views) are only the exporter's. `export.NOT_EXPORTED` leaves
+out the list of exports itself and the PDF passwords. The zip is written under the
+household's own root, `households/<h>/exports/`, as a `.part` file renamed
+when complete. The export's row (`household_exports`, a household table under
+the policy) records who asked, its state and its expiry, seven days after it
+finished; the download route serves it only to that owner. A daily job
+(`purge_expired_exports`) deletes expired exports, and export files whose row
+is gone (their exporter's account was deleted).
+
+**The erasing state.** `households.erasing_at` is set when an owner erases
+the household, or when its last member deletes their account. From then on
+nothing new lands in it, because every entry point stops at one of these:
+
+- `auth.deps.memberships_of`, which every household request, switch and
+  household list reads, leaves it out, so for its members it is as if they
+  had left it;
+- the MCP server's household choice leaves it out the same way;
+- `households.service.add_member` refuses it, so neither an invite nor
+  `library household add-member` joins it;
+- the email poll skips a mailbox that files into it;
+- a job refuses to start work in it (`jobs._in_household_of`), and fails at
+  once.
+
+**Erasure** (`households/erase.py`, job `erase_household`). It runs on the
+app role in the household, like the export, and each step is idempotent, so
+a job that dies is run again and finishes. An hourly job
+(`resume_household_erasures`) requeues an erasure that has no job. The steps:
+delete the household's queued jobs and wait for its running ones (up to 30
+minutes after the erasure was asked for, then go on); revoke each member's
+credentials for it (`auth.service.revoke_household_credentials`); delete
+each household table's rows, children first; remove the storage root; then,
+in one transaction that locks the household's row `FOR UPDATE`, delete
+whatever rows arrived meanwhile, the tokens and grants bound to it, the
+memberships and the household. That lock conflicts with the `FOR KEY SHARE`
+lock every insert's foreign key takes on its household, so a write that got
+past the erasing check before it was set either commits first and is
+deleted, or waits and then fails on the missing household. The storage root
+is removed again after that commit, in case a straggler wrote a file. Then
+one log line with the household's id and counts, nothing else.
+
+The storage root is removed by `storage.remove_household_root`: the one path
+`{data_dir}/households/<h>`, never a link, never the legacy layout. Household
+1's legacy files cannot be told from a stray file in a shared tree, so
+erasure refuses household 1 while any remain. Reset does not: it removes
+each reset document's files by hash through `storage.remove`, which finds
+them in the root or the legacy layout.
+
+**Which tables.** `TENANT_TABLES` is the one list: erasure deletes those
+tables' rows (in the order `Base.metadata.sorted_tables` gives, reversed),
+then the three tables that tie a user or a credential to a household
+(`api_tokens`, `oauth_grants`, `household_memberships`). Rows of a table in
+`erase.SURVIVES_ERASURE` stay: that is the AI spend ledger, `llm_spend`,
+whose rows keep the household id with no foreign key and hold no content
+([llm-backends.md §9.1](llm-backends.md)).
+`tests/test_household_erasure.py` reads every base table with a
+`household_id` column from `information_schema` and fails when one is in none
+of those three sets, so a new household table cannot be forgotten; another of
+its tests erases a household that has a row in every one of them and checks
+each is empty afterwards and every other household's rows and files are
+unchanged.
+
+**Reset** (`library household reset`) deletes the same content tables except
+invites and settings, in one transaction holding the household's row, then
+seeds the household again and keeps its members.
+
+**Deleting an account** (`DELETE /api/auth/me`, `erase.delete_account`).
+Under each household's membership lock it refuses when the user is the only
+owner of a household with other members; otherwise it marks each household
+where they are the only member for erasure, deletes the user, and queues
+those erasures. Deleting the user row does the rest through foreign keys,
+whose actions Postgres runs without row-level security, so they reach every
+household: sessions, tokens, grants, devices, memberships, saved views,
+exports and, since migration 0056, Ask threads cascade; documents' uploader,
+comments' author, held mail's owner and a recipient's user are set to `NULL`,
+leaving the household's content in the household.
 
 ## 1.4 Interfaces
 
@@ -385,11 +539,14 @@ process. They are bridged by Postgres `LISTEN/NOTIFY`: as a document moves
 through the pipeline, `library.jobs.notify_document_event` emits a `NOTIFY` on
 the `library_doc_events` channel (best-effort — a notify failure never strands a
 document). The api process runs a single process-wide events broker
-(`library.events_broker`) that holds *one* `LISTEN` connection and fans each
-notification out in-process to every connected client; the Server-Sent Events
-endpoint (`GET /api/events`, `library.api.events`) just drains a per-client
-queue. SSE Postgres usage is therefore capped at one connection per process
-regardless of how many browser tabs are streaming.
+(`library.events_broker`) that holds *one* `LISTEN` connection and hands each
+notification, in-process, to every connected client of the household the
+notification names (a `NOTIFY` reaches every listener, and row-level security
+does not filter it); the Server-Sent Events endpoint (`GET /api/events`,
+`library.api.events`) just drains a per-client queue. SSE Postgres usage is
+therefore capped at one connection per process regardless of how many browser
+tabs are streaming. A notification that names no household reaches no one
+([jobs-and-notifications.md](jobs-and-notifications.md) §1.2.4).
 
 On the frontend, a Pinia `jobs` store opens one `EventSource`, tracks in-flight
 documents (driving the navbar running-jobs indicator and the live `/jobs` view),
@@ -420,9 +577,13 @@ signed in on before count separately from everyone else's, so a stranger cannot
 lock the owner out; see [api.md §1.9.1](api.md), [mcp.md §1.4](mcp.md) and
 [deployment.md §1.5.1](deployment.md).
 
-A single boolean **admin** role (`users.is_admin`) layers on top: admins
-gate global project mutations and an admin-only views surface
-(`/api/admin/*`, the `/admin` page). See [admin.md](admin.md).
+Two kinds of authority layer on top, kept apart: the **operator**
+(`users.is_admin`, `is_operator` in the API) runs the instance, and a
+**household role** (`household_memberships.role`: `viewer`, `member`,
+`admin`, `owner`) says what a user may do in the household a request works
+in. One table, `auth/route_policy.py`, says what each route needs, and one
+dependency on the `/api` router, `enforce_route_policy`, checks it. See
+[admin.md §1.1](admin.md).
 
 ### 1.5.1 Authorization model
 
@@ -431,9 +592,11 @@ household. The old "no per-user ownership" decision is archived at
 [archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md);
 the decisions that replace it are in
 [adr/0001-open-signup-multi-household.md](adr/0001-open-signup-multi-household.md).
-Until the household rollout ships, the live behaviour is still the archived
-model: every authenticated user can read and write the whole library, apart
-from per-user Ask threads and saved views.
+Each user works in one household at a time and sees only that household's
+documents and settings, with what their membership role allows: owner,
+admin, member or viewer. The operator flag (`users.is_admin`, `is_operator`
+in the API) covers the instance, not any household's data.
+`auth/route_policy.py` gives every route its access level.
 
 ### 1.5.2 Household context
 
@@ -449,15 +612,22 @@ can still sign out. It picks the household like this:
 - **Browser session:** `sessions.active_household_id`, when it is set and the
   user is still a member of that household. Otherwise the user's only
   household.
-- **API token:** `api_tokens.household_id`, when it is set. The user must
-  still be a member of it; a token bound to a household the user has left is
-  refused rather than moved to another one. A token with no household uses
-  the user's only household.
+- **API token:** `api_tokens.household_id`, set when the token is created to
+  the household its creator was working in. The user must still be a member
+  of it; a token bound to a household the user has left is refused rather
+  than moved to another one. A token with no household, from before tokens
+  named one, is tied to the user's only household at its first use
+  (`auth.service.validate_api_token_record`); for a user in several it is
+  refused with `409`.
 - **OAuth access tokens** reach only `/mcp`, which this dependency does not
-  cover. An MCP tool call picks its household in a middleware of its own,
-  by the same rules for a static token ([mcp.md §1.4](mcp.md)).
+  cover. Their household is their grant's, `oauth_grants.household_id`, set
+  on the consent page, and they carry it in their claims. An MCP tool call
+  picks its household in a middleware of its own, by the same rules as for a
+  static token ([mcp.md §1.4](mcp.md)).
 
-A user with no household gets `403`. A user in several households whose
+The same dependency reads the user's role in the chosen household, for
+the route policy (`current_household_access`); it is worked out once per
+request. A user with no household gets `403`. A user in several households whose
 session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
 messages. Every user is in exactly one household today, so neither happens
 yet. A successful JSON response carries the household's id in the
@@ -495,6 +665,68 @@ block of work without opening a session, and `system_sessionmaker()` is a
 factory of system sessions for code that opens its own.
 `require_household()` returns the current household or raises.
 
+**Loading a household's row by id.** Row-level security (§1.5.3) is the
+floor; the app filters by household on top of it, so that a query is
+isolated even on a role that bypasses the policies. `session.get(Model, id)`
+loads by primary key alone, so app code loads a household's row with
+`get_in_household(session, Model, id)` instead:
+
+- It returns the row only when its `household_id` is the session's
+  household (`session.info["household_id"]`, else the `current_household`
+  context variable), and `None` otherwise. A route answers that `None` with
+  the same 404 as an id no row has, so a caller cannot tell another
+  household's row from a missing one.
+- It always queries. `session.get` answers from the session's identity map
+  without a query when the row is already loaded, whatever its household.
+- With no household set, it raises `NoHouseholdError` rather than load
+  unfiltered. A model without a `household_id` column, or with a composite
+  primary key, is a programming error and raises `TypeError`.
+- It takes loader `options` and `with_for_update`, as `session.get` does. It
+  costs one more condition on the primary-key lookup and no extra statement.
+
+The documents, notes and comments routers and the services behind them
+(`documents_service`, `notes_service`, `comments_service`, `document_reads`)
+load household rows only this way, and their lists (the document list, the
+trash, a note's versions, a document's comments) carry an explicit
+`household_id` condition or go through a document already loaded this way.
+So do the money routers: payments and spending (charts and spend lines), the
+admin currency routes, and the modules behind them (`money/payments`,
+`spend_lines`, `currencies`, `structured_query`'s money total). Their reads of
+the money views need no condition of their own, since the views filter by
+household themselves (§1.5.3). So do the taxonomy, projects, matters and
+facets routers, the admin taxonomy routes and the services behind them
+(`taxonomy`, `projects`, `matters`, `filter_vocabulary`, the `facets`
+package, and the sender, recipient, tag and kind lookups in
+`extraction/apply.py`): every select by name, slug or key carries the
+household, and every row they create names it. So do search, Ask and saved
+views: `search.py` names the household in the document list and search, in
+both legs of the hybrid retrieval and in its coverage counts; `api/ask.py`
+loads and lists a user's threads and turns in the household worked in, and
+`ask/context.py` and `ask/engine.py` read its vocabulary, documents and
+citations there; `api/saved_views.py` lists, edits and numbers a user's
+views per household. A thread or saved view belongs to a user in one
+household, and another household's reads like an id no row has. So do the
+MCP tools (`mcp_server.py`): a document by id loads through
+`get_in_household`, `library_stats` counts the household's documents, and
+`structured_query`'s sender and list answers, behind `money_query` and Ask's
+`query_documents`, name the household as its total does. So do held mail and
+the email triage: `api/held_emails.py` and `email_ingest.py` load a held email
+through `get_in_household` and list them by household, the recent skips of
+`api/settings.py` name it, and the email poll, on system sessions, names the
+household in every held-mail and skip-trace read and write. The jobs list
+(`api/jobs.py`) reads Procrastinate's tables, which have no row-level security
+at all, and filters on the household in each job's arguments, and pushes
+(`notifications.py`) go only to a current member of the household. The admin taxonomy and
+currency routes take their advisory locks per household, through `lock_in_household`, as
+`pg_advisory_xact_lock(key, household_id)`. Code that needs the household itself, for a
+list or an aggregate, reads it with `household_of(session)`, which follows the
+same rule as `get_in_household` and raises `NoHouseholdError` with none.
+`tests/test_household_loads_guard.py` fails on any `session.get` on a
+household table in those modules. Every route that serves a household's data
+now has filters of its own, so the isolation suite's `bypass` pass, where
+row-level security is out of the way, ledgers nothing that row-level security
+closes ([testing.md §1.5](testing.md)).
+
 **Jobs.** A job that works on one household's data carries `household_id`
 in its arguments and runs its whole body inside `household_context(h)`, so
 every session it opens gets the household as a request's do. A job queued
@@ -522,7 +754,9 @@ periodic tasks work across households on system sessions. Both are in
   `label-archive`, `recipients`, `eval-disclosure` and `eval-recall`. An id
   that is not a household stops it before it does anything. The two eval
   commands roll everything back, and their savepoints get the household
-  too, through the `after_begin` listener.
+  too, through the `after_begin` listener. `storage adopt-legacy` is an
+  operator command that opens no database connection at all: it only moves
+  files (§1.3.2).
 - **MCP.** A middleware next to the metrics one picks each tool call's
   household and runs the call inside `household_context(h)`; every session a
   tool opens is bound to it ([mcp.md §1.4](mcp.md)).
@@ -533,6 +767,144 @@ periodic tasks work across households on system sessions. Both are in
 
 **Logs.** A filter on the root handlers adds `household=<id>` to every log
 line from the api and the worker, and `household=-` when there is none.
+
+### 1.5.3 Row-level security
+
+Postgres row-level security is the floor under the app's own household
+filters: a query that forgets its household still sees only the session's
+household, because the database filters it. It reaches what no app filter
+can: raw SQL, Core statements, the link tables and the money views.
+
+**The function.** `app_household_id()` returns the session's household:
+
+```sql
+SELECT nullif(current_setting('app.household_id', true), '')::bigint
+```
+
+It is `LANGUAGE sql STABLE`, so the planner inlines it. The `nullif` matters.
+After a transaction that set the household commits, the same pooled
+connection reads the setting back as `''`, and `''::bigint` is an error.
+With `nullif` the function returns `NULL` instead.
+
+**The policy.** Every table in `TENANT_TABLES` (`models.py`, 33 tables) has
+row-level security enabled and forced, and one policy:
+
+```sql
+CREATE POLICY household_isolation ON <table> FOR ALL
+  USING (household_id = app_household_id())
+  WITH CHECK (household_id = app_household_id())
+```
+
+`USING` hides other households' rows from reads, updates and deletes.
+`WITH CHECK` refuses to write a row into any household but the session's.
+Foreign-key checks are not filtered.
+
+The AI spend ledger, `llm_spend` (migration 0057), has the same policy but is
+not in `TENANT_TABLES`: its `household_id` has no foreign key, so its rows can
+outlive the household, and is `NULL` for the evaluation commands' rows, which
+only the system role writes and reads. The instance's daily budgets read
+today's total across households through `llm_spend_today(surfaces)`, a
+`SECURITY DEFINER` function built as `household_invite_by_token` is.
+
+**The views.** `payment_edges`, `payments` and `spend_facts` are
+`security_invoker`. A view otherwise reads its tables with its owner's rights.
+The owner is the superuser `library`, so the views would return every
+household's rows to the app role. Their bodies also filter every table they
+read on `household_id = app_household_id()` and match `household_id` on every
+join, and each ends with a `household_id` column (migration 0051,
+[money-facts.md §4.4](money-facts.md)). So they answer for the session's
+household on any role, the system role included, and with no household they
+return no rows on any role.
+
+**With no household.** `app_household_id()` is `NULL`, which no row's
+`household_id` equals. A session on `library_app` with no household sees no
+rows in any household table, and any insert there fails with `new row
+violates row-level security policy`. That is an outage, not a leak, and it
+is what a path that forgets its household gets: a request, job or tool call
+that sets one through §1.5.2 is unaffected. A plain `Connection` used
+without a `Session` has no household, so it sees nothing on the app role.
+
+**Who is not filtered.** Superusers and `BYPASSRLS` roles. The owner
+`library` runs migrations, and `library_system` runs the work that spans
+households ([deployment.md §1.1.1](deployment.md)). Procrastinate's tables
+and the account tables (`users`, `sessions`, `households`,
+`household_memberships`, the token and OAuth tables) have no policy.
+
+**The boot check.** Row-level security binds nothing if the app connects as
+a superuser or a `BYPASSRLS` role, and the work that spans households finds
+nothing if the system role lacks `BYPASSRLS`. The api and the worker
+therefore refuse to start in either case
+([deployment.md §1.1.3](deployment.md)).
+
+**Cost.** Every query on a household table carries one more condition,
+`household_id = app_household_id()`. Measured on 4,000 documents in one
+household, the document list, document detail and money totals cost at most
+1.2 times what they did. The vector index of semantic search is still used:
+the household condition sits inside its nearest-neighbour prefetch
+([ask.md §1.2](ask.md)). Full-text search needs the function below.
+
+**Full-text search.** The `@@` operator is not `LEAKPROOF`, so Postgres
+will not evaluate it in an index scan ahead of the policy. A plain search
+reads every row of the household and tests each one. The cost does not
+grow as households are added, but it grows with the household. Measured
+with `EXPLAIN (ANALYZE, BUFFERS)` on the app role, a search's count query in
+a household of 2,000 documents took 6.6 ms, 6.2 ms and 6.6 ms with 8,000,
+32,000 and 50,000 documents in all; in a household of 20,000 it took
+139 ms. With the index it takes 0.15 ms and 0.7 ms. The first page of
+results took 9.5 ms and 141 ms.
+
+So search matches through one function, `documents_matching(query_nl,
+query_en)` (migration 0054). It returns the ids of the documents, in the
+household `app_household_id()` names, whose Dutch or English search vector
+matches. `search.py` keeps the rest: it asks the function which documents
+match, and computes rank and snippet on those rows. On the same corpus the
+count takes 0.3 ms in the household of 2,000 and 1.2 ms in the one of
+20,000, and the first page 3.4 ms and 5.7 ms. Its safety rests on these
+points:
+
+- It is `SECURITY DEFINER`, owned by `library_system`, which bypasses
+  row-level security but is not a superuser, so its query can use the GIN
+  indexes. It applies the policy's own condition, `household_id =
+  app_household_id()`, on the same setting. It can return no row the policy
+  would hide, and nothing with no household.
+- Only `library_app` (and its owner) may call it; `EXECUTE` is revoked from
+  `PUBLIC`. Its `search_path` is `pg_catalog, pg_temp`, and every object of
+  the schema is named with it.
+- It takes two `tsquery` values and refuses one of more than 4,000 nodes
+  with `statement_too_complex` before it reads a row. Evaluating a query
+  recurses once per level of its tree and stops on `stack depth limit
+  exceeded`. Inside the index scan that can happen on another household's
+  rows, so whether it happens could depend on what they hold. The cap keeps
+  every query far below that depth.
+- `pg_dump` and `pg_upgrade` keep a function's owner, grants and settings.
+
+Two other ways were measured and rejected. Marking `ts_match_vq` (the
+function behind `@@`) `LEAKPROOF` gives back the index everywhere, but it is
+a promise about every query on every table that the stack-depth error does
+not keep, and an attribute changed on a built-in function is not carried by
+`pg_dump` or `pg_upgrade`, so a restore would silently drop it. A
+`btree_gin` index on `(household_id, search_vector)` changes nothing: the
+planner still will not use `@@` as an index condition, and the count stayed
+at 6.3 ms.
+
+**Invites.** An invitee is not a member of the household yet, so the
+policy hides its invites from their session. The invite is found through a
+second function, `household_invite_by_token(token_hash)` (migration 0055),
+built like `documents_matching`: `SECURITY DEFINER`, owned by
+`library_system`, executable by `library_app` only, `search_path` pinned.
+It returns, for the one SHA-256 it is given, the invite's id, household,
+role, expiry and whether it was accepted or withdrawn, never its email or
+inviter. Holding the token is what it takes to know the digest. Opening a
+system session inside a request was the other way, and was rejected: it
+would put a role that sees every household into the request path.
+
+**Writing into another household.** Accepting an invite, creating a
+household and adding a member write rows in a household the request is not
+working in. `tenancy.transaction_in_household(session, h)` sets
+`app.household_id` to `h` within the request's own transaction for the
+block (and the context variable new rows take their `household_id` from),
+then puts it back, so those rows commit or roll back with the request and
+the policy checks each of them against `h`.
 
 ## 1.6 Module map
 
@@ -548,8 +920,9 @@ top-level modules.
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
+| `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. `export.py`: exporting a household into a zip file, and deleting expired exports. `erase.py`: erasing a household, resetting one, deleting an account, and the tables erasure covers (§1.3.3). `pdf_passwords.py`: each household's PDF passwords, stored encrypted and tried at ingest on its own uploads only. |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
-| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
+| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh; and `metering.py`, the one place a model is called from, which reserves, settles and releases each call in the AI spend ledger against the household's monthly cap. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |
 | `src/library/money/` | Payment identity: which documents describe one real-world payment (`amount_kind`, `reference`, the `payment_edges`/`payments` SQL views, and the override write path). `statistics.py` runs `ANALYZE` on the money tables after a backfill or `library import paperless`. |
 | `src/library/ocr/` | Routed OCR: text-layer extraction, OCRmyPDF/Tesseract, OpenCV+RapidOCR, and the pinned RapidOCR weights (`weights.py`). |
@@ -567,9 +940,11 @@ top-level modules.
 | `src/library/search.py` | Shared document queries: the filter conditions, full-text search and ordering behind the REST list and MCP `search_documents` (`build_document_query`), and the hybrid vector + full-text retrieval with its coverage counts behind Ask's and MCP's `semantic_search` (`hybrid_search`). |
 | `src/library/consume.py` | Consume-folder watcher: ingest files dropped into a watched directory. |
 | `src/library/ingest.py` | Ingestion service: bytes in, `Document` row + queued job out. |
+| `src/library/storage.py` | Content-addressed file storage, one root per household under `households/<h>/`: every function takes the document's `household_id`; household 1 reads fall back to the legacy layout, and `adopt_legacy` moves it into household 1's root (§1.3.2). |
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |
 | `src/library/document_reads.py` | The one document-read path: a document's pages and comments (`load_pages`, `load_comments`), its readable text (`document_text`: page markdown, paged and capped, else OCR text), and the list-row fields (`list_item_fields`), shared by the REST list/detail/markdown routes, Ask's and MCP's `get_document`, MCP's `search_documents`, the comments list route, the embed stage, and the document link in notifications (`document_web_url`). |
 | `src/library/config.py` | Settings, loaded from the environment with the `LIBRARY_` prefix. |
+| `src/library/secret_box.py` | Encrypting the secrets kept for a household (its PDF passwords) with the Fernet key `LIBRARY_SECRET_KEY`; a ciphertext another key made reads as absent, never as an error. |
 | `src/library/tenancy.py` | The household a request or job works in: the context variable, the `after_begin` listener that hands it to Postgres, household and system session factories, the `household_id` column default and the log filter (§1.5.2). |
 | `src/library/app.py` | The FastAPI app factory: routers, the SPA fallback, `/metrics`, `/healthz`, and the `/mcp` slashless rewrite, and the lifespan (telemetry, the events broker, the scheduled Claude credential check, and disposing the shared DB engine on exit). |
 | `src/library/spend_lines.py` | Manual allocation of a document's amount across spend lines: the replace-whole write path behind the `spend_lines`/`line_labels` tables, whose sum against `documents.amount_total` is enforced by the deferred constraint triggers of migration 0035. |

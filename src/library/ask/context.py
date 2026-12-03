@@ -42,6 +42,7 @@ from library.models import (
     User,
 )
 from library.schemas import resolve_preferences
+from library.tenancy import household_of
 
 # Frequent-sender cap. Membership of the top-N changes rarely; the rendered
 # order is alphabetical, so a shuffle in document counts within the set does
@@ -65,8 +66,9 @@ class ArchiveContext:
     """What the model is told about the user and the archive's vocabulary."""
 
     user_name: str
-    # Recipient names linked to this user (``Recipient.user_id``): documents
-    # addressed to any of these are the user's own.
+    # Recipient names linked to this user (``Recipient.user_id``) in the household
+    # asked in: documents addressed to any of these are the user's own. A user
+    # in two households has a recipient in each, and only this one's is named.
     own_recipients: tuple[str, ...]
     kinds: tuple[tuple[str, str], ...]  # (slug, name)
     tags: tuple[tuple[str, str], ...]  # (slug, name)
@@ -97,21 +99,34 @@ async def load_archive_context(
     Archived projects and matters are omitted: they are not vocabulary the
     user is still filing under; the rest are capped alphabetically by slug.
     Senders are the ``max_senders`` with the most non-deleted documents.
+    Everything is the vocabulary of the household ``session`` works in.
     """
+    household_id = household_of(session)
     user_name = (user.display_name or "").strip() or user.username
     profile = resolve_preferences(user.preferences).ask_profile
 
     recipients = (
-        await session.execute(select(Recipient.name).where(Recipient.user_id == user.id))
+        await session.execute(
+            select(Recipient.name).where(
+                Recipient.household_id == household_id, Recipient.user_id == user.id
+            )
+        )
     ).scalars()
-    kinds = (await session.execute(select(Kind.slug, Kind.name))).all()
+    kinds = (
+        await session.execute(select(Kind.slug, Kind.name).where(Kind.household_id == household_id))
+    ).all()
     tags = (
-        await session.execute(select(Tag.slug, Tag.name).order_by(Tag.slug).limit(max_tags))
+        await session.execute(
+            select(Tag.slug, Tag.name)
+            .where(Tag.household_id == household_id)
+            .order_by(Tag.slug)
+            .limit(max_tags)
+        )
     ).all()
     projects = (
         await session.execute(
             select(Project.slug, Project.name, Project.description)
-            .where(Project.archived_at.is_(None))
+            .where(Project.household_id == household_id, Project.archived_at.is_(None))
             .order_by(Project.slug)
             .limit(max_projects)
         )
@@ -119,7 +134,7 @@ async def load_archive_context(
     matters = (
         await session.execute(
             select(Matter.slug, Matter.name, Matter.hint)
-            .where(Matter.archived_at.is_(None))
+            .where(Matter.household_id == household_id, Matter.archived_at.is_(None))
             .order_by(Matter.slug)
             .limit(max_matters)
         )
@@ -127,7 +142,11 @@ async def load_archive_context(
     facet_rows = (
         await session.execute(
             select(Facet.key, FacetValue.key, FacetValue.label)
-            .join(FacetValue, FacetValue.facet_id == Facet.id)
+            .join(
+                FacetValue,
+                (FacetValue.facet_id == Facet.id) & (FacetValue.household_id == Facet.household_id),
+            )
+            .where(Facet.household_id == household_id)
             .order_by(Facet.ordinal, Facet.key, FacetValue.ordinal, FacetValue.key)
             .limit(max_facet_values)
         )
@@ -135,7 +154,13 @@ async def load_archive_context(
     sender_rows = (
         await session.execute(
             select(Sender.name, func.count(Document.id).label("n"))
-            .join(Document, (Document.sender_id == Sender.id) & Document.deleted_at.is_(None))
+            .join(
+                Document,
+                (Document.sender_id == Sender.id)
+                & (Document.household_id == Sender.household_id)
+                & Document.deleted_at.is_(None),
+            )
+            .where(Sender.household_id == household_id)
             .group_by(Sender.id)
             .order_by(func.count(Document.id).desc(), Sender.name)
             .limit(max_senders)

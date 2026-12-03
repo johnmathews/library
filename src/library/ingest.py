@@ -24,13 +24,15 @@ from library.extraction.validation import (
     email_findings,
     findings_to_payload,
 )
+from library.households.pdf_passwords import passwords_for
 from library.images import CONVERTED_JPEG_NAME, HEIC_MIME_TYPES, normalize_image
 from library.jobs import defer_for_document, process_document
-from library.models import Document, DocumentSource, IngestionEvent, User
+from library.models import Document, DocumentSource, HouseholdMembership, IngestionEvent, User
 from library.notifications import dispatch_loaded_document_notification
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.schemas import NotificationEvent
 from library.storage import derived_dir, store
+from library.tenancy import household_id_default, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -117,18 +119,47 @@ def detect_mime(content: bytes, claimed: str | None, filename: str | None = None
     return None
 
 
-async def resolve_owner_id(session: AsyncSession, username: str | None) -> int | None:
+class OwnerNotMemberError(ValueError):
+    """The configured default owner exists but is not a member of the household."""
+
+
+async def resolve_owner_id(
+    session: AsyncSession, username: str | None, *, household_id: int | None = None
+) -> int | None:
     """Resolve a configured default-owner username to a user id, or ``None``.
 
     Used by the consume-folder and paperless-import paths (which have no inherent
     uploader) to attribute documents to a default owner so the owner-as-recipient
     fallback can fire. Unknown or unset usernames resolve to ``None``.
+
+    The owner must be a member of the household the documents go to
+    (``household_id``, else the session's): a user of another household is
+    never made a document's uploader. Such a user raises
+    :class:`OwnerNotMemberError`, which says what to change; the import stops
+    on it, and the consume folder logs it and files the document with no
+    uploader.
     """
     if not username:
         return None
-    return (
+    user_id = (
         await session.execute(select(User.id).where(User.username == username))
     ).scalar_one_or_none()
+    if user_id is None:
+        return None
+    household = household_of(session) if household_id is None else household_id
+    member = await session.scalar(
+        select(HouseholdMembership.user_id).where(
+            HouseholdMembership.household_id == household,
+            HouseholdMembership.user_id == user_id,
+        )
+    )
+    if member is None:
+        raise OwnerNotMemberError(
+            f"the default owner {username!r} is not a member of household {household}, so "
+            "documents filed there cannot be attributed to them. Name a member of that "
+            "household, or add them to it (library household add-member)."
+        )
+    return user_id
 
 
 async def _duplicate_result(
@@ -147,6 +178,7 @@ async def _duplicate_result(
     """
     session.add(
         IngestionEvent(
+            household_id=existing.household_id,
             document_id=existing.id,
             event="duplicate_upload",
             detail={
@@ -164,13 +196,24 @@ async def _duplicate_result(
     # after commit because every session factory uses expire_on_commit=False
     # (library.db.get_sessionmaker) — so no lazy reload fires in this sync
     # access path. Best-effort — never fails the ingest. Guarded end-to-end
-    # by tests/test_ingest_api.py::test_duplicate_upload_notifies_owner.
+    # by tests/test_ingest_api.py::test_duplicate_upload_notifies_owner. The
+    # session reads whether the owner is still a member of the household.
     await dispatch_loaded_document_notification(
+        session,
         existing,
         NotificationEvent.DUPLICATE,
         document_url_base=get_settings().public_base_url,
     )
     return IngestResult(existing, duplicate=True)
+
+
+async def _same_content(session: AsyncSession, household_id: int, sha256: str) -> Document | None:
+    """The document of ``household_id`` with these bytes, deleted or not; never another's."""
+    return (
+        await session.execute(
+            select(Document).where(Document.household_id == household_id, Document.sha256 == sha256)
+        )
+    ).scalar_one_or_none()
 
 
 async def ingest_file(
@@ -212,6 +255,14 @@ async def ingest_file(
     if detected not in ALLOWED_MIME_TYPES:
         raise UnsupportedMimeTypeError(detected)
 
+    # The household the document is filed into. Its PDF passwords, and only
+    # its, are tried on an encrypted PDF; dedup looks only there; and the file
+    # is stored under its root: the same bytes in another household are
+    # another document, and saying otherwise would tell this household what
+    # another holds. Explicit rather than left to row-level security: the
+    # email poll runs on the system role, which sees every household.
+    household_id = household_id_default()
+
     # Unlock a password-protected PDF before hashing/storing so the decrypted
     # file becomes the source of truth (dedup, OCR, thumbnails, viewer, and
     # download all see a normal unlocked PDF). Safe: the app is behind auth. A
@@ -221,7 +272,8 @@ async def ingest_file(
     pdf_unlocked = False
     if detected == "application/pdf":
         try:
-            unlocked = unlock_pdf(content, get_settings().pdf_unlock_passwords)
+            passwords = await passwords_for(session, household_id, get_settings())
+            unlocked = unlock_pdf(content, passwords)
         except PdfLockedError as exc:
             logger.info("%s; storing the encrypted original for sha check", exc)
         else:
@@ -231,9 +283,7 @@ async def ingest_file(
 
     sha256 = hashlib.sha256(content).hexdigest()
 
-    existing = (
-        await session.execute(select(Document).where(Document.sha256 == sha256))
-    ).scalar_one_or_none()
+    existing = await _same_content(session, household_id, sha256)
     if existing is not None:
         if existing.deleted_at is not None:
             raise DeletedDuplicateError(existing)
@@ -245,13 +295,13 @@ async def ingest_file(
             extra_event_detail=extra_event_detail,
         )
 
-    stored = store(content)
+    stored = store(content, household_id=household_id)
 
     # HEIC originals stay the source of truth; the JPEG conversion becomes a
     # derived artifact used by downstream steps.
     if detected in HEIC_MIME_TYPES:
         normalized = normalize_image(content, detected)
-        converted_path = derived_dir(sha256) / CONVERTED_JPEG_NAME
+        converted_path = derived_dir(sha256, household_id=household_id) / CONVERTED_JPEG_NAME
         converted_path.write_bytes(normalized.content)
 
     # The .docx original stays the source of truth (downloadable, re-convertible);
@@ -277,10 +327,13 @@ async def ingest_file(
                 exc_info=True,
             )
         else:
-            converted_path = derived_dir(sha256) / CONVERTED_MARKDOWN_NAME
+            converted_path = (
+                derived_dir(sha256, household_id=household_id) / CONVERTED_MARKDOWN_NAME
+            )
             converted_path.write_text(markdown, encoding="utf-8")
 
     document = Document(
+        household_id=household_id,
         sha256=sha256,
         mime_type=detected,
         source=source,
@@ -313,6 +366,7 @@ async def ingest_file(
         await session.flush()
         session.add(
             IngestionEvent(
+                household_id=household_id,
                 document_id=document.id,
                 event="received",
                 detail={
@@ -329,14 +383,13 @@ async def ingest_file(
         # so a job deferred first could be picked up before the row is visible.
         await session.commit()
     except IntegrityError:
-        # Two ingests raced the same content past the pre-insert check (sha256
-        # is unique). The stored file is content-addressed, so the winner's
-        # bytes are identical — recover by re-reading the winning row and
-        # reporting a normal duplicate instead of an error.
+        # Two ingests raced the same content into one household past the
+        # pre-insert check (sha256 is unique per household). The stored file
+        # is content-addressed, so the winner's bytes are identical — recover
+        # by re-reading the winning row, in this household only, and reporting
+        # a normal duplicate instead of an error.
         await session.rollback()
-        existing = (
-            await session.execute(select(Document).where(Document.sha256 == sha256))
-        ).scalar_one_or_none()
+        existing = await _same_content(session, household_id, sha256)
         if existing is None:
             raise  # not the dedup race — propagate the original failure
         if existing.deleted_at is not None:

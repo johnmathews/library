@@ -1,0 +1,919 @@
+"""The AI spend ledger and each household's monthly cap (docs/llm-backends.md §9).
+
+``library.llm.metering`` reserves every model call against its household's
+month before the call, settles it from the response's usage, and releases it
+when the call got no answer. These run against the real database as the
+runtime roles do (``worker_database``): the household's own session for its
+reservations, the system role for the sweep and ``eval``.
+
+Each test makes its own bare households and scopes its assertions to them.
+"""
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import anyio
+import httpx
+import pypdfium2 as pdfium
+import pytest
+from claude_agent_sdk import ClaudeSDKError
+from claude_agent_sdk.types import AssistantMessage, ResultMessage, TextBlock
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from library.config import get_settings
+from library.households import erase
+from library.jobs import job_app, sweep_llm_reservations
+from library.llm import metering
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    LlmBackendName,
+    Meter,
+    MeteredClient,
+    Surface,
+)
+from library.models import LlmSpend
+from library.tenancy import household_session
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("worker_database")]
+
+MODEL = "claude-haiku-4-5"
+
+
+# ------------------------------------------------------------------ helpers
+
+
+async def _owner(url: str, statement: str, **params: object) -> list[Any]:
+    """One statement as the owner (no row-level security), committed."""
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            result = await connection.execute(text(statement), params)
+            return list(result.all()) if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+async def _household(url: str, cleanup: list[int], *, cap: str | None = None) -> int:
+    """A bare household with this monthly cap (``None``: the default), removed after the test."""
+    [(household_id,)] = await _owner(
+        url,
+        "INSERT INTO households (name, monthly_ai_cap_usd) "
+        "VALUES (:n, CAST(:cap AS numeric)) RETURNING id",
+        n=f"Spend {uuid.uuid4().hex[:8]}",
+        cap=cap,
+    )
+    cleanup.append(int(household_id))
+    return int(household_id)
+
+
+async def _spent(url: str, household_id: int, usd: str, *, status: str = "settled") -> None:
+    """A ledger row already in the household's month."""
+    column = "cost_usd" if status == "settled" else "reserved_usd"
+    await _owner(
+        url,
+        f"INSERT INTO llm_spend (household_id, surface, model, backend, status, {column}) "
+        "VALUES (:h, 'extraction', :m, 'api', :s, CAST(:usd AS numeric))",
+        h=household_id,
+        m=MODEL,
+        s=status,
+        usd=usd,
+    )
+
+
+async def _ledger(url: str, household_id: int) -> list[tuple[Any, ...]]:
+    return await _owner(
+        url,
+        "SELECT surface, backend, status, CAST(cost_usd AS text), input_tokens, output_tokens "
+        "FROM llm_spend WHERE household_id = :h ORDER BY id",
+        h=household_id,
+    )
+
+
+async def _charges(url: str, household_id: int) -> list[tuple[Any, ...]]:
+    """Each row's state, what it counts for, and whether that is an estimate."""
+    return await _owner(
+        url,
+        "SELECT status, CAST(CASE status WHEN 'settled' THEN cost_usd ELSE 0 END AS text), "
+        "estimated FROM llm_spend WHERE household_id = :h ORDER BY id",
+        h=household_id,
+    )
+
+
+class _FakeMessages:
+    def __init__(self, calls: list[dict[str, Any]]) -> None:
+        self.calls = calls
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        usage = {"input_tokens": 1000, "output_tokens": 100}
+        return type("Response", (), {"usage": type("Usage", (), usage)(), "content": []})()
+
+
+class _FakeClient:
+    """Stands in for the Anthropic client: records each call it gets."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.messages = _FakeMessages(self.calls)
+
+
+def _request(max_tokens: int = 1000) -> dict[str, Any]:
+    return {
+        "model": MODEL,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": "x" * 400}],
+    }
+
+
+# ---------------------------------------------------------------- the cap
+
+
+async def test_the_cap_refuses_before_the_call(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Over the cap the model is never called, and nothing is reserved."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    await _spent(api_database_url, household, "0.999")
+    fake = _FakeClient()
+    client = MeteredClient(fake, Meter(Surface.EXTRACTION, household_id=household))
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await client.messages.create(**_request())
+
+    assert fake.calls == []
+    assert refused.value.code == "household_ai_budget_exhausted"
+    assert (refused.value.spent_usd, refused.value.cap_usd) == (pytest.approx(0.999), 1.0)
+    assert [row[2] for row in await _ledger(api_database_url, household)] == ["settled"]
+
+
+async def test_under_the_cap_the_call_is_reserved_then_settled(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    fake = _FakeClient()
+    client = MeteredClient(fake, Meter(Surface.MARKDOWN, household_id=household))
+
+    await client.messages.create(**_request())
+
+    assert len(fake.calls) == 1
+    # 1000 in at $1/M + 100 out at $5/M.
+    assert await _ledger(api_database_url, household) == [
+        ("markdown", "api", "settled", "0.001500", 1000, 100)
+    ]
+
+
+async def test_the_default_cap_applies_when_the_household_has_none(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD", "0.5")
+    get_settings.cache_clear()
+    household = await _household(api_database_url, cleanup_households)
+    await _spent(api_database_url, household, "0.5")
+    fake = _FakeClient()
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await MeteredClient(fake, Meter(Surface.ASK, household_id=household)).messages.create(
+            **_request()
+        )
+
+    assert refused.value.cap_usd == 0.5
+    assert fake.calls == []
+    get_settings.cache_clear()
+
+
+async def test_last_months_spend_does_not_count(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    await _owner(
+        api_database_url,
+        "INSERT INTO llm_spend (household_id, surface, model, backend, status, cost_usd, "
+        "created_at) VALUES (:h, 'ask', :m, 'api', 'settled', 50, now() - interval '40 days')",
+        h=household,
+        m=MODEL,
+    )
+    fake = _FakeClient()
+
+    await MeteredClient(fake, Meter(Surface.ASK, household_id=household)).messages.create(
+        **_request()
+    )
+
+    assert len(fake.calls) == 1
+
+
+# -------------------------------------------------------------- the race
+
+
+async def _race_two_reservations(household_id: int, estimate: float) -> tuple[bool, list[Any]]:
+    """Two sessions reserve ``estimate`` at once; the first holds its transaction open.
+
+    Returns whether the second was still waiting while the first was open,
+    and each one's outcome: its row id, or what it raised.
+    """
+    outcomes: list[Any] = []
+    async with AsyncExitStack() as stack:
+        one = await stack.enter_async_context(household_session(household_id))
+        two = await stack.enter_async_context(household_session(household_id))
+
+        async def reserve(session: AsyncSession) -> Any:
+            try:
+                row = await metering.reserve_in(
+                    session,
+                    Meter(Surface.EXTRACTION),
+                    household_id,
+                    model=MODEL,
+                    backend=LlmBackendName.API,
+                    estimate=estimate,
+                )
+            except HouseholdBudgetExhausted as error:
+                await session.rollback()
+                return error
+            await session.commit()
+            return row
+
+        first = await metering.reserve_in(
+            one,
+            Meter(Surface.EXTRACTION),
+            household_id,
+            model=MODEL,
+            backend=LlmBackendName.API,
+            estimate=estimate,
+        )
+        racing = asyncio.create_task(reserve(two))
+        await asyncio.sleep(0.5)
+        waiting = not racing.done()
+        await one.commit()
+        outcomes = [first, await racing]
+    return waiting, outcomes
+
+
+async def test_two_calls_at_the_margin_let_exactly_one_through(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Room for one more call, not two: the second waits for the first's lock,
+    then sees its reservation and is refused."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    await _spent(api_database_url, household, "0.90")
+
+    waiting, (first, second) = await _race_two_reservations(household, 0.06)
+
+    assert waiting, "the second reservation did not wait for the first's transaction"
+    assert isinstance(first, int)
+    assert isinstance(second, HouseholdBudgetExhausted)
+    assert [row[2] for row in await _ledger(api_database_url, household)] == [
+        "settled",
+        "reserved",
+    ]
+
+
+async def test_without_the_lock_both_calls_at_the_margin_get_through(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: the race is real. With the lock taken out, neither sees the
+    other's reservation, both get through, and the household goes over its cap."""
+
+    async def no_lock(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(metering, "lock_in_household", no_lock)
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    await _spent(api_database_url, household, "0.90")
+
+    waiting, (first, second) = await _race_two_reservations(household, 0.06)
+
+    assert not waiting
+    assert isinstance(first, int) and isinstance(second, int)
+    assert [row[2] for row in await _ledger(api_database_url, household)] == [
+        "settled",
+        "reserved",
+        "reserved",
+    ]
+
+
+async def test_household_b_at_its_cap_does_not_hold_up_household_a(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """B's lock is B's: A reserves while B's transaction is still open."""
+    a = await _household(api_database_url, cleanup_households, cap="1.00")
+    b = await _household(api_database_url, cleanup_households, cap="1.00")
+    async with household_session(b) as b_session:
+        await metering.reserve_in(
+            b_session,
+            Meter(Surface.EXTRACTION),
+            b,
+            model=MODEL,
+            backend=LlmBackendName.API,
+            estimate=0.5,
+        )
+        # B's lock is held; A's call does not wait for it.
+        fake = _FakeClient()
+        await asyncio.wait_for(
+            MeteredClient(fake, Meter(Surface.EXTRACTION, household_id=a)).messages.create(
+                **_request()
+            ),
+            timeout=5,
+        )
+        await b_session.rollback()
+    assert len(fake.calls) == 1
+
+
+# --------------------------------------------------- a billed answer that fails
+
+
+class _Strict(BaseModel):
+    answer: int
+
+
+def _transport(status: int, body: dict[str, Any]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    return httpx.MockTransport(handler)
+
+
+_BILLED_BUT_UNPARSEABLE: dict[str, Any] = {
+    "id": "msg_test",
+    "type": "message",
+    "role": "assistant",
+    "model": MODEL,
+    "content": [{"type": "text", "text": "this is not the JSON the schema asks for"}],
+    "stop_reason": "end_turn",
+    "stop_sequence": None,
+    "usage": {
+        "input_tokens": 2000,
+        "output_tokens": 300,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+    },
+}
+
+
+async def test_a_billed_answer_that_fails_to_parse_still_records_its_cost(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """N4: the SDK's own validation raises before the caller sees ``usage``;
+    the ledger has the cost anyway, read from the response before the parse."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    inner = metering.new_anthropic_client(
+        "test-key", transport=_transport(200, _BILLED_BUT_UNPARSEABLE)
+    )
+    client = MeteredClient(inner, Meter(Surface.MATTER_CLASSIFIER, household_id=household))
+
+    with pytest.raises(Exception) as failed:
+        await client.messages.parse(**_request(), output_format=_Strict)
+    await inner.close()
+
+    assert not isinstance(failed.value, HouseholdBudgetExhausted)
+    # 2000 in at $1/M + 300 out at $5/M.
+    assert await _ledger(api_database_url, household) == [
+        ("matter_classifier", "api", "settled", "0.003500", 2000, 300)
+    ]
+
+
+async def test_a_call_with_no_answer_is_released(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    refusal = {"type": "error", "error": {"type": "invalid_request_error", "message": "no"}}
+    inner = metering.new_anthropic_client("test-key", transport=_transport(400, refusal))
+    client = MeteredClient(inner, Meter(Surface.EXTRACTION, household_id=household))
+
+    with pytest.raises(Exception, match="no"):
+        await client.messages.create(**_request())
+    await inner.close()
+
+    assert await _ledger(api_database_url, household) == [
+        ("extraction", "api", "released", "0.000000", 0, 0)
+    ]
+
+
+# ------------------------------------------------------------- subscription
+
+
+async def test_a_subscription_run_is_metered_at_the_api_rate(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    async def fake_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            usage={
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "cache_read_input_tokens": 10_000,
+                "cache_creation_input_tokens": 0,
+            },
+        )
+
+    monkeypatch.setattr(metering, "query", fake_query)
+    options = type("Options", (), {"model": MODEL})()
+
+    messages = await metering.agent_run(
+        prompt="q",
+        options=options,  # type: ignore[arg-type]
+        meter=Meter(Surface.FACET_LABEL, household_id=household),
+        estimate=0.01,
+    )
+
+    assert len(messages) == 1
+    # 1000 fresh + 10,000 cache reads at 0.1x = 2000 billable in, 100 out.
+    assert await _ledger(api_database_url, household) == [
+        ("facet_label", "subscription", "settled", "0.002500", 1000, 100)
+    ]
+
+
+async def test_the_subscription_is_refused_over_the_cap_before_it_runs(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="0.00")
+    ran: list[str] = []
+
+    async def fake_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        ran.append(prompt)
+        yield None
+
+    monkeypatch.setattr(metering, "query", fake_query)
+    options = type("Options", (), {"model": MODEL})()
+
+    with pytest.raises(HouseholdBudgetExhausted):
+        await metering.agent_run(
+            prompt="q",
+            options=options,  # type: ignore[arg-type]
+            meter=Meter(Surface.ASK, household_id=household),
+            estimate=0.01,
+        )
+
+    assert ran == []
+
+
+# ------------------------------------------------------------------ the sweep
+
+
+async def test_a_stale_reservation_is_swept_and_a_fresh_one_is_not(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    for age in (metering.RESERVATION_TTL + timedelta(minutes=1), timedelta(minutes=1)):
+        await _owner(
+            api_database_url,
+            "INSERT INTO llm_spend (household_id, surface, model, backend, status, "
+            "reserved_usd, created_at) VALUES (:h, 'ask', :m, 'api', 'reserved', 0.4, "
+            "now() - CAST(:age AS interval))",
+            h=household,
+            m=MODEL,
+            age=age,
+        )
+
+    swept = await metering.settle_stale_reservations()
+
+    assert swept >= 1
+    # Charged at its estimate, marked as an estimate: a call that died mid-way
+    # may well have been billed, so it still counts against the month.
+    assert await _charges(api_database_url, household) == [
+        ("settled", "0.400000", True),
+        ("reserved", "0", False),
+    ]
+    async with household_session(household) as session:
+        assert await metering.month_to_date_usd(session, household) == pytest.approx(0.8)
+        assert await metering.instance_spend_today_usd(session, (Surface.ASK,)) >= 0.8
+
+
+async def test_the_periodic_task_sweeps_every_five_minutes(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    await _owner(
+        api_database_url,
+        "INSERT INTO llm_spend (household_id, surface, model, backend, status, reserved_usd, "
+        "created_at) VALUES (:h, 'ask', :m, 'api', 'reserved', 0.4, now() - interval '1 hour')",
+        h=household,
+        m=MODEL,
+    )
+    periodic = job_app.periodic_registry.periodic_tasks[("library.jobs.sweep_llm_reservations", "")]
+
+    await sweep_llm_reservations(timestamp=0)
+
+    assert periodic.cron == "*/5 * * * *"
+    assert await _charges(api_database_url, household) == [("settled", "0.400000", True)]
+
+
+async def test_a_reservation_swept_while_its_call_ran_is_settled_at_its_real_cost(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    reservation = await metering.reserve(
+        Meter(Surface.ASK, household_id=household),
+        model=MODEL,
+        backend=LlmBackendName.API,
+        estimate=0.1,
+    )
+    assert reservation is not None
+    swept = await metering.settle_stale_reservations(
+        now=datetime.now(UTC) + metering.RESERVATION_TTL + timedelta(minutes=1)
+    )
+    assert swept >= 1
+    assert await _charges(api_database_url, household) == [("settled", "0.100000", True)]
+
+    await metering.settle(reservation, metering.CallUsage(input_tokens=1000))
+
+    # The real cost replaces the estimate.
+    assert await _charges(api_database_url, household) == [("settled", "0.001000", False)]
+
+
+# ------------------------------------------------------ the instance budgets
+
+
+async def test_the_daily_budget_reads_every_households_ledger(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """From one household's session, ``llm_spend_today`` sums every household's
+    spend on the surfaces named, settled and reserved, and shows no row."""
+    a = await _household(api_database_url, cleanup_households)
+    b = await _household(api_database_url, cleanup_households)
+    await _spent(api_database_url, a, "0.25")
+    await _spent(api_database_url, b, "0.5", status="reserved")
+    await _owner(
+        api_database_url,
+        "INSERT INTO llm_spend (household_id, surface, model, backend, status, cost_usd) "
+        "VALUES (:h, 'markdown', :m, 'api', 'settled', 7)",
+        h=b,
+        m=MODEL,
+    )
+
+    async with household_session(a) as session:
+        before = await metering.instance_spend_today_usd(session, (Surface.EXTRACTION,))
+        visible = (await session.execute(text("SELECT count(*) FROM llm_spend"))).scalar_one()
+        own = (
+            await session.execute(
+                text("SELECT count(*) FROM llm_spend WHERE household_id = :h"), {"h": a}
+            )
+        ).scalar_one()
+
+    assert before >= 0.75
+    assert visible == own == 1
+
+
+# ------------------------------------------------------------------ erasure
+
+
+async def test_erasure_keeps_the_ledger_and_the_ledger_holds_no_content(
+    api_database_url: str, cleanup_households: list[int], tmp_path: Path
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    [(document_id,)] = await _owner(
+        api_database_url,
+        "INSERT INTO documents (household_id, sha256, mime_type, source) "
+        "VALUES (:h, :sha, 'application/pdf', 'upload') RETURNING id",
+        h=household,
+        sha=uuid.uuid4().hex,
+    )
+    fake = _FakeClient()
+    meter = Meter(Surface.EXTRACTION, household_id=household, document_id=document_id)
+    await MeteredClient(fake, meter).messages.create(**_request())
+    await _owner(
+        api_database_url, "UPDATE households SET erasing_at = now() WHERE id = :h", h=household
+    )
+
+    report = await erase.run_erasure(household, data_dir=tmp_path)
+
+    assert report.outcome is erase.ErasureOutcome.ERASED
+    assert (
+        await _owner(api_database_url, "SELECT id FROM households WHERE id = :h", h=household) == []
+    )
+    assert await _ledger(api_database_url, household) == [
+        ("extraction", "api", "settled", "0.001500", 1000, 100)
+    ]
+    # The document went with the household; the row no longer names it.
+    assert await _owner(
+        api_database_url, "SELECT document_id FROM llm_spend WHERE household_id = :h", h=household
+    ) == [(None,)]
+    # No content: ids, a surface, a model, a backend, a state, numbers and times.
+    columns = {column.name: str(column.type) for column in LlmSpend.__table__.columns}
+    texts = sorted(name for name, kind in columns.items() if kind == "TEXT")
+    assert texts == ["backend", "model", "status", "surface"]
+
+
+# ------------------------------------------------------------------- eval
+
+
+async def test_eval_calls_have_no_household_and_no_cap(api_database_url: str) -> None:
+    """An evaluation command's call is the system role's row, with no household."""
+    [(before,)] = await _owner(api_database_url, "SELECT coalesce(max(id), 0) FROM llm_spend")
+    fake = _FakeClient()
+
+    await MeteredClient(fake, Meter(Surface.EVAL)).messages.create(**_request())
+
+    rows = await _owner(
+        api_database_url,
+        "SELECT household_id, surface, status FROM llm_spend WHERE id > :before",
+        before=before,
+    )
+    assert rows == [(None, "eval", "settled")]
+
+
+def test_only_eval_may_go_unrecorded() -> None:
+    with pytest.raises(ValueError, match="only the eval surface"):
+        Meter(Surface.ASK, recorded=False)
+    assert Meter(Surface.EVAL, recorded=False).recorded is False
+
+
+def test_the_estimate_counts_text_images_and_documents() -> None:
+    text_only = metering.estimate_usd(MODEL, 0, "x" * 4000)
+    with_image = metering.estimate_usd(MODEL, 0, [{"type": "image", "source": {"data": "A" * 9}}])
+    with_pdf = metering.estimate_usd(MODEL, 0, [{"type": "document", "source": {}}])
+    assert text_only == pytest.approx(1000 / 1_000_000)
+    assert with_image == pytest.approx(metering.IMAGE_TOKENS / 1_000_000)
+    assert with_pdf == pytest.approx(metering.DOCUMENT_TOKENS / 1_000_000)
+    assert metering.estimate_usd(MODEL, 1000, "") == pytest.approx(5000 / 1_000_000)
+
+
+def test_the_cost_weights_the_cache_as_the_api_does() -> None:
+    usage = metering.CallUsage(
+        input_tokens=1000,
+        output_tokens=0,
+        cache_read_tokens=1000,
+        cache_write_tokens=2000,
+        cache_write_1h_tokens=1000,
+    )
+    # 1000 + 100 + 1250 + 2000 = 4350 billable at $1/M.
+    assert usage.cost_usd(MODEL) == pytest.approx(4350 / 1_000_000)
+    assert metering.CallUsage.of(
+        json.loads('{"input_tokens": 5, "cache_creation": {"ephemeral_1h_input_tokens": 2}}')
+    ) == metering.CallUsage(input_tokens=5, cache_write_1h_tokens=2)
+    assert Decimal(str(round(usage.cost_usd(MODEL), 6))) == Decimal("0.00435")
+
+
+# ------------------------------------------------- how long a reservation lives
+
+
+def test_a_reservation_outlives_the_longest_call_it_can_hold() -> None:
+    """The sweep must never charge a call that is still running: the TTL covers an
+    API call's every attempt at its full timeout, and the subscription's run bound."""
+    every_attempt = timedelta(seconds=metering.API_TIMEOUT_S * (metering.API_MAX_RETRIES + 1))
+    assert every_attempt < metering.RESERVATION_TTL
+    assert metering.RESERVATION_TTL > metering.AGENT_RUN_TIMEOUT
+    client = metering.new_anthropic_client("test-key")
+    assert client.max_retries == metering.API_MAX_RETRIES
+    assert client.timeout == metering.API_TIMEOUT_S
+
+
+async def test_a_subscription_run_that_never_ends_is_stopped_and_released(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    async def hanging_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        await asyncio.sleep(3600)
+        yield None
+
+    monkeypatch.setattr(metering, "query", hanging_query)
+    monkeypatch.setattr(metering, "AGENT_RUN_TIMEOUT", timedelta(seconds=0.2))
+    options = type("Options", (), {"model": MODEL})()
+
+    with pytest.raises(TimeoutError):
+        await metering.agent_run(
+            prompt="q",
+            options=options,  # type: ignore[arg-type]
+            meter=Meter(Surface.ASK, household_id=household),
+            estimate=0.05,
+        )
+
+    assert await _charges(api_database_url, household) == [("released", "0", False)]
+
+
+# ------------------------------------------------------- a cancelled call
+
+
+class _Hanging:
+    """A client whose call never returns; with ``usage`` it got its answer first,
+    as the response hook records it, and then hangs (a parse, a slow read)."""
+
+    def __init__(self, usage: dict[str, int] | None) -> None:
+        self.usage = usage
+        self.started = asyncio.Event()
+        self.messages = type("Messages", (), {"create": self._create})()
+
+    async def _create(self, **kwargs: Any) -> Any:
+        box = metering._captured.get()
+        if self.usage is not None and box is not None:
+            box.usage = self.usage
+        self.started.set()
+        await asyncio.sleep(3600)
+
+
+async def test_a_call_cancelled_after_its_answer_still_settles(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Ask's client went away (an anyio cancel scope): the answer was billed, so the
+    ledger write is shielded from the cancellation and settles."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    hanging = _Hanging({"input_tokens": 1000, "output_tokens": 100})
+    client = MeteredClient(hanging, Meter(Surface.ASK, household_id=household))
+
+    async def call() -> None:
+        await client.messages.create(**_request())
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(call)
+        await hanging.started.wait()
+        group.cancel_scope.cancel()
+
+    assert await _charges(api_database_url, household) == [("settled", "0.001500", False)]
+
+
+async def test_a_call_cancelled_twice_by_asyncio_still_releases(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """A worker shutting down cancels the task, maybe more than once: the row
+    still leaves ``reserved``, and the cancellation still propagates."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    hanging = _Hanging(None)
+    client = MeteredClient(hanging, Meter(Surface.EXTRACTION, household_id=household))
+
+    task = asyncio.create_task(client.messages.create(**_request()))
+    await hanging.started.wait()
+    task.cancel()
+    await asyncio.sleep(0)  # the task takes the first, and starts its ledger write
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await _charges(api_database_url, household) == [("released", "0", False)]
+
+
+# ----------------------------------------------------- an answer with no usage
+
+
+async def test_an_answer_with_no_usage_is_charged_its_estimate_and_logged(
+    api_database_url: str, cleanup_households: list[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    class _NoUsage:
+        def __init__(self) -> None:
+            self.messages = type("Messages", (), {"create": self._create})()
+
+        async def _create(self, **kwargs: Any) -> Any:
+            return type("Response", (), {"content": []})()
+
+    client = MeteredClient(_NoUsage(), Meter(Surface.MARKDOWN, household_id=household))
+    estimate = metering.estimate_usd(MODEL, 1000, [{"role": "user", "content": "x" * 400}])
+
+    with caplog.at_level(logging.WARNING, logger="library.llm.metering"):
+        await client.messages.create(**_request())
+
+    [(status, cost, estimated)] = await _charges(api_database_url, household)
+    assert (status, estimated) == ("settled", True)
+    assert float(cost) == pytest.approx(estimate)
+    [record] = [r for r in caplog.records if "estimate" in r.getMessage()]
+    assert "markdown" in record.getMessage()
+    assert "x" * 20 not in record.getMessage()
+
+
+def _assistant(message_id: str, usage: dict[str, int] | None) -> AssistantMessage:
+    return AssistantMessage(
+        content=[TextBlock(text="thinking it over")],
+        model=MODEL,
+        usage=usage,
+        message_id=message_id,
+    )
+
+
+async def test_a_subscription_run_that_fails_after_answering_keeps_its_turns_cost(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tool turns were answered, then the run broke before its result message: the
+    turns' usage is charged (each API message once), not released at $0."""
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    async def failing_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        turn_one = {"input_tokens": 1000, "output_tokens": 100}
+        yield _assistant("msg_1", turn_one)
+        yield _assistant("msg_1", turn_one)  # a second block of the same API message
+        yield _assistant("msg_2", {"input_tokens": 500, "output_tokens": 50})
+        raise ClaudeSDKError("the CLI went away")
+
+    monkeypatch.setattr(metering, "query", failing_query)
+    options = type("Options", (), {"model": MODEL})()
+
+    with pytest.raises(ClaudeSDKError):
+        await metering.agent_run(
+            prompt="q",
+            options=options,  # type: ignore[arg-type]
+            meter=Meter(Surface.ASK, household_id=household),
+            estimate=0.05,
+        )
+
+    # 1500 in at $1/M + 150 out at $5/M.
+    assert await _charges(api_database_url, household) == [("settled", "0.002250", False)]
+
+
+async def test_a_subscription_run_that_answered_without_usage_is_charged_its_estimate(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    async def failing_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        yield _assistant("msg_1", None)
+        raise ClaudeSDKError("the CLI went away")
+
+    monkeypatch.setattr(metering, "query", failing_query)
+    options = type("Options", (), {"model": MODEL})()
+
+    with pytest.raises(ClaudeSDKError):
+        await metering.agent_run(
+            prompt="q",
+            options=options,  # type: ignore[arg-type]
+            meter=Meter(Surface.ASK, household_id=household),
+            estimate=0.05,
+        )
+
+    assert await _charges(api_database_url, household) == [("settled", "0.050000", True)]
+
+
+async def test_a_subscription_run_that_fails_before_answering_is_released(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+
+    async def failing_query(*, prompt: Any, options: Any) -> AsyncIterator[Any]:
+        raise ClaudeSDKError("not logged in")
+        yield None
+
+    monkeypatch.setattr(metering, "query", failing_query)
+    options = type("Options", (), {"model": MODEL})()
+
+    with pytest.raises(ClaudeSDKError):
+        await metering.agent_run(
+            prompt="q",
+            options=options,  # type: ignore[arg-type]
+            meter=Meter(Surface.ASK, household_id=household),
+            estimate=0.05,
+        )
+
+    assert await _charges(api_database_url, household) == [("released", "0", False)]
+
+
+# ------------------------------------------------------------- the estimate
+
+
+def _pdf(pages: int) -> str:
+    document = pdfium.PdfDocument.new()
+    for _ in range(pages):
+        document.new_page(200, 200)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return base64.standard_b64encode(buffer.getvalue()).decode("ascii")
+
+
+def test_a_pdf_is_estimated_by_its_pages() -> None:
+    def block(data: str) -> dict[str, Any]:
+        return {
+            "type": "document",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+        }
+
+    three = metering.estimate_usd(MODEL, 0, [block(_pdf(3))])
+    unreadable = metering.estimate_usd(MODEL, 0, [block("bm90IGEgcGRm")])
+    assert three == pytest.approx(3 * metering.PDF_PAGE_TOKENS / 1_000_000)
+    assert unreadable == pytest.approx(metering.DOCUMENT_TOKENS / 1_000_000)
+
+
+def test_an_agent_run_is_estimated_for_every_turn() -> None:
+    meter = Meter(Surface.ASK, household_id=1)
+    one = metering.agent_estimate_usd(meter, MODEL, "x" * 4000)
+    eight = metering.agent_estimate_usd(meter, MODEL, "x" * 4000, turns=8)
+    assert one == pytest.approx((1000 + 5 * metering.AGENT_OUTPUT_TOKENS) / 1_000_000)
+    assert eight == pytest.approx(8 * one)
+
+
+# ------------------------------------------------------------ the daily sum
+
+
+async def test_the_daily_sum_has_an_index_on_its_predicate(api_database_url: str) -> None:
+    """``llm_spend_today`` filters on the surface and the day."""
+    rows = await _owner(
+        api_database_url,
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'llm_spend' "
+        "AND indexname = 'ix_llm_spend_surface_created_at'",
+    )
+    assert rows and "(surface, created_at)" in rows[0][0]

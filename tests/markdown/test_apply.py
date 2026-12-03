@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import AsyncIterator, Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,16 +18,18 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from library.config import Settings, get_settings
+from library.llm import metering
+from library.llm.metering import HouseholdBudgetExhausted
 from library.markdown import apply as markdown_apply
 from library.markdown.apply import apply_markdown, todays_markdown_spend_usd
 from library.markdown.generator import PROMPT_VERSION, GeneratedPage, MarkdownResult
-from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
+from library.models import Document, DocumentPage, DocumentSource, IngestionEvent, LlmSpend
 
 pytestmark = pytest.mark.integration
 
 
 # ---------------------------------------------------------------------------
-# Minimal async context-manager stub for AsyncAnthropic
+# Minimal async context-manager stub for the Anthropic client metering builds
 # ---------------------------------------------------------------------------
 
 
@@ -186,13 +189,17 @@ async def test_budget_exceeded_records_skip(
 ) -> None:
     document_id = await make_document(session_factory, "md-apply-budget")
 
-    # Seed a markdown_completed event that blows the budget.
+    # Seed markdown spend in the AI spend ledger that blows the budget.
     async with session_factory() as session:
         session.add(
-            IngestionEvent(
+            LlmSpend(
+                household_id=1,
                 document_id=document_id,
-                event="markdown_completed",
-                detail={"cost_usd": 10.0},
+                surface="markdown",
+                model="claude-sonnet-4-6",
+                backend="api",
+                status="settled",
+                cost_usd=Decimal(10),
             )
         )
         await session.commit()
@@ -223,7 +230,7 @@ async def test_success_writes_pages_and_event(
     document_id = await make_document(session_factory, "md-apply-happy")
 
     monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img1", b"img2"])
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _stub_anthropic())
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
 
     async def fake_generate(*args: Any, **kwargs: Any) -> MarkdownResult:
         return _fake_result(pages=2, cost=0.001)
@@ -287,7 +294,7 @@ async def test_success_replaces_existing_pages(
         await session.commit()
 
     monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img1"])
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _stub_anthropic())
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
 
     async def fake_generate(*args: Any, **kwargs: Any) -> MarkdownResult:
         return _fake_result(pages=1, cost=0.001)
@@ -342,7 +349,7 @@ async def test_repeat_is_guarded_unless_forced(
         )
 
     monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img1"])
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _stub_anthropic())
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
     monkeypatch.setattr(markdown_apply, "generate_markdown", counting_generate)
 
     for force in (False, False, True):
@@ -451,7 +458,7 @@ async def test_markdown_skipped_exception_from_generator(
     document_id = await make_document(session_factory, "md-apply-gen-skipped")
 
     monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img"])
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _stub_anthropic())
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
 
     async def fake_generate(*args: Any, **kwargs: Any) -> MarkdownResult:
         raise MarkdownSkipped("input_unusable", "model returned no pages")
@@ -490,7 +497,7 @@ async def test_generator_generic_exception_records_failed(
     document_id = await make_document(session_factory, "md-apply-gen-failed")
 
     monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img"])
-    monkeypatch.setattr(markdown_apply, "AsyncAnthropic", _stub_anthropic())
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
 
     async def fake_generate(*args: Any, **kwargs: Any) -> MarkdownResult:
         raise RuntimeError("anthropic api unreachable")
@@ -524,8 +531,12 @@ async def test_generator_generic_exception_records_failed(
 async def test_extraction_budget_query_excludes_markdown_events(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """todays_spend_usd (extraction) must not count markdown_completed events."""
-    from library.extraction.apply import todays_spend_usd as extraction_spend
+    """The extraction budget must not count the markdown surface's spend."""
+    from library.extraction.apply import EXTRACTION_SPEND_SURFACES
+    from library.llm.metering import instance_spend_today_usd
+
+    async def extraction_spend(session: AsyncSession) -> float:
+        return await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
 
     document_id = await make_document(session_factory, "md-apply-budget-isolation")
 
@@ -534,12 +545,16 @@ async def test_extraction_budget_query_excludes_markdown_events(
         # have seeded extraction spend today.
         extraction_before = await extraction_spend(session)
         markdown_before = await todays_markdown_spend_usd(session)
-        # Add a markdown_completed event with cost — must not appear in extraction budget.
+        # Markdown spend in the ledger — must not appear in the extraction budget.
         session.add(
-            IngestionEvent(
+            LlmSpend(
+                household_id=1,
                 document_id=document_id,
-                event="markdown_completed",
-                detail={"cost_usd": 99.0},
+                surface="markdown",
+                model="claude-sonnet-4-6",
+                backend="api",
+                status="settled",
+                cost_usd=Decimal(99),
             )
         )
         await session.commit()
@@ -548,7 +563,34 @@ async def test_extraction_budget_query_excludes_markdown_events(
         extraction_total = await extraction_spend(session)
         markdown_total = await todays_markdown_spend_usd(session)
 
-    # Extraction budget must not include the markdown event.
+    # Extraction budget must not include the markdown spend.
     assert extraction_total == pytest.approx(extraction_before)
     # Markdown budget must include it.
     assert markdown_total == pytest.approx(markdown_before + 99.0)
+
+
+async def test_a_household_over_its_cap_records_skip(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The metered call refuses before the model; the skip names the household's cap."""
+    document_id = await make_document(session_factory, "md-apply-household-budget")
+    monkeypatch.setattr(markdown_apply, "render_page_images", lambda *a, **k: [b"img1"])
+
+    async def capped(*args: Any, **kwargs: Any) -> Any:
+        raise HouseholdBudgetExhausted(1, 5.5, 5.0)
+
+    monkeypatch.setattr(markdown_apply, "generate_markdown", capped)
+    monkeypatch.setattr(metering, "new_anthropic_client", _stub_anthropic())
+    settings = Settings(anthropic_api_key="test-key", markdown_daily_budget_usd=1_000.0)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        await apply_markdown(session, document, settings)
+
+    events = await get_events(session_factory, document_id)
+    assert [detail for ev, detail in events if ev == "markdown_skipped"] == [
+        {"reason": "household_budget", "spent_usd": 5.5, "cap_usd": 5.0}
+    ]

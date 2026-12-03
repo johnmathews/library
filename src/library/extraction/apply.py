@@ -12,8 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from sqlalchemy import Numeric, and_, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
@@ -30,83 +29,95 @@ from library.extraction.validation import (
     validate,
 )
 from library.facets.apply import label_and_apply
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    Surface,
+    instance_spend_today_usd,
+    metered_client,
+)
 from library.models import (
     AmountKind,
     Document,
     DocumentLanguage,
+    HouseholdMembership,
     IngestionEvent,
     Kind,
     Recipient,
+    ReviewStatus,
     Sender,
     SpendLine,
     Tag,
     User,
 )
+from library.tenancy import household_of
 
 logger = logging.getLogger(__name__)
 
 
-# Completion events whose cost counts toward the EXTRACTION daily budget: the
-# main extraction pass plus the fill-only repair pass over the markdown layer
-# (library.extraction.repair) — repair is extraction spend, not markdown spend.
-EXTRACTION_SPEND_EVENTS: tuple[str, ...] = ("extraction_completed", "extraction_repair_completed")
-
-
-async def todays_spend_usd(
-    session: AsyncSession, event: str | tuple[str, ...] = EXTRACTION_SPEND_EVENTS
-) -> float:
-    """Sum today's (UTC) estimated spend recorded by the given completion event(s).
-
-    Defaults to extraction spend (``extraction_completed`` plus
-    ``extraction_repair_completed`` — the repair pass draws on the same budget);
-    pass another completion event name (e.g. ``email_label_completed``) to gate
-    a different budget on its own daily total.
-    """
-    events = (event,) if isinstance(event, str) else event
-    start_of_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    statement = select(
-        func.coalesce(func.sum(IngestionEvent.detail["cost_usd"].astext.cast(Numeric)), 0)
-    ).where(
-        IngestionEvent.event.in_(events),
-        IngestionEvent.detail.has_key("cost_usd"),
-        IngestionEvent.created_at >= start_of_day,
-    )
-    return float((await session.execute(statement)).scalar_one())
+# The ledger surfaces whose spend counts toward the EXTRACTION daily budget:
+# the main extraction pass plus the fill-only repair pass over the markdown
+# layer (library.extraction.repair) — repair is extraction spend, not markdown
+# spend. Read from the AI spend ledger, across households
+# (``metering.instance_spend_today_usd``, docs/llm-backends.md §9.4).
+EXTRACTION_SPEND_SURFACES: tuple[Surface, ...] = (Surface.EXTRACTION, Surface.EXTRACTION_REPAIR)
 
 
 async def upsert_sender(session: AsyncSession, name: str) -> Sender:
-    """Find a sender by case-insensitive name match, creating it if new."""
+    """Find the household's sender by case-insensitive name match, creating it if new."""
     cleaned = " ".join(name.split())
+    household = household_of(session)
     existing = (
-        await session.execute(select(Sender).where(func.lower(Sender.name) == cleaned.lower()))
+        await session.execute(
+            select(Sender).where(
+                Sender.household_id == household, func.lower(Sender.name) == cleaned.lower()
+            )
+        )
     ).scalar_one_or_none()
     if existing is not None:
         return existing
-    sender = Sender(name=cleaned)
+    sender = Sender(household_id=household, name=cleaned)
     session.add(sender)
     await session.flush()
     return sender
 
 
-async def get_or_create_user_recipient(session: AsyncSession, user: User) -> Recipient:
-    """Return the :class:`Recipient` linked to ``user``, creating/linking if needed.
+async def is_member(session: AsyncSession, user_id: int, household_id: int) -> bool:
+    """Is ``user_id`` a member of ``household_id``? ``users`` has no household of its own."""
+    found = await session.scalar(
+        select(HouseholdMembership.user_id).where(
+            HouseholdMembership.household_id == household_id,
+            HouseholdMembership.user_id == user_id,
+        )
+    )
+    return found is not None
 
-    A user's recipient is named by their display name, falling back to the
-    username when the display name is empty. If a recipient with that name
-    already exists but is not yet linked to any user, it is *adopted* (its
-    ``user_id`` set) rather than duplicated — keeping ``recipients.name`` unique.
-    A name already linked to a *different* user is returned as-is (the name is
-    shared) rather than risking a duplicate-name insert.
+
+async def _member_recipient(session: AsyncSession, user: User, household_id: int) -> Recipient:
+    """``user``'s recipient in ``household_id``, made or adopted when missing.
+
+    The caller has established that ``user`` is a member of ``household_id``.
+    Every row it reads or writes names the household, so it works on any role
+    and in any context, with no household set included.
     """
     existing = (
-        await session.execute(select(Recipient).where(Recipient.user_id == user.id))
+        await session.execute(
+            select(Recipient).where(
+                Recipient.household_id == household_id, Recipient.user_id == user.id
+            )
+        )
     ).scalar_one_or_none()
     if existing is not None:
         return existing
 
     name = (user.display_name or "").strip() or user.username
     by_name = (
-        await session.execute(select(Recipient).where(func.lower(Recipient.name) == name.lower()))
+        await session.execute(
+            select(Recipient).where(
+                Recipient.household_id == household_id,
+                func.lower(Recipient.name) == name.lower(),
+            )
+        )
     ).scalar_one_or_none()
     if by_name is not None:
         if by_name.user_id is None:
@@ -114,30 +125,64 @@ async def get_or_create_user_recipient(session: AsyncSession, user: User) -> Rec
             await session.flush()
         return by_name
 
-    recipient = Recipient(name=name, user_id=user.id)
+    recipient = Recipient(household_id=household_id, name=name, user_id=user.id)
     session.add(recipient)
     await session.flush()
     return recipient
 
 
-async def _match_user(session: AsyncSession, name: str) -> User | None:
-    """Find a user whose username or (non-empty) display name equals ``name``.
+async def get_or_create_user_recipient(
+    session: AsyncSession, user: User, *, household_id: int | None = None
+) -> Recipient | None:
+    """Return ``user``'s :class:`Recipient` in the household, creating/linking if needed.
 
-    Case-insensitive; the lowest user id wins on the (rare) overlap where one
-    user's username equals another's display name, for deterministic resolution.
+    The household is ``household_id``, else the one the session works in
+    (:func:`~library.tenancy.household_of`). A user has at most one recipient
+    per household (``UNIQUE (household_id, user_id)``, migration 0053), so a
+    user in two households has two, and this returns the one in the household
+    asked for. A user who is not a member of that household gets ``None`` and
+    nothing is made: ``users`` belongs to no household, so membership is what
+    ties a user to one.
+
+    A user's recipient is named by their display name, falling back to the
+    username when the display name is empty. If a recipient of the household
+    with that name already exists but is not yet linked to any user, it is
+    *adopted* (its ``user_id`` set) rather than duplicated, keeping the name
+    unique in the household. A name already linked to a *different* user is
+    returned as-is (the name is shared) rather than risking a duplicate-name
+    insert.
     """
+    household = household_of(session) if household_id is None else household_id
+    if not await is_member(session, user.id, household):
+        return None
+    return await _member_recipient(session, user, household)
+
+
+async def _match_user(
+    session: AsyncSession, name: str, *, household_id: int | None = None
+) -> User | None:
+    """Find a member of the household whose username or (non-empty) display name is ``name``.
+
+    The household is ``household_id``, else the session's. A user who is not
+    a member never matches, even when no member has the name. Case-insensitive;
+    the lowest user id wins on the (rare) overlap where one member's username
+    equals another's display name, for deterministic resolution.
+    """
+    household = household_of(session) if household_id is None else household_id
     return (
         (
             await session.execute(
                 select(User)
+                .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
                 .where(
+                    HouseholdMembership.household_id == household,
                     or_(
                         func.lower(User.username) == name.lower(),
                         and_(
                             User.display_name != "",
                             func.lower(User.display_name) == name.lower(),
                         ),
-                    )
+                    ),
                 )
                 .order_by(User.id)
             )
@@ -148,37 +193,44 @@ async def _match_user(session: AsyncSession, name: str) -> User | None:
 
 
 async def match_existing_recipient(session: AsyncSession, name: str) -> Recipient | None:
-    """Resolve a name to an **existing** :class:`Recipient`, without inventing one.
+    """Resolve a name to an **existing** :class:`Recipient` of the session's household.
 
-    A name matching a user's **username or display name** (case-insensitive)
-    resolves to that user's linked recipient (created/adopted as needed — a user
-    is a real, known person, not an invented recipient). Any other name resolves
-    to a plain recipient by case-insensitive name match. Returns ``None`` when
-    nothing matches; unlike :func:`upsert_recipient` it never creates a new plain
-    recipient. The extraction path calls this first (any confidence): a match to
-    a known recipient/user is always assigned. Only an UNMATCHED name is then
-    created — and only when the extraction is high-confidence (see rung 1 in
-    :func:`_apply_outcome`) — so low-confidence guesses still can't seed junk rows.
+    A name matching the **username or display name** of a member of the
+    household (case-insensitive) resolves to that member's recipient in the
+    household (created/adopted as needed — a member is a real, known person,
+    not an invented recipient). Any other name resolves to a plain recipient
+    of the household by case-insensitive name match. Returns ``None`` when
+    nothing matches; unlike :func:`upsert_recipient` it never creates a new
+    plain recipient. The extraction path calls this first (any confidence): a
+    match to a known recipient/user is always assigned. Only an UNMATCHED name
+    is then created — and only when the extraction is high-confidence (see
+    rung 1 in :func:`_apply_outcome`) — so low-confidence guesses still can't
+    seed junk rows.
     """
     cleaned = name.strip()
-    user = await _match_user(session, cleaned)
+    household = household_of(session)
+    user = await _match_user(session, cleaned, household_id=household)
     if user is not None:
-        return await get_or_create_user_recipient(session, user)
+        return await _member_recipient(session, user, household)
 
     return (
         await session.execute(
-            select(Recipient).where(func.lower(Recipient.name) == cleaned.lower())
+            select(Recipient).where(
+                Recipient.household_id == household,
+                func.lower(Recipient.name) == cleaned.lower(),
+            )
         )
     ).scalar_one_or_none()
 
 
 async def upsert_recipient(session: AsyncSession, name: str) -> Recipient:
-    """Resolve an extracted recipient name to a :class:`Recipient` row.
+    """Resolve an extracted recipient name to a :class:`Recipient` row of the household.
 
-    A name matching a user's **username or display name** (case-insensitive)
-    resolves to that user's linked recipient (created/adopted as needed), so a
-    document addressed to either name maps to one recipient. Any other name
-    upserts a plain recipient by case-insensitive name match, creating if new.
+    A name matching the **username or display name** of a member of the
+    household (case-insensitive) resolves to that member's recipient there
+    (created/adopted as needed), so a document addressed to either name maps
+    to one recipient. Any other name upserts a plain recipient by
+    case-insensitive name match, creating if new.
 
     This *creates* a recipient when none matches. It backs the **manual** edit
     path (``documents_service.apply_document_update``) unconditionally, and the
@@ -188,20 +240,24 @@ async def upsert_recipient(session: AsyncSession, name: str) -> Recipient:
     existing = await match_existing_recipient(session, name)
     if existing is not None:
         return existing
-    recipient = Recipient(name=name.strip())
+    recipient = Recipient(household_id=household_of(session), name=name.strip())
     session.add(recipient)
     await session.flush()
     return recipient
 
 
-async def match_user_by_email(session: AsyncSession, address: str) -> int | None:
-    """Resolve an email address to the owning user's id.
+async def match_user_by_email(
+    session: AsyncSession, address: str, *, household_id: int | None = None
+) -> int | None:
+    """Resolve an email address to the id of the member of the household who owns it.
 
-    Matches the (lowercased, whitespace-stripped) ``address`` against any user's
-    ``preferences.notifications.email_forward_addresses``; returns that user's id
-    on the first match, else ``None``. Iterates users in Python rather than a
-    JSONB containment query — a personal/family deployment has a handful of
-    users, so clarity wins; switch to a ``@>`` query if the table ever grows.
+    Matches the (lowercased, whitespace-stripped) ``address`` against the
+    ``preferences.notifications.email_forward_addresses`` of the members of
+    the household (``household_id``, else the session's); returns the lowest
+    such member's id, else ``None``. A user who is not a member never matches.
+    Iterates the members in Python rather than a JSONB containment query — a
+    household has a handful of members, so clarity wins; switch to a ``@>``
+    query if that ever grows.
 
     This is the single email→user matcher reused by ``resolve_sender_owner``
     (sender attribution) and ``resolve_recipient_from_email`` (recipient
@@ -211,46 +267,57 @@ async def match_user_by_email(session: AsyncSession, address: str) -> int | None
     normalized = (address or "").strip().lower()
     if not normalized:
         return None
-    rows = (await session.execute(select(User.id, User.preferences))).all()
+    household = household_of(session) if household_id is None else household_id
+    rows = (
+        await session.execute(
+            select(User.id, User.preferences)
+            .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
+            .where(HouseholdMembership.household_id == household)
+            .order_by(User.id)
+        )
+    ).all()
     for user_id, preferences in rows:
         block = (preferences or {}).get("notifications") or {}
         addresses = block.get("email_forward_addresses") or []
         if isinstance(addresses, list) and normalized in {
             str(item).strip().lower() for item in addresses
         }:
-            return user_id
+            return int(user_id)
     return None
 
 
 async def resolve_recipient_from_email(session: AsyncSession, addresses: list[str]) -> int | None:
-    """Resolve email ``To:`` addresses to a known user's recipient id.
+    """Resolve email ``To:`` addresses to a member's recipient id in the session's household.
 
-    For the first address that identifies a user (via ``match_user_by_email``),
-    returns that user's linked recipient id (created/adopted via
-    ``get_or_create_user_recipient``). Returns ``None`` when no address matches a
-    user. Used as the "only fill when empty" recipient fallback in
-    ``_apply_outcome`` — see there.
+    For the first address that identifies a member of the household (via
+    ``match_user_by_email``), returns that member's recipient id in the
+    household (created or adopted when missing). Returns ``None`` when no
+    address matches a member. Used as the "only fill when empty" recipient
+    fallback in ``_apply_outcome`` — see there.
     """
+    household = household_of(session)
     for address in addresses or []:
-        user_id = await match_user_by_email(session, address)
+        user_id = await match_user_by_email(session, address, household_id=household)
         if user_id is None:
             continue
         user = await session.get(User, user_id)
         if user is not None:
-            return (await get_or_create_user_recipient(session, user)).id
+            return (await _member_recipient(session, user, household)).id
     return None
 
 
 async def resolve_recipient_hint(session: AsyncSession, addresses: list[str]) -> str | None:
-    """Resolve email ``To:`` addresses to a known user's display name, for the prompt.
+    """Resolve email ``To:`` addresses to a member's display name, for the prompt.
 
     Returns the display name (falling back to the username) of the first address
-    that identifies a user, or ``None``. Fed to ``extract`` as ``recipient_hint``
-    so the model can reconcile the email envelope against the document body — a
-    resolved name, never a raw email address, so no address leaks into the prompt.
+    that identifies a member of the session's household, or ``None``. Fed to
+    ``extract`` as ``recipient_hint`` so the model can reconcile the email
+    envelope against the document body — a resolved name, never a raw email
+    address, so no address leaks into the prompt.
     """
+    household = household_of(session)
     for address in addresses or []:
-        user_id = await match_user_by_email(session, address)
+        user_id = await match_user_by_email(session, address, household_id=household)
         if user_id is None:
             continue
         user = await session.get(User, user_id)
@@ -260,10 +327,13 @@ async def resolve_recipient_hint(session: AsyncSession, addresses: list[str]) ->
 
 
 async def get_or_create_tag(session: AsyncSession, slug: str) -> Tag:
-    existing = (await session.execute(select(Tag).where(Tag.slug == slug))).scalar_one_or_none()
+    household = household_of(session)
+    existing = (
+        await session.execute(select(Tag).where(Tag.household_id == household, Tag.slug == slug))
+    ).scalar_one_or_none()
     if existing is not None:
         return existing
-    tag = Tag(slug=slug, name=slug.replace("-", " ").capitalize())
+    tag = Tag(household_id=household, slug=slug, name=slug.replace("-", " ").capitalize())
     session.add(tag)
     await session.flush()
     return tag
@@ -342,7 +412,11 @@ async def _apply_outcome(
 
     if settable("kind_id", metadata.kind_slug):
         kind = (
-            await session.execute(select(Kind).where(Kind.slug == metadata.kind_slug))
+            await session.execute(
+                select(Kind).where(
+                    Kind.household_id == document.household_id, Kind.slug == metadata.kind_slug
+                )
+            )
         ).scalar_one_or_none()
         if kind is not None:
             document.kind_id = kind.id
@@ -401,8 +475,16 @@ async def _apply_outcome(
         and document.uploader_id is not None
     ):
         owner = await session.get(User, document.uploader_id)
-        if owner is not None:
-            document.recipient_id = (await get_or_create_user_recipient(session, owner)).id
+        # None for an uploader who is no longer a member of the household.
+        owned = (
+            None
+            if owner is None
+            else await get_or_create_user_recipient(
+                session, owner, household_id=document.household_id
+            )
+        )
+        if owned is not None:
+            document.recipient_id = owned.id
             fields_set.append("recipient_id")
 
     scalar_values: dict[str, object | None] = {
@@ -475,6 +557,11 @@ async def _apply_outcome(
             "output_tokens": outcome.output_tokens,
             "cost_usd": outcome.cost_usd,
             "escalated": outcome.escalated,
+            **(
+                {"escalation_refused": outcome.escalation_refused}
+                if outcome.escalation_refused is not None
+                else {}
+            ),
             "input_mode": outcome.input_mode,
             "fields_set": fields_set,
             # Present only when something was withheld, so the ordinary stamp is
@@ -500,17 +587,25 @@ async def revalidate_document(
 
     Reads whatever the document's current values are, regardless of provenance.
     """
+    # The document's own kind and sender, so in the document's household: a
+    # query naming it rather than session.get, which has no household filter.
     kind_slug: str | None = None
     if document.kind_id is not None:
-        kind = await session.get(Kind, document.kind_id)
-        kind_slug = kind.slug if kind is not None else None
+        kind_slug = await session.scalar(
+            select(Kind.slug).where(
+                Kind.household_id == document.household_id, Kind.id == document.kind_id
+            )
+        )
     # Resolve the sender name for the generic_sender rule the same way as the
-    # kind slug: an explicit session.get, never the lazy relationship (which
-    # raises MissingGreenlet on an expired async instance).
+    # kind slug: an explicit query, never the lazy relationship (which raises
+    # MissingGreenlet on an expired async instance).
     sender_name: str | None = None
     if document.sender_id is not None:
-        sender = await session.get(Sender, document.sender_id)
-        sender_name = sender.name if sender is not None else None
+        sender_name = await session.scalar(
+            select(Sender.name).where(
+                Sender.household_id == document.household_id, Sender.id == document.sender_id
+            )
+        )
 
     findings = validate(
         document,
@@ -636,7 +731,7 @@ async def apply_extraction(
         )
         return
 
-    spent = await todays_spend_usd(session)
+    spent = await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
     if spent >= settings.extraction_daily_budget_usd:
         await _record_event(
             session,
@@ -657,8 +752,9 @@ async def apply_extraction(
     if isinstance(email_to, list) and email_to:
         recipient_hint = await resolve_recipient_hint(session, email_to)
 
+    meter = Meter(Surface.EXTRACTION, household_id=household_of(session), document_id=document.id)
     try:
-        async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client:
+        async with metered_client(settings, meter) as client:
             outcome = await extract(
                 document,
                 document.ocr_text or "",
@@ -670,6 +766,13 @@ async def apply_extraction(
         await _record_event(
             session, document, "extraction_skipped", {"reason": exc.reason, "detail": str(exc)}
         )
+        return
+    except HouseholdBudgetExhausted as exc:
+        # The household's month is used up and nothing usable was paid for: the
+        # first call was refused, or its output did not parse and the
+        # escalation was refused (that call's cost stays in the ledger).
+        # Re-queued by the budget backfill once it is under its cap.
+        await _record_event(session, document, "extraction_skipped", exc.skip_detail())
         return
     except Exception as exc:
         logger.exception("extraction failed for document %s", document.id)
@@ -690,6 +793,18 @@ async def apply_extraction(
         await _apply_validation(session, document, settings)
     except Exception:  # validation is best-effort; never fail the document
         logger.exception("validation failed for document %s", document.id)
+    if outcome.escalation_refused is not None:
+        # The first call's low-confidence result is applied, not thrown away
+        # (it is paid for, and nothing re-runs a capped extraction unless the
+        # budget backfill is on); a person checks it.
+        document.review_status = ReviewStatus.NEEDS_REVIEW
+        session.add(
+            IngestionEvent(
+                document_id=document.id,
+                event="extraction_escalation_skipped",
+                detail=outcome.escalation_refused,
+            )
+        )
 
     # Label the document against the controlled facet vocabulary. Best-effort
     # and self-contained, exactly like the validation step above: a missing
@@ -705,6 +820,15 @@ async def apply_extraction(
     try:
         async with session.begin_nested():
             await label_and_apply(session, settings, document.id)
+    except HouseholdBudgetExhausted as exc:
+        # Recorded, so the document shows why it has no labels; no call made.
+        session.add(
+            IngestionEvent(
+                document_id=document.id,
+                event="facet_labelling_skipped",
+                detail=exc.skip_detail(),
+            )
+        )
     except Exception:  # labelling is best-effort; never fail the document
         logger.exception("facet labelling failed for document %s", document.id)
 
@@ -720,6 +844,11 @@ async def apply_extraction(
             "output_tokens": outcome.output_tokens,
             "cost_usd": outcome.cost_usd,
             "escalated": outcome.escalated,
+            **(
+                {"escalation_refused": outcome.escalation_refused}
+                if outcome.escalation_refused is not None
+                else {}
+            ),
             "input_mode": outcome.input_mode,
             "fields_set": fields_set,
             # Present only when something was withheld, so an ordinary

@@ -1,21 +1,30 @@
 """Tests for the /api/ask endpoint (Anthropic + embedder mocked)."""
 
 import hashlib
+import itertools
+import json
+import logging
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from procrastinate import PsycopgConnector
 from sqlalchemy import create_engine, text
 
 from library import search as search_module
 from library.api import ask as ask_module
 from library.ask import engine as ask_engine
 from library.config import get_settings
-from library.models import EMBEDDING_DIM
+from library.jobs import job_app, procrastinate_conninfo
+from library.llm import metering
+from library.models import EMBEDDING_DIM, HouseholdRole
 from library.search import SearchReach
+from tests.conftest import create_user, fetch_all, login
 
 pytestmark = pytest.mark.integration
 
@@ -68,17 +77,22 @@ class _Response:
 
 
 class _FakeMessages:
-    def __init__(self, responses: list[_Response]) -> None:
+    """Answers each call with the next response, or raises it when it is an exception."""
+
+    def __init__(self, responses: list[_Response | Exception]) -> None:
         self._responses = responses
         self.calls: list[dict[str, Any]] = []
 
     async def create(self, **kwargs: Any) -> _Response:
         self.calls.append(kwargs)
-        return self._responses.pop(0)
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 class _FakeAnthropic:
-    def __init__(self, responses: list[_Response]) -> None:
+    def __init__(self, responses: list[_Response | Exception]) -> None:
         self.messages = _FakeMessages(responses)
 
     async def __aenter__(self) -> "_FakeAnthropic":
@@ -89,12 +103,12 @@ class _FakeAnthropic:
 
 
 def _install_anthropic(
-    monkeypatch: pytest.MonkeyPatch, responses: list[_Response]
+    monkeypatch: pytest.MonkeyPatch, responses: list[_Response | Exception]
 ) -> _FakeAnthropic:
     """Install the fake SDK and return it, so a test can assert on the kwargs
     each `messages.create` actually received."""
     fake = _FakeAnthropic(responses)
-    monkeypatch.setattr(ask_module, "AsyncAnthropic", lambda api_key: fake)
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
     return fake
 
 
@@ -516,6 +530,84 @@ def test_ask_tool_loop_has_headroom_beyond_four_calls(
     assert response.json()["answer"] == "Reached after five tool calls."
 
 
+# --- a viewer's Ask reads only ----------------------------------------------
+
+
+@pytest.fixture
+def viewer_client(
+    api_app: FastAPI, app_database_url: str, api_database_url: str
+) -> Iterator[TestClient]:
+    """Signed in as a viewer of household 1."""
+    viewer = create_user(api_database_url, role=HouseholdRole.VIEWER)
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
+    with job_app.replace_connector(connector), TestClient(api_app) as test_client:
+        login(test_client, viewer)
+        yield test_client
+
+
+def _asks_for_an_edit(monkeypatch: pytest.MonkeyPatch) -> _FakeAnthropic:
+    """A model that tries the write tool, then answers."""
+    return _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[
+                    _ToolUseBlock(
+                        name="update_document_metadata",
+                        input={"document_id": 1, "title": "Renamed"},
+                        id="t1",
+                    )
+                ],
+                usage=_Usage(100, 20),
+            ),
+            _Response(
+                stop_reason="end_turn",
+                content=[_TextBlock(text="Done.")],
+                usage=_Usage(150, 30),
+            ),
+        ],
+    )
+
+
+def _offered_tools(call: dict[str, Any]) -> set[str]:
+    return {tool["name"] for tool in call["tools"]}
+
+
+def _system_text(call: dict[str, Any]) -> str:
+    return "".join(block["text"] for block in call["system"])
+
+
+def test_a_viewers_ask_has_no_write_tool(
+    viewer_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not offered, not described, and a call to it anyway is an unknown tool."""
+    fake = _asks_for_an_edit(monkeypatch)
+
+    response = viewer_client.post("/api/ask", json={"question": "Rename document 1."})
+
+    assert response.status_code == 200, response.text
+    first, second = fake.messages.calls
+    assert _offered_tools(first) == {"semantic_search", "query_documents", "get_document"}
+    assert "update_document_metadata" not in _system_text(first)
+    tool_result = second["messages"][-1]["content"][0]["content"]
+    assert json.loads(tool_result) == {"error": "unknown tool update_document_metadata"}
+
+
+def test_a_members_ask_keeps_the_write_tool(
+    api_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: a member's Ask is offered the write tool and told about it."""
+    fake = _asks_for_an_edit(monkeypatch)
+
+    response = api_client.post("/api/ask", json={"question": "Rename document 1."})
+
+    assert response.status_code == 200, response.text
+    first = fake.messages.calls[0]
+    assert "update_document_metadata" in _offered_tools(first)
+    assert "update_document_metadata" in _system_text(first)
+
+
 def test_ask_without_api_key_returns_503(api_client: TestClient) -> None:
     response = api_client.post("/api/ask", json={"question": "anything?"})
     assert response.status_code == 503
@@ -583,12 +675,13 @@ def test_ask_structured_answers_provider_question(
         with engine.begin() as connection:
             sender_id = connection.execute(
                 text(
-                    "INSERT INTO senders (name) VALUES ('Vattenfall')"
-                    " ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id"
+                    "INSERT INTO senders (household_id, name) VALUES (1, 'Vattenfall')"
+                    " ON CONFLICT (household_id, name) DO UPDATE SET name = EXCLUDED.name"
+                    " RETURNING id"
                 )
             ).scalar_one()
             kind_id = connection.execute(
-                text("SELECT id FROM kinds WHERE slug = 'utility-bill'")
+                text("SELECT id FROM kinds WHERE household_id = 1 AND slug = 'utility-bill'")
             ).scalar_one()
             doc_id = connection.execute(
                 text(
@@ -1051,6 +1144,7 @@ def test_ask_follow_up_replays_prior_turn(
         backend: str = "api",
         archive_context: str | None = None,
         user_id: int | None = None,
+        can_edit: bool = True,
     ):
         captured["history"] = history_messages
         captured["backend"] = backend
@@ -1233,9 +1327,10 @@ async def test_run_semantic_search_excerpt_concatenates_passages(
 # --- Conversation titles ----------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_engines")
 async def test_generate_thread_title_cleans_and_costs() -> None:
-    """A model title is stripped of quotes/trailing period and priced."""
-    from typing import cast
+    """A model title is stripped of quotes/trailing period and priced, and metered as a title."""
+    from library.llm.metering import Meter, MeteredClient, Surface
 
     fake = _FakeAnthropic(
         [
@@ -1247,7 +1342,7 @@ async def test_generate_thread_title_cleans_and_costs() -> None:
         ]
     )
     result = await ask_engine.generate_thread_title(
-        cast(Any, fake),
+        MeteredClient(fake, Meter(Surface.ASK)),
         model="claude-haiku-4-5",
         question="Do I have a travel allowance?",
         answer="Yes, 0.21 per km.",
@@ -1324,6 +1419,42 @@ def test_title_failure_keeps_placeholder(
 
     summary = next(t for t in api_client.get("/api/ask/threads").json() if t["id"] == thread_id)
     assert summary["title"] == "A question about invoices?"
+
+
+def test_a_title_refused_by_the_cap_keeps_the_placeholder_and_names_the_cap(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The household's month ran out between the answer and its title: the answer
+    stands, the placeholder stays, and the log names the cap (no stack trace)."""
+
+    async def _capped(client: Any, **kwargs: Any) -> Any:
+        raise metering.HouseholdBudgetExhausted(1, 5.01, 5.0)
+
+    monkeypatch.setattr(ask_module, "generate_thread_title", _capped)
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="end_turn",
+                content=[_TextBlock(text="An answer.")],
+                usage=_Usage(8, 3),
+            )
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="library.api.ask"):
+        response = api_client.post("/api/ask", json={"question": "Which invoices are open?"})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
+    summary = next(t for t in api_client.get("/api/ask/threads").json() if t["id"] == thread_id)
+    assert summary["title"] == "Which invoices are open?"
+    [record] = [r for r in caplog.records if "title" in r.getMessage()]
+    assert "AI budget" in record.getMessage()
+    assert "$5.01 of $5.00" in record.getMessage()
+    assert record.exc_info is None
 
 
 def _create_thread(api_client: TestClient, monkeypatch: pytest.MonkeyPatch, question: str) -> int:
@@ -1866,6 +1997,7 @@ def _scripted_run_ask(monkeypatch: pytest.MonkeyPatch, *, fail_on: str | None = 
         backend: str = "api",
         archive_context: str | None = None,
         user_id: int | None = None,
+        can_edit: bool = True,
     ):
         histories.append(history_messages)
         if question == fail_on:
@@ -1997,3 +2129,132 @@ def test_replace_from_a_turn_of_another_thread_is_404(
     assert response.status_code == 404
     turns = api_client.get(f"/api/ask/threads/{thread_a}").json()["turns"]
     assert [t["id"] for t in turns] == ids_a
+
+
+# --- The household's AI cap, part-way through a turn (W25) -----------------
+
+
+def _capped() -> metering.HouseholdBudgetExhausted:
+    return metering.HouseholdBudgetExhausted(1, 5.01, 5.0)
+
+
+def test_a_cap_reached_part_way_ends_the_turn_with_an_answer_that_says_so(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first call read the archive; the cap refused the second. The turn stands,
+    paid for, with an answer that says why it stops, and the thread goes on."""
+    question = f"Which invoices are open? {uuid.uuid4().hex[:6]}"
+    # A document the first call reads, which a finished answer would cite.
+    _seed_document_with_chunk(
+        api_database_url,
+        marker=f"capped-{uuid.uuid4().hex}",
+        ocr_text="An open invoice.",
+        chunk_text="An open invoice, due next month.",
+    )
+
+    async def fake_embed_query(
+        text_value: str, *, settings: Any, client: Any = None
+    ) -> list[float]:
+        return _unit_vector(0)
+
+    monkeypatch.setattr(ask_engine, "embed_query", fake_embed_query)
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[
+                    _ToolUseBlock(name="semantic_search", input={"query": "open invoice"}, id="t1")
+                ],
+                usage=_Usage(1000, 50),
+            ),
+            _capped(),
+        ],
+    )
+
+    response = api_client.post("/api/ask", json={"question": question})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"].startswith("I had to stop before I could finish this answer. ")
+    assert "used its AI budget for this month ($5.01 of $5.00)" in body["answer"]
+    # What was read but not used in an answer is not offered as its evidence.
+    assert body["citations"] == []
+    [(cost,)] = fetch_all(
+        api_database_url,
+        "SELECT t.cost_usd FROM ask_turns t JOIN ask_threads th ON th.id = t.thread_id "
+        "WHERE th.title = :q",
+        q=question,
+    )
+    assert cost > 0
+
+    # A follow-up in the same thread replays a history that alternates.
+    fake = _install_anthropic(
+        monkeypatch,
+        [_Response(stop_reason="end_turn", content=[_TextBlock(text="Fine.")], usage=_Usage(8, 3))],
+    )
+    follow_up = api_client.post(
+        "/api/ask", json={"question": "And now?", "thread_id": body["thread_id"]}
+    )
+    assert follow_up.status_code == 200, follow_up.text
+    roles = [message["role"] for message in fake.messages.calls[0]["messages"]]
+    assert roles[0] == "user" and roles[-1] == "user"
+    assert not any(a == b for a, b in itertools.pairwise(roles))
+
+
+def test_a_cap_reached_part_way_skips_the_title_call(
+    api_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The title call would be refused too, so it is not made; the turn counts as
+    stopped by the cap in the metrics."""
+    called: list[str] = []
+    outcomes: list[str] = []
+    real_record_turn = ask_module.telemetry.record_turn
+
+    def _record_turn(**kwargs: Any) -> None:
+        outcomes.append(kwargs["outcome"])
+        real_record_turn(**kwargs)
+
+    monkeypatch.setattr(ask_module.telemetry, "record_turn", _record_turn)
+
+    async def _title(client: Any, **kwargs: Any) -> Any:
+        called.append("title")
+        raise AssertionError("no title call after a capped turn")
+
+    monkeypatch.setattr(ask_module, "generate_thread_title", _title)
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[_ToolUseBlock(name="query_documents", input={}, id="t1")],
+                usage=_Usage(10, 5),
+            ),
+            _capped(),
+        ],
+    )
+    response = api_client.post("/api/ask", json={"question": "Which bills are due?"})
+    assert response.status_code == 200, response.text
+    assert called == []
+    assert outcomes == ["budget_stopped"]
+
+
+def test_a_cap_reached_before_the_first_call_is_a_429_and_saves_nothing(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = f"Anything due? {uuid.uuid4().hex[:6]}"
+    _install_anthropic(monkeypatch, [_capped()])
+
+    response = api_client.post("/api/ask", json={"question": question})
+
+    assert response.status_code == 429, response.text
+    assert response.json()["code"] == "household_ai_budget_exhausted"
+    assert fetch_all(
+        api_database_url, "SELECT count(*) FROM ask_threads WHERE title = :q", q=question
+    ) == [(0,)]

@@ -37,7 +37,13 @@ from watchfiles import Change, awatch
 
 from library.config import Settings
 from library.docx import DOCX_MIME
-from library.ingest import IngestError, IngestResult, ingest_file, resolve_owner_id
+from library.ingest import (
+    IngestError,
+    IngestResult,
+    OwnerNotMemberError,
+    ingest_file,
+    resolve_owner_id,
+)
 from library.models import DocumentSource, Household
 from library.tenancy import household_context
 
@@ -326,7 +332,12 @@ class ConsumeWatcher:
         )
 
     async def _ingest(self, session: AsyncSession, filename: str, content: bytes) -> IngestResult:
-        owner_id = await resolve_owner_id(session, self._default_owner_username)
+        try:
+            owner_id = await resolve_owner_id(session, self._default_owner_username)
+        except OwnerNotMemberError as error:
+            # Filed with no uploader rather than under someone of another household.
+            logger.warning("consume: %s", error)
+            owner_id = None
         return await ingest_file(
             session,
             content=content,

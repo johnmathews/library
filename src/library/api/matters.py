@@ -19,9 +19,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library import matters as matters_service
-from library.auth.deps import require_admin
 from library.db import get_session
-from library.models import Document, Matter, User, document_matters
+from library.models import Document, Matter, document_matters
+from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["matters"])
 
@@ -73,7 +73,11 @@ def _out(matter: Matter, document_count: int) -> MatterOut:
 
 
 async def _get_matter_or_404(session: AsyncSession, slug: str) -> Matter:
-    matter = (await session.execute(select(Matter).where(Matter.slug == slug))).scalar_one_or_none()
+    matter = (
+        await session.execute(
+            select(Matter).where(Matter.household_id == household_of(session), Matter.slug == slug)
+        )
+    ).scalar_one_or_none()
     if matter is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="matter not found")
     return matter
@@ -88,7 +92,10 @@ async def _document_count(session: AsyncSession, matter_id: int) -> int:
             Document,
             (Document.id == document_matters.c.document_id) & Document.deleted_at.is_(None),
         )
-        .where(document_matters.c.matter_id == matter_id)
+        .where(
+            Document.household_id == household_of(session),
+            document_matters.c.matter_id == matter_id,
+        )
     )
     return (await session.execute(statement)).scalar_one()
 
@@ -105,7 +112,14 @@ async def list_matters(
     archived_ids: set[int] = set()
     if include_archived:
         archived_ids = set(
-            (await session.execute(select(Matter.id).where(Matter.archived_at.is_not(None))))
+            (
+                await session.execute(
+                    select(Matter.id).where(
+                        Matter.household_id == household_of(session),
+                        Matter.archived_at.is_not(None),
+                    )
+                )
+            )
             .scalars()
             .all()
         )
@@ -128,25 +142,27 @@ async def list_matters(
     status_code=status.HTTP_201_CREATED,
     summary="Create a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Your role in this household is viewer"},
         409: {"description": "A matter with this slug already exists"},
     },
 )
 async def create_matter(
     payload: MatterCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> MatterOut:
-    """Create a matter; the slug defaults to ``slugify(name)`` and is unique."""
+    """Create a matter; the slug defaults to ``slugify(name)`` and is unique in the household."""
     slug = matters_service.slugify(payload.slug or payload.name)
+    household = household_of(session)
     existing = (
-        await session.execute(select(Matter).where(Matter.slug == slug))
+        await session.execute(
+            select(Matter).where(Matter.household_id == household, Matter.slug == slug)
+        )
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=f"matter slug already exists: {slug!r}"
         )
-    matter = Matter(slug=slug, name=payload.name, hint=payload.hint)
+    matter = Matter(household_id=household, slug=slug, name=payload.name, hint=payload.hint)
     session.add(matter)
     await session.commit()
     await session.refresh(matter)
@@ -173,7 +189,7 @@ async def get_matter(
     response_model=MatterOut,
     summary="Edit a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown matter"},
     },
 )
@@ -181,7 +197,6 @@ async def update_matter(
     slug: str,
     payload: MatterUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> MatterOut:
     """Update name/hint and/or toggle archived; the slug never changes."""
     matter = await _get_matter_or_404(session, slug)
@@ -202,14 +217,13 @@ async def update_matter(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown matter"},
     },
 )
 async def delete_matter(
     slug: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> None:
     """Hard-delete a matter; memberships cascade, documents are untouched."""
     matter = await _get_matter_or_404(session, slug)

@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4: each tool call runs in one household, the token's or the user's only one, and fails with a tool error when there is none to use). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's "Household" and "Auth mechanism" bullets. Read `HouseholdContext`, `_household_for_call`, `_session` and `LibraryTokenVerifier` in `mcp_server.py`; ran `tests/test_mcp_households.py`, each test seen red first, and the full backend suite. The covered `config.py` also gained `consume_household_id` and `email_household_id`, which this doc does not describe. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (§`library_stats`: its two maps come in a fixed order). Earlier, 2026-12-03 (§1.4: a connection works with the user's role in its household; a viewer's call to a tool not marked read-only is refused with a tool error, and the tool stays listed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, the `library_stats` row read against `library_stats` in `mcp_server.py`, with `tests/test_mcp.py`'s two stats tests and `tests/isolation/test_mcp_isolation.py` run. Earlier, 2026-12-03: partial, §1.4's household and **Viewers** bullets read against `mcp_server.py` (`_household_for_call`, `HouseholdContext`, `viewer_refusal`) and `app.py` in the working tree, with `tests/test_mcp_households.py` (the four write tools refused to a viewer, the reads answered, the role read on every call) and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -58,8 +58,13 @@ CSRF=$(grep library_csrftoken cookies.txt | awk '{print $NF}')
 curl -s -b cookies.txt -X POST https://library.example.org/api/auth/tokens \
   -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
   -d '{"name": "claude-mcp"}'
-# → {"id": 4, "name": "claude-mcp", "token": "library_3q2…", "created_at": "…"}
+# → {"id": 4, "name": "claude-mcp", "token": "library_3q2…", "created_at": "…", "household_id": 1}
 ```
+
+A token belongs to the household you are working in when you create it (with
+one household, that one) and reads and writes only that household. To
+connect to another household, create a token while working in it. A token
+for a household you have left stops working (§1.4).
 
 Revoke it any time with `DELETE /api/auth/tokens/{id}`; revocation takes
 effect immediately (the next MCP request gets `401`). User accounts are
@@ -81,15 +86,25 @@ when the app registered no name, the host it returns to), shows
 prominently the host the answer goes back to (`claude.ai`, `chatgpt.com`,
 `localhost` for Claude Code — the thing to check against the app you
 started from), the account it connects as, with a *Not you?* link that
-signs out and back in as someone else, and what the app can do: search
-and read every document, download files, add documents, and change
-document details and add comments — everything it adds or changes
-recorded as that user. **Approve**
+signs out and back in as someone else, the household it connects to, and
+what the app can do there: search and read every document of that
+household, download files, add documents, and change document details and
+add comments — everything it adds or changes recorded as that user.
+**Approve**
 returns to the app with the authorization code; **Deny** returns with
 `access_denied`. A request is valid for 10 minutes and works only in the
 browser that started it: an expired one offers only *Return to the app*
 (a deny, so the app stops waiting), and an unknown, used or forwarded
 link says to start again from the app. The page works at phone width.
+
+**Which household.** A connection works in one household. With one, the
+consent page names it. When the account belongs to several, the page lists
+them, none picked, and *Approve* needs a choice: without one it says
+*Choose the household to connect it to.* With none, the page says why and
+offers only *Deny*. Connecting the same app again and
+choosing another household moves the connection there: the app's earlier
+tokens stop working at once, and the new ones work in the household just
+chosen. Choosing the same household again keeps the earlier tokens working.
 
 **Disconnecting.** Settings → **Connected apps** lists each approved app
 with when it connected and was last used; *Disconnect* (confirmed inline)
@@ -229,7 +244,9 @@ clients are not supported.
 
 ## 1.3 Tools
 
-All tools require auth.
+All tools require auth. Every tool reads and writes only the household the
+call runs in (§1.4): another household's document id answers exactly like
+an id no document has, `document N not found`.
 
 **Errors.** Expected failures (unknown or deleted document, oversized upload
 file, unsupported type) come back as MCP tool errors whose text is
@@ -275,7 +292,7 @@ user to confirm any tool without it). The four write tools are
 | `update_document_metadata` | `document_id`; any of `title?`, `summary?`, `document_date?`, `kind_slug?` (an existing kind), `sender?`, `recipient?` (names, matched case-insensitively, created if new), `tags?`, `projects?`, `matters?` (complete replacement lists; `[]` empties), `language?`, `amount_total?`, `currency?` (ISO 4217), `due_date?`, `expiry_date?`; `clear_fields?` (list of the nullable scalar fields above to empty); `apply` (default `false`); `preview_token?` | Preview (`apply` false): `{document_id, applied: false, changes: {field: {current, proposed}}, preview_token}`, nothing written. Apply: `{document_id, applied: true, updated_fields, current: {field: value}, review_status}`. See *Editing* below. |
 | `add_comment` | `document_id`, `body` (stripped; blank refused) | `{id, document_id, author_id, body, created_at}` — the comment, authored by the token's user. Writes a `comment_added` audit event and queues a re-embed so the comment becomes searchable (the same service as the web app's *Add comment*). Unknown or deleted document: error. |
 | `create_note` | `title` (stripped, 1–200 characters), `body_markdown` (Markdown; blank refused) | `{id, title, status, page_count, web_url, warning}` — the new note; `warning` is set when it was saved but its processing could not be queued. See *Notes* below. |
-| `library_stats` | — | `{total_documents, by_status, by_kind, ingested_last_7_days, oldest_document_date, newest_document_date}`. `by_status` counts the lifecycle states that have documents (`received`, `ocr`, `extract`, `markdown`, `embed`, `indexed`, `failed`); soft-deleted documents are excluded from every figure. |
+| `library_stats` | — | `{total_documents, by_status, by_kind, ingested_last_7_days, oldest_document_date, newest_document_date}`. `by_status` counts the lifecycle states that have documents (`received`, `ocr`, `extract`, `markdown`, `embed`, `indexed`, `failed`); soft-deleted documents are excluded from every figure. Both maps come in a fixed order: `by_status` by state, `by_kind` by slug with `unclassified` last. |
 
 `search_documents` shares its query builder (`src/library/search.py`)
 with `GET /api/documents`, so full-text matching, stemming, ranking and
@@ -468,9 +485,10 @@ an argument error.
   slug, an `amount_total` that is split across spend lines (*clear or
   replace its spend lines before changing it*). Nothing persists: no new
   sender, tag or audit event.
-- *The token.* A SHA-256 over the document id and, for each field being
-  set, its current value and the stored value the preview showed, so it
-  approves exactly what the user saw. It is stateless (the server keeps
+- *The token.* A SHA-256 over the household, the document id and, for
+  each field being set, its current value and the stored value the
+  preview showed, so it approves exactly what the user saw, in the
+  household it was shown in. It is stateless (the server keeps
   no record of previews) and is not a secret: it enforces "preview
   first" and detects change, not authority, which the bearer token
   already carries. Apply takes a row lock, reruns the preview's dry run
@@ -533,10 +551,12 @@ the returned content, and for a file over 2 MB.
 
 ## 1.4 Security notes
 
-- **Token = full account access.** MCP tools run as the token's user
-  (for OAuth, the user who approved the client): the connected LLM can
-  read and search everything, ingest documents, change any document's
-  details and add comments. Edits are preview-first (§1.3): the first
+- **Token = the user's access to one household.** MCP tools run as the
+  token's user (for OAuth, the user who approved the client), in the token's
+  household, with the user's role there: for a member, admin or owner the
+  connected LLM can read and search everything in that household, ingest
+  documents, change any of its documents' details and add comments; for a
+  viewer it can only read (the **Viewers** bullet below). Edits are preview-first (§1.3): the first
   call writes nothing, and the apply needs a token from that preview of
   the same change, which also refuses an edit if the document changed in
   between (for example, another household member edited it). Every
@@ -559,42 +579,89 @@ the returned content, and for a file over 2 MB.
   REST API; with OAuth on, a `MultiAuth` tries the OAuth provider's
   `libmcp_at_…` tokens first, then that verifier. Either way the user's id
   rides in the token's claims (with `auth: "oauth"` or `"api_token"`),
-  and tools attribute their writes to it. A static token's claims also
-  carry its `household_id` (next bullet). OAuth access tokens are bound to
+  and tools attribute their writes to it. The claims also carry the
+  household the token is tied to, `household_id` (next bullet). OAuth access
+  tokens are bound to
   the resource `https://<host>/mcp`; one minted for another resource is
   refused.
 - **Household.** Every tool call runs in one household, as a REST request
   does ([architecture.md §1.5.2](architecture.md)): the notes, documents,
   comments and edits it writes land in that household, and every
-  transaction hands it to Postgres. A middleware next to the metrics one
-  picks it once per call, before the tool runs:
-  - a static token bound to a household (`api_tokens.household_id`) uses
-    that household, as long as the user is still a member of it. Tokens
-    that existed when households were added are bound to household 1;
-  - any other token, OAuth ones included, uses the user's only household.
+  transaction hands it to Postgres. Every tool also reads only that
+  household, by a household condition in each of its queries as well as
+  through row-level security: `get_document`, `get_document_file` and
+  `update_document_metadata` load the document in the household, so another
+  household's id answers `document N not found`, and the searches, the lists,
+  `library_stats`, `get_library_context` and every `money_query` answer count
+  and name only the household's documents. A query of more than
+  4,000 terms and operators (about 2,000 words) is too long for full-text
+  search: either search answers with the tool error `This search has too
+  many terms to run: the limit is 4,000 terms and operators, about 2,000
+  words. Use fewer words or a shorter phrase.`
 
-  When there is none to use, the call fails with a tool error, runs
-  nothing and writes nothing. The model reads one of these:
+  The household is the connection's:
+  - a static token is tied to the household its creator was working in when
+    they created it (`api_tokens.household_id`, §1.1);
+  - an OAuth connection is tied to the household chosen on the consent page
+    (`oauth_grants.household_id`, §1.2), and each access token issued under
+    it carries that household;
+  - tokens and connections that existed when households were added are tied
+    to household 1. One with no household recorded is tied, the first time
+    it is used, to the user's household when they have exactly one, and
+    keeps it from then on.
+
+  A middleware next to the metrics one checks, once per call and before the
+  tool runs, that the user is still a member of that household. When there
+  is no household to use, the call fails with a tool error, runs nothing and
+  writes nothing. The model reads one of these:
   - no household: `Library could not run this tool: your account is not a
     member of any household, so there is no library to work in. Ask
     whoever runs this Library to add you to a household.`
-  - several households and a token bound to none: `Library could not run
-    this tool: your account belongs to several households and this
-    connection is not tied to one of them, so Library cannot tell which
-    household to work in. A connection cannot choose a household yet; ask
-    whoever runs this Library for help.`
-  - a token bound to a household the user has left: `Library could not
-    run this tool: this connection was set up for a household your account
-    is no longer a member of. Create a new API token and connect with it.`
+  - a connection tied to no household, for a user in several: over OAuth,
+    `Library could not run this tool: this connection is not tied to a
+    household and your account belongs to several, so Library cannot tell
+    which one to work in. Disconnect Library in this app and connect it
+    again, then choose a household on Library's consent page.`; with a
+    static token, `Library could not run this tool: this API token is not
+    tied to a household and your account belongs to several, so Library
+    cannot tell which one to work in. Create a new API token in Library
+    while working in the household you want, and connect with it.`
+  - a connection tied to a household the user has left: over OAuth,
+    `Library could not run this tool: this connection was set up for a
+    household your account is no longer a member of. Disconnect Library in
+    this app and connect it again, then choose one of your households on
+    Library's consent page.`; with a static token, `Library could not run
+    this tool: this API token was created for a household your account is
+    no longer a member of. Create a new API token in Library while working
+    in a household you belong to, and connect with it.`
 
-  Every user is in exactly one household today, so none of the three
-  happens yet. A token whose claims name no user is refused at the same
-  point, with `No Library user is connected to this session; reconnect the
-  app.`
+  A connection is never moved to another household on its own: one whose
+  household the user left stays refused, even when the user has exactly one
+  other household. Accounts cannot join a second household or leave one in
+  the app yet, so none of these happens in normal use. A token whose claims
+  name no user is refused at the same point, with `No Library user is
+  connected to this session; reconnect the app.`
+- **Viewers.** A user whose role in the call's household is `viewer`
+  ([admin.md §1.1.2](admin.md)) may call the read tools only. The same
+  middleware reads the role on every call, so a change of role applies at
+  the next call. A tool that is not marked read-only (`readOnlyHint`):
+  `update_document_metadata`, `add_comment`, `create_note` and
+  `ingest_document` today, and any tool added later without the mark, is
+  refused before it runs, with a tool error the model can pass on:
+  `Library could not run update_document_metadata: it changes the
+  household's documents, and your role in this household is viewer, which
+  can only read. Ask an owner or admin of this household to make you a
+  member.` The write tools stay in the tool list. Refusing at call time,
+  rather than hiding them, keeps one check on the path every call takes,
+  answers a client that cached the list before the role changed, and tells
+  the model why instead of leaving it to guess at a missing tool.
 - **Consent:** only a signed-in browser session can approve or deny a
   client (`POST /api/oauth/requests/{id}/approve|deny` refuses bearer
   tokens with `403` and needs the CSRF header), so a static token cannot
-  mint OAuth access for itself.
+  mint OAuth access for itself. Approving ties the connection to a
+  household the approving user is a member of: one they are not in is
+  refused with `403`, and the request stays answerable
+  ([api.md §1.9.4](api.md)).
 - **Consent is bound to the browser that started it.** `/mcp/authorize`
   sets a cookie named `library_oauth_request_<16 hex>` (a prefix of the
   request id's SHA-256) holding a fresh random secret, whose hash is

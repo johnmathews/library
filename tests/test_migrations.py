@@ -2,10 +2,12 @@
 
 import asyncio
 import re
+from decimal import Decimal
 
 import pytest
 from alembic import command
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from library import models
@@ -389,7 +391,9 @@ def test_projects_slug_unique_and_archived_at_nullable(migrated_database_url: st
         WHERE rel.relname = 'projects' AND con.contype = 'u'
         """,
     )
-    assert ("uq_projects_slug",) in unique
+    # Unique within the household since 0052, which dropped `uq_projects_slug`.
+    assert ("uq_projects_household_id_slug",) in unique
+    assert ("uq_projects_slug",) not in unique
 
 
 def test_document_projects_project_id_index_exists(migrated_database_url: str) -> None:
@@ -576,7 +580,9 @@ def test_recipients_table_and_john_seeded(migrated_database_url: str) -> None:
         WHERE rel.relname = 'recipients' AND con.contype = 'u'
         """,
     )
-    assert ("uq_recipients_name",) in unique
+    # Unique within the household since 0052, which dropped `uq_recipients_name`.
+    assert ("uq_recipients_household_id_name",) in unique
+    assert ("uq_recipients_name",) not in unique
     recipient_names = {
         str(name)
         for name in asyncio.run(
@@ -755,6 +761,233 @@ def test_0042_adds_twin_rank_and_its_downgrade_restores_the_exact_0041_view(
     command.upgrade(config, "0042")
     assert fetch_all(roundtrip, _SPEND_FACTS_COLUMNS) == at_0042
     assert fetch_all(roundtrip, _SPEND_FACTS_VIEWDEF) == viewdef_0042
+
+
+#: The three money views, as Postgres stores them: each one's columns, deparsed
+#: definition and options (``security_invoker``).
+_MONEY_VIEWS: tuple[str, ...] = ("payment_edges", "payments", "spend_facts")
+_VIEW_STATE = """
+SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid, true),
+       ARRAY(SELECT a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+             FROM pg_attribute a
+             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+             ORDER BY a.attnum)
+FROM pg_class c
+WHERE c.relnamespace = CAST('public' AS regnamespace) AND c.relkind = 'v'
+ORDER BY c.relname
+"""
+#: The chart-name uniques: the instance-wide one 0051 drops and its replacement.
+_CHART_NAME_UNIQUES = """
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid = CAST('charts' AS regclass) AND contype = 'u'
+ORDER BY conname
+"""
+
+
+def _money_state(url: str) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    return fetch_all(url, _VIEW_STATE), fetch_all(url, _CHART_NAME_UNIQUES)
+
+
+def test_0051_round_trip_restores_the_0050_views_and_chart_name_unique(
+    admin_database_url: str,
+) -> None:
+    """0051 -> 0050 -> 0051, twice. The downgrade must give back exactly what a
+    database migrated straight to 0050 has: the three views' columns, bodies
+    and ``security_invoker``, and ``uq_charts_name``. The upgrade must give
+    back exactly what the first upgrade made: each view with ``household_id``
+    last and still ``security_invoker``, and no instance-wide chart-name
+    unique beside the per-household one."""
+    original = create_database(admin_database_url, "library_money_views_at_0050")
+    command.upgrade(alembic_config(original), "0050")
+    at_0050 = _money_state(original)
+    views_0050, uniques_0050 = at_0050
+    assert [row[0] for row in views_0050] == sorted(_MONEY_VIEWS)
+    assert all(row[1] == ["security_invoker=true"] for row in views_0050), views_0050
+    assert [row[0] for row in uniques_0050] == ["uq_charts_household_id_name", "uq_charts_name"]
+
+    roundtrip = create_database(admin_database_url, "library_money_views_roundtrip")
+    config = alembic_config(roundtrip)
+    command.upgrade(config, "0051")
+    at_0051 = _money_state(roundtrip)
+    views_0051, uniques_0051 = at_0051
+    assert [row[0] for row in views_0051] == sorted(_MONEY_VIEWS)
+    for name, options, definition, columns in views_0051:
+        assert options == ["security_invoker=true"], name
+        assert list(columns)[-1] == "household_id bigint", (name, columns)
+        assert "app_household_id()" in str(definition), name
+    # Every 0050 column keeps its name, type and place.
+    for before, after in zip(views_0050, views_0051, strict=True):
+        assert list(after[3])[:-1] == list(before[3]), before[0]
+    assert [row[0] for row in uniques_0051] == ["uq_charts_household_id_name"]
+
+    for _ in range(2):
+        command.downgrade(config, "0050")
+        assert _money_state(roundtrip) == at_0050
+        command.upgrade(config, "0051")
+        assert _money_state(roundtrip) == at_0051
+
+
+def test_0051_refuses_to_drop_the_chart_name_unique_without_its_replacement(
+    admin_database_url: str,
+) -> None:
+    """With no per-household unique beside it, dropping ``uq_charts_name`` would
+    leave a chart's name unique nowhere: the upgrade refuses and changes nothing."""
+    url = create_database(admin_database_url, "library_money_views_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0050")
+    asyncio.run(_execute(url, ["ALTER TABLE charts DROP CONSTRAINT uq_charts_household_id_name"]))
+
+    with pytest.raises(RuntimeError, match="uq_charts_household_id_name"):
+        command.upgrade(config, "0051")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0050",)]
+    assert [row[0] for row in fetch_all(url, _CHART_NAME_UNIQUES)] == ["uq_charts_name"]
+
+
+def test_0051_downgrade_fails_once_two_households_share_a_chart_name(
+    admin_database_url: str,
+) -> None:
+    """The way back is closed once two households each save a chart of the same
+    name: the downgrade cannot recreate ``uq_charts_name`` and changes nothing."""
+    url = create_database(admin_database_url, "library_money_views_shared")
+    config = alembic_config(url)
+    command.upgrade(config, "0051")
+    chart = (
+        "INSERT INTO charts (household_id, name, question_text, rule, display_currency) "
+        "VALUES ({h}, 'Groceries', 'q', CAST('{{}}' AS jsonb), 'EUR')"
+    )
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'second')",
+                chart.format(h=1),
+                chart.format(h=2),
+            ],
+        )
+    )
+
+    with pytest.raises(IntegrityError, match="uq_charts_name"):
+        command.downgrade(config, "0050")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0051",)]
+    assert fetch_all(url, "SELECT household_id, name FROM charts ORDER BY household_id") == [
+        (1, "Groceries"),
+        (2, "Groceries"),
+    ]
+
+
+#: The seven instance-wide uniques 0052 drops: ``(name, table, column)``.
+_TAXONOMY_UNIQUES: tuple[tuple[str, str, str], ...] = (
+    ("uq_senders_name", "senders", "name"),
+    ("uq_recipients_name", "recipients", "name"),
+    ("uq_tags_slug", "tags", "slug"),
+    ("uq_kinds_slug", "kinds", "slug"),
+    ("uq_projects_slug", "projects", "slug"),
+    ("uq_matters_slug", "matters", "slug"),
+    ("facets_key", "facets", "key"),
+)
+
+#: Every unique constraint on the seven taxonomy tables, with its definition.
+_TAXONOMY_UNIQUES_STATE = """
+SELECT rel.relname, con.conname, pg_get_constraintdef(con.oid)
+FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
+WHERE con.contype = 'u'
+  AND rel.relname IN ('senders', 'recipients', 'tags', 'kinds', 'projects', 'matters', 'facets')
+ORDER BY rel.relname, con.conname
+"""
+
+
+def test_0052_round_trip_restores_the_taxonomy_uniques(admin_database_url: str) -> None:
+    """0052 -> 0051 -> 0052, twice. The upgrade leaves the per-household uniques
+    alone on the seven taxonomy tables; the downgrade gives back exactly what a
+    database migrated straight to 0051 has, the seven instance-wide uniques with
+    their names and definitions."""
+    original = create_database(admin_database_url, "library_taxonomy_at_0051")
+    command.upgrade(alembic_config(original), "0051")
+    at_0051 = fetch_all(original, _TAXONOMY_UNIQUES_STATE)
+    names_0051 = {row[1] for row in at_0051}
+    for name, table, column in _TAXONOMY_UNIQUES:
+        assert (table, name, f"UNIQUE ({column})") in at_0051, name
+
+    roundtrip = create_database(admin_database_url, "library_taxonomy_roundtrip")
+    config = alembic_config(roundtrip)
+    command.upgrade(config, "0052")
+    at_0052 = fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE)
+    dropped = {name for name, _, _ in _TAXONOMY_UNIQUES}
+    assert {row[1] for row in at_0052} == names_0051 - dropped
+    replacements = {f"uq_{table}_household_id_{column}" for _, table, column in _TAXONOMY_UNIQUES}
+    assert {(row[0], row[2]) for row in at_0052 if row[1] in replacements} == {
+        (table, f"UNIQUE (household_id, {column})") for _, table, column in _TAXONOMY_UNIQUES
+    }
+
+    for _ in range(2):
+        command.downgrade(config, "0051")
+        assert fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE) == at_0051
+        command.upgrade(config, "0052")
+        assert fetch_all(roundtrip, _TAXONOMY_UNIQUES_STATE) == at_0052
+
+
+@pytest.mark.parametrize(
+    ("table", "replacement"),
+    [
+        ("kinds", "uq_kinds_household_id_slug"),
+        ("facets", "uq_facets_household_id_key"),
+        ("recipients", "uq_recipients_household_id_name"),
+    ],
+)
+def test_0052_refuses_to_drop_a_taxonomy_unique_without_its_replacement(
+    admin_database_url: str, table: str, replacement: str
+) -> None:
+    """With a per-household unique missing, dropping the instance-wide one beside
+    it would leave the name unique nowhere: the upgrade refuses, names the
+    missing one, and drops none of the seven."""
+    url = create_database(admin_database_url, f"library_taxonomy_guard_{table}")
+    config = alembic_config(url)
+    command.upgrade(config, "0051")
+    asyncio.run(_execute(url, [f"ALTER TABLE {table} DROP CONSTRAINT {replacement}"]))
+
+    with pytest.raises(RuntimeError, match=replacement):
+        command.upgrade(config, "0052")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0051",)]
+    names = {row[1] for row in fetch_all(url, _TAXONOMY_UNIQUES_STATE)}
+    assert {name for name, _, _ in _TAXONOMY_UNIQUES} <= names
+
+
+@pytest.mark.parametrize(
+    ("shared", "unique"),
+    [
+        ("INSERT INTO senders (household_id, name) VALUES ({h}, 'Twin Energy Co')", "senders"),
+        (
+            "INSERT INTO kinds (household_id, slug, name) VALUES ({h}, 'invoice', 'Invoice')",
+            "kinds",
+        ),
+        ("INSERT INTO facets (household_id, key, label) VALUES ({h}, 'category', 'C')", "facets"),
+    ],
+)
+def test_0052_downgrade_fails_once_two_households_share_a_value(
+    admin_database_url: str, shared: str, unique: str
+) -> None:
+    """The way back is closed once two households hold the same name, slug or
+    key: the downgrade cannot recreate the instance-wide unique, and nothing
+    changes. A second household seeded with the default kinds is already such
+    a pair (``invoice``, which household 1 has from 0001)."""
+    url = create_database(admin_database_url, f"library_taxonomy_shared_{unique}")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    statements = ["INSERT INTO households (id, name) VALUES (2, 'second')"]
+    if unique != "kinds":
+        statements.append(shared.format(h=1))
+    statements.append(shared.format(h=2))
+    asyncio.run(_execute(url, statements))
+    before = fetch_all(url, _TAXONOMY_UNIQUES_STATE)
+
+    with pytest.raises(IntegrityError, match="could not create unique index"):
+        command.downgrade(config, "0051")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0052",)]
+    assert fetch_all(url, _TAXONOMY_UNIQUES_STATE) == before
 
 
 # The release that added the subscription backend (#76) merged at this instant;
@@ -1113,7 +1346,14 @@ def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None
     }
     definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
 
-    for table in _TENANT_COLUMN_TABLES:
+    # 0055's household_invites, 0056's household_exports and 0059's
+    # household_pdf_passwords reference households the same way.
+    for table in (
+        *_TENANT_COLUMN_TABLES,
+        "household_invites",
+        "household_exports",
+        "household_pdf_passwords",
+    ):
         assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
     for table in _HOUSEHOLD_PARENTS:
         name = f"uq_{table}_household_id_id"
@@ -1201,7 +1441,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
     Every entry has a ``household_id`` that is ``NOT NULL`` and references
     ``households``; every table with a ``household_id`` column is an entry,
     apart from the three that tie a user or a credential to a household rather
-    than hold a household's data.
+    than hold a household's data. Tables only: the money views carry a
+    ``household_id`` column too (migration 0051), read from their tables.
     """
     rows = fetch_all(
         migrated_database_url,
@@ -1214,7 +1455,10 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
                    AND k.conkey = ARRAY[CAST(c.ordinal_position AS smallint)]
                )
         FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
         WHERE c.table_schema = 'public' AND c.column_name = 'household_id'
+          AND t.table_type = 'BASE TABLE'
         """,
     )
     by_table = {str(table): tuple(rest) for table, *rest in rows}
@@ -1223,8 +1467,19 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
         "household_memberships",
         "api_tokens",
         "oauth_grants",
+        "llm_spend",
     }
-    assert set(_TENANT_COLUMN_TABLES) | {"household_settings"} == models.TENANT_TABLES
+    # Tables made after row-level security (0049) carry their own policy.
+    assert (
+        set(_TENANT_COLUMN_TABLES)
+        | {
+            "household_settings",
+            "household_invites",
+            "household_exports",
+            "household_pdf_passwords",
+        }
+        == models.TENANT_TABLES
+    )
     for table in models.TENANT_TABLES:
         nullable, data_type, default, references_households = by_table[table]
         assert (nullable, data_type, references_households) == ("NO", "bigint", True), table
@@ -1232,3 +1487,615 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
             assert default == "1", table
     for table in ("api_tokens", "oauth_grants"):
         assert by_table[table][:3] == ("YES", "bigint", None)
+    # The AI spend ledger (0057): no foreign key, so its rows outlive an erasure.
+    assert by_table["llm_spend"] == ("YES", "bigint", None, False)
+
+
+# --- A user's recipient per household (0053) ---------------------------------
+
+#: Every unique constraint on ``recipients``, with its definition.
+_RECIPIENT_UNIQUES_STATE = """
+SELECT con.conname, pg_get_constraintdef(con.oid)
+FROM pg_constraint con
+WHERE con.contype = 'u' AND con.conrelid = CAST('recipients' AS regclass)
+ORDER BY con.conname
+"""
+
+#: 0053's unique: at most one recipient per user in each household.
+_RECIPIENT_USER_UNIQUE: tuple[str, str] = (
+    "uq_recipients_household_id_user_id",
+    "UNIQUE (household_id, user_id)",
+)
+
+
+def test_0053_round_trip_adds_and_removes_the_recipient_user_unique(
+    admin_database_url: str,
+) -> None:
+    """0053 -> 0052 -> 0053, twice. The upgrade adds only the one unique; the
+    downgrade gives back exactly what 0052 has. The model declares it too."""
+    url = create_database(admin_database_url, "library_recipient_user_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    at_0052 = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+    command.upgrade(config, "0053")
+    at_0053 = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+    assert sorted(at_0053) == sorted([*at_0052, _RECIPIENT_USER_UNIQUE])
+
+    for _ in range(2):
+        command.downgrade(config, "0052")
+        assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == at_0052
+        command.upgrade(config, "0053")
+        assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == at_0053
+
+    declared = {
+        (str(constraint.name), tuple(column.name for column in constraint.columns))
+        for constraint in models.Recipient.__table__.constraints
+        if str(constraint.name) == _RECIPIENT_USER_UNIQUE[0]
+    }
+    assert declared == {(_RECIPIENT_USER_UNIQUE[0], ("household_id", "user_id"))}
+
+
+def test_0053_refuses_a_user_with_two_recipients_in_one_household(
+    admin_database_url: str,
+) -> None:
+    """A user linked to two recipients of household 1 cannot keep both: the
+    upgrade refuses, names the recipients, and changes nothing. A user with one
+    recipient in each of two households, and recipients linked to no one, are
+    no such pair. Once the pair is undone the upgrade runs, and the unique then
+    refuses a second recipient for a user in one household."""
+    url = create_database(admin_database_url, "library_recipient_user_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0052")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'second')",
+                "INSERT INTO users (id, username, password_hash, display_name) VALUES "
+                "(901, 'twice', 'x', ''), (902, 'two-households', 'x', '')",
+                "INSERT INTO recipients (id, household_id, name, user_id) VALUES "
+                "(9001, 1, 'Twice A', 901), (9002, 1, 'Twice B', 901), "
+                "(9003, 1, 'Both', 902), (9004, 2, 'Both', 902), "
+                "(9005, 1, 'Nobody one', NULL), (9006, 1, 'Nobody two', NULL)",
+            ],
+        )
+    )
+    before = fetch_all(url, _RECIPIENT_UNIQUES_STATE)
+
+    with pytest.raises(RuntimeError, match=r"user 901 in household 1: recipients 9001, 9002"):
+        command.upgrade(config, "0053")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0052",)]
+    assert fetch_all(url, _RECIPIENT_UNIQUES_STATE) == before
+
+    asyncio.run(_execute(url, ["UPDATE recipients SET user_id = NULL WHERE id = 9002"]))
+    command.upgrade(config, "0053")
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0053",)]
+    with pytest.raises(IntegrityError, match="uq_recipients_household_id_user_id"):
+        asyncio.run(
+            _execute(
+                url,
+                ["INSERT INTO recipients (household_id, name, user_id) VALUES (2, 'Again', 902)"],
+            )
+        )
+
+
+# --- Full-text search per household (0054) ------------------------------------
+
+#: ``documents_matching`` as the catalog has it: security definer, owner,
+#: settings, and whether ``PUBLIC`` and each runtime role may call it.
+_MATCHING_STATE = """
+SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig,
+       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0),
+       has_function_privilege('library_app', p.oid, 'EXECUTE'),
+       has_function_privilege('library_system', p.oid, 'EXECUTE')
+FROM pg_proc p WHERE p.proname = 'documents_matching'
+"""
+
+
+def test_0054_round_trip_adds_and_removes_documents_matching(admin_database_url: str) -> None:
+    """0054 -> 0053 -> 0054, twice. The upgrade adds the one function, owned by
+    the system role and callable by the runtime roles only; the downgrade
+    removes it and nothing else of the schema's functions."""
+    url = create_database(admin_database_url, "library_matching_roundtrip")
+    config = alembic_config(url)
+    functions = (
+        "SELECT CAST(CAST(p.oid AS regprocedure) AS text) FROM pg_proc p "
+        "WHERE p.pronamespace = CAST('public' AS regnamespace) ORDER BY 1"
+    )
+    command.upgrade(config, "0053")
+    at_0053 = fetch_all(url, functions)
+    assert fetch_all(url, _MATCHING_STATE) == []
+
+    expected = [(True, SYSTEM_ROLE, ["search_path=pg_catalog, pg_temp"], False, True, True)]
+    for _ in range(2):
+        command.upgrade(config, "0054")
+        assert fetch_all(url, _MATCHING_STATE) == expected
+        assert sorted(fetch_all(url, functions)) == sorted(
+            [*at_0053, ("documents_matching(tsquery,tsquery)",)]
+        )
+        command.downgrade(config, "0053")
+        assert fetch_all(url, functions) == at_0053
+
+
+def test_0054_refuses_a_documents_matching_it_did_not_create(admin_database_url: str) -> None:
+    """A function of that name and signature already there may be anyone's:
+    the upgrade refuses, names it, and leaves it as it was."""
+    url = create_database(admin_database_url, "library_matching_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0053")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE FUNCTION public.documents_matching(tsquery, tsquery) "
+                "RETURNS SETOF bigint LANGUAGE sql AS 'SELECT id FROM documents'"
+            ],
+        )
+    )
+
+    with pytest.raises(
+        RuntimeError, match=r"documents_matching\(tsquery, tsquery\) already exists"
+    ):
+        command.upgrade(config, "0054")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0053",)]
+    assert fetch_all(url, "SELECT prosecdef FROM pg_proc WHERE proname = 'documents_matching'") == [
+        (False,)
+    ]
+
+
+# --- Household invites (0055) -------------------------------------------------
+
+#: ``household_invites`` as the catalog has it: row-level security, its policy,
+#: and the token unique.
+_INVITES_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid)
+FROM pg_class c WHERE c.oid = to_regclass('public.household_invites')
+"""
+
+#: ``household_invite_by_token`` as the catalog has it, as ``_MATCHING_STATE``.
+_INVITE_LOOKUP_STATE = """
+SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig,
+       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0),
+       has_function_privilege('library_app', p.oid, 'EXECUTE'),
+       has_function_privilege('library_system', p.oid, 'EXECUTE')
+FROM pg_proc p WHERE p.proname = 'household_invite_by_token'
+"""
+
+
+def test_0055_round_trip_adds_and_removes_household_invites(admin_database_url: str) -> None:
+    """0055 -> 0054 -> 0055, twice. The upgrade adds the table, forced under
+    the household policy, and the lookup function, owned by the system role
+    and callable by the runtime roles only; the downgrade removes both."""
+    url = create_database(admin_database_url, "library_invites_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0054")
+    assert fetch_all(url, _INVITES_STATE) == []
+    assert fetch_all(url, _INVITE_LOOKUP_STATE) == []
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_household_invites_role",
+                "fk_household_invites_accepted_by_user_id_users",
+                "fk_household_invites_household_id_households",
+                "fk_household_invites_invited_by_user_id_users",
+                "pk_household_invites",
+                "uq_household_invites_token_hash",
+            ],
+        )
+    ]
+    function = [(True, SYSTEM_ROLE, ["search_path=pg_catalog, pg_temp"], False, True, True)]
+    for _ in range(2):
+        command.upgrade(config, "0055")
+        assert fetch_all(url, _INVITES_STATE) == table
+        assert fetch_all(url, _INVITE_LOOKUP_STATE) == function
+        grants = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'household_invites', 'SELECT, INSERT, UPDATE')",
+            role=APP_ROLE,
+        )
+        assert grants == [(True,)]
+        command.downgrade(config, "0054")
+        assert fetch_all(url, _INVITES_STATE) == []
+        assert fetch_all(url, _INVITE_LOOKUP_STATE) == []
+
+
+def test_0055_refuses_a_lookup_function_it_did_not_create(admin_database_url: str) -> None:
+    """A function of that name and signature already there may be anyone's:
+    the upgrade refuses, names it, and creates nothing."""
+    url = create_database(admin_database_url, "library_invites_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0054")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE FUNCTION public.household_invite_by_token(text) "
+                "RETURNS SETOF bigint LANGUAGE sql AS 'SELECT id FROM documents'"
+            ],
+        )
+    )
+
+    with pytest.raises(RuntimeError, match=r"household_invite_by_token\(text\) already exists"):
+        command.upgrade(config, "0055")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0054",)]
+    assert fetch_all(url, "SELECT to_regclass('public.household_invites')") == [(None,)]
+
+
+# --- Household erasure and exports (0056) -------------------------------------
+
+#: ``household_exports`` as the catalog has it, as ``_INVITES_STATE``.
+_EXPORTS_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid)
+FROM pg_class c WHERE c.oid = to_regclass('public.household_exports')
+"""
+
+#: Whether ``households.erasing_at`` exists, and what deleting a user does to their Ask threads.
+_ERASURE_STATE = """
+SELECT
+  EXISTS (SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'households' AND column_name = 'erasing_at'),
+  (SELECT CAST(confdeltype AS text) FROM pg_constraint
+   WHERE conname = 'fk_ask_threads_user_id_users')
+"""
+
+
+def test_0056_round_trip_adds_and_removes_the_erasure_state_and_exports(
+    admin_database_url: str,
+) -> None:
+    """0056 -> 0055 -> 0056, twice. The upgrade adds ``households.erasing_at``,
+    the exports table forced under the household policy, and makes a user's
+    Ask threads go with the user; the downgrade puts all three back."""
+    url = create_database(admin_database_url, "library_erasure_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0055")
+    assert fetch_all(url, _EXPORTS_STATE) == []
+    assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_household_exports_status",
+                "fk_household_exports_household_id_households",
+                "fk_household_exports_requested_by_user_id_users",
+                "pk_household_exports",
+            ],
+        )
+    ]
+    for _ in range(2):
+        command.upgrade(config, "0056")
+        assert fetch_all(url, _EXPORTS_STATE) == table
+        assert fetch_all(url, _ERASURE_STATE) == [(True, "c")]
+        grants = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'household_exports', "
+            "'SELECT, INSERT, UPDATE, DELETE')",
+            role=APP_ROLE,
+        )
+        assert grants == [(True,)]
+        command.downgrade(config, "0055")
+        assert fetch_all(url, _EXPORTS_STATE) == []
+        assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+
+def test_0056_refuses_an_exports_table_it_did_not_create(admin_database_url: str) -> None:
+    """A table of that name already there may be anyone's: the upgrade refuses,
+    names it, and changes nothing."""
+    url = create_database(admin_database_url, "library_erasure_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0055")
+    asyncio.run(_execute(url, ["CREATE TABLE household_exports (id bigint)"]))
+
+    with pytest.raises(RuntimeError, match="the table household_exports already exists"):
+        command.upgrade(config, "0056")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0055",)]
+    assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+
+# --- The AI spend ledger and the monthly cap (0057) ---------------------------
+
+#: ``llm_spend`` as the catalog has it, as ``_EXPORTS_STATE``, with its function and the cap.
+_LEDGER_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid),
+       (SELECT pg_get_userbyid(f.proowner) || ' ' || CAST(f.prosecdef AS text)
+        FROM pg_proc f WHERE f.oid = to_regprocedure('public.llm_spend_today(text[])')),
+       EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'households' AND column_name = 'monthly_ai_cap_usd')
+FROM pg_class c WHERE c.oid = to_regclass('public.llm_spend')
+"""
+
+#: Spend from before the ledger, at 0056: this month's and last month's.
+_SPEND_AT_0056: tuple[str, ...] = (
+    "INSERT INTO users (id, username, password_hash, display_name) "
+    "VALUES (901, 'probe-spender', 'x', '')",
+    "INSERT INTO documents (id, sha256, mime_type, source) "
+    "VALUES (911, 'probe-spend-sha', 'application/pdf', 'upload')",
+    "INSERT INTO ingestion_events (document_id, event, detail) VALUES "
+    "(911, 'extraction_completed', "
+    """'{"cost_usd": 0.25, "model": "claude-haiku-4-5", "input_tokens": 900, """
+    """"output_tokens": 80}'),"""
+    " (911, 'markdown_completed', '{\"cost_usd\": 0.5}'),"
+    " (911, 'received', '{}'),"
+    " (911, 'extraction_skipped', '{\"reason\": \"budget\"}')",
+    "INSERT INTO ingestion_events (document_id, event, detail, created_at) VALUES "
+    "(911, 'extraction_completed', '{\"cost_usd\": 9.0}', now() - interval '40 days')",
+    "INSERT INTO held_emails (id, verdict, imap_folder, trace) VALUES (912, 'llm_hold', 'INBOX', "
+    """'{"label_usage": {"cost_usd": 0.01, "model": "claude-haiku-4-5"}}')""",
+    "INSERT INTO ask_threads (id, user_id, title) VALUES (913, 901, 't')",
+    "INSERT INTO ask_turns (id, thread_id, query, answer, model, input_tokens, output_tokens, "
+    "cost_usd, backend) VALUES "
+    "(914, 913, 'q', 'a', 'claude-sonnet-4-6', 100, 10, 0.02, 'subscription'), "
+    "(915, 913, 'q', 'a', 'claude-sonnet-4-6', 100, 10, 0.0, 'api')",
+)
+
+#: What 0057 copies into the ledger, in a stable order.
+_BACKFILLED = """
+SELECT household_id, user_id, document_id, surface, model, backend, status,
+       CAST(cost_usd AS text), backfilled
+FROM llm_spend ORDER BY surface, cost_usd
+"""
+
+
+def test_0057_round_trip_adds_and_removes_the_ledger(admin_database_url: str) -> None:
+    """0057 -> 0056 -> 0057, twice. The upgrade adds the ledger forced under the
+    household policy, its daily-sum function owned by the system role, and the
+    household cap; the downgrade removes all three."""
+    url = create_database(admin_database_url, "library_ledger_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    assert fetch_all(url, _LEDGER_STATE) == []
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_llm_spend_backend",
+                "ck_llm_spend_household",
+                "ck_llm_spend_status",
+                "fk_llm_spend_document_id_documents",
+                "fk_llm_spend_user_id_users",
+                "pk_llm_spend",
+            ],
+            f"{SYSTEM_ROLE} true",
+            True,
+        )
+    ]
+    for _ in range(2):
+        command.upgrade(config, "0057")
+        assert fetch_all(url, _LEDGER_STATE) == table
+        privileges = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'llm_spend', 'SELECT, INSERT, UPDATE'), "
+            "has_function_privilege(:role, 'public.llm_spend_today(text[])', 'EXECUTE'), "
+            "has_function_privilege('public', 'public.llm_spend_today(text[])', 'EXECUTE')",
+            role=APP_ROLE,
+        )
+        assert privileges == [(True, True, False)]
+        command.downgrade(config, "0056")
+        assert fetch_all(url, _LEDGER_STATE) == []
+        assert fetch_all(url, "SELECT to_regprocedure('public.llm_spend_today(text[])')") == [
+            (None,)
+        ]
+
+
+def test_0057_backfills_this_months_spend(admin_database_url: str) -> None:
+    """The month's costs from before the ledger become settled, backfilled rows;
+    last month's, events without a cost and a zero-cost turn do not."""
+    url = create_database(admin_database_url, "library_ledger_backfill")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    asyncio.run(_execute(url, list(_SPEND_AT_0056)))
+
+    command.upgrade(config, "0057")
+
+    assert fetch_all(url, _BACKFILLED) == [
+        (1, 901, None, "ask", "claude-sonnet-4-6", "subscription", "settled", "0.020000", True),
+        (1, None, None, "email_label", "claude-haiku-4-5", "api", "settled", "0.010000", True),
+        (1, None, 911, "extraction", "claude-haiku-4-5", "api", "settled", "0.250000", True),
+        (1, None, 911, "markdown", "unknown", "api", "settled", "0.500000", True),
+    ]
+    assert fetch_all(
+        url, "SELECT input_tokens, output_tokens FROM llm_spend WHERE surface = 'extraction'"
+    ) == [(900, 80)]
+
+
+def test_0057_refuses_a_ledger_it_did_not_create(admin_database_url: str) -> None:
+    """A table, or a function, of that name already there may be anyone's: the
+    upgrade refuses, names it, and changes nothing."""
+    url = create_database(admin_database_url, "library_ledger_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE TABLE llm_spend (id bigint)",
+                "CREATE FUNCTION public.llm_spend_today(text[]) RETURNS numeric "
+                "LANGUAGE sql AS 'SELECT 0'",
+            ],
+        )
+    )
+
+    with pytest.raises(RuntimeError) as refused:
+        command.upgrade(config, "0057")
+
+    assert "the table llm_spend already exists" in str(refused.value)
+    assert r"public.llm_spend_today(text[]) already exists" in str(refused.value)
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0056",)]
+    assert fetch_all(
+        url,
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_name = 'households' AND column_name = 'monthly_ai_cap_usd'",
+    ) == [(0,)]
+
+
+# --- Which households may run Ask on the subscription (0058) ------------------
+
+#: Whether households.allow_subscription exists: 'present' or 'absent'.
+_SUBSCRIPTION_FLAGS = """
+SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns
+                         WHERE table_name = 'households'
+                           AND column_name = 'allow_subscription')
+            THEN 'present' ELSE 'absent' END
+"""
+
+
+def test_0058_round_trip_lets_household_1_alone_keep_the_subscription(
+    admin_database_url: str,
+) -> None:
+    """0058 -> 0057 -> 0058, twice. The upgrade adds the flag, true for household 1
+    only; the downgrade drops it."""
+    url = create_database(admin_database_url, "library_subscription_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0057")
+    asyncio.run(
+        _execute(
+            url, ["INSERT INTO households (id, name) OVERRIDING SYSTEM VALUE VALUES (7, 'Another')"]
+        )
+    )
+    assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("absent",)]
+
+    for _ in range(2):
+        command.upgrade(config, "0058")
+        assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("present",)]
+        assert fetch_all(url, "SELECT id, allow_subscription FROM households ORDER BY id") == [
+            (1, True),
+            (7, False),
+        ]
+        command.downgrade(config, "0057")
+        assert fetch_all(url, _SUBSCRIPTION_FLAGS) == [("absent",)]
+
+
+def test_0058_refuses_a_column_it_did_not_create(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_subscription_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0057")
+    asyncio.run(_execute(url, ["ALTER TABLE households ADD COLUMN allow_subscription text"]))
+
+    with pytest.raises(RuntimeError, match=r"households\.allow_subscription: the column already"):
+        command.upgrade(config, "0058")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0057",)]
+
+
+# --- Each household's PDF passwords (0059) ------------------------------------
+
+_PDF_PASSWORDS_POLICY: str = (
+    "SELECT c.relrowsecurity, c.relforcerowsecurity, "
+    "(SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid "
+    "AND p.polname = 'household_isolation') "
+    "FROM pg_class c WHERE c.relname = 'household_pdf_passwords'"
+)
+
+
+def test_0059_round_trip_makes_the_table_under_its_policy(admin_database_url: str) -> None:
+    """0059 -> 0058 -> 0059, twice: the table, its row-level security and its one
+    policy come and go together."""
+    url = create_database(admin_database_url, "library_pdf_passwords_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0058")
+    assert fetch_all(url, _PDF_PASSWORDS_POLICY) == []
+
+    for _ in range(2):
+        command.upgrade(config, "0059")
+        assert fetch_all(url, _PDF_PASSWORDS_POLICY) == [(True, True, 1)]
+        asyncio.run(
+            _execute(
+                url,
+                [
+                    "INSERT INTO household_pdf_passwords (ciphertext, position) "
+                    "VALUES ('fixture-ciphertext', 0)"
+                ],
+            )
+        )
+        assert fetch_all(url, "SELECT household_id FROM household_pdf_passwords") == [(1,)]
+        command.downgrade(config, "0058")
+        assert fetch_all(url, _PDF_PASSWORDS_POLICY) == []
+
+
+def test_0059_refuses_a_table_it_did_not_create(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_pdf_passwords_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0058")
+    asyncio.run(_execute(url, ["CREATE TABLE household_pdf_passwords (id int)"]))
+
+    with pytest.raises(RuntimeError, match="household_pdf_passwords: the table already exists"):
+        command.upgrade(config, "0059")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0058",)]
+
+
+# --- The operator's household's AI cap (0060) ---------------------------------
+
+_HOUSEHOLD_1_CAP: str = "SELECT monthly_ai_cap_usd FROM households WHERE id = 1"
+
+
+def test_0060_round_trip_sets_household_1_s_cap_and_takes_it_back(
+    admin_database_url: str,
+) -> None:
+    """0060 -> 0059 -> 0060, twice: household 1's cap is $50, then NULL again;
+    no other household's cap is touched."""
+    url = create_database(admin_database_url, "library_household_1_cap_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    asyncio.run(_execute(url, ["INSERT INTO households (id, name) VALUES (2, 'Other')"]))
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(None,)]
+
+    for _ in range(2):
+        command.upgrade(config, "0060")
+        assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("50.00"),)]
+        assert fetch_all(url, "SELECT monthly_ai_cap_usd FROM households WHERE id = 2") == [(None,)]
+        command.downgrade(config, "0059")
+        assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(None,)]
+
+
+def test_0060_keeps_a_cap_household_1_already_has(admin_database_url: str) -> None:
+    """A cap someone chose survives the upgrade, and the downgrade too."""
+    url = create_database(admin_database_url, "library_household_1_cap_kept")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    asyncio.run(_execute(url, ["UPDATE households SET monthly_ai_cap_usd = 12.5 WHERE id = 1"]))
+
+    command.upgrade(config, "0060")
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("12.50"),)]
+    command.downgrade(config, "0059")
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("12.50"),)]
+
+
+def test_0060_refuses_without_household_1(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_household_1_cap_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    # Its seeded rows reference it; replica mode skips those foreign keys.
+    asyncio.run(
+        _execute(
+            url,
+            ["SET session_replication_role = replica", "DELETE FROM households WHERE id = 1"],
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="there is no household 1"):
+        command.upgrade(config, "0060")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0059",)]

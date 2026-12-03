@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from library import notifications
+from library.models import HouseholdMembership, User
 from library.notifications import (
     PushoverResult,
     dispatch_attachments_dropped_notification,
@@ -233,24 +234,44 @@ async def test_validate_failure_returns_errors() -> None:
 
 
 # --- Dispatch logic (W3): fake session + patched send_pushover, no DB/network ---
+#
+# The fake answers each statement by the entity it selects: the document, the
+# member user, or a membership row. It ignores the predicates, so these tests
+# cover the opt-in logic; tests/test_notification_members.py runs the
+# membership queries against Postgres.
 
 
 class _FakeUser:
-    def __init__(self, preferences: dict[str, object]) -> None:
+    def __init__(self, preferences: dict[str, object], *, user_id: int = 3) -> None:
         self.preferences = preferences
+        self.id = user_id
 
 
 class _FakeDocument:
     def __init__(self, uploader, *, title=None, filename=None, doc_id=7) -> None:
         self.uploader = uploader
+        self.uploader_id = None if uploader is None else uploader.id
+        self.household_id = 1
         self.title = title
         self.original_filename = filename
         self.id = doc_id
 
 
+class _FakeResult:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> object:
+        return self._value
+
+    def first(self) -> object:
+        return None if self._value is None else (self._value,)
+
+
 class _FakeSession:
-    def __init__(self, document) -> None:
-        self._document = document
+    def __init__(self, found, *, member: bool = True) -> None:
+        self._found = found
+        self._member = member
 
     async def __aenter__(self) -> _FakeSession:
         return self
@@ -258,13 +279,18 @@ class _FakeSession:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def get(self, _model: object, _pk: object):
-        return self._document
+    async def execute(self, statement: object) -> _FakeResult:
+        entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
+        if entity is HouseholdMembership:
+            return _FakeResult(3 if self._member else None)
+        if entity is User:
+            return _FakeResult(self._found if self._member else None)
+        return _FakeResult(self._found)
 
 
-def _factory_for(document):
+def _factory_for(found, *, member: bool = True):
     def factory() -> _FakeSession:
-        return _FakeSession(document)
+        return _FakeSession(found, member=member)
 
     return factory
 
@@ -296,7 +322,9 @@ def _owner(*events: str, **extra: object) -> _FakeUser:
 
 async def test_completion_sends_success_when_not_needs_review(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success"), title="Invoice")
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=False)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=False
+    )
     assert sent is True
     assert len(captured_sends) == 1
     assert captured_sends[0]["title"] == "Document processed"
@@ -305,21 +333,27 @@ async def test_completion_sends_success_when_not_needs_review(captured_sends) ->
 
 async def test_completion_sends_needs_review_when_flagged_and_opted_in(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success", "needs_review"))
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=True)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=True
+    )
     assert sent is True
     assert captured_sends[0]["title"] == "Document needs review"
 
 
 async def test_completion_falls_back_to_success_when_review_not_opted_in(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success"))  # needs_review NOT enabled
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=True)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=True
+    )
     assert sent is True
     assert captured_sends[0]["title"] == "Document processed"
 
 
 async def test_completion_sends_nothing_when_no_relevant_events(captured_sends) -> None:
     doc = _FakeDocument(_owner("duplicate"))  # neither success nor needs_review
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=True)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=True
+    )
     assert sent is False
     assert captured_sends == []
 
@@ -327,7 +361,7 @@ async def test_completion_sends_nothing_when_no_relevant_events(captured_sends) 
 async def test_error_dispatch_uses_high_priority(captured_sends) -> None:
     doc = _FakeDocument(_owner("processing_error"))
     sent = await dispatch_document_notification(
-        _factory_for(doc), 7, NotificationEvent.PROCESSING_ERROR
+        _factory_for(doc), 7, household_id=1, kind=NotificationEvent.PROCESSING_ERROR
     )
     assert sent is True
     assert captured_sends[0]["title"] == "Processing failed"
@@ -336,21 +370,27 @@ async def test_error_dispatch_uses_high_priority(captured_sends) -> None:
 
 async def test_duplicate_dispatch_respects_opt_in(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success"))  # duplicate NOT enabled
-    sent = await dispatch_document_notification(_factory_for(doc), 7, NotificationEvent.DUPLICATE)
+    sent = await dispatch_document_notification(
+        _factory_for(doc), 7, household_id=1, kind=NotificationEvent.DUPLICATE
+    )
     assert sent is False
     assert captured_sends == []
 
 
 async def test_no_owner_sends_nothing(captured_sends) -> None:
     doc = _FakeDocument(uploader=None)
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=False)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=False
+    )
     assert sent is False
     assert captured_sends == []
 
 
 async def test_disabled_owner_sends_nothing(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success", enabled=False))
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=False)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=False
+    )
     assert sent is False
     assert captured_sends == []
 
@@ -358,7 +398,11 @@ async def test_disabled_owner_sends_nothing(captured_sends) -> None:
 async def test_deep_link_url_built_from_base(captured_sends) -> None:
     doc = _FakeDocument(_owner("document_success"), doc_id=42)
     await dispatch_document_completion(
-        _factory_for(doc), 42, needs_review=False, document_url_base="https://lib.example.com/"
+        _factory_for(doc),
+        42,
+        household_id=1,
+        needs_review=False,
+        document_url_base="https://lib.example.com/",
     )
     assert captured_sends[0]["url"] == "https://lib.example.com/documents/42"
 
@@ -369,14 +413,16 @@ async def test_send_failure_returns_false_not_raise(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(notifications, "send_pushover", _failing_send)
     doc = _FakeDocument(_owner("document_success"))
-    sent = await dispatch_document_completion(_factory_for(doc), 7, needs_review=False)
+    sent = await dispatch_document_completion(
+        _factory_for(doc), 7, household_id=1, needs_review=False
+    )
     assert sent is False
 
 
 async def test_loaded_document_dispatch_duplicate(captured_sends) -> None:
     doc = _FakeDocument(_owner("duplicate"), title="Receipt")
     sent = await notifications.dispatch_loaded_document_notification(
-        doc, NotificationEvent.DUPLICATE
+        _FakeSession(doc), doc, NotificationEvent.DUPLICATE
     )
     assert sent is True
     assert captured_sends[0]["title"] == "Duplicate document"
@@ -385,7 +431,7 @@ async def test_loaded_document_dispatch_duplicate(captured_sends) -> None:
 async def test_loaded_document_dispatch_no_owner(captured_sends) -> None:
     doc = _FakeDocument(uploader=None)
     sent = await notifications.dispatch_loaded_document_notification(
-        doc, NotificationEvent.DUPLICATE
+        _FakeSession(doc), doc, NotificationEvent.DUPLICATE
     )
     assert sent is False
     assert captured_sends == []
@@ -398,6 +444,7 @@ async def test_attachments_dropped_notifies_owner(captured_sends) -> None:
     sent = await dispatch_attachments_dropped_notification(
         _factory_for(_owner("processing_error")),
         7,
+        household_id=1,
         subject="Scan batch",
         filenames=["invoice-1.pdf", "invoice-2.pdf"],
     )
@@ -415,6 +462,7 @@ async def test_attachments_dropped_respects_opt_in(captured_sends) -> None:
     sent = await dispatch_attachments_dropped_notification(
         _factory_for(_owner("document_success")),
         7,
+        household_id=1,
         subject="Scan batch",
         filenames=["invoice-1.pdf"],
     )
@@ -425,13 +473,17 @@ async def test_attachments_dropped_respects_opt_in(captured_sends) -> None:
 async def test_attachments_dropped_no_owner_or_files_sends_nothing(captured_sends) -> None:
     assert (
         await dispatch_attachments_dropped_notification(
-            _factory_for(_owner("processing_error")), None, subject="x", filenames=["a.pdf"]
+            _factory_for(_owner("processing_error")),
+            None,
+            household_id=1,
+            subject="x",
+            filenames=["a.pdf"],
         )
         is False
     )
     assert (
         await dispatch_attachments_dropped_notification(
-            _factory_for(_owner("processing_error")), 7, subject="x", filenames=[]
+            _factory_for(_owner("processing_error")), 7, household_id=1, subject="x", filenames=[]
         )
         is False
     )
@@ -445,6 +497,7 @@ async def test_email_held_notifies_opted_in_owner(captured_sends) -> None:
     sent = await dispatch_email_held_notification(
         _factory_for(_owner("email_held")),
         7,
+        household_id=1,
         subject="Weekly digest",
         reason="newsletter blast",
         held_url_base="https://lib.example.com/",
@@ -464,6 +517,7 @@ async def test_email_held_respects_opt_in(captured_sends) -> None:
     sent = await dispatch_email_held_notification(
         _factory_for(_owner("processing_error", "document_success")),
         7,
+        household_id=1,
         subject="Weekly digest",
         reason="newsletter blast",
     )
@@ -473,7 +527,7 @@ async def test_email_held_respects_opt_in(captured_sends) -> None:
 
 async def test_email_held_no_owner_sends_nothing(captured_sends) -> None:
     sent = await dispatch_email_held_notification(
-        _factory_for(_owner("email_held")), None, subject="x", reason="y"
+        _factory_for(_owner("email_held")), None, household_id=1, subject="x", reason="y"
     )
     assert sent is False
     assert captured_sends == []
@@ -487,6 +541,48 @@ async def test_email_held_send_failure_returns_false_not_raise(
 
     monkeypatch.setattr(notifications, "send_pushover", _failing_send)
     sent = await dispatch_email_held_notification(
-        _factory_for(_owner("email_held")), 7, subject="x", reason="y"
+        _factory_for(_owner("email_held")), 7, household_id=1, subject="x", reason="y"
     )
     assert sent is False
+
+
+# --- Only a current member of the household is told (W20) ---
+
+
+async def test_completion_sends_nothing_to_an_owner_no_longer_a_member(captured_sends) -> None:
+    doc = _FakeDocument(_owner("document_success"))
+    sent = await dispatch_document_completion(
+        _factory_for(doc, member=False), 7, household_id=1, needs_review=False
+    )
+    assert sent is False
+    assert captured_sends == []
+
+
+async def test_error_push_sends_nothing_to_an_owner_no_longer_a_member(captured_sends) -> None:
+    doc = _FakeDocument(_owner("processing_error"))
+    sent = await dispatch_document_notification(
+        _factory_for(doc, member=False), 7, NotificationEvent.PROCESSING_ERROR, household_id=1
+    )
+    assert sent is False
+    assert captured_sends == []
+
+
+async def test_duplicate_push_sends_nothing_to_an_owner_no_longer_a_member(captured_sends) -> None:
+    doc = _FakeDocument(_owner("duplicate"))
+    sent = await notifications.dispatch_loaded_document_notification(
+        _FakeSession(doc, member=False), doc, NotificationEvent.DUPLICATE
+    )
+    assert sent is False
+    assert captured_sends == []
+
+
+async def test_dropped_and_held_pushes_send_nothing_to_a_non_member(captured_sends) -> None:
+    owner = _owner("processing_error", "email_held")
+    dropped = await dispatch_attachments_dropped_notification(
+        _factory_for(owner, member=False), 3, household_id=1, subject="x", filenames=["a.pdf"]
+    )
+    held = await dispatch_email_held_notification(
+        _factory_for(owner, member=False), 3, household_id=1, subject="x", reason="y"
+    )
+    assert (dropped, held) == (False, False)
+    assert captured_sends == []

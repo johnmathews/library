@@ -30,6 +30,7 @@ from library.config import get_settings
 from library.jobs import job_app
 from tests.conftest import SYSTEM_ROLE, build_test_app, create_database, migrate_to_head, role_url
 from tests.isolation.corpus import (
+    ISOLATION_BASE_URL,
     TwinCorpus,
     corpus_from_json,
     drop_household_defaults,
@@ -115,7 +116,14 @@ def isolation_world(
         patch.setenv("LIBRARY_DATA_DIR", str(isolation_data_dir))
         patch.setenv("LIBRARY_COOKIE_SECURE", "false")
         patch.setenv("LIBRARY_FRONTEND_DIST", str(isolation_data_dir / "no-frontend"))
-        patch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
+        # OAuth on, as in a deployment, so M's OAuth access token works at /mcp.
+        patch.setenv("LIBRARY_PUBLIC_BASE_URL", ISOLATION_BASE_URL)
+        if isolation_pass.bypassrls:
+            # The bypass pass runs the app as library_system on purpose, which
+            # the startup role check refuses (docs/deployment.md §1.1.3).
+            patch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
+        else:
+            patch.delenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", raising=False)
         get_settings.cache_clear()
         app = build_test_app(isolation_app_url)
         world = World(

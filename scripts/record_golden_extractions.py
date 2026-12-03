@@ -42,14 +42,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from anthropic import AsyncAnthropic  # noqa: E402
 
 from library.config import Settings, get_settings  # noqa: E402
 from library.extraction import extractor as extraction_extractor  # noqa: E402
 from library.extraction.validation import derive_review_status, validate  # noqa: E402
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client  # noqa: E402
 from library.models import Document, DocumentSource  # noqa: E402
 from library.ocr import router as ocr_router  # noqa: E402
-from library.storage import path_for  # noqa: E402
+from library.storage import original_path  # noqa: E402
 from tests.golden_cassette import (  # noqa: E402
     apply_metadata_for_validation,
     content_key,
@@ -114,11 +114,12 @@ def preflight(settings: Settings, allow_degraded: bool) -> int:
 async def record_one(
     path: Path,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     cassettes: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """OCR one document, extract it for real, and record both sides."""
     document = Document(
+        household_id=1,
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         mime_type="application/pdf",
         source=DocumentSource.UPLOAD,
@@ -132,7 +133,7 @@ async def record_one(
     # worth characterising. Two corpus documents take it (615 and 336 chars per
     # page against the 800 threshold), and both silently came back input_mode=
     # "text" until this was fixed.
-    stored = path_for(document.sha256)
+    stored = original_path(document.sha256, household_id=document.household_id)
     stored.parent.mkdir(parents=True, exist_ok=True)
     if not stored.exists():
         stored.write_bytes(path.read_bytes())
@@ -232,7 +233,7 @@ async def run(dry_run: bool, allow_degraded: bool) -> int:
         return code
     # Originals are staged into a throwaway data dir rather than a real one:
     # this script is a recorder, not an ingest path, and must not deposit
-    # documents into anybody's store. Set before any path_for() call, and
+    # documents into anybody's store. Set before any original_path() call, and
     # cache-cleared because get_settings() memoises.
     staging = tempfile.TemporaryDirectory()
     os.environ["LIBRARY_DATA_DIR"] = staging.name
@@ -240,7 +241,10 @@ async def run(dry_run: bool, allow_degraded: bool) -> int:
     cassettes: dict[str, dict[str, Any]] = {}
     snapshots: dict[str, Any] = {}
     total = 0.0
-    async with AsyncAnthropic(api_key=key) as client:
+    # No database here, so nothing is recorded in the ledger: the script
+    # prints its own total below.
+    unrecorded = Meter(Surface.EVAL, recorded=False)
+    async with metered_client(settings, unrecorded, api_key=key) as client:
         for index, path in enumerate(documents, start=1):
             print(f"[{index}/{len(documents)}] {path.name}", file=sys.stderr)
             snapshot = await record_one(path, settings, client, cassettes)

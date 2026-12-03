@@ -14,7 +14,13 @@ import pytest
 from library.ask import engine
 from library.ask.engine import AskResult, run_ask
 from library.config import Settings
+from library.llm.metering import Meter, MeteredClient, Surface
 from library.llm.subscription import TextResult, ToolLoopResult, Usage
+
+#: The engine takes a metered client; these tests stub the model, so its meter
+#: writes no ledger row (an unrecorded meter is the evaluation's, and needs no
+#: database).
+UNMETERED = MeteredClient(None, Meter(Surface.EVAL, recorded=False))
 
 
 def _settings(**overrides: Any) -> Settings:
@@ -71,7 +77,7 @@ async def test_subscription_backend_passes_librarys_own_tools_and_prompt(
         object(),  # type: ignore[arg-type]
         question="where is my gas bill",
         settings=_sub_settings(tmp_path, ask_max_tool_turns=6),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -115,7 +121,7 @@ async def test_subscription_dispatcher_reaches_librarys_tool_dispatch(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -137,7 +143,7 @@ async def test_images_and_history_reach_the_subscription_backend(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         history_messages=history,
         images=images,
         backend="subscription",
@@ -172,7 +178,7 @@ async def test_stored_turn_opens_with_the_question(
         object(),  # type: ignore[arg-type]
         question="where is my gas bill",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         images=[{"media_type": "image/png", "data": "AAAA"}],
         backend="subscription",
     )
@@ -224,7 +230,7 @@ async def test_write_gate_state_survives_a_subscription_turn(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -241,7 +247,7 @@ async def test_turn_limit_without_an_answer_falls_back(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -269,7 +275,7 @@ async def test_a_subscription_turn_is_priced_by_the_api_rate_card_for_its_split(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -294,7 +300,7 @@ async def test_cost_records_the_true_context_including_harness_overhead(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -316,7 +322,7 @@ async def test_a_subscription_result_records_its_backend_split_and_model_calls(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -340,7 +346,7 @@ async def test_result_shape_matches_the_api_backend(
         object(),  # type: ignore[arg-type]
         question="q",
         settings=_sub_settings(tmp_path),
-        client=object(),  # type: ignore[arg-type]
+        client=UNMETERED,
         backend="subscription",
     )
 
@@ -369,7 +375,7 @@ async def test_title_follows_the_ask_backend(
     monkeypatch.setattr(engine.subscription, "text_call", fake_text_call)
 
     title = await engine.generate_thread_title(
-        object(),  # type: ignore[arg-type]
+        UNMETERED,
         model="claude-haiku-4-5",
         question="where is my gas bill",
         answer="It is #7.",
@@ -408,7 +414,7 @@ async def test_title_defaults_to_the_messages_api(
         messages = _Messages()
 
     title = await engine.generate_thread_title(
-        _Client(),  # type: ignore[arg-type]
+        MeteredClient(_Client(), UNMETERED.meter),
         model="claude-haiku-4-5",
         question="q",
         answer="a",

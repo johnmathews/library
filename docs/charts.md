@@ -1,8 +1,8 @@
 # The chart engine
 
-**Status:** active. **Last updated:** 2026-11-07 (§2: the view gains `twin_rank` (migration 0042), the twin order `structured_query.sum_amount` now reads instead of restating). Earlier: 2026-11-06 (§2, §2.2, §7: a payment's counted row carries its twins' labels (0041), and the footer's `conflicting` field). Earlier entries are in this file's history.
-**Last verified:** 2026-11-07 — method: partial, scoped to §2's column list and migration note, read against `0042_spend_facts_twin_rank.py` and `tests/test_spend_facts.py`'s `twin_rank` test, and the 0042 production deploy (`alembic_version` 0042, a grouped `money_query` answering). §2.2 and §7 carry forward the 2026-11-06 check against 0041, `charts/footer.py` and `charts/rule.py`.
-**Covers:** src/library/charts/, src/library/api/spending.py, src/library/spend_lines.py, migrations/versions/0035_spend_facts.py, migrations/versions/0036_charts.py, migrations/versions/0037_split_colour.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py
+**Status:** active. **Last updated:** 2026-12-03 (§9.1, §11: drafting is a metered model call, counted against the household's monthly AI cap, and answers `429` once it is used up. Earlier the same day: §1, §2, new §2.4, §11: `spend_facts` answers for one household and ends with `household_id` (migration 0051); a chart is loaded and listed only in its household, and its name is unique within the household, so the 409s are per household). Earlier, 2026-11-07, §2: the view gains `twin_rank` (migration 0042). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §9.1's last paragraph and §11's draft row, read against `charts/draft.py`, `api/spending.py` and `llm/metering.py`, with `tests/test_api_spending.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1's uniqueness line, §2's migration note and column list, §2.4 and §11's two 409 rows. Read migration 0051, `api/spending.py`, `spend_lines.py`, `charts/query.py` and `charts/footer.py`; ran `tests/test_api_spending.py` (the rename race seen as a 500 before the fix), `tests/test_spend_facts.py`, the chart and spend-lines isolation probes in both passes (red before, green after) and the full backend suite. The rest carries its earlier verifications forward.
+**Covers:** src/library/charts/, src/library/api/spending.py, src/library/spend_lines.py, migrations/versions/0035_spend_facts.py, migrations/versions/0036_charts.py, migrations/versions/0037_split_colour.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, migrations/versions/0051_money_views_household.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
 > reference number below is invented.
@@ -24,7 +24,7 @@ currency       EUR
 
 That row is the `charts` table (migration `0036`); `rule` is a serialised
 [`Rule`](#3-the-rule-a-question-as-a-predicate) in a `JSONB` column. `name` is
-unique. `default_grain` and `default_split` are *starting positions* only —
+unique within the household (§2.4). `default_grain` and `default_split` are *starting positions* only —
 changing either at request time never changes the total (§4), which is why they
 are called defaults and why the two axes are stored beside the rule rather than
 inside it.
@@ -36,8 +36,9 @@ on accountancy per year, and what it spends charging the car.
 ## 2. `spend_facts`: one relation, not scattered `COALESCE`s
 
 Every chart query reads exactly one relation, the `spend_facts` view
-(migration `0035`, recreated by `0041` to merge twin labels, §2.2, and by
-`0042` to expose the twin order as `twin_rank`), and the chart engine's own SQL against it lives in
+(migration `0035`, recreated by `0041` to merge twin labels, §2.2, by
+`0042` to expose the twin order as `twin_rank`, and by `0051` to answer for
+one household, §2.4), and the chart engine's own SQL against it lives in
 `src/library/charts/query.py` and `src/library/charts/footer.py`.
 
 The view is **not** exclusive to the chart engine, and reading this section as
@@ -66,6 +67,7 @@ spend_facts (view)
   twin_labels     jsonb[]   -- canonical row only (§2.2)
   twin_rank       bigint    -- the document's place in its payment's twin
                             -- order; 1 exactly where is_canonical (0042)
+  household_id    bigint    -- always the session's household (0051, §2.4)
 ```
 
 The view is a `UNION ALL` of two arms: **unsplit documents**, which contribute
@@ -186,6 +188,28 @@ readmits one. What the join is indispensable for is payment **identity**:
 without it there is no `payment_id`, `PARTITION BY` degenerates to one partition
 per document, and every merged payment silently un-merges. That is a much
 stronger reason to keep it than "it excludes deletions".
+
+### 2.4 One household's money
+
+A chart answers for the household the request works in. `spend_facts` holds
+only that household's rows: since migration 0051 every table it reads is
+filtered on `household_id = app_household_id()` and every join it makes
+matches `household_id`, including its join to `payments`, which pairs
+documents only within one household ([money-facts.md §4.4](money-facts.md)).
+So `charts/query.py`, `charts/footer.py` and every other reader of the view
+need no household condition of their own, and add none: a second copy of the
+predicate in each reader could only drift from the view's. Where a reader
+joins a table to a view, as the cell's document list joins `documents` to
+`payments`, it matches `household_id` as well as the id, as the views' own
+joins do. With no household set the view returns no rows.
+
+The rest of a chart request is filtered by household in the router: a chart
+is loaded by id only in the caller's household (another household's chart
+is a 404, like an unknown id), the chart list holds only the household's
+charts, and a spend-lines route loads its document the same way. A chart's
+name is unique within its household (`uq_charts_household_id_name`), not
+across the instance: two households may each save a chart called "Groceries",
+and the 409 for a duplicate name names only a clash inside the household.
 
 ## 3. The rule: a question as a predicate
 
@@ -631,6 +655,12 @@ question is an approximation and the client has to say so.
 `*_model` setting of its own: every one of those needs a matching row in
 `MODEL_PRICING_USD_PER_MTOK` or the app refuses to boot.
 
+The call is metered under the surface `chart_draft` and counts against the
+household's monthly AI cap ([llm-backends.md §9](llm-backends.md)). Once the
+cap is used up the route answers `429` with
+`{"detail": "...", "code": "household_ai_budget_exhausted"}`, before any model
+call.
+
 ## 10. Spend lines: the write path
 
 `src/library/spend_lines.py` replaces a document's **whole** allocation. A
@@ -730,14 +760,14 @@ accepted knowingly, not overlooked.
 | method | path | notes |
 | --- | --- | --- |
 | `GET` | `/api/spending` | saved questions; `limit` ≤ 100, `offset` |
-| `POST` | `/api/spending` | save (201); duplicate `name` → 409 |
+| `POST` | `/api/spending` | save (201); a `name` the household already uses → 409 |
 | `GET` | `/api/spending/{id}` | one saved question |
-| `PATCH` | `/api/spending/{id}` | every field optional; the rule editor's write path |
+| `PATCH` | `/api/spending/{id}` | every field optional; the rule editor's write path; renaming to a `name` the household already uses → 409 |
 | `DELETE` | `/api/spending/{id}` | 204 |
 | `GET` | `/api/spending/{id}/data` | `?grain&split&from&to&currency` |
 | `GET` | `/api/spending/{id}/cell` | `?period&split_value` + all of `/data`'s |
 | `GET` | `/api/spending/{id}/footer/{bucket}` | the documents behind a footer count; `limit` ≤ 100 |
-| `POST` | `/api/spending/draft` | question → rule, split, preview; **calls the model** |
+| `POST` | `/api/spending/draft` | question → rule, split, preview; **calls the model**; 429 when the household's monthly AI budget is used up |
 | `POST` | `/api/spending/preview` | rule → answer, unsaved; **no model call** |
 | `GET` | `/api/documents/{id}/spend-lines` | a document's allocation |
 | `PUT` | `/api/documents/{id}/spend-lines` | replace the whole allocation |

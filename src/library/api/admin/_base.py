@@ -12,36 +12,39 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.taxonomy import UNSET, _Unset
+from library.tenancy import lock_in_household
 
 router: APIRouter = APIRouter(prefix="/admin", tags=["admin"])
 
-# Transaction-scoped advisory-lock key serialising admin-role mutations, so the
-# last-active-admin guard is race-safe: concurrent demote/deactivate requests
-# would each otherwise see one remaining admin (READ COMMITTED) and both commit.
+# Transaction-scoped advisory-lock key serialising admin mutations. The
+# user-role mutations take it alone, instance-wide, so the last-active-admin
+# guard is race-safe: concurrent demote/deactivate requests would each
+# otherwise see one remaining admin (READ COMMITTED) and both commit. The
+# reference-entity CRUD takes it with the household (`_acquire_admin_lock`).
 _ADMIN_MUTATION_LOCK_KEY: int = 0x4C49_4241  # "LIBA"
 
-# Distinct advisory-lock key for currency normalisation. It serialises the
-# read-then-write of the collision pre-check + multi-table rewrite so two
-# concurrent renames can't interleave; kept separate from the reference-entity
-# lock so a currency rename doesn't block unrelated sender/kind edits.
+# Distinct advisory-lock key for currency normalisation, taken with the
+# household. It serialises the read-then-write of the collision pre-check +
+# multi-table rewrite so two concurrent renames in one household can't
+# interleave; kept separate from the reference-entity lock so a currency
+# rename doesn't block unrelated sender/kind edits.
 _CURRENCY_MUTATION_LOCK_KEY: int = 0x4C49_4243  # "LIBC"
 
 
 async def _acquire_admin_lock(session: AsyncSession) -> None:
-    """Serialise admin mutations via a transaction-scoped advisory lock.
+    """Serialise the household's reference-entity mutations via an advisory lock.
 
-    Shared by the user-role mutations and the reference-entity CRUD
-    (senders/kinds/recipients) so concurrent admin edits (e.g. two merges into
-    the same target) can't interleave read-then-write. Released automatically at
-    commit/rollback; the reference services commit internally, ending the lock.
+    ``(_ADMIN_MUTATION_LOCK_KEY, household)``: concurrent edits of one
+    household's senders, kinds and recipients (e.g. two merges into the same
+    target) can't interleave read-then-write, and another household's edits
+    are not held up. The two-key form never waits on the user-role mutations'
+    one-key lock. Released automatically at commit/rollback; the reference
+    services commit internally, ending the lock.
     """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMIN_MUTATION_LOCK_KEY}
-    )
+    await lock_in_household(session, _ADMIN_MUTATION_LOCK_KEY)
 
 
 def _reassign_to_int(request: Request) -> int | None | _Unset:

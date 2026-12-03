@@ -8,6 +8,7 @@
  * this list. A clean mosaic grid of cards — no filters, no infinite scroll.
  */
 import { computed, onMounted, ref } from 'vue'
+import { ApiError } from '@/api/client'
 import { AppBanner, AppButton, ConfirmDialog, PageHeader } from '@/components/app'
 import {
   listDeletedDocuments,
@@ -104,8 +105,14 @@ async function confirmPermanentDelete(): Promise<void> {
     flash.set(`${item.title ?? 'Document'} permanently deleted`)
     flashMessage.value = flash.consume()
     pendingDelete.value = null
-  } catch {
-    flash.set('Sorry, the document could not be deleted. Try again later.')
+  } catch (err) {
+    // A 403 says why (permanent delete needs a household admin) and who can do
+    // it; trying again later would not help, so show it as it is.
+    flash.set(
+      err instanceof ApiError && err.status === 403
+        ? err.detail
+        : 'Sorry, the document could not be deleted. Try again later.',
+    )
     flashMessage.value = flash.consume()
     pendingDelete.value = null
   } finally {

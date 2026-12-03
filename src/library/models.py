@@ -168,12 +168,13 @@ AMOUNT_SIGN: Mapping[AmountKind, int] = MappingProxyType(
 SUMMABLE_AMOUNT_KINDS: frozenset[AmountKind] = frozenset(AMOUNT_SIGN)
 
 
-#: The ``spend_facts`` view (migration 0035, recreated by 0041 and 0042) as a composable selectable.
+#: The ``spend_facts`` view (migration 0035, recreated by 0041, 0042 and 0051) as a
+#: composable selectable.
 #:
 #: A lightweight ``table()`` rather than a ``Table`` on ``Base.metadata``,
 #: deliberately: this is a **view**, and putting it in the metadata would offer
 #: it to ``create_all``/``drop_all`` and to Alembic's autogenerate as though it
-#: were a table the ORM owns. The latest migration that creates it (0042) is the
+#: were a table the ORM owns. The latest migration that creates it (0051) is the
 #: one definition of its shape.
 #:
 #: The view's other readers — ``library.charts.query``, ``library.charts.footer``
@@ -312,17 +313,42 @@ TENANT_TABLES: frozenset[str] = frozenset(
         "ask_turns",
         "saved_views",
         "household_settings",
+        "household_invites",
+        "household_exports",
+        "household_pdf_passwords",
     }
 )
 
 
 class HouseholdRole(enum.StrEnum):
-    """A member's role in one household (``household_memberships.role``)."""
+    """A member's role in one household (``household_memberships.role``).
+
+    Ordered viewer < member < admin < owner: each role can do everything the
+    ones below it can (``library.auth.route_policy``).
+    """
 
     OWNER = "owner"
     ADMIN = "admin"
     MEMBER = "member"
     VIEWER = "viewer"
+
+    @property
+    def rank(self) -> int:
+        """The role's place in the order: 0 for a viewer, 3 for an owner."""
+        return _HOUSEHOLD_ROLE_ORDER.index(self)
+
+    def at_least(self, minimum: "HouseholdRole") -> bool:
+        """Whether this role is ``minimum`` or above it."""
+        return self.rank >= minimum.rank
+
+
+#: Lowest first.
+_HOUSEHOLD_ROLE_ORDER: tuple[HouseholdRole, ...] = (
+    HouseholdRole.VIEWER,
+    HouseholdRole.MEMBER,
+    HouseholdRole.ADMIN,
+    HouseholdRole.OWNER,
+)
 
 
 def _household_id() -> Mapped[int]:
@@ -382,7 +408,14 @@ def _household_key(table: str, column: str, referred: str, ondelete: str) -> For
 
 
 def _household_unique(table: str, column: str) -> UniqueConstraint:
-    """``UNIQUE (household_id, <column>)``, beside the instance-wide unique (migration 0047)."""
+    """``UNIQUE (household_id, <column>)`` (migration 0047).
+
+    It replaced an instance-wide unique on ``<column>``, which a later
+    migration dropped: 0050 for ``documents.sha256`` and
+    ``documents.paperless_id``, 0051 for ``charts.name``, and 0052 for the
+    sender and recipient names, the tag, kind, project and matter slugs and
+    the facet key.
+    """
     return UniqueConstraint("household_id", column, name=f"uq_{table}_household_id_{column}")
 
 
@@ -394,6 +427,21 @@ class Household(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     name: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    #: When an owner asked for it to be erased (migration 0056). From then on
+    #: no one works in it, and the erasure job deletes it
+    #: (``library.households.erase``).
+    erasing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The household's AI spend cap per calendar month, in USD (migration
+    #: 0057). ``None``: ``Settings.household_monthly_ai_cap_usd``. Set by the
+    #: operator (docs/llm-backends.md §9.3).
+    monthly_ai_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    #: Whether Ask may run on the operator's Claude subscription here
+    #: (migration 0058). Only household 1 starts with it; every other household
+    #: uses the API key (``library.llm.backends.resolve_backend``). Set by the
+    #: operator with ``library household subscription``.
+    allow_subscription: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
 
 
 class HouseholdMembership(Base):
@@ -427,6 +475,209 @@ class HouseholdSetting(Base):
     )
 
 
+#: The roles an invite may carry: an owner is made by an owner, after joining.
+INVITE_ROLES: tuple[HouseholdRole, ...] = (
+    HouseholdRole.ADMIN,
+    HouseholdRole.MEMBER,
+    HouseholdRole.VIEWER,
+)
+
+
+class HouseholdInvite(Base):
+    """An invitation to join one household with one role (migration 0055).
+
+    The invitee holds a 256-bit random token; only its SHA-256 hex digest is
+    stored. Pending while neither accepted nor revoked and before
+    ``expires_at``. Row-level security hides it from every other household,
+    so whoever accepts it, not yet a member, finds it through the narrow
+    lookup ``household_invite_by_token`` (``library.households.invites``).
+    """
+
+    __tablename__ = "household_invites"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ({})".format(", ".join(f"'{role.value}'" for role in INVITE_ROLES)),
+            name="role",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+        index=True,
+    )
+    #: Who the invite is for, lowercased. Accepting will need a verified
+    #: account email equal to it once accounts have emails.
+    email: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    invited_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExportStatus(enum.StrEnum):
+    """Where a household export is (``household_exports.status``)."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class HouseholdPdfPassword(Base):
+    """One of a household's PDF passwords, encrypted (migration 0059).
+
+    ``ciphertext`` is the password encrypted with ``LIBRARY_SECRET_KEY``
+    (``library.secret_box``); ingest tries the household's passwords in
+    ``position`` order (``library.households.pdf_passwords``).
+    """
+
+    __tablename__ = "household_pdf_passwords"
+    __table_args__ = (
+        UniqueConstraint(
+            "household_id", "position", name="uq_household_pdf_passwords_household_id"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+    )
+    ciphertext: Mapped[str] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HouseholdExport(Base):
+    """One export of a household into a zip file, by one of its owners (migration 0056).
+
+    The file is under the household's own storage root
+    (``storage.exports_dir``). Only the owner who asked may read or download
+    it, until ``expires_at`` (``library.households.export``).
+    """
+
+    __tablename__ = "household_exports"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ({})".format(", ".join(f"'{status.value}'" for status in ExportStatus)),
+            name="status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+        index=True,
+    )
+    requested_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(
+        Text, default=ExportStatus.PENDING.value, server_default=text("'pending'")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    #: The kind of failure (an exception's class name): never the data.
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class SpendStatus(enum.StrEnum):
+    """Where one model call is in the AI spend ledger (``llm_spend.status``)."""
+
+    #: Reserved before the call: counts its estimate against the cap.
+    RESERVED = "reserved"
+    #: The call answered: counts its cost.
+    SETTLED = "settled"
+    #: The call failed before any answer, or its reservation went stale: counts nothing.
+    RELEASED = "released"
+
+
+class LlmBackendName(enum.StrEnum):
+    """Which backend made a model call (``llm_spend.backend``)."""
+
+    API = "api"
+    SUBSCRIPTION = "subscription"
+
+
+class LlmSpend(Base):
+    """One model call in the AI spend ledger (migration 0057, docs/llm-backends.md §9.1).
+
+    Written only by ``library.llm.metering``. Holds no content: no prompt,
+    question, answer, title or filename. ``household_id`` has no foreign key,
+    so a household's rows outlive its erasure (``households.erase``
+    ``SURVIVES_ERASURE``); it is ``None`` only for the ``eval`` surface. Under
+    the household policy like every household table, but not in
+    ``TENANT_TABLES``, whose tables reference ``households``.
+    """
+
+    __tablename__ = "llm_spend"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ({})".format(", ".join(f"'{status.value}'" for status in SpendStatus)),
+            name="status",
+        ),
+        CheckConstraint(
+            "backend IN ({})".format(", ".join(f"'{name.value}'" for name in LlmBackendName)),
+            name="backend",
+        ),
+        CheckConstraint("household_id IS NOT NULL OR surface = 'eval'", name="household"),
+        Index("ix_llm_spend_household_id_created_at", "household_id", "created_at"),
+        Index("ix_llm_spend_surface_created_at", "surface", "created_at"),
+        Index(
+            "ix_llm_spend_reserved_created_at",
+            "created_at",
+            postgresql_where=text("status = 'reserved'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int | None] = mapped_column(BigInteger)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    document_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("documents.id", ondelete="SET NULL")
+    )
+    surface: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    backend: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        Text, default=SpendStatus.RESERVED.value, server_default=text("'reserved'")
+    )
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    reserved_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal(0), server_default=text("0")
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal(0), server_default=text("0")
+    )
+    #: Copied by migration 0057 from the records kept before the ledger.
+    backfilled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    #: ``cost_usd`` is the reservation's estimate, not an answer's usage: the
+    #: sweep charged a reservation nobody settled, or the answer had no usage.
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -435,11 +686,22 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str] = mapped_column(String(255), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    #: The operator flag: whoever runs the instance. Named ``is_operator`` in
+    #: the code and the API; the column keeps its old name (docs/admin.md §1.1).
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     preferences: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
+
+    @property
+    def is_operator(self) -> bool:
+        """Whether this user runs the instance (``users.is_admin``).
+
+        Not a household role, and it gives none: an operator reaches a
+        household's data only through a membership, with that membership's role.
+        """
+        return self.is_admin
 
     sessions: Mapped[list["Session"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", lazy="selectin"
@@ -667,7 +929,7 @@ class SavedView(Base):
 
 
 class Kind(Base):
-    """Document kind (invoice, receipt, ...); rows are seeded by migration."""
+    """Document kind (invoice, receipt, ...); seeded per household (``households.seed``)."""
 
     __tablename__ = "kinds"
     __table_args__ = (_household_parent_key("kinds"), _household_unique("kinds", "slug"))
@@ -675,7 +937,8 @@ class Kind(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
 
 
@@ -685,7 +948,8 @@ class Sender(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    name: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     #: A stored colour for this sender as a chart split value (spec §10.3).
     #: NULL means "derive a palette slot from the id" — the normal state.
@@ -706,18 +970,22 @@ class Recipient(Base):
     and ingestion resolves a document to that recipient when the extracted name
     matches the user's username *or* display name. ``ON DELETE SET NULL`` keeps
     the recipient (and the documents addressed to it) when its user is deleted.
+    A user has at most one recipient per household (migration 0053), so a user
+    in two households has one in each.
     """
 
     __tablename__ = "recipients"
     __table_args__ = (
         _household_parent_key("recipients"),
         _household_unique("recipients", "name"),
+        UniqueConstraint("household_id", "user_id", name="uq_recipients_household_id_user_id"),
     )
 
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    name: Mapped[str] = mapped_column(String(255))
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
@@ -733,7 +1001,8 @@ class Tag(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -758,7 +1027,8 @@ class Facet(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    key: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    key: Mapped[str] = mapped_column(String(64))
     label: Mapped[str] = mapped_column(String(255))
     ordinal: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
 
@@ -930,7 +1200,8 @@ class Project(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -971,7 +1242,8 @@ class Matter(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0052).
+    slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
     # Short human-written description of what belongs in this matter; fed to the
     # LLM classifier as the disambiguation hint. NULL = no hint provided.
@@ -1018,7 +1290,9 @@ class Document(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique per household (``__table_args__``): two households may hold the
+    # same file, each under its own storage root (migration 0050).
+    sha256: Mapped[str] = mapped_column(String(64))
     mime_type: Mapped[str] = mapped_column(String(255))
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(
@@ -1105,7 +1379,8 @@ class Document(Base):
     )
     original_filename: Mapped[str | None] = mapped_column(String(1024))
     page_count: Mapped[int | None] = mapped_column(Integer)
-    paperless_id: Mapped[int | None] = mapped_column(Integer, unique=True)
+    # Unique per household (``__table_args__``, migration 0050).
+    paperless_id: Mapped[int | None] = mapped_column(Integer)
 
     uploader_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     # Composite keys with the household (``__table_args__``).
@@ -1405,8 +1680,9 @@ class AskThread(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # CASCADE since 0056: a user's conversations go with their account.
     user_id: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), index=True
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     title: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -1501,8 +1777,9 @@ class HeldEmail(Base):
     ``resolved_by_id``/``resolved_at`` and, on ingest, the created
     ``document_ids``; ``last_error`` keeps the most recent failed-resolution
     error. The partial unique index permits only one *open* (``held``) row per
-    ``message_id``, so re-polling an unresolved message is idempotent while
-    resolved rows keep their history.
+    ``message_id`` in a household, so re-polling an unresolved message is
+    idempotent while resolved rows keep their history, and two households can
+    each hold the same message.
     """
 
     __tablename__ = "held_emails"
@@ -1545,16 +1822,10 @@ class HeldEmail(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
-        # Poll idempotency: at most one open (held) row per message_id; resolved
-        # rows and messages without a Message-ID are exempt.
-        Index(
-            "ix_held_emails_message_id_held",
-            "message_id",
-            unique=True,
-            postgresql_where=text("status = 'held' AND message_id IS NOT NULL"),
-        ),
-        # The same, per household (migration 0047). The one above goes with
-        # the contract migration.
+        # Poll idempotency: at most one open (held) row per message_id in a
+        # household; resolved rows and messages without a Message-ID are
+        # exempt. Migration 0047 added it; 0050 dropped the instance-wide one
+        # it replaces.
         Index(
             "ix_held_emails_household_id_message_id_held",
             "household_id",
@@ -1690,7 +1961,8 @@ class Chart(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(120), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0051).
+    name: Mapped[str] = mapped_column(String(120))
     question_text: Mapped[str] = mapped_column(Text)
     rule: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     default_grain: Mapped[Grain] = mapped_column(

@@ -19,7 +19,6 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from typing import Any, cast
 
-from anthropic import AsyncAnthropic
 from anthropic.types import MessageParam, TextBlockParam, ToolParam
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -32,9 +31,15 @@ from library.embedding import EmbeddingError, embed_query
 from library.extraction.extractor import estimate_cost_usd
 from library.filter_vocabulary import unknown_filter_values
 from library.llm import subscription
+from library.llm.metering import CallUsage, HouseholdBudgetExhausted, MeteredClient, Surface
 from library.models import Document, ReviewStatus
 from library.schemas import DocumentUpdate
-from library.search import DocumentFilters, hybrid_search
+from library.search import (
+    SEARCH_TOO_COMPLEX_MESSAGE,
+    DocumentFilters,
+    SearchTooComplexError,
+    hybrid_search,
+)
 from library.spend_lines import AllocationError
 from library.structured_query import (
     CONCEPT_TO_KIND,
@@ -42,8 +47,23 @@ from library.structured_query import (
     SUM_AMOUNT_GUIDE,
     query_documents,
 )
+from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
+
+#: The prompt's description of the write tool, left out for a caller who may
+#: not edit (``run_ask(can_edit=False)``).
+WRITE_TOOL_GUIDE: str = """\
+- update_document_metadata: update a document's metadata (title, summary,
+  sender, recipient, kind, tags, projects, dates, amount, currency, language).
+  You may only edit a document that a tool surfaced earlier in THIS
+  conversation. It is confirmation-gated: FIRST call it with confirmed=false to
+  preview the change (nothing is written), then state the exact proposed change
+  to the user in prose and wait for their explicit agreement. Only AFTER the
+  user agrees in a later message may you call it again with confirmed=true to
+  save. Never edit a document that was not surfaced in this conversation, and
+  never set confirmed=true before the user has explicitly agreed.
+"""
 
 ASK_SYSTEM_PROMPT_TEMPLATE: str = """\
 You answer questions about a personal/family document archive (invoices,
@@ -66,16 +86,7 @@ Use the tools to find evidence, then answer:
   personal context — trust them over inference from the document alone (e.g.
   a comment saying "this is my current house" settles which address is
   current).
-- update_document_metadata: update a document's metadata (title, summary,
-  sender, recipient, kind, tags, projects, dates, amount, currency, language).
-  You may only edit a document that a tool surfaced earlier in THIS
-  conversation. It is confirmation-gated: FIRST call it with confirmed=false to
-  preview the change (nothing is written), then state the exact proposed change
-  to the user in prose and wait for their explicit agreement. Only AFTER the
-  user agrees in a later message may you call it again with confirmed=true to
-  save. Never edit a document that was not surfaced in this conversation, and
-  never set confirmed=true before the user has explicitly agreed.
-
+{write_tool}
 The user may attach one or more images (a photo or scan of a document) with the
 question. Read them directly as evidence, and combine what they show with tool
 results when answering.
@@ -125,9 +136,14 @@ Rules:
 """
 
 
-def _system_prompt(today: date, archive_context: str | None = None) -> str:
+def _system_prompt(
+    today: date, archive_context: str | None = None, *, can_edit: bool = True
+) -> str:
     """Render the Ask system prompt with concrete dates so the model resolves
     relative references ("last year") against the real current date.
+
+    ``can_edit=False`` leaves out the write tool's description, as
+    :func:`run_ask` leaves out the tool.
 
     ``archive_context`` (see ``library.ask.context``) is appended as the final
     block. It shares the static prompt's cache breakpoint on purpose: the
@@ -138,6 +154,7 @@ def _system_prompt(today: date, archive_context: str | None = None) -> str:
         today=today.isoformat(),
         year=today.year,
         last_year=today.year - 1,
+        write_tool=WRITE_TOOL_GUIDE if can_edit else "",
     )
     if archive_context:
         prompt = f"{prompt}\n{archive_context}"
@@ -213,6 +230,9 @@ _REVIEW_STATUS_PROPERTY: dict[str, Any] = {
     },
 }
 
+
+#: The one tool that changes the archive; a viewer's Ask is not offered it.
+WRITE_TOOL: str = "update_document_metadata"
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -404,6 +424,9 @@ class AskResult:
     # Which backend answered, and how many model requests its tool loop made.
     backend: str = "api"
     model_calls: int = 0
+    # The household's monthly AI cap refused a call after the turn's first:
+    # the answer says so, and stands (docs/llm-backends.md §9.3).
+    budget_stopped: bool = False
 
 
 @dataclass(slots=True)
@@ -425,6 +448,10 @@ _TITLE_SYSTEM_PROMPT: str = (
 # Returned when the loop ends with no usable answer, on either backend.
 _NO_ANSWER = "I couldn't find an answer to that in the archive."
 
+# Opens the answer of a turn the household's AI cap stopped part-way; the cap's
+# own message (``HouseholdBudgetExhausted``) follows it.
+_BUDGET_STOPPED = "I had to stop before I could finish this answer."
+
 # Binds this turn's mutable state to ``_dispatch_tool`` so both backends drive
 # identical tool semantics; see ``run_ask``.
 _Dispatcher = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -445,7 +472,7 @@ def _clean_title(raw: str) -> str:
 
 
 async def generate_thread_title(
-    client: AsyncAnthropic,
+    client: MeteredClient,
     *,
     model: str,
     question: str,
@@ -467,7 +494,10 @@ async def generate_thread_title(
     It is passed in rather than resolved here so the caller makes one database
     round-trip per turn, and so the standalone backfill script — which has no
     session — keeps working on the default ``api``.
+
+    Metered under ``client``'s meter, as the surface ``ask_title``.
     """
+    client = client.for_surface(Surface.ASK_TITLE)
     # Cap both sides so a pathologically long input can't inflate the title
     # call's token cost (the question is already ≤1000 chars from the API, but
     # the backfill path reads stored queries — keep the bound explicit).
@@ -479,6 +509,7 @@ async def generate_thread_title(
             model=model,
             system_prompt=_TITLE_SYSTEM_PROMPT,
             prompt=user_text,
+            meter=client.meter,
         )
         return TitleResult(
             title=_clean_title(title_result.text),
@@ -534,14 +565,17 @@ async def _run_semantic_search(
     # keeps `_filters_from_args` one shared mapping for every caller.
     filters = replace(_filters_from_args(args), review_status=None)
     top_k = _top_k_arg(args.get("top_k"), settings)
-    search = await hybrid_search(
-        session,
-        query=query,
-        query_embedding=embedding,
-        filters=filters,
-        top_k=top_k,
-        chunks_per_doc=settings.retrieve_chunks_per_doc,
-    )
+    try:
+        search = await hybrid_search(
+            session,
+            query=query,
+            query_embedding=embedding,
+            filters=filters,
+            top_k=top_k,
+            chunks_per_doc=settings.retrieve_chunks_per_doc,
+        )
+    except SearchTooComplexError:
+        return {"error": SEARCH_TOO_COMPLEX_MESSAGE}
     rows = []
     for hit in search.hits:
         cited.add(hit.document.id)
@@ -772,7 +806,7 @@ async def _run_update_document(
     if document_id not in editable_ids:
         return {"error": "can only edit documents found in this conversation"}
 
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         return {"error": f"document {document_id} not found"}
 
@@ -849,7 +883,7 @@ async def _run_get_document(
     except (TypeError, ValueError):
         return {"error": "document_id is required and must be an integer"}
 
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         return {"error": f"document {document_id} not found"}
 
@@ -1020,7 +1054,9 @@ async def _citations_for(
         return []
     rows = (
         await session.execute(
-            select(Document.id, Document.title).where(Document.id.in_(cited)).order_by(Document.id)
+            select(Document.id, Document.title)
+            .where(Document.household_id == household_of(session), Document.id.in_(cited))
+            .order_by(Document.id)
         )
     ).all()
     return [
@@ -1072,10 +1108,13 @@ def _subscription_cost_usd(model: str, usage: subscription.Usage) -> float:
     cache_write = usage.cache_creation_input_tokens
     write_1h = min(usage.cache_write_1h_tokens, cache_write)
     fresh = max(usage.input_tokens - cache_read - cache_write, 0)
-    billable = (
-        fresh + round(cache_read * 0.1) + round((cache_write - write_1h) * 1.25) + write_1h * 2
-    )
-    return estimate_cost_usd(model, billable, usage.output_tokens)
+    return CallUsage(
+        input_tokens=fresh,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
+        cache_write_1h_tokens=write_1h,
+    ).cost_usd(model)
 
 
 def _cached_usage(usage: Any) -> tuple[int, int]:
@@ -1121,7 +1160,7 @@ def _apply_cache_control(messages: list[dict[str, Any]], history_len: int) -> No
 async def _run_api_turn(
     *,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     model: str,
     history: list[dict[str, Any]],
     question_msg: dict[str, Any],
@@ -1129,6 +1168,8 @@ async def _run_api_turn(
     result: AskResult,
     used: list[str],
     archive_context: str | None = None,
+    tools: list[dict[str, Any]] = TOOLS,
+    can_edit: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the turn against the metered Messages API.
 
@@ -1143,61 +1184,77 @@ async def _run_api_turn(
     system_prompt: list[dict[str, Any]] = [
         {
             "type": "text",
-            "text": _system_prompt(date.today(), archive_context),
+            "text": _system_prompt(date.today(), archive_context, can_edit=can_edit),
             "cache_control": {"type": "ephemeral"},
         }
     ]
 
     answer = ""
     for _ in range(max(1, settings.ask_max_tool_turns)):
-        response = await client.messages.create(
-            model=model,
-            max_tokens=settings.ask_max_answer_tokens,
-            # Adaptive thinking, explicitly.
-            #
-            # On this model family, OMITTING `thinking` means the model runs
-            # with no extended reasoning at all — the parameter's absence is not
-            # a neutral default. Ask is a multi-hop task (retrieve, cross-check,
-            # compare against a distribution), which is exactly the shape that
-            # benefits, so it was the single largest accuracy lever available
-            # and it costs one parameter.
-            #
-            # Two couplings worth keeping in view if this is ever tuned:
-            #   * thinking tokens count against `max_tokens` — hence the raised
-            #     `ask_max_answer_tokens` (see config.py);
-            #   * thinking blocks come back in `response.content` and MUST be
-            #     replayed unmodified on later calls. That already works:
-            #     `_serialize_block` round-trips them via `model_dump` (keeping
-            #     the signature) and `_text_of` filters to `type == "text"`, so
-            #     reasoning never leaks into the answer.
-            #
-            # `display` is left at its default (omitted): nothing renders the
-            # reasoning, so there is no reason to pay to transport or store it.
-            thinking={"type": "adaptive"},
-            # Cache the growing prefix on every iteration.
-            #
-            # This loop re-sends the WHOLE conversation each time round, so a
-            # tool result fetched on pass 2 is paid for again on passes 3 and 4.
-            # That is the dominant cost of a turn: measured on this archive, a
-            # single turn shipped ~247k characters across four calls while its
-            # stored transcript was only ~87k.
-            #
-            # Top-level `cache_control` caches the last cacheable block of the
-            # request, which here is precisely that accumulated tool-result
-            # tail. Re-reads then bill at ~0.1x instead of 1.0x. It is a
-            # request-shaping hint only — same prompts, same answers.
-            #
-            # Breakpoint budget: the API allows four. We use the system prompt,
-            # optionally the history boundary (`_apply_cache_control`, a no-op
-            # on a thread's first turn), and this one.
-            cache_control={"type": "ephemeral"},
-            # Hand-built blocks crossing into the SDK's TypedDict unions, as in
-            # extraction/judge.py. `messages` is appended to throughout the tool
-            # loop below, so it stays a plain list and the assertion is made here.
-            system=cast("list[TextBlockParam]", system_prompt),
-            tools=cast("list[ToolParam]", TOOLS),
-            messages=cast("list[MessageParam]", messages),
-        )
+        try:
+            response = await client.messages.create(
+                model=model,
+                max_tokens=settings.ask_max_answer_tokens,
+                # Adaptive thinking, explicitly.
+                #
+                # On this model family, OMITTING `thinking` means the model runs
+                # with no extended reasoning at all — the parameter's absence is not
+                # a neutral default. Ask is a multi-hop task (retrieve, cross-check,
+                # compare against a distribution), which is exactly the shape that
+                # benefits, so it was the single largest accuracy lever available
+                # and it costs one parameter.
+                #
+                # Two couplings worth keeping in view if this is ever tuned:
+                #   * thinking tokens count against `max_tokens` — hence the raised
+                #     `ask_max_answer_tokens` (see config.py);
+                #   * thinking blocks come back in `response.content` and MUST be
+                #     replayed unmodified on later calls. That already works:
+                #     `_serialize_block` round-trips them via `model_dump` (keeping
+                #     the signature) and `_text_of` filters to `type == "text"`, so
+                #     reasoning never leaks into the answer.
+                #
+                # `display` is left at its default (omitted): nothing renders the
+                # reasoning, so there is no reason to pay to transport or store it.
+                thinking={"type": "adaptive"},
+                # Cache the growing prefix on every iteration.
+                #
+                # This loop re-sends the WHOLE conversation each time round, so a
+                # tool result fetched on pass 2 is paid for again on passes 3 and 4.
+                # That is the dominant cost of a turn: measured on this archive, a
+                # single turn shipped ~247k characters across four calls while its
+                # stored transcript was only ~87k.
+                #
+                # Top-level `cache_control` caches the last cacheable block of the
+                # request, which here is precisely that accumulated tool-result
+                # tail. Re-reads then bill at ~0.1x instead of 1.0x. It is a
+                # request-shaping hint only — same prompts, same answers.
+                #
+                # Breakpoint budget: the API allows four. We use the system prompt,
+                # optionally the history boundary (`_apply_cache_control`, a no-op
+                # on a thread's first turn), and this one.
+                cache_control={"type": "ephemeral"},
+                # Hand-built blocks crossing into the SDK's TypedDict unions, as in
+                # extraction/judge.py. `messages` is appended to throughout the tool
+                # loop below, so it stays a plain list and the assertion is made here.
+                system=cast("list[TextBlockParam]", system_prompt),
+                tools=cast("list[ToolParam]", tools),
+                messages=cast("list[MessageParam]", messages),
+            )
+        except HouseholdBudgetExhausted as exc:
+            if result.model_calls == 0:
+                # Refused before the turn spent anything: the route answers 429.
+                raise
+            # Refused part-way: what was read is paid for, so the turn stands,
+            # with an answer that says why it stops. It closes on an assistant
+            # message, as at the turn limit below, so the stored history keeps
+            # alternating and a follow-up question can still be asked.
+            logger.info("ask stopped part-way by the household's AI cap: %s", exc.notice())
+            result.budget_stopped = True
+            answer = f"{_BUDGET_STOPPED} {exc}"
+            new_messages.append(
+                {"role": "assistant", "content": [{"type": "text", "text": answer}]}
+            )
+            break
         result.model_calls += 1
         total_input, billable_input = _cached_usage(response.usage)
         result.input_tokens += total_input
@@ -1274,8 +1331,13 @@ async def _run_subscription_turn(
     result: AskResult,
     used: list[str],
     archive_context: str | None = None,
+    tools: list[dict[str, Any]] = TOOLS,
+    can_edit: bool = True,
+    client: MeteredClient,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the turn against the Claude subscription via the Agent SDK.
+
+    Metered under ``client``'s meter; ``client`` itself is not called.
 
     Here the SDK owns the loop, so ``ask_max_tool_turns`` becomes its turn cap
     rather than our own iteration count, and the transcript is reconstructed
@@ -1290,13 +1352,14 @@ async def _run_subscription_turn(
     loop = await subscription.tool_loop(
         config_dir=settings.claude_config_dir,
         model=model,
-        system_prompt=_system_prompt(date.today(), archive_context),
+        system_prompt=_system_prompt(date.today(), archive_context, can_edit=can_edit),
         question=question,
-        tools=TOOLS,
+        tools=tools,
         dispatch=dispatch,
         max_turns=max(1, settings.ask_max_tool_turns),
         history_blocks=history,
         images=images,
+        meter=client.meter,
     )
 
     used.extend(loop.used_tools)
@@ -1324,12 +1387,13 @@ async def run_ask(
     *,
     question: str,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     history_messages: list[dict[str, Any]] | None = None,
     images: list[dict[str, str]] | None = None,
     backend: LLMBackend = "api",
     archive_context: str | None = None,
     user_id: int | None = None,
+    can_edit: bool = True,
 ) -> AskResult:
     """Answer ``question`` from the archive via a bounded Claude tool-use loop.
 
@@ -1346,8 +1410,10 @@ async def run_ask(
 
     Both backends produce the same ``AskResult``, including ``turn_messages`` in
     Anthropic block form, so a thread stays readable and the write gate keeps
-    working after the setting is flipped either way. ``client`` is only used by
-    the ``api`` backend.
+    working after the setting is flipped either way. ``client`` is called only
+    by the ``api`` backend; its meter bills the turn on both (docs/llm-backends.md
+    §9), so a household over its cap gets
+    :class:`~library.llm.metering.HouseholdBudgetExhausted` before any call.
 
     ``archive_context`` is the rendered ``library.ask.context`` block — who the
     user is and the archive's slug vocabulary — appended to the system prompt on
@@ -1356,6 +1422,11 @@ async def run_ask(
     ``user_id`` is the asking user; a confirmed metadata edit records it in its
     ``user_edited`` audit event beside ``edited_by="ask"``. ``None`` (tests that
     drive the engine directly) records no user.
+
+    ``can_edit`` is whether the asking user may change the household's
+    documents (their role is ``member`` or above). Without it the write tool
+    is neither offered nor described, and a call to it anyway is answered as
+    an unknown tool (docs/ask.md §1.8).
     """
     model = settings.ask_model
     result = AskResult(answer="", citations=[], used_tools=[], model=model, backend=backend)
@@ -1384,13 +1455,19 @@ async def run_ask(
         )
     question_msg: dict[str, Any] = {"role": "user", "content": question_content}
 
+    tools = TOOLS if can_edit else [tool for tool in TOOLS if tool["name"] != WRITE_TOOL]
+    offered = {tool["name"] for tool in tools}
+
     async def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Bind this turn's mutable state to the shared tool dispatcher.
 
         ``cited``/``pages`` accumulate what to cite, and ``editable_ids``/
         ``previewed_ids`` carry the write gate. Closing over them means both
-        backends drive identical tool semantics.
+        backends drive identical tool semantics. A tool this turn did not
+        offer is unknown, whatever the model asks for.
         """
+        if name not in offered:
+            return {"error": f"unknown tool {name}"}
         return await _dispatch_tool(
             session,
             settings,
@@ -1415,6 +1492,9 @@ async def run_ask(
             result=result,
             used=used,
             archive_context=archive_context,
+            tools=tools,
+            can_edit=can_edit,
+            client=client,
         )
     else:
         answer, new_messages = await _run_api_turn(
@@ -1427,6 +1507,8 @@ async def run_ask(
             result=result,
             used=used,
             archive_context=archive_context,
+            tools=tools,
+            can_edit=can_edit,
         )
 
     result.answer = answer or _NO_ANSWER
@@ -1440,7 +1522,7 @@ async def run_ask(
     # there attaches a full source list to "I couldn't find an answer", which
     # reads as evidence for a non-answer.
     mentioned = {int(match) for match in re.findall(r"#(\d+)", answer)} & cited
-    fallback: set[int] = set() if result.answer == _NO_ANSWER else cited
+    fallback: set[int] = set() if result.answer == _NO_ANSWER or result.budget_stopped else cited
     result.citations = await _citations_for(session, mentioned or fallback, pages)
     # De-duplicate tool names, preserving first-use order.
     result.used_tools = list(dict.fromkeys(used))

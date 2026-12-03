@@ -29,6 +29,7 @@ from library.facets.vocabulary import (
 )
 from library.models import Document, Facet, FacetValueSuggestion
 from library.schemas import Colour
+from library.tenancy import get_in_household, household_of
 
 router: APIRouter = APIRouter(tags=["facets"])
 
@@ -410,7 +411,11 @@ async def put_labels(
     # written onto something the user has deleted.
     exists = (
         await session.execute(
-            select(Document.id).where(Document.id == document_id, Document.deleted_at.is_(None))
+            select(Document.id).where(
+                Document.household_id == household_of(session),
+                Document.id == document_id,
+                Document.deleted_at.is_(None),
+            )
         )
     ).scalar_one_or_none()
     if exists is None:
@@ -438,7 +443,10 @@ async def list_suggestions(
     rows = await session.execute(
         select(FacetValueSuggestion, Facet.key)
         .join(Facet, Facet.id == FacetValueSuggestion.facet_id)
-        .where(FacetValueSuggestion.state == "pending")
+        .where(
+            FacetValueSuggestion.household_id == household_of(session),
+            FacetValueSuggestion.state == "pending",
+        )
         .order_by(FacetValueSuggestion.created_at)
         .limit(100)
     )
@@ -464,7 +472,10 @@ async def accept_suggestion(
         await session.execute(
             select(FacetValueSuggestion, Facet.key)
             .join(Facet, Facet.id == FacetValueSuggestion.facet_id)
-            .where(FacetValueSuggestion.id == suggestion_id)
+            .where(
+                FacetValueSuggestion.household_id == household_of(session),
+                FacetValueSuggestion.id == suggestion_id,
+            )
         )
     ).one_or_none()
     if row is None:
@@ -504,7 +515,7 @@ async def accept_suggestion(
 async def dismiss_suggestion(
     suggestion_id: int, session: Annotated[AsyncSession, Depends(get_session)]
 ) -> dict[str, str]:
-    suggestion = await session.get(FacetValueSuggestion, suggestion_id)
+    suggestion = await get_in_household(session, FacetValueSuggestion, suggestion_id)
     if suggestion is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown suggestion")
     suggestion.state = "dismissed"

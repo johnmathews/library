@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pikepdf
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from procrastinate import PsycopgConnector
 from procrastinate.testing import InMemoryConnector
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -21,12 +24,13 @@ from typer.testing import CliRunner
 import library.cli as cli_module
 from library.ask.recall_eval import RecallVerdict, score_recall
 from library.ask.recall_scenarios import CORPUS
+from library.auth.deps import HOUSEHOLD_HEADER
 from library.auth.passwords import verify_password
 from library.cli import app
 from library.config import get_settings
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import FieldVerdict, JudgeResult
-from library.jobs import job_app
+from library.jobs import job_app, procrastinate_conninfo
 from library.models import (
     Document,
     DocumentChunk,
@@ -39,9 +43,10 @@ from library.models import (
     ReviewStatus,
 )
 from library.storage import path_for, store
-from tests.conftest import create_user, fetch_all
+from tests.conftest import AuthUser, create_user, fetch_all, login
 from tests.ocr_fixtures import encrypt_pdf, make_text_pdf
 from tests.test_auth import execute_sql
+from tests.test_tenancy_context import execute
 
 pytestmark = pytest.mark.integration
 
@@ -217,6 +222,211 @@ def test_user_add_joins_household_1(cli_database_url: str, flags: list[str], rol
         u=username,
     )
     assert rows == [(1, role)]
+
+
+def _memberships(database_url: str, username: str) -> list[tuple[object, ...]]:
+    return fetch_all(
+        database_url,
+        "SELECT m.household_id, m.role FROM household_memberships m "
+        "JOIN users u ON u.id = m.user_id WHERE u.username = :u ORDER BY m.household_id",
+        u=username,
+    )
+
+
+@pytest.mark.usefixtures("created_households")
+def test_user_add_new_household_and_its_user_sees_nothing_of_household_1(
+    cli_database_url: str, api_app: FastAPI, app_database_url: str, seeded_document_id: int
+) -> None:
+    """Acceptance: a second household made from the CLI, whose owner signs in
+    and finds none of household 1's documents, vocabulary or members."""
+    username = unique_username()
+    result = runner.invoke(
+        app,
+        [
+            "user",
+            "add",
+            username,
+            "--new-household",
+            "Example second household",
+            "--password-stdin",
+        ],
+        input="from-stdin-pw\n",
+    )
+    assert result.exit_code == 0, result.output
+    [(household_id, role)] = _memberships(cli_database_url, username)
+    assert household_id != 1
+    assert role == "owner"
+    assert f"the new household {household_id} (Example second household)" in result.output
+    [(kinds,)] = fetch_all(
+        cli_database_url, "SELECT count(*) FROM kinds WHERE household_id = :h", h=household_id
+    )
+    assert kinds == 15
+
+    user = AuthUser(id=0, username=username, password="from-stdin-pw", household_id=household_id)
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
+    with job_app.replace_connector(connector), TestClient(api_app) as client:
+        login(client, user)
+        documents = client.get("/api/documents")
+        one = client.get(f"/api/documents/{seeded_document_id}")
+        members = client.get("/api/household/members")
+        recipients = client.get("/api/recipients")
+    assert documents.status_code == 200
+    assert documents.headers[HOUSEHOLD_HEADER] == str(household_id)
+    assert documents.json()["total"] == 0
+    assert one.status_code == 404
+    assert [m["username"] for m in members.json()] == [username]
+    assert [r["name"] for r in recipients.json()] == [username]
+
+
+@pytest.mark.usefixtures("created_households")
+def test_user_add_household_of_joins_that_users_household(cli_database_url: str) -> None:
+    founder = unique_username()
+    assert (
+        runner.invoke(
+            app,
+            ["user", "add", founder, "--new-household", "Example", "--password-stdin"],
+            input="pw-pw-pw\n",
+        ).exit_code
+        == 0
+    )
+    [(household_id, _)] = _memberships(cli_database_url, founder)
+    joiner = unique_username()
+    result = runner.invoke(
+        app,
+        ["user", "add", joiner, "--household-of", founder, "--password-stdin"],
+        input="pw-pw-pw\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert _memberships(cli_database_url, joiner) == [(household_id, "member")]
+    recipients = fetch_all(
+        cli_database_url,
+        "SELECT r.household_id FROM recipients r JOIN users u ON u.id = r.user_id "
+        "WHERE u.username = :u",
+        u=joiner,
+    )
+    assert recipients == [(household_id,)]
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--new-household", "X", "--household", "1"], "not several"),
+        (["--household-of", "someone", "--household", "1"], "not several"),
+        (["--new-household", "X", "--role", "member"], "owns it"),
+        (["--new-household", "  "], "needs a name"),
+        (["--household", "1", "--role", "boss"], "--role must be"),
+        (["--household", "999999999"], "no household 999999999"),
+        (["--household-of", "nobody-at-all"], "nobody-at-all"),
+    ],
+)
+def test_user_add_refuses_an_unclear_household(
+    cli_database_url: str, flags: list[str], message: str
+) -> None:
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, *flags, "--password-stdin"], input="pw-pw-pw\n"
+    )
+    assert result.exit_code == 1, result.output
+    assert message in result.output
+    assert fetch_all(cli_database_url, "SELECT 1 FROM users WHERE username = :u", u=username) == []
+
+
+def test_user_add_household_of_a_user_in_two_households_fails(cli_database_url: str) -> None:
+    both = create_user(cli_database_url)
+    other = _bare_household(cli_database_url)
+    try:
+        execute_sql(
+            cli_database_url,
+            "INSERT INTO household_memberships (household_id, user_id, role) "
+            f"VALUES ({other}, {both.id}, 'member')",
+        )
+        result = runner.invoke(
+            app,
+            ["user", "add", unique_username(), "--household-of", both.username, "--password-stdin"],
+            input="pw-pw-pw\n",
+        )
+        assert result.exit_code == 1
+        assert "several households" in result.output
+    finally:
+        execute_sql(
+            cli_database_url, f"DELETE FROM household_memberships WHERE household_id = {other}"
+        )
+        execute_sql(cli_database_url, f"DELETE FROM households WHERE id = {other}")
+
+
+def _bare_household(database_url: str) -> int:
+    [(household_id,)] = execute(
+        database_url,
+        "INSERT INTO households (name) VALUES (:n) RETURNING id",
+        n=f"Bare {uuid.uuid4().hex[:8]}",
+    )
+    return int(household_id)
+
+
+@pytest.mark.usefixtures("created_households")
+def test_household_add_member(cli_database_url: str) -> None:
+    founder = unique_username()
+    runner.invoke(
+        app,
+        ["user", "add", founder, "--new-household", "Example", "--password-stdin"],
+        input="pw-pw-pw\n",
+    )
+    [(household_id, _)] = _memberships(cli_database_url, founder)
+    user = create_user(cli_database_url)
+
+    added = runner.invoke(
+        app,
+        ["household", "add-member", user.username, "--household-of", founder, "--role", "admin"],
+    )
+    assert added.exit_code == 0, added.output
+    assert f"added {user.username} to household {household_id} as admin" in added.output
+    assert _memberships(cli_database_url, user.username) == [(1, "member"), (household_id, "admin")]
+    recipients = fetch_all(
+        cli_database_url,
+        "SELECT household_id FROM recipients WHERE user_id = :u AND household_id = :h",
+        u=user.id,
+        h=household_id,
+    )
+    assert recipients == [(household_id,)]
+
+    again = runner.invoke(
+        app, ["household", "add-member", user.username, "--household", str(household_id)]
+    )
+    assert again.exit_code == 1
+    assert "already a member" in again.output
+
+    listed = runner.invoke(app, ["household", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert f"{household_id}\tExample\t2 members\towners: {founder}" in listed.output
+
+
+@pytest.mark.parametrize("flags", [[], ["--household", "1", "--household-of", "someone"]])
+def test_household_add_member_needs_exactly_one_household(
+    cli_database_url: str, flags: list[str]
+) -> None:
+    user = create_user(cli_database_url)
+    result = runner.invoke(app, ["household", "add-member", user.username, *flags])
+    assert result.exit_code == 1
+    assert "exactly one of --household and --household-of" in result.output
+
+
+def test_operator_commands_refuse_a_system_url_without_bypassrls(
+    cli_database_url: str, app_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a role row-level security filters, an operator command would see no
+    household and silently do nothing: it stops and says why instead."""
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", app_database_url)
+    get_settings.cache_clear()
+    refused = runner.invoke(app, ["household", "list"])
+    assert refused.exit_code == 1
+    assert "BYPASSRLS" in refused.output
+    assert "LIBRARY_SYSTEM_DATABASE_URL" in refused.output
+
+    monkeypatch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
+    get_settings.cache_clear()
+    warned = runner.invoke(app, ["household", "list"])
+    assert warned.exit_code == 0, warned.output
+    assert "warning: LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK is set" in warned.output
 
 
 def test_user_add_duplicate_username_fails(cli_database_url: str) -> None:
@@ -1108,7 +1318,7 @@ def _seed_stored_pdf(
 
     document_id = asyncio.run(_insert())
     if store_file:
-        store(content)  # writes under get_settings().data_dir (the temp dir)
+        store(content, household_id=1)  # writes under get_settings().data_dir (the temp dir)
     return document_id
 
 
@@ -1162,9 +1372,9 @@ def test_sweep_encrypted_apply_unlocks_in_place(cli_data_dir: str, tmp_path) -> 
     assert (status, ocr_text) == ("received", None)
 
     # The stored original reopens without a password; the old file is gone.
-    with pikepdf.open(io.BytesIO(path_for(new_sha).read_bytes())):
+    with pikepdf.open(io.BytesIO(path_for(new_sha, household_id=1).read_bytes())):
         pass
-    assert not path_for(old_sha).exists()
+    assert not path_for(old_sha, household_id=1).exists()
 
     # Provenance event records the exact old→new transition, and a
     # process_document job was re-queued.
@@ -1235,6 +1445,51 @@ def test_sweep_encrypted_apply_skips_collision(
     # The locked document is untouched (still the encrypted sha).
     rows = fetch_all(cli_data_dir, "SELECT sha256 FROM documents WHERE id = :id", id=document_id)
     assert rows == [(old_sha,)]
+
+
+def test_sweep_encrypted_apply_ignores_another_households_copy(
+    cli_data_dir: str, tmp_path, monkeypatch: pytest.MonkeyPatch, second_household: int
+) -> None:
+    """Another household already holds the decrypted bytes: no collision here.
+
+    The CLI runs on the owner's connection, so row-level security hides
+    nothing: only the collision check's household filter keeps the other
+    household's document out. The unlock goes ahead, and the other
+    household's file, under its own root, is untouched.
+    """
+    plain = _make_pdf(tmp_path, "Elders")
+    encrypted = encrypt_pdf(plain, user_password=CLI_FIXTURE_PDF_PASSWORD)
+    decrypted = b"%PDF-1.7 fake-decrypted-elsewhere\n"
+    decrypted_sha = hashlib.sha256(decrypted).hexdigest()
+    monkeypatch.setattr(cli_module, "unlock_pdf", lambda content, passwords: decrypted)
+    document_id = _seed_stored_pdf(cli_data_dir, encrypted, filename="known.pdf")
+    theirs_id = _seed_stored_pdf(
+        cli_data_dir,
+        b"placeholder elsewhere",
+        filename="theirs.pdf",
+        status=DocumentStatus.INDEXED,
+        store_file=False,
+    )
+    execute_sql(
+        cli_data_dir,
+        "UPDATE documents SET sha256 = :sha, household_id = :household WHERE id = :id",
+        sha=decrypted_sha,
+        household=second_household,
+        id=theirs_id,
+    )
+    store(decrypted, household_id=second_household)
+
+    connector = InMemoryConnector()
+    with job_app.replace_connector(connector):
+        result = runner.invoke(app, ["sweep-encrypted", "--apply", "--ids", str(document_id)])
+
+    assert result.exit_code == 0, result.output
+    assert f"unlocked {document_id}" in result.output
+    assert "skipped" not in result.output.replace("skipped 0", "")
+    rows = fetch_all(cli_data_dir, "SELECT sha256 FROM documents WHERE id = :id", id=document_id)
+    assert rows == [(decrypted_sha,)]
+    assert path_for(decrypted_sha, household_id=1).read_bytes() == decrypted
+    assert path_for(decrypted_sha, household_id=second_household).read_bytes() == decrypted
 
 
 # CSI sequences (colour/style) and OSC sequences (hyperlinks), which is

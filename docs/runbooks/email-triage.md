@@ -1,7 +1,7 @@
 # Email triage: reading the decision trace
 
-**Status:** active. **Last updated:** 2026-07-15.
-**Last verified:** 2026-08-12 — method: checked the trace-line format string, every verdict/reason/stage token, the four hold verdicts and their reason strings, both named endpoints, the `held_emails` and `email_selection_traces` columns and the 20-row limit, and every `LIBRARY_EMAIL_*` setting and default, against `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `api/settings.py`, `models.py`, `config.py` and `.env.example`; no mailbox was polled.
+**Status:** active. **Last updated:** 2026-12-03 (§4 and §6: the held queue and the recently skipped items show the household worked in only; the SQL queries name it).
+**Last verified:** 2026-12-03 — method: partial, scoped to §4's held-queue paragraph and §6's skip-trace bullet, re-read against `api/held_emails.py`, `api/settings.py` and `email_ingest.py` (`_persist_held_email`, `_persist_skip_trace`) with `test_held_emails_api.py`, `test_settings_api.py` and the isolation harness run in both passes. The rest carries forward the 2026-08-12 verification (the trace-line format, every verdict and reason token, the four hold verdicts, the `held_emails` and `email_selection_traces` columns, the 20-row limit and every `LIBRARY_EMAIL_*` setting); no mailbox was polled.
 
 "What happened to the email I forwarded?" — the answer is always in the
 **decision trace**: one greppable log line per email recording what happened to
@@ -86,13 +86,16 @@ grep 'email-selection' worker.log | grep 'Energy bill'
 ```
 
 **What is currently held:** held emails are durable rows in the `held_emails`
-table (`status='held'`), each carrying the full trace — queryable directly,
-via `GET /api/held-emails` ([../api.md](../api.md) §1.21), and in the web
-app's `/held-emails` view.
+table (`status='held'`), each carrying the full trace and the household the
+email was filed into — queryable directly, via `GET /api/held-emails`
+([../api.md](../api.md) §1.21), and in the web app's `/held-emails` view. The
+API and the view show the household worked in only, so a member never sees
+another household's held mail. Querying the table directly as the owner role
+sees every household's; name the one you mean:
 
 ```sql
 SELECT id, created_at, sender, subject, verdict, reason
-FROM held_emails WHERE status = 'held' ORDER BY created_at DESC;
+FROM held_emails WHERE household_id = 1 AND status = 'held' ORDER BY created_at DESC;
 ```
 
 ## 5. What each verdict/reason means, and what to do
@@ -145,10 +148,12 @@ The log line is ephemeral; three durable copies exist:
   email would write a row; and a *held* email never writes one — its trace is
   already durable on `held_emails` (previous bullet). This covers the
   gap the other two can't: an email whose items were **all** filtered produces
-  no document *and* no hold, yet still leaves a queryable row. The last 20
-  rows show on **Settings → Email triage → "Recently skipped items"**
+  no document *and* no hold, yet still leaves a queryable row. The household's
+  last 20 rows show on **Settings → Email triage → "Recently skipped items"**
   (`GET /api/settings/email-triage/recent-skips`) — check there first when an
-  attachment seems to have vanished. The ingest-anyway override writes one
+  attachment seems to have vanished. Each row carries the household the email
+  was filed into (`email_selection_traces.household_id`), and a member sees
+  only their household's. The ingest-anyway override writes one
   too when a hard gate still filtered something. Best-effort: a failed write
   logs a warning and never fails the poll.
 

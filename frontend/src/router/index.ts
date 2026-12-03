@@ -159,9 +159,10 @@ export async function authGuard(to: RouteLocationNormalized) {
   if (!user) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
-  // Admin-only routes are reserved for users holding the admin role; everyone
-  // else is bounced back to the documents dashboard.
-  if (to.meta.adminOnly && !user.is_admin) {
+  // Admin routes are for the operator and for an admin or owner of the
+  // household being worked in (docs/admin.md §1.3); everyone else is bounced
+  // back to the documents dashboard.
+  if (to.meta.adminOnly && !auth.canAdminister) {
     return { name: 'documents' }
   }
   return true

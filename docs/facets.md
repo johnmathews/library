@@ -1,7 +1,7 @@
 # Facet vocabulary
 
-**Status:** active. **Last updated:** 2026-12-03 (§5: `library label-archive` and `library recipients` take `--household`, default 1, and work in that household.) Earlier: 2026-11-21 (§8: the palette is the design system's five `category-*` roles, read at runtime by `chartColour()` in `utils/splitPalette.ts`, so it has five slots, not six — `docs/brand.md`.) Earlier: 2026-09-06 (§2.2: the facet editor autosaves each facet on selection — the **Save labels** button is gone — and a failed save now shows the server's own `detail`. It renders as a `flat` section of the document's metadata panel; the standalone card survives for the spending drill-through.) Earlier: 2026-09-02 (§6 gains a paragraph: the vocabulary is now reachable from Ask (#136) — both tools take a `facets` argument and the archive-context block carries the keys with their allowed values. It also states the scope difference that would otherwise be found the hard way: an Ask filter matches a **document's** labels, where a chart splits on `spend_facts` row labels and can therefore distinguish a split document's lines.) Earlier: 2026-09-01 (§3's key-derivation paragraph now records that `accept_suggestion` transliterates accents rather than dropping them — `Škoda` derives `skoda`, not `koda` — and states explicitly that this changes derivation only, never the accent-sensitive matching rule described earlier in the same section (#113). new §2.2 documents when the per-document editor's draft is kept and when it is replaced: a label fetch that resolves after the owner has already chosen a value no longer clobbers the selection, which used to leave Save disabled permanently with no error shown (#144). Earlier the same day: new §2.1 documents where a facet renders and in what order: the filter bar now offers a facet only once it has two or more values — a one-option select partitions nothing, since every document it can show carries the same value — while the per-document editor still renders every facet, empty ones disabled. Both pickers now sort a facet's values by label rather than by the stored `ordinal`, which is seed-insertion order; the sort is in the components, not in `load_vocabulary`, so the server's canonical order and the LLM labelling prompt are unchanged. Nothing is deleted to hide a facet — §2.1 says why, and §4's 409 is the reason.) Earlier (2026-08-30): (final fix wave: §8's alias-refusal quote corrected — it read "already an alias", a paraphrase that does not appear anywhere in the code; the string `FacetsPanel.vue`'s `saveAlias` actually renders is `Already covered by the alias '<x>' — aliases match case-insensitively.`, and §8 now quotes that verbatim.) Earlier the same day (facet vocabulary panel, Task 11: new §8 documents the `/vocabulary` panel — its three tabs, the target-specific merge preview, the verbatim delete-refusal reason, the validated six-slot palette with null-means-derived colour, and that a new facet carries no documents until `library label-archive` runs; §4's cost table gains a row pointing every operation at the panel; §6 gains a paragraph on `GET /api/facets/label-counts` and how it differs from `/api/facets/counts`. See [api.md](api.md) §1.23.6 for the wire contract. Earlier the same day (spending-view backend, Task 8: new §4.1 documents a value's optional stored `colour` (migration 0037) — null is the normal state and means the client derives a palette slot from the value's `key`; set or cleared through `PATCH /api/facets/{facet_key}/values/{value_key}`, independently of `label`, told apart by presence in the request body rather than by value; a new row in §4's cost table; §6 updated to say `GET /api/facets` carries `colour` and the value-PATCH route edits it. See [charts.md](charts.md) §4 and §11 for the split axis this exists for, and [api.md](api.md) §1.23/§1.8.4.0 for the full wire contract on both the facet-value and sender routes.)) Earlier (2026-08-29): the `category` facet grew 4 values — `vehicle-purchase`, `dining`, `employment`, `equipment-certification` — after a full labelling run over 258 real documents left 8 uncategorised and the model's own suggestion queue named all four; §3's description of value/alias matching corrected to say casefolded (case-insensitive), not exact-match, since `parse_label_response` now casefolds — and corrected again same day after a review caught the first correction overclaiming accent-insensitivity too: casefold does not strip diacritics, so `Škoda` and `Skoda` still do not match one another.) Earlier (2026-08-28): (initial version: the closed-set facet vocabulary that replaces free-form tags for the axes charts and search need — `category`, `scope`, `cost_type`, plus `vehicle`/`property`/`person`, which ship empty. Design: [superpowers/specs/2026-08-28-charts-redesign-design.md](superpowers/specs/2026-08-28-charts-redesign-design.md) §6–7.5, plan: [superpowers/plans/2026-08-28-charts-facet-vocabulary.md](superpowers/plans/2026-08-28-charts-facet-vocabulary.md)).
-**Last verified:** 2026-12-03 — method: partial, scoped to the two `--household` sentences of §5. Read `label_archive`, `recipients_command` and `_run_household` in `src/library/cli.py`; ran `tests/test_entry_point_households.py`, whose `label-archive` tests read the household of the facets it seeds. The rest carries its earlier verifications forward, including the 2026-11-21 palette check of §8.
+**Status:** active. **Last updated:** 2026-12-03 (§5: `label-archive` stops at its household's monthly AI cap and says so. Earlier the same day, §5: `--household`'s default is the instance's first household, no longer its only one). Earlier the same day (§8: creating a facet or a value is a member's; renaming, aliasing, merging and deleting values a household admin's, and the vocabulary panel shows the server's refusal to anyone else). Earlier the same day (§5: re-checked the recipient merge against the new one-recipient-per-user-per-household unique (migration 0053); `merge_recipients` now unlinks the merged-away recipients before the survivor takes their user, and behaves as described). Earlier the same day (§2: the vocabulary is per household: each household has its own facets, values and aliases, a facet key is unique within its household, and a new household is seeded with the shipped vocabulary when it is created; §5: `label-archive` seeds the household it works in.) Earlier the same day (§5: `library label-archive` and `library recipients` take `--household`, default 1, and work in that household.) Earlier: 2026-11-21 (§8: the palette is the design system's five `category-*` roles, read at runtime by `chartColour()` in `utils/splitPalette.ts`, so it has five slots, not six — `docs/brand.md`.) Earlier: 2026-09-06 (§2.2: the facet editor autosaves each facet on selection — the **Save labels** button is gone — and a failed save now shows the server's own `detail`. It renders as a `flat` section of the document's metadata panel; the standalone card survives for the spending drill-through.) Earlier: 2026-09-02 (§6 gains a paragraph: the vocabulary is now reachable from Ask (#136) — both tools take a `facets` argument and the archive-context block carries the keys with their allowed values. It also states the scope difference that would otherwise be found the hard way: an Ask filter matches a **document's** labels, where a chart splits on `spend_facts` row labels and can therefore distinguish a split document's lines.) Earlier: 2026-09-01 (§3's key-derivation paragraph now records that `accept_suggestion` transliterates accents rather than dropping them — `Škoda` derives `skoda`, not `koda` — and states explicitly that this changes derivation only, never the accent-sensitive matching rule described earlier in the same section (#113). new §2.2 documents when the per-document editor's draft is kept and when it is replaced: a label fetch that resolves after the owner has already chosen a value no longer clobbers the selection, which used to leave Save disabled permanently with no error shown (#144). Earlier the same day: new §2.1 documents where a facet renders and in what order: the filter bar now offers a facet only once it has two or more values — a one-option select partitions nothing, since every document it can show carries the same value — while the per-document editor still renders every facet, empty ones disabled. Both pickers now sort a facet's values by label rather than by the stored `ordinal`, which is seed-insertion order; the sort is in the components, not in `load_vocabulary`, so the server's canonical order and the LLM labelling prompt are unchanged. Nothing is deleted to hide a facet — §2.1 says why, and §4's 409 is the reason.) Earlier (2026-08-30): (final fix wave: §8's alias-refusal quote corrected — it read "already an alias", a paraphrase that does not appear anywhere in the code; the string `FacetsPanel.vue`'s `saveAlias` actually renders is `Already covered by the alias '<x>' — aliases match case-insensitively.`, and §8 now quotes that verbatim.) Earlier the same day (facet vocabulary panel, Task 11: new §8 documents the `/vocabulary` panel — its three tabs, the target-specific merge preview, the verbatim delete-refusal reason, the validated six-slot palette with null-means-derived colour, and that a new facet carries no documents until `library label-archive` runs; §4's cost table gains a row pointing every operation at the panel; §6 gains a paragraph on `GET /api/facets/label-counts` and how it differs from `/api/facets/counts`. See [api.md](api.md) §1.23.6 for the wire contract. Earlier the same day (spending-view backend, Task 8: new §4.1 documents a value's optional stored `colour` (migration 0037) — null is the normal state and means the client derives a palette slot from the value's `key`; set or cleared through `PATCH /api/facets/{facet_key}/values/{value_key}`, independently of `label`, told apart by presence in the request body rather than by value; a new row in §4's cost table; §6 updated to say `GET /api/facets` carries `colour` and the value-PATCH route edits it. See [charts.md](charts.md) §4 and §11 for the split axis this exists for, and [api.md](api.md) §1.23/§1.8.4.0 for the full wire contract on both the facet-value and sender routes.)) Earlier (2026-08-29): the `category` facet grew 4 values — `vehicle-purchase`, `dining`, `employment`, `equipment-certification` — after a full labelling run over 258 real documents left 8 uncategorised and the model's own suggestion queue named all four; §3's description of value/alias matching corrected to say casefolded (case-insensitive), not exact-match, since `parse_label_response` now casefolds — and corrected again same day after a review caught the first correction overclaiming accent-insensitivity too: casefold does not strip diacritics, so `Škoda` and `Skoda` still do not match one another.) Earlier (2026-08-28): (initial version: the closed-set facet vocabulary that replaces free-form tags for the axes charts and search need — `category`, `scope`, `cost_type`, plus `vehicle`/`property`/`person`, which ship empty. Design: [superpowers/specs/2026-08-28-charts-redesign-design.md](superpowers/specs/2026-08-28-charts-redesign-design.md) §6–7.5, plan: [superpowers/plans/2026-08-28-charts-facet-vocabulary.md](superpowers/plans/2026-08-28-charts-facet-vocabulary.md)).
+**Last verified:** 2026-12-03 — method: partial, scoped to §5's AI cap paragraph: read `facets/backfill.py` (`run_backfill`) and `cli.py`'s `label-archive`, with `tests/test_facet_backfill.py` passing. Earlier the same day: partial, scoped to §5's `--household` sentence. Read `cli.py`'s `HOUSEHOLD_HELP`; ran `tests/test_entry_point_households.py`. Earlier the same day: partial, scoped to §8's per-role paragraph (read `auth/route_policy.py` and `frontend/src/views/vocabulary/FacetsPanel.vue`; ran `tests/test_route_policy.py` and the full backend suite). The rest carries its earlier verifications forward, including the 2026-11-21 verification (in this file's history).
 **Covers:** src/library/facets/, src/library/api/facets.py, frontend/src/components/facets/
 
 ## 1. What a facet is, and why it is not a tag
@@ -31,11 +31,21 @@ below.
 
 ## 2. The shipped vocabulary
 
-Seeded by `library.facets.seed.seed_vocabulary`, which the `label-archive`
-CLI command runs automatically before it labels anything. Seeding is
-additive and idempotent: it only ever creates a facet or value that is
-missing, so it is safe to run again after adding a facet by hand, and it
-never touches a value an owner has since renamed.
+The vocabulary belongs to a household. Each household has its own facets,
+values and aliases, and a facet key is unique within its household, not
+across the instance: two households can each have a `category` facet with
+different values, and editing one never touches the other. Every read and
+write in `library.facets` names the household it works in, so a household's
+labels, suggestions and counts never include another's.
+
+Seeded by `library.facets.seed.seed_vocabulary`, for one household. A new
+household gets it when it is created: `library.households.seed.seed_household`
+seeds the shipped vocabulary below and the default document kinds. The
+`label-archive` CLI command also runs it, for its household, before it
+labels anything. Seeding is additive and idempotent: it only ever creates a
+facet or value that is missing in that household, so it is safe to run again
+after adding a facet by hand, and it never touches a value an owner has since
+renamed.
 
 | facet | values |
 | --- | --- |
@@ -278,9 +288,15 @@ library label-archive --relabel        # also re-label documents that already ca
 library label-archive --household 2    # seed and label household 2 (default 1)
 ```
 
+Each labelling call is metered against the household's monthly AI cap
+([llm-backends.md §9](llm-backends.md)). Once the cap refuses one, the
+command stops, prints one line naming the cap, the month's spend and the
+date it resets, and counts the documents it did not reach as skipped.
+
 `label-archive` and `recipients` each work in one household, named by
-`--household` (default 1, the only household until more can be created): the
-vocabulary it seeds belongs to that household. An id that is not a household
+`--household` (default 1, the instance's first household): the
+vocabulary `label-archive` seeds, the documents it labels and the recipients
+`recipients` groups and merges all belong to that household. An id that is not a household
 stops the command before it does anything.
 
 Seeds any missing vocabulary rows first (idempotent, see §2), then selects
@@ -369,9 +385,15 @@ rather than a schema migration.
 
 ## 8. The vocabulary panel
 
-`/vocabulary` (sidebar entry above Settings; authenticated, not admin-gated,
-matching `/api/facets/*`) is the client for §4's whole cost table plus the
-suggestion queue from §3. Before this it had none — the CRUD routes, the
+`/vocabulary` (sidebar entry above Settings; open to every member of the
+household, a viewer included) is the client for §4's whole cost table plus the
+suggestion queue from §3. What each control may do follows the household
+role, as `/api/facets/*` does ([admin.md §1.1.3](admin.md)): a member creates
+facets and values, accepts and dismisses suggestions and sets colours on
+senders; renaming, aliasing, merging, deleting and recolouring a value need a
+household admin. The panel shows every control to everyone for now, and a
+control the role cannot use answers with the server's `403`, which names the
+role needed. Before this it had none — the CRUD routes, the
 suggestion-queue routes and the colour routes all shipped and deployed with
 nothing to call them but a script or `/docs`.
 
@@ -380,7 +402,7 @@ Three tabs, local state (no sub-routes):
 - **Facets** — every facet's values: rename, alias, merge, delete, colour,
   and creating a new facet or value.
 - **Senders** — a sender's chart split colour only; renaming, merging or
-  deleting a sender is an admin taxonomy operation with its own panel
+  deleting a sender is a household admin's taxonomy operation with its own panel
   ([admin.md](admin.md)), not this one.
 - **Suggestions** — the pending queue from §3: accept (shows the key it will
   derive before creating it) or dismiss.

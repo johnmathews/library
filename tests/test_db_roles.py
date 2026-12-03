@@ -57,6 +57,18 @@ async def _execute(url: str, statements: Sequence[str]) -> None:
         await engine.dispose()
 
 
+async def _rows_after(url: str, first: str, query: str) -> list[tuple[object, ...]]:
+    """``query``'s rows, read in one transaction after running ``first``."""
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text(first))
+            result = await connection.execute(text(query))
+            return [tuple(row) for row in result.all()]
+    finally:
+        await engine.dispose()
+
+
 def _refused(url: str, statement: str) -> str:
     """Run ``statement`` and return Postgres's refusal; fail if it ran."""
     with pytest.raises(DBAPIError) as caught:
@@ -188,6 +200,12 @@ def test_the_app_role_can_use_the_household_tables(migrated_database_url: str) -
     its sequence as well as on the table.
     """
     app_url = role_url(migrated_database_url, APP_ROLE)
+    # household_settings has row-level security: the app role reads and writes
+    # it only inside the household, as a request in that household does.
+    in_the_household = (
+        "SELECT set_config('app.household_id', CAST((SELECT id FROM households "
+        "WHERE name = 'household-grant-probe') AS text), true)"
+    )
     asyncio.run(
         _execute(
             app_url,
@@ -198,6 +216,7 @@ def test_the_app_role_can_use_the_household_tables(migrated_database_url: str) -
                 "INSERT INTO household_memberships (household_id, user_id, role) "
                 "SELECT h.id, u.id, 'member' FROM households h, users u "
                 "WHERE h.name = 'household-grant-probe' AND u.username = 'household-grant-probe'",
+                in_the_household,
                 "INSERT INTO household_settings (household_id) "
                 "SELECT id FROM households WHERE name = 'household-grant-probe'",
             ],
@@ -205,8 +224,9 @@ def test_the_app_role_can_use_the_household_tables(migrated_database_url: str) -
     )
     try:
         rows = asyncio.run(
-            _rows(
+            _rows_after(
                 app_url,
+                in_the_household,
                 "SELECT h.name, m.role, s.household_id = h.id FROM households h "
                 "JOIN household_memberships m ON m.household_id = h.id "
                 "JOIN household_settings s ON s.household_id = h.id "

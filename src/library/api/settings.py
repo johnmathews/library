@@ -38,6 +38,7 @@ from library.schemas import (
     UserPreferences,
     resolve_preferences,
 )
+from library.tenancy import NoHouseholdError, household_of
 
 router: APIRouter = APIRouter(tags=["settings"])
 
@@ -130,11 +131,13 @@ async def get_email_triage_recent_skips(
     (reason in ``SKIP_TRACE_REASONS``) so the payload stays compact — the
     ingested siblings and body bookkeeping entries stay in the row for a
     deeper dig via the database. Secret-free: sender/subject/filenames only.
+    The household worked in's emails only.
     """
     rows = (
         (
             await db.execute(
                 select(EmailSelectionTrace)
+                .where(EmailSelectionTrace.household_id == household_of(db))
                 .order_by(EmailSelectionTrace.created_at.desc(), EmailSelectionTrace.id.desc())
                 .limit(RECENT_SKIPS_LIMIT)
             )
@@ -326,12 +329,37 @@ _SURFACE_COPY: dict[str, tuple[str, str]] = {
 }
 
 
-async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
-    """Build the LLM backend section for ``user``."""
+async def _llm_backends_payload(
+    db: AsyncSession, user: User, *, instance: bool = False
+) -> LLMBackendsOut:
+    """Build the LLM backend section for ``user``.
+
+    In the household the request works in, ``backend`` is what that household
+    uses. With ``instance`` (the operator's routes) it is what the operator set
+    for the instance, and ``subscription_allowed`` is ``None``.
+
+    How the operator's host is set up (the credential status and its detail,
+    and ``instance_backend``) is shown to the operator only: a household's
+    members learn which backend answers them, nothing more.
+    """
     settings = get_app_settings()
-    resolved = await llm_backends.get_backends(db, settings)
+    household_id: int | None = None
+    if not instance:
+        try:
+            household_id = household_of(db)
+        except NoHouseholdError:
+            household_id = None
+    operator = user.is_operator
+    resolved = await llm_backends.get_backends(db, settings, household_id=household_id)
+    configured = await llm_backends.get_backends(db, settings, household_id=None)
+    allowed = (
+        None if household_id is None else await llm_backends.subscription_allowed(db, household_id)
+    )
     overrides = {row.key for row in await llm_backends.list_overrides(db)}
-    status, detail = await llm_backends.credential_health(settings)
+    status: str | None = None
+    detail: str | None = None
+    if operator:
+        status, detail = await llm_backends.credential_health(settings)
 
     surfaces = []
     for surface, backend in resolved.items():
@@ -342,6 +370,7 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
                 label=label,
                 description=description,
                 backend=backend,
+                instance_backend=configured[surface] if operator else None,
                 default=llm_backends.config_default(surface, settings),
                 overridden=f"llm_backend.{surface}" in overrides,
                 model=getattr(settings, llm_backends.SURFACE_MODELS[surface]),
@@ -353,7 +382,8 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
         credentials_status=status,
         credentials_detail=detail,
         api_key_configured=settings.anthropic_api_key is not None,
-        editable=user.is_admin,
+        editable=user.is_operator,
+        subscription_allowed=allowed,
     )
 
 
@@ -369,17 +399,38 @@ async def get_llm_backends(
     """Readable by any signed-in user — it explains why Ask behaves as it does.
 
     Secret-free: reports whether an API key is configured, never the key, and
-    the credential status without the tokens behind it. Writing is admin-only
-    (see the PUT below), which ``editable`` tells the client so it can render
-    the controls read-only rather than let a non-admin discover it via a 403.
+    the credential status without the tokens behind it. Writing is the
+    operator's (the route policy gates the PUT and DELETE below), which
+    ``editable`` tells the client so it can render the controls read-only
+    rather than let anyone else discover it via a 403.
     """
     return await _llm_backends_payload(db, user)
+
+
+@router.get(
+    "/admin/llm-backends",
+    response_model=LLMBackendsOut,
+    summary="Which LLM backend each surface uses, for the operator",
+)
+async def get_llm_backends_for_operator(
+    db: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
+) -> LLMBackendsOut:
+    """The instance's backends, for the operator's Admin view.
+
+    ``GET /api/settings/llm-backends`` is a household's read, so an operator
+    who works in no household is refused it; this one reaches them
+    (``household_for_route``). Wherever the operator works, ``backend`` here is
+    the instance's, the value the Admin view's controls change, and
+    ``subscription_allowed`` is ``None``.
+    """
+    return await _llm_backends_payload(db, user, instance=True)
 
 
 @router.put(
     "/settings/llm-backends/{surface}",
     response_model=LLMBackendsOut,
-    summary="Set one surface's LLM backend (admin only)",
+    summary="Set one surface's LLM backend",
 )
 async def put_llm_backend(
     surface: str,
@@ -390,15 +441,10 @@ async def put_llm_backend(
     """Switch a surface between the metered API and the Claude subscription.
 
     Takes effect on the next request — no restart. The backend is validated
-    before it is stored, so an admin who enables the subscription without
+    before it is stored, so an operator who enables the subscription without
     provisioning credentials is told at the moment they try, rather than the
     next person to ask a question discovering it as a failed query.
     """
-    if not user.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only an admin can change the LLM backend.",
-        )
     try:
         await llm_backends.set_backend(
             db, surface, payload.backend, get_app_settings(), user_id=user.id
@@ -409,13 +455,13 @@ async def put_llm_backend(
         # 409, not 400: the request is well-formed and the value is legal — the
         # server just isn't in a state where it can be honoured yet.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return await _llm_backends_payload(db, user)
+    return await _llm_backends_payload(db, user, instance=True)
 
 
 @router.delete(
     "/settings/llm-backends/{surface}",
     response_model=LLMBackendsOut,
-    summary="Revert one surface to the deployed default (admin only)",
+    summary="Revert one surface to the deployed default",
 )
 async def delete_llm_backend(
     surface: str,
@@ -423,13 +469,8 @@ async def delete_llm_backend(
     user: Annotated[User, Depends(current_user)],
 ) -> LLMBackendsOut:
     """Drop the override so the surface follows the environment again."""
-    if not user.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only an admin can change the LLM backend.",
-        )
     try:
         await llm_backends.clear_backend(db, surface)
     except llm_backends.UnknownSurfaceError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return await _llm_backends_payload(db, user)
+    return await _llm_backends_payload(db, user, instance=True)

@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -52,7 +52,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 #: suite tests the Postgres and pgvector builds a deployment gets.
 #: tests/test_db_roles.py checks the two stay equal.
 POSTGRES_IMAGE: str = (
-    "pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0"
+    "pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8"
 )
 
 #: The runtime roles migration 0045 creates without a login, and the passwords
@@ -270,10 +270,18 @@ class AuthUser:
 
 
 @pytest.fixture
-def app() -> Iterator[FastAPI]:
-    """A fresh application instance (job queue swapped for an in-memory one)."""
+def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """A fresh application instance (job queue swapped for an in-memory one).
+
+    It has no database: the default URL's host, ``db``, does not resolve.
+    ``LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`` lets its lifespan start anyway,
+    where the role check would otherwise refuse (docs/deployment.md §1.1.3).
+    """
+    monkeypatch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
+    get_settings.cache_clear()
     with job_app.replace_connector(InMemoryConnector()):
         yield create_app()
+    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -571,23 +579,21 @@ def api_app(
 
 
 @pytest.fixture
-async def worker_database(
+async def runtime_engines(
     app_database_url: str,
     system_database_url: str,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[None]:
-    """Point the process-wide engines at the test database, as the worker has them.
+    """Point the process-wide engines at the test database, as the runtime has them.
 
-    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
-    not through an injected factory. With this fixture those connect as
-    ``library_app``, and the system sessions as ``library_system``, as they do
-    in a compose deployment. ``data_dir`` is ``tmp_path``. The engines are
-    disposed on both sides: asyncpg connections belong to the test's own loop.
+    Code that opens its own sessions through ``library.db`` and
+    ``library.tenancy`` (a task, the AI spend ledger) then connects as
+    ``library_app``, and its system sessions as ``library_system``, as in a
+    compose deployment. The engines are disposed on both sides: asyncpg
+    connections belong to the test's own loop. Leaves ``data_dir`` alone.
     """
     monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
     monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
-    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     await dispose_engine()
     yield
@@ -596,8 +602,47 @@ async def worker_database(
 
 
 @pytest.fixture
+async def worker_database(
+    runtime_engines: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """The process-wide engines on the test database (``runtime_engines``), as the worker has them.
+
+    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
+    not through an injected factory. ``data_dir`` is ``tmp_path``.
+    """
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def seed_new_household(database_url: str, household_id: int) -> None:
+    """Give ``household_id`` what a new household starts with, as the owner.
+
+    ``households.seed.seed_household``: the default kinds and the facet
+    vocabulary. On the owner's connection, which row-level security does not
+    bind, and with no household set, so the seed must name the household
+    itself.
+    """
+    from library.households.seed import seed_household
+
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            await seed_household(session, household_id)
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
 def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
-    """A second household, inserted as the owner and removed again after the test.
+    """A second household, inserted and seeded as the owner, removed again after the test.
+
+    Seeded as a new household is (``seed_new_household``): the same default
+    kinds and facet vocabulary household 1 has, so the two share every kind
+    slug and facet key.
 
     ``households`` is never truncated between tests (household 1 must
     survive), so this fixture deletes the household's own rows, children
@@ -611,6 +656,7 @@ def second_household(api_database_url: str, _api_truncate_connection: Any) -> It
     assert row is not None
     household_id = int(row[0])
     assert household_id != 1
+    asyncio.run(seed_new_household(api_database_url, household_id))
     yield household_id
     tenant = [
         table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES
@@ -619,6 +665,79 @@ def second_household(api_database_url: str, _api_truncate_connection: Any) -> It
         for table in tenant:
             cursor.execute(f"DELETE FROM {table} WHERE household_id = %s", (household_id,))
         cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
+
+
+def delete_households(connection: Any, household_ids: Sequence[int]) -> None:
+    """Delete these households and every row of theirs, children first, as the owner."""
+    if not household_ids:
+        return
+    ids = list(household_ids)
+    tenant = [
+        table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES
+    ]
+    with connection.cursor() as cursor:
+        for table in tenant:
+            cursor.execute(f"DELETE FROM {table} WHERE household_id = ANY(%s)", (ids,))
+        cursor.execute("DELETE FROM households WHERE id = ANY(%s)", (ids,))
+
+
+@pytest.fixture
+def created_households(api_database_url: str, _api_truncate_connection: Any) -> Iterator[None]:
+    """Households the test creates through the app or the CLI are gone after it.
+
+    ``households`` is never truncated (household 1 must survive), and a new
+    household's seeded kinds and recipients sit in tables that are not either.
+    So every household newer than the newest one at the start is deleted with
+    its rows, as ``second_household`` deletes its own.
+    """
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("SELECT coalesce(max(id), 1) FROM households")
+        row = cursor.fetchone()
+    baseline = int(row[0]) if row else 1
+    yield
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM households WHERE id > %s AND id <> 1", (baseline,))
+        created = [int(found[0]) for found in cursor.fetchall()]
+    delete_households(_api_truncate_connection, created)
+
+
+@pytest.fixture
+def cleanup_households(_api_truncate_connection: Any) -> Iterator[list[int]]:
+    """Households the test appends here are deleted with their rows after it, if any remain.
+
+    For a test that makes households as the owner, or erases some (an erased
+    one is simply gone). Household 1 is never deleted.
+    """
+    created: list[int] = []
+    yield created
+    delete_households(_api_truncate_connection, [h for h in created if h != 1])
+
+
+#: Opens a browser client signed in as the user (``None``: signed out).
+OpenClient = Callable[["AuthUser | None"], TestClient]
+
+
+@pytest.fixture
+def client_for(api_app: FastAPI, app_database_url: str) -> Iterator[OpenClient]:
+    """Opens a browser client signed in as the user (``None``: signed out); closed after.
+
+    Deferred jobs land in the test database's ``procrastinate_jobs``.
+    """
+    opened: list[TestClient] = []
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
+
+    def open_client(user: "AuthUser | None") -> TestClient:
+        client = TestClient(api_app)
+        client.__enter__()
+        opened.append(client)
+        if user is not None:
+            login(client, user)
+        return client
+
+    with job_app.replace_connector(connector):
+        yield open_client
+        for client in opened:
+            client.__exit__(None, None, None)
 
 
 @pytest.fixture
@@ -1175,7 +1294,7 @@ class _StubMessages:
 
 
 class StubAnthropic:
-    """Stands in for ``AsyncAnthropic`` in ``library.charts.draft``.
+    """Stands in for the Anthropic client ``library.charts.draft`` gets through metering.
 
     Is both the *class* (called with ``api_key=``), the async context manager it
     yields, and the client — so the production path under test is the real one,
@@ -1228,15 +1347,17 @@ class StubAnthropic:
 def stub_anthropic(monkeypatch: pytest.MonkeyPatch) -> StubAnthropic:
     """A stubbed Anthropic client for ``library.charts.draft``.
 
-    Patched over the module's ``AsyncAnthropic`` name (not passed in as an
-    argument) so the test drives ``draft_rule``'s real two-argument signature,
+    Patched over ``metering.new_anthropic_client``, the one place a client is
+    built (not passed in as an argument), so the test drives ``draft_rule``'s
+    real two-argument signature and the real metering around the call,
     and over ``get_settings`` so the key branch is satisfied without an env var.
     """
     from library.charts import draft as draft_module
     from library.config import Settings
+    from library.llm import metering
 
     stub = StubAnthropic()
-    monkeypatch.setattr(draft_module, "AsyncAnthropic", stub)
+    monkeypatch.setattr(metering, "new_anthropic_client", stub)
     monkeypatch.setattr(
         draft_module, "get_settings", lambda: Settings(anthropic_api_key="stub-key")
     )

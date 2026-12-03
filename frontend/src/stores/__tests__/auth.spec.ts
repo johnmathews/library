@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { useAuthStore, type User } from '../auth'
+import { useAuthStore, type HouseholdRole, type User } from '../auth'
 
 const me: User = {
   id: 1,
@@ -111,25 +111,74 @@ describe('useAuthStore', () => {
     expect(store.dashboardFields).toEqual(['kind', 'tags'])
   })
 
-  it('isAdmin is false when no user is loaded', () => {
+  it('grants nothing when no user is loaded', () => {
     const store = useAuthStore()
-    expect(store.isAdmin).toBe(false)
+    expect(store.isOperator).toBe(false)
+    expect(store.householdRole).toBeNull()
+    expect(store.isHouseholdAdmin).toBe(false)
+    expect(store.canWrite).toBe(false)
+    expect(store.canAdminister).toBe(false)
   })
 
-  it('isAdmin reflects the loaded user flag', async () => {
-    const admin: User = {
+  function withRole(role: HouseholdRole | null, operator = false): User {
+    return {
+      id: 2,
+      username: 'root',
+      display_name: 'Root',
+      is_operator: operator,
+      is_admin: operator,
+      active_household: role === null ? null : { id: 1, name: 'Home', role },
+      preferences: { dashboard_fields: [] },
+    }
+  }
+
+  it.each([
+    ['viewer', false, false, false],
+    ['member', true, false, false],
+    ['admin', true, true, true],
+    ['owner', true, true, true],
+  ] as const)(
+    'a %s may write: %s, is a household admin: %s, may administer: %s',
+    async (role, canWrite, isHouseholdAdmin, canAdminister) => {
+      fetchMock.mockResolvedValue(jsonResponse(withRole(role)))
+      const store = useAuthStore()
+
+      await store.ensureLoaded()
+
+      expect(store.householdRole).toBe(role)
+      expect(store.canWrite).toBe(canWrite)
+      expect(store.isHouseholdAdmin).toBe(isHouseholdAdmin)
+      expect(store.canAdminister).toBe(canAdminister)
+      expect(store.isOperator).toBe(false)
+    },
+  )
+
+  it('the operator administers without a household role', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(withRole(null, true)))
+    const store = useAuthStore()
+
+    await store.ensureLoaded()
+
+    expect(store.isOperator).toBe(true)
+    expect(store.canAdminister).toBe(true)
+    expect(store.isHouseholdAdmin).toBe(false)
+    expect(store.canWrite).toBe(false)
+  })
+
+  it('reads the operator from is_admin when is_operator is absent', async () => {
+    const older: User = {
       id: 2,
       username: 'root',
       display_name: 'Root',
       is_admin: true,
       preferences: { dashboard_fields: [] },
     }
-    fetchMock.mockResolvedValue(jsonResponse(admin))
+    fetchMock.mockResolvedValue(jsonResponse(older))
     const store = useAuthStore()
 
     await store.ensureLoaded()
 
-    expect(store.isAdmin).toBe(true)
+    expect(store.isOperator).toBe(true)
   })
 
   it('applyPreferences updates the field set', async () => {

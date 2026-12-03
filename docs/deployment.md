@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`; new §1.1.2: `LIBRARY_CONSUME_HOUSEHOLD_ID` and `LIBRARY_EMAIL_HOUSEHOLD_ID`; a troubleshooting entry for a consume folder that is not watched). Earlier the same day, §1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the two role rows of §1.1.1, §1.1.2 and the consume-household troubleshooting entry. Read `_run_system` and `_run_household` in `cli.py`, the household checks in `consume.py` and `email_ingest.py`, and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, whose CLI tests read `current_user` of each session, each test seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2 step 3: household 1's $50 cap from migration 0060; the db image pin follows the one running live. Earlier the same day: §1.7.6: a malformed key's start-up error leaves the value out. Earlier the same day: new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the cap bullet of §1.2 step 3 read against migration 0060, with its tests run. Earlier the same day: partial, the malformed-key bullet of §1.7.6 read against `Settings.model_config` in `config.py`, with `tests/test_secret_box.py` run, its new test seen red first. Earlier the same day: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -35,7 +35,8 @@ restart policies, healthchecks and memory limits are already in it):
 
 One image serves api and worker; the frontend is compiled into it (see
 1.3). Three named volumes hold all state: `pgdata` (Postgres),
-`library_data` (`/data`: content-addressed originals + derived artifacts),
+`library_data` (`/data`: each household's content-addressed originals and
+derived artifacts, under `/data/households/<h>/`),
 and `embedder_cache` (the downloaded bge-m3 model). Memory limits in the
 compose file (api 512m, worker 2g for OCR peaks, db 1g, embedder 6g for
 bge-m3 — a large batch OOM-kills it below that) total ~9.5 GB: **size the
@@ -102,11 +103,59 @@ and worker. A deployment that wants the owner's password kept from them
 sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
 `environment:` instead.
 
-**Without the new settings nothing changes.** A deployment that sets only
-`LIBRARY_DATABASE_URL` runs migrations, the api, the worker and the system
-URL as that one role, exactly as before. The live instance runs this way
-until its templates change (§1.7.2 point 6). `/healthz` reports which kind
-of role the api connected as (§1.4.1).
+**Both URLs are required.** A deployment that sets only
+`LIBRARY_DATABASE_URL` runs the api, the worker and the system URL as that
+one role, and the api and the worker refuse to start that way: one role
+cannot both be bound by row-level security and bypass it (§1.1.3). Set
+`LIBRARY_DATABASE_URL` to `library_app` and `LIBRARY_SYSTEM_DATABASE_URL`
+to `library_system`. Migrations still fall back to `LIBRARY_DATABASE_URL`
+when `LIBRARY_MIGRATE_DATABASE_URL` is unset, which works only if that is
+the owner. `/healthz` reports which kind of role the api connected as
+(§1.4.1).
+
+### 1.1.3 The database role check at startup
+
+Every household table has row-level security
+([architecture.md §1.5.3](architecture.md)), and it binds only a role that is
+neither a superuser nor `BYPASSRLS`. So the api and the worker check both
+roles once, at startup, before serving a request or taking a job:
+
+| URL | Must be | If not |
+|-----|---------|---------|
+| `LIBRARY_DATABASE_URL` | not a superuser, not `BYPASSRLS` | every request would see every household's data |
+| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset) | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
+
+If either is wrong, or the database cannot be reached within 5 seconds to
+ask, the process logs why and exits instead of starting. The message names
+the variable to change, for example:
+
+```text
+Library cannot start: LIBRARY_DATABASE_URL connects as a superuser. Row-level
+security does not apply to a superuser, so every household would see every
+other household's documents. Point LIBRARY_DATABASE_URL at the library_app
+role (docs/deployment.md §1.1.1, §1.1.3).
+```
+
+Under compose, `restart: unless-stopped` then restarts the container, and
+it starts as soon as the URLs are right and the database answers.
+
+The operator's CLI commands that work across households (`library user ...`,
+`library household ...` and the others that run on the system role) run on
+the system URL, and check it the same way before they touch anything: on a role
+without `BYPASSRLS` they stop with the same message, instead of finding no
+household and doing nothing.
+
+**Before upgrading an instance that still runs as the owner**, give it the
+two roles first (§1.1.1, and §1.7.2 point 6 for the live instance): set
+both URLs, deploy, and confirm `/healthz` reports
+`"db_role":{"super":false,"bypassrls":false}`. Only then deploy the image
+that brings row-level security. An image with row-level security on an
+instance still connecting as `library` will not start.
+
+**Development only:** `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK=true` turns the
+refusal into a warning, for a local `make dev` against one database role.
+Never set it in a deployment. With it, an app connecting as a superuser
+sees every household's data and logs only a warning.
 
 ### 1.1.2 Which household the folder and the mailbox file into
 
@@ -117,8 +166,8 @@ The consume folder and the email mailbox each file into one household:
 | `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
 | `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker` |
 
-Household 1 is the only household until more can be created, so a
-deployment leaves both unset. Two settings rather than one because the two
+Household 1 is the instance's first household, and a deployment with one
+household leaves both unset. Two settings rather than one because the two
 channels are independent: the folder and the mailbox may belong to
 different households, and the mailbox will route by address later, which
 retires its setting alone. An id that is not a household stops the
@@ -152,6 +201,15 @@ instead, also default 1.
    Edit `.env`. The minimum for a useful production instance:
    - `LIBRARY_ANTHROPIC_API_KEY` — without it everything works except
      Claude metadata extraction (documents stay searchable by OCR text).
+     Set an organisation spend limit for the key in the Anthropic Console too,
+     as a backstop to the caps below.
+   - `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` — each household's AI spend cap
+     per calendar month (UTC), for a household whose own cap the operator has
+     not set (`PATCH /api/admin/households/{id}/ai-cap`). Household 1 gets its
+     own cap of $50 at the upgrade (migration 0060), unless it already has one. Every model call
+     counts, on either LLM backend
+     ([llm-backends.md §9](llm-backends.md)). Set it very high to turn the
+     caps off.
    - Leave `LIBRARY_COOKIE_SECURE=true` and plan for HTTPS (1.5); set it
      to `false` only while testing over plain HTTP.
 
@@ -315,10 +373,11 @@ curl -s https://library.<host>/healthz
 ```
 
 `db_role` says whether the role the api connects as is a superuser or has
-`BYPASSRLS` (§1.1.1). The api reads it once, at startup, and logs a
-warning when either is true. It is `null` when the database could not be
-reached at startup. It does not change `status`: an owner connection still
-serves every request.
+`BYPASSRLS` (§1.1.1). The api reads it once, at startup, and does not start
+when either is true (§1.1.3), so a running api reports
+`{"super":false,"bypassrls":false}`. Anything else, or `null` (the database
+could not be reached at startup), means the check was turned off with
+`LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`, which a deployment must never set.
 
 `git_sha` is the `GIT_SHA` build-arg CI bakes in (`ENV LIBRARY_GIT_SHA` →
 `Settings.git_sha`); it is `null` on a locally-built/dev image. To confirm the
@@ -508,10 +567,15 @@ docker compose up -d
 The dump carries the grants to `library_app` and `library_system`
 (§1.1.1), and `pg_restore` reports an error for each grant whose role is
 missing. Bringing the stack up first, as above, runs `db-roles`, which
-creates both roles before the restore.
+creates both roles before the restore. It also carries the owner of
+`documents_matching`, the function full-text search runs through
+([architecture.md §1.5.3](architecture.md)). Restored without
+`library_system`, that function would stay owned by whoever ran the
+restore; check `\df+ documents_matching` names `library_system` as owner.
 
-Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only
-`originals/` and the database are irreplaceable.
+Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
+originals (`households/<h>/originals/`, and the legacy `originals/` until it
+is adopted, §1.7.4) and the database are irreplaceable.
 
 ## 1.7 Upgrades
 
@@ -646,12 +710,11 @@ image; proxmox-setup owns how it is run. Concrete details:
    migration twice on 2026-11-06. See the focused
    [deploy runbook](runbooks/deploy.md). The root disk is only 16G, and each
    deploy's leftover image is 1.4GB.
-6. **Database roles.** The live services still connect as the owner,
-   `library`, until the `document_library_lxc` role's templates change.
-   The image runs either way (§1.1.1): migration `0045` creates
-   `library_app` and `library_system` without a login and grants them, and
-   nothing reads the new settings unless they are set. The switch, in the
-   role:
+6. **Database roles.** The live services must connect as `library_app`
+   and `library_system` before an image with row-level security deploys:
+   that image refuses to start as the owner, `library` (§1.1.3). Migration
+   `0045` creates both roles without a login and grants them. The switch,
+   in the `document_library_lxc` role:
    1. give both roles a login and a password, once, as the owner:
       `ALTER ROLE library_app LOGIN PASSWORD '…'` and
       `ALTER ROLE library_system LOGIN PASSWORD '…'` (the same statements
@@ -663,9 +726,31 @@ image; proxmox-setup owns how it is run. Concrete details:
    3. set `LIBRARY_MIGRATE_DATABASE_URL` to the owner URL for
       `library-migrate`, which the WUD deploy script and
       `scripts/deploy.sh --deploy` both run;
-   4. after the deploy, `/healthz` reports `"db_role":{"super":false,…}`.
+   4. after the deploy, `/healthz` reports
+      `"db_role":{"super":false,"bypassrls":false}`. Do not deploy the
+      row-level security image until it does.
 
-   Point `LIBRARY_DATABASE_URL` back at `library` to undo it.
+   Pointing `LIBRARY_DATABASE_URL` back at `library` undoes it only on an
+   image without row-level security. On one with it, roll the image back
+   first: stop WUD, run the migration's downgrade as the owner, and deploy
+   the previous image.
+7. **After the per-household storage image deploys** (the one with
+   migration `0050`), move the file store into household 1's root, on the
+   host, as §1.7.4 describes:
+
+   ```console
+   ssh library
+   docker exec library-webserver library storage adopt-legacy --check   # counts the legacy files, exits 1
+   docker exec library-webserver library storage adopt-legacy           # moves them
+   docker exec library-webserver library storage adopt-legacy --check   # exits 0: none left
+   ```
+
+   `/data` is the `data/` directory of the TrueNAS NFS dataset, and
+   `/data/households/` is created inside it, so the move is a rename within
+   one NFS mount: no file is copied. If `households/` were ever mounted from
+   somewhere else, the command refuses before moving anything (§1.7.4).
+   Until it has run, the app reads household 1's files from the old paths,
+   so nothing is missing in the meantime.
 
 ### 1.7.3 Dependency security updates
 
@@ -689,6 +774,119 @@ weekly version PRs.
    held on 1.28.1 ([MCP §1.2](mcp.md)), and the dev-only minimatch alert is
    dismissed until eslint accepts minimatch 11.
 
+### 1.7.4 Moving the file store into household 1's root
+
+Files are stored per household, under `/data/households/<h>/`
+([architecture.md §1.3.2](architecture.md)). A store from before that keeps
+its files at `/data/originals/` and `/data/derived/`, and they are all
+household 1's. The app reads them there as a fallback, so an upgrade needs
+no downtime, but the fallback goes in a later release. Move them once, after
+the upgrade:
+
+```console
+docker compose exec api library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
+docker compose exec api library storage adopt-legacy           # move them into /data/households/1/
+docker compose exec api library storage adopt-legacy --check   # exit 0
+```
+
+- **It renames, it never copies.** Each file moves to the same relative path
+  under `/data/households/1/` (`originals/ab/cd/<sha>` becomes
+  `households/1/originals/ab/cd/<sha>`). That needs the source and the
+  destination on one filesystem: the command compares the two directories'
+  devices first and refuses, changing nothing, when they differ. Mount
+  `/data` as one volume, with `households/` inside it.
+- **It is safe to stop and run again.** Each file is moved on its own, by a
+  hard link at the new path and then removing the old name, so an
+  interruption leaves every file at one path or both, never neither. A
+  second run finishes the work; a run with nothing left to move does
+  nothing.
+- **It never replaces a file.** When the destination already has a file,
+  the two are compared by SHA-256. The same bytes: the legacy copy is
+  removed. Different bytes: the command reports a conflict, leaves both
+  files, carries on with the rest and exits 1, and `--check` keeps failing.
+  A conflict means the app wrote that path after the upgrade (a note edited,
+  a thumbnail regenerated), so the file at the new path is the current one.
+  Look at both, delete the legacy file, and run the command again.
+- **It needs no database.** It moves files and reads only `LIBRARY_DATA_DIR`,
+  so it runs with the database down too. Every legacy file is household 1's,
+  because no other household could hold a document before the per-household
+  roots existed.
+
+**Rolling back.** The image before the per-household roots reads only the
+legacy paths. Before deploying it, move household 1's files back with the
+same command run backwards:
+
+```console
+docker compose exec api library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
+docker compose exec api library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
+```
+
+`--reverse` follows the same rules (same device, one file at a time, no file
+replaced) and moves every file of household 1's root, including those
+written since the upgrade. Files of any other household are not moved and
+are reported: the legacy layout has no place for them, and the older image
+could not serve them anyway. Migration `0050`'s downgrade recreates the
+instance-wide uniques, which fails once two households hold the same file,
+paperless id or open Message-ID; past that point, roll back by restoring a
+backup.
+
+### 1.7.5 Household exports, erasure and reset on the host
+
+- **Exports** are zip files under `/data/households/<h>/exports/`, inside the
+  `/data` volume, so the volume backup (§1.6) carries them while they live.
+  The worker writes them, the api serves them. A daily job removes each one
+  seven days after it finished, and any whose database row is gone.
+- **Erasure** removes `/data/households/<h>/` and nothing else
+  ([admin.md §1.1.5](admin.md)). Backups and snapshots taken before it still
+  hold the household's files and rows until they expire: an erasure
+  requested for privacy reasons is complete only once the oldest backup
+  holding it is gone, so keep backup retention as short as recovery allows.
+  Each erasure logs one line, `household erased: household_id=<h> ...`, with
+  counts and no names, in the worker's log.
+- **Household 1** cannot be erased while files remain in the legacy layout
+  (§1.7.4): run `library storage adopt-legacy` first. Reset does not need
+  that: it removes each reset document's files wherever they are.
+- **Reset** of a demonstration household runs on the host, through the
+  system role like the other operator commands:
+
+  ```console
+  docker compose exec api library household reset --household 7 --confirm "Example household"
+  ```
+
+  It refuses while one of the household's jobs is running; run it again
+  when the worker is idle.
+
+### 1.7.6 The secret key
+
+`LIBRARY_SECRET_KEY` encrypts the secrets Library keeps for a household:
+today, its PDF passwords. Make one once and keep it with the other secrets
+(the vault behind the `.env`):
+
+```console
+docker compose exec api library secret-key
+```
+
+The api and the worker both read it. The database holds only ciphertext, so
+a dump or a backup alone does not give the passwords away; keep the key out
+of the backups of the database it protects.
+
+- **Unset:** Library starts, every household's list stays empty
+  (`PUT /api/household/pdf-passwords` answers `503`), and ingest still tries
+  `LIBRARY_PDF_UNLOCK_PASSWORDS` for household 1.
+- **Malformed** (not 32 URL-safe base64 bytes): Library refuses to start,
+  naming `LIBRARY_SECRET_KEY`. The error leaves the value out (no setting's
+  value appears in a start-up error), so a mistyped key never reaches the log.
+- **Changed:** the passwords stored under the old key no longer decrypt.
+  Ingest logs "a stored secret was not read" and tries the rest; nothing
+  fails. `library household import-pdf-passwords` refuses to rewrite such a
+  list. To rotate the key, each household admin sets the list again after
+  the new key is in place (the old key cannot be used alongside the new
+  one).
+
+Upgrading to the release with per-household passwords: set the key, deploy,
+then run `library household import-pdf-passwords --household 1` and remove
+`LIBRARY_PDF_UNLOCK_PASSWORDS` from the `.env`.
+
 ## 1.8 Troubleshooting
 
 - **Document stuck in `received`/`ocr`** — check the queue:
@@ -705,16 +903,20 @@ weekly version PRs.
   benchmark are in [ingestion.md](ingestion.md) and
   [benchmarks/260610-ocr-benchmark.md](benchmarks/260610-ocr-benchmark.md).
 - **Password-protected PDF failed** — an encrypted PDF whose password is
-  not in `LIBRARY_PDF_UNLOCK_PASSWORDS` (**empty by default**, so out of the
-  box every encrypted PDF fails this way) fails at OCR. Add
-  the password to that setting; new uploads unlock at ingest, and existing
+  not in its household's PDF passwords (none by default, so out of the box
+  every encrypted PDF fails this way) fails at OCR. A household admin adds
+  the password (`PUT /api/household/pdf-passwords`, which needs
+  `LIBRARY_SECRET_KEY`, §1.7.6); new uploads unlock at ingest, and existing
   failures are unlocked in place by `library sweep-encrypted` (dry-run
   first — [ingestion.md](ingestion.md), "Unlocking encrypted PDFs").
 - **Extraction skipped** — the document's audit trail says why:
   `missing_api_key` (set `LIBRARY_ANTHROPIC_API_KEY`), `disabled`
   (`LIBRARY_EXTRACTION_ENABLED`), `budget` (raise
   `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next UTC day),
-  `input_unusable`/`file_too_large`. Re-run per document with
+  `household_budget` (the household's monthly AI cap is used up: raise it with
+  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
+  daily budget backfill re-queues the document once the household is under
+  its cap), `input_unusable`/`file_too_large`. Re-run per document with
   `POST /api/documents/{id}/extract` (or the detail page's button).
 - **Cannot log in over plain HTTP** — the browser is dropping the
   `Secure` session cookie. Use HTTPS (1.5) or set
@@ -732,6 +934,13 @@ weekly version PRs.
 - **Healthcheck failing on `worker`** — almost always the database
   connection (the check is exactly "import + connect"): check `db`
   health and `LIBRARY_DATABASE_URL` in `.env`.
+- **api or worker exits at startup with `Library cannot start:`** — the
+  database role check refused the configured roles (§1.1.3). The line names
+  the variable: `LIBRARY_DATABASE_URL` connects as a superuser or a
+  `BYPASSRLS` role, or `LIBRARY_SYSTEM_DATABASE_URL` (or, when it is unset,
+  `LIBRARY_DATABASE_URL`) connects as a role without `BYPASSRLS`, or the
+  database did not answer within 5 seconds. Fix the URL in `.env`, or bring
+  the database up, and the container starts on its next restart.
 - **`password authentication failed for user "library_app"` or `role
   "library_app" is not permitted to log in`** — the role has no login or a
   different password from the one in the URL. Check that `db-roles` exited

@@ -84,7 +84,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from anthropic import AsyncAnthropic
 from imap_tools import AND, H, MailBox, MailMessage
 from PIL import Image
 from sqlalchemy import select
@@ -100,6 +99,7 @@ from library.ingest import (
     detect_mime,
     ingest_file,
 )
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client
 from library.markdown.html import html_to_markdown
 from library.models import (
     DocumentSource,
@@ -107,6 +107,7 @@ from library.models import (
     HeldEmail,
     HeldEmailStatus,
     Household,
+    HouseholdMembership,
     IngestionEvent,
     User,
 )
@@ -114,7 +115,7 @@ from library.notifications import (
     dispatch_attachments_dropped_notification,
     dispatch_email_held_notification,
 )
-from library.tenancy import household_context
+from library.tenancy import get_in_household, household_context, household_of
 
 logger = logging.getLogger(__name__)
 
@@ -1575,22 +1576,41 @@ def poll_mailbox(
 
 
 async def resolve_sender_owner(
-    session: AsyncSession, sender: str | None, *, default_owner_username: str | None = None
+    session: AsyncSession,
+    sender: str | None,
+    *,
+    household_id: int | None = None,
+    default_owner_username: str | None = None,
 ) -> int | None:
-    """Resolve an email sender address to the owning user's id.
+    """Resolve an email sender to the id of the member of the message's household who owns it.
 
-    Matches the (lowercased) sender against any user's
-    ``preferences.notifications.email_forward_addresses`` (via the shared
-    ``match_user_by_email`` helper); on no match, falls back to
-    ``default_owner_username`` (if configured); otherwise ``None`` (the document
-    stays unowned, as before this feature).
+    ``household_id`` is the household the message is filed into, else the
+    one the session works in. Deciding it is the caller's job, done before
+    this: today the poll files every message into the household
+    ``LIBRARY_EMAIL_HOUSEHOLD_ID`` names, and ingest-anyway into the held
+    row's. Ownership looks only there.
+
+    Matches the (lowercased) sender against the members' forwarding addresses
+    (``preferences.notifications.email_forward_addresses``, via the shared
+    ``match_user_by_email`` helper, lowest id first); on no match, falls back
+    to ``default_owner_username`` (if configured) when that user is a member
+    of the household; otherwise ``None`` (the document stays unowned, as
+    before this feature). A user who is not a member never owns the message.
     """
-    user_id = await match_user_by_email(session, sender or "")
+    household = household_of(session) if household_id is None else household_id
+    user_id = await match_user_by_email(session, sender or "", household_id=household)
     if user_id is not None:
         return user_id
     if default_owner_username:
         return (
-            await session.execute(select(User.id).where(User.username == default_owner_username))
+            await session.execute(
+                select(User.id)
+                .join(HouseholdMembership, HouseholdMembership.user_id == User.id)
+                .where(
+                    User.username == default_owner_username,
+                    HouseholdMembership.household_id == household,
+                )
+            )
         ).scalar_one_or_none()
     return None
 
@@ -1599,8 +1619,15 @@ async def _ingest_candidate(
     session_factory: async_sessionmaker[AsyncSession],
     candidate: IngestCandidate,
     *,
+    household_id: int,
     default_owner_username: str | None = None,
 ) -> IngestResult:
+    """File one candidate into ``household_id``, owned by the sender's member there.
+
+    The caller runs this inside ``household_id`` (``_in_household``, or the
+    held-mail job's household), so the document lands where its owner was
+    looked for.
+    """
     async with session_factory() as session:
         # `event_detail` is `dict[str, object]` (it carries addresses, subjects
         # and lists), so reading a value back gives no type. `_event_detail`
@@ -1611,6 +1638,7 @@ async def _ingest_candidate(
         owner_id = await resolve_sender_owner(
             session,
             email_from if isinstance(email_from, str) else None,
+            household_id=household_id,
             default_owner_username=default_owner_username,
         )
         # Carry the To: addresses onto Document.extra so extraction can use them
@@ -1641,25 +1669,31 @@ async def _notify_dropped(
     subject: str | None,
     skipped: list[SkippedAttachment],
     *,
+    household_id: int,
     default_owner_username: str | None,
     document_url_base: str | None,
 ) -> None:
     """Resolve the sender's owner and push a best-effort "attachments dropped" alert.
 
     Fired once per message with user-facing drops. Resolves the owner exactly
-    like an attachment would (so the right person is told), then delegates to the
-    notifications module, which respects the owner's opt-in and never raises.
+    like an attachment would, in the message's household (so the right person
+    is told), then delegates to the notifications module, which respects the
+    owner's opt-in and never raises.
     """
     dropped = [item for item in skipped if item.reason in _USER_FACING_DROP_REASONS]
     if not dropped:
         return
     async with session_factory() as session:
         owner_id = await resolve_sender_owner(
-            session, sender, default_owner_username=default_owner_username
+            session,
+            sender,
+            household_id=household_id,
+            default_owner_username=default_owner_username,
         )
     await dispatch_attachments_dropped_notification(
         session_factory,
         owner_id,
+        household_id=household_id,
         subject=subject,
         filenames=[item.filename for item in dropped],
         document_url_base=document_url_base,
@@ -1709,9 +1743,16 @@ async def _persist_selection_trace(
 
 
 async def _persist_skip_trace(
-    session_factory: async_sessionmaker[AsyncSession], record: SkipTraceRecord
+    session_factory: async_sessionmaker[AsyncSession],
+    record: SkipTraceRecord,
+    *,
+    household_id: int,
 ) -> None:
     """Insert the durable per-email skip-audit row (``email_selection_traces``).
+
+    The row names ``household_id``, the household the email was filed into,
+    itself: the poll writes it on a system session, which row-level security
+    does not bind.
 
     Best-effort, exactly like ``_persist_selection_trace``: a failure logs a
     warning and never fails the poll (or the ingest-anyway override) — the
@@ -1721,6 +1762,7 @@ async def _persist_skip_trace(
         async with session_factory() as session:
             session.add(
                 EmailSelectionTrace(
+                    household_id=household_id,
                     message_id=record.message_id,
                     subject=record.subject,
                     from_address=record.from_address,
@@ -1740,15 +1782,21 @@ async def _persist_held_email(
     session_factory: async_sessionmaker[AsyncSession],
     record: HoldRecord,
     *,
+    household_id: int,
     imap_folder: str,
     default_owner_username: str | None = None,
     held_url_base: str | None = None,
 ) -> None:
     """Insert the durable ``held_emails`` row for one held message (idempotent).
 
-    Skip-if-exists on ``(message_id, status='held')``: a retry after a failed
-    Held-folder move finds the open row from the first attempt and returns
-    without inserting (the partial unique index backstops a race). The owner is
+    Skip-if-exists on ``(household, message_id, status='held')``: a retry after
+    a failed Held-folder move finds the open row from the first attempt and
+    returns without inserting (the per-household partial unique index
+    backstops a race). The check looks only in ``household_id``, the household
+    the message is filed into, and the row names it: the poll runs on the
+    system role, which sees every household's holds and which row-level
+    security does not bind, and another household's open hold of the same
+    message must neither suppress this one nor reveal itself. The owner is
     resolved from the sender exactly like a document's would be
     (``resolve_sender_owner``), so the review queue can scope to its user.
     ``imap_folder`` is the *held* folder — where the message lives once the
@@ -1769,6 +1817,7 @@ async def _persist_held_email(
             existing = (
                 await session.execute(
                     select(HeldEmail.id).where(
+                        HeldEmail.household_id == household_id,
                         HeldEmail.message_id == record.message_id,
                         HeldEmail.status == HeldEmailStatus.HELD,
                     )
@@ -1782,10 +1831,14 @@ async def _persist_held_email(
                 )
                 return
         owner_id = await resolve_sender_owner(
-            session, record.sender, default_owner_username=default_owner_username
+            session,
+            record.sender,
+            household_id=household_id,
+            default_owner_username=default_owner_username,
         )
         session.add(
             HeldEmail(
+                household_id=household_id,
                 message_id=record.message_id,
                 sender=record.sender,
                 subject=record.subject,
@@ -1803,6 +1856,7 @@ async def _persist_held_email(
         await dispatch_email_held_notification(
             session_factory,
             owner_id,
+            household_id=household_id,
             subject=record.subject,
             reason=record.reason or record.verdict,
             held_url_base=held_url_base,
@@ -1817,7 +1871,7 @@ async def _persist_held_email(
 
 async def _label_email_on_loop(
     session_factory: async_sessionmaker[AsyncSession],
-    client: AsyncAnthropic,
+    client: MeteredClient,
     settings: Settings,
     request: LabelRequest,
 ) -> LabelOutcome:
@@ -1862,16 +1916,23 @@ async def poll_mailbox_async(
     trace, notifications and label pass) runs in the household
     ``settings.email_household_id`` names. When no household has that id the
     poll logs why and returns an empty summary without connecting, so no
-    message is moved.
+    message is moved; so it does while that household is being erased.
     """
     household_id = settings.email_household_id
     async with session_factory() as session:
-        household_exists = await session.get(Household, household_id) is not None
-    if not household_exists:
+        household = await session.get(Household, household_id)
+    if household is None:
         logger.error(
             "email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is %s, and there is no household %s. "
             "Set it to the id of an existing household.",
             household_id,
+            household_id,
+        )
+        return EmailPollSummary()
+    if household.erasing_at is not None:
+        logger.error(
+            "email poll skipped: household %s, which LIBRARY_EMAIL_HOUSEHOLD_ID names, is being "
+            "erased. Point it at another household.",
             household_id,
         )
         return EmailPollSummary()
@@ -1884,7 +1945,12 @@ async def poll_mailbox_async(
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
-                _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+                _ingest_candidate(
+                    session_factory,
+                    candidate,
+                    household_id=household_id,
+                    default_owner_username=default_owner,
+                ),
             ),
             loop,
         )
@@ -1908,6 +1974,7 @@ async def poll_mailbox_async(
                     sender,
                     subject,
                     skipped,
+                    household_id=household_id,
                     default_owner_username=default_owner,
                     document_url_base=url_base,
                 ),
@@ -1951,7 +2018,10 @@ async def poll_mailbox_async(
 
     def persist_skip_trace_on_loop(record: SkipTraceRecord) -> None:
         future = asyncio.run_coroutine_threadsafe(
-            _in_household(household_id, _persist_skip_trace(session_factory, record)),
+            _in_household(
+                household_id,
+                _persist_skip_trace(session_factory, record, household_id=household_id),
+            ),
             loop,
         )
         try:
@@ -1974,6 +2044,7 @@ async def poll_mailbox_async(
                 _persist_held_email(
                     session_factory,
                     record,
+                    household_id=household_id,
                     imap_folder=settings.email_held_folder,
                     default_owner_username=default_owner,
                     held_url_base=url_base,
@@ -1990,12 +2061,13 @@ async def poll_mailbox_async(
             raise
 
     # The optional per-email LLM label pass is wired only when enabled AND an API
-    # key is set; the Anthropic client's lifetime spans the whole poll.
+    # key is set; the Anthropic client's lifetime spans the whole poll. Each call
+    # bills the household it runs in (``_in_household``) as ``email_label``.
     async with AsyncExitStack() as stack:
         label: LabelCallable | None = None
         if settings.email_label_enabled and settings.anthropic_api_key is not None:
             client = await stack.enter_async_context(
-                AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
+                metered_client(settings, Meter(Surface.EMAIL_LABEL))
             )
 
             def label_on_loop(request: LabelRequest) -> LabelOutcome:
@@ -2064,7 +2136,7 @@ async def _mark_held_email_ingested(
     message in the Held folder — the override can simply be retried.
     """
     async with session_factory() as session:
-        row = await session.get(HeldEmail, held_email_id)
+        row = await get_in_household(session, HeldEmail, held_email_id)
         if row is None:  # deleted mid-flight; nothing to resolve
             raise ValueError(f"held email {held_email_id} vanished during ingest-anyway")
         row.status = HeldEmailStatus.INGESTED
@@ -2080,7 +2152,7 @@ async def _record_held_email_error(
 ) -> None:
     """Stamp ``last_error`` on the held row (status untouched)."""
     async with session_factory() as session:
-        row = await session.get(HeldEmail, held_email_id)
+        row = await get_in_household(session, HeldEmail, held_email_id)
         if row is None:
             return
         row.last_error = error
@@ -2122,9 +2194,12 @@ async def ingest_held_email_async(
     Runs the synchronous IMAP work in a worker thread (like
     ``poll_mailbox_async``), marshalling the ingest and row writes back onto
     this event loop.
+
+    Runs in the held row's household (the job sets it), and loads the row
+    there: a held email of another household reads as one that does not exist.
     """
     async with session_factory() as session:
-        row = await session.get(HeldEmail, held_email_id)
+        row = await get_in_household(session, HeldEmail, held_email_id)
     if row is None:
         logger.warning("email: held email %s not found; nothing to ingest", held_email_id)
         return
@@ -2147,12 +2222,19 @@ async def ingest_held_email_async(
 
     loop = asyncio.get_running_loop()
     default_owner = settings.email_default_owner
+    # The held row's household: the job runs in it, so the documents land there.
+    household_id = row.household_id
     factory = mailbox_factory or (lambda: _connect(settings))
     criteria = str(AND(header=H("Message-ID", message_id)))
 
     def ingest_on_loop(candidate: IngestCandidate) -> IngestResult:
         future = asyncio.run_coroutine_threadsafe(
-            _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+            _ingest_candidate(
+                session_factory,
+                candidate,
+                household_id=household_id,
+                default_owner_username=default_owner,
+            ),
             loop,
         )
         try:
@@ -2281,7 +2363,7 @@ async def ingest_held_email_async(
         # The override bypasses the decoration heuristics but the hard gates
         # still filter (tiny/signature/non-document/oversize/unsupported), so
         # its skips get the same durable audit row as a poll's.
-        await _persist_skip_trace(session_factory, outcome.skip_trace)
+        await _persist_skip_trace(session_factory, outcome.skip_trace, household_id=household_id)
     if outcome.error is not None:
         logger.warning("email: held email %s: %s", held_email_id, outcome.error)
         await _record_held_email_error(session_factory, held_email_id, outcome.error)
@@ -2295,10 +2377,11 @@ async def dismiss_held_email(
     The message's bytes stay in the Held folder forever (the row keeps the
     pointer), so "never lose a real document" survives a wrong dismiss — a
     human can still recover the mail by hand. Raises ``ValueError`` when the
-    row does not exist or is not currently ``held`` (the API maps it to 409).
-    Commits and returns the updated row.
+    row does not exist in the household worked in or is not currently ``held``
+    (the API answers a missing row with 404 before it gets here, and maps the
+    rest to 409). Commits and returns the updated row.
     """
-    row = await session.get(HeldEmail, held_email_id)
+    row = await get_in_household(session, HeldEmail, held_email_id)
     if row is None:
         raise ValueError(f"held email {held_email_id} does not exist")
     if row.status is not HeldEmailStatus.HELD:

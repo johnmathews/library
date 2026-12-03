@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, status
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.api.admin._base import _CURRENCY_MUTATION_LOCK_KEY, router
@@ -15,6 +14,7 @@ from library.currencies import list_currencies_in_use, normalize_currency
 from library.db import get_session
 from library.fx_admin import list_fx_status, seed_fx_rate, seed_fx_rate_live
 from library.fx_api import FxApiError
+from library.tenancy import lock_in_household
 
 # ----------------------------------------------------------- currency management
 
@@ -76,9 +76,7 @@ async def normalize_currency_route(
     rate is reported in ``fx_rate_missing``). See docs/api.md and the
     currencies module for the full policy.
     """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CURRENCY_MUTATION_LOCK_KEY}
-    )
+    await lock_in_household(session, _CURRENCY_MUTATION_LOCK_KEY)
     result = await normalize_currency(session, payload.from_code, payload.to_code)
     if result.status in ("invalid_source", "invalid_target"):
         field = "from_code" if result.status == "invalid_source" else "to_code"

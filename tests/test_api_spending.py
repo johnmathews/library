@@ -272,6 +272,40 @@ def test_renaming_a_chart_onto_another_name_is_a_409(api_client: TestClient) -> 
     )
 
 
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_a_name_taken_between_the_check_and_the_commit_is_a_409_naming_it(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """The unique catches what `_require_free_name` missed: a chart saved under
+    the name between the check and the commit. Stubbing the check out makes
+    that race certain. Both writes must answer 409 with the name asked for.
+
+    The rename used to read `chart.name` for the message after the rollback
+    had expired it, and an expired attribute on an async session raises
+    `MissingGreenlet`: the 409 came out as a 500."""
+    from library.api import spending
+
+    async def free(*args: object, **kwargs: object) -> None:
+        return None
+
+    _save_chart(api_client, "api-race-taken", {"all": []})
+    other = _save_chart(api_client, "api-race-other", {"all": []})
+    monkeypatch.setattr(spending, "_require_free_name", free)
+
+    if method == "POST":
+        response = api_client.post(
+            "/api/spending",
+            json={"name": "api-race-taken", "display_currency": "EUR", "rule": {"all": []}},
+        )
+    else:
+        response = api_client.patch(f"/api/spending/{other}", json={"name": "api-race-taken"})
+
+    assert response.status_code == 409, response.text
+    assert response.json() == {"detail": "a chart named 'api-race-taken' already exists"}
+    names = sorted(chart["name"] for chart in api_client.get("/api/spending").json()["charts"])
+    assert names == ["api-race-other", "api-race-taken"]
+
+
 def test_editing_and_deleting_a_chart(api_client: TestClient) -> None:
     chart_id = _save_chart(api_client, "api-edit", {"all": []})
     patched = api_client.patch(
@@ -2492,7 +2526,7 @@ def test_a_split_documents_line_only_label_is_absent_from_label_counts(
 
 
 def test_the_displayed_count_is_the_count_delete_enforces(
-    api_client: TestClient, api_database_url: str
+    admin_client: TestClient, api_database_url: str
 ) -> None:
     """The route's entire claim, tied to the operation in one test: the number
     the panel shows and the number the 409 names must be the same number."""
@@ -2501,10 +2535,10 @@ def test_the_displayed_count_is_the_count_delete_enforces(
     for _ in range(3):
         _seed_document(api_database_url, amount=None, labels={facet: "busy"})
 
-    counts = api_client.get("/api/facets/label-counts").json()["counts"]
+    counts = admin_client.get("/api/facets/label-counts").json()["counts"]
     shown = next(c for c in counts if c["facet_key"] == facet)["labelled"]
 
-    response = api_client.delete(f"/api/facets/{facet}/values/busy")
+    response = admin_client.delete(f"/api/facets/{facet}/values/busy")
 
     assert response.status_code == 409
     assert f"is on {shown} documents" in response.json()["detail"]

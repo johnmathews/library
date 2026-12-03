@@ -23,7 +23,7 @@ services:
     # the original alpine cluster's C collation, so reusing an existing pgdata
     # volume under this image is safe (no glibc collation-version mismatch).
     # Only applied on a FRESH volume; an existing cluster keeps its collation.
-    image: pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0
+    image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
     restart: unless-stopped
     mem_limit: 1g
     environment:
@@ -59,7 +59,7 @@ services:
   # volume would never get the logins. The passwords are development
   # defaults: change one together with the matching URL below.
   db-roles:
-    image: pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0
+    image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
     command: ["psql", "--no-psqlrc", "-f", "/db-roles.sql"]
     environment:
       PGHOST: db

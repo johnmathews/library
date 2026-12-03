@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import Document, Project, document_projects
+from library.tenancy import household_of
 
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
@@ -36,14 +37,21 @@ async def get_or_create_project(session: AsyncSession, identifier: str) -> Proje
     """
     cleaned = identifier.strip()
     slug = slugify(cleaned)
+    household = household_of(session)
     existing = (
-        (await session.execute(select(Project).where(Project.slug.in_({cleaned, slug}))))
+        (
+            await session.execute(
+                select(Project).where(
+                    Project.household_id == household, Project.slug.in_({cleaned, slug})
+                )
+            )
+        )
         .scalars()
         .first()
     )
     if existing is not None:
         return existing
-    project = Project(slug=slug, name=cleaned)
+    project = Project(household_id=household, slug=slug, name=cleaned)
     session.add(project)
     await session.flush()
     return project
@@ -63,11 +71,12 @@ class ProjectCount:
 async def list_projects(
     session: AsyncSession, *, include_archived: bool = False
 ) -> list[ProjectCount]:
-    """All projects ordered by name; counts exclude soft-deleted documents.
+    """The household's projects ordered by name; counts exclude soft-deleted documents.
 
     Zero-count projects are included. Archived projects are hidden unless
     ``include_archived`` is True.
     """
+    household = household_of(session)
     statement = (
         select(
             Project.id,
@@ -79,9 +88,12 @@ async def list_projects(
         .join(document_projects, document_projects.c.project_id == Project.id, isouter=True)
         .join(
             Document,
-            (Document.id == document_projects.c.document_id) & Document.deleted_at.is_(None),
+            (Document.id == document_projects.c.document_id)
+            & (Document.household_id == household)
+            & Document.deleted_at.is_(None),
             isouter=True,
         )
+        .where(Project.household_id == household)
         .group_by(Project.id)
         .order_by(Project.name)
     )

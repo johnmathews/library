@@ -83,6 +83,7 @@ from library.spend_lines import (
     commit_allocation,
     replace_lines,
 )
+from library.tenancy import get_in_household, household_of
 
 router: APIRouter = APIRouter(tags=["spending"])
 
@@ -495,7 +496,8 @@ def _unprocessable(detail: str) -> HTTPException:
 
 
 async def _load_chart(session: AsyncSession, chart_id: int) -> Chart:
-    chart = await session.get(Chart, chart_id)
+    """The household's chart ``chart_id``; another household's is a 404 like an unknown id."""
+    chart = await get_in_household(session, Chart, chart_id)
     if chart is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no chart with id {chart_id}"
@@ -695,7 +697,10 @@ async def _resolve_splits(
                 numeric[value] = parsed
         rows = (
             await session.execute(
-                select(Sender.id, Sender.name, Sender.colour).where(Sender.id.in_(numeric.values()))
+                select(Sender.id, Sender.name, Sender.colour).where(
+                    Sender.id.in_(numeric.values()),
+                    Sender.household_id == household_of(session),
+                )
             )
         ).all()
         by_id = {row.id: (row.name, row.colour) for row in rows}
@@ -964,7 +969,11 @@ async def list_charts(
     rows = (
         (
             await session.execute(
-                select(Chart).order_by(Chart.ordinal, Chart.name).limit(limit).offset(offset)
+                select(Chart)
+                .where(Chart.household_id == household_of(session))
+                .order_by(Chart.ordinal, Chart.name)
+                .limit(limit)
+                .offset(offset)
             )
         )
         .scalars()
@@ -1035,9 +1044,14 @@ async def update_chart(
         chart.ordinal = body.ordinal
     try:
         await session.commit()
-    except IntegrityError as exc:
+    except IntegrityError as exc:  # a name taken between the check and the commit
         await session.rollback()
-        raise _duplicate_name(chart.name) from exc
+        # `body.name`, not `chart.name`: the rollback expired the chart, and
+        # reading an expired attribute on an async session raises
+        # `MissingGreenlet`, which turned this 409 into a 500.
+        if body.name is None:
+            raise
+        raise _duplicate_name(body.name) from exc
     return _chart_out(chart)
 
 
@@ -1061,7 +1075,15 @@ def _duplicate_name(name: str) -> HTTPException:
 
 
 async def _require_free_name(session: AsyncSession, name: str, *, chart_id: int | None) -> None:
-    statement = select(Chart.id).where(Chart.name == name)
+    """A 409 if another chart of the household already has ``name``.
+
+    Within the household only: a chart's name is unique per household
+    (`uq_charts_household_id_name`), and another household's chart of the
+    same name is none of this one's business.
+    """
+    statement = select(Chart.id).where(
+        Chart.household_id == household_of(session), Chart.name == name
+    )
     if chart_id is not None:
         statement = statement.where(Chart.id != chart_id)
     if (await session.execute(statement)).first() is not None:
@@ -1264,7 +1286,8 @@ async def chart_footer_bucket(
         (
             await session.execute(
                 select(Document.id, Document.title).where(
-                    Document.id.in_([row.document_id for row in page])
+                    Document.id.in_([row.document_id for row in page]),
+                    Document.household_id == household_of(session),
                 )
             )
         )
@@ -1421,7 +1444,7 @@ async def draft_chart(
 
 
 async def _require_document(session: AsyncSession, document_id: int) -> Document:
-    document = await session.get(Document, document_id)
+    document = await get_in_household(session, Document, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no document with id {document_id}"
@@ -1439,7 +1462,12 @@ async def _allocation_body(session: AsyncSession, document: Document) -> Allocat
     lines = (
         (
             await session.execute(
-                select(SpendLine).where(SpendLine.document_id == document.id).order_by(SpendLine.id)
+                select(SpendLine)
+                .where(
+                    SpendLine.document_id == document.id,
+                    SpendLine.household_id == household_of(session),
+                )
+                .order_by(SpendLine.id)
             )
         )
         .scalars()
@@ -1451,7 +1479,10 @@ async def _allocation_body(session: AsyncSession, document: Document) -> Allocat
             select(LineLabel.line_id, Facet.key, FacetValue.key)
             .join(Facet, Facet.id == LineLabel.facet_id)
             .join(FacetValue, FacetValue.id == LineLabel.facet_value_id)
-            .where(LineLabel.line_id.in_([line.id for line in lines]))
+            .where(
+                LineLabel.line_id.in_([line.id for line in lines]),
+                LineLabel.household_id == household_of(session),
+            )
         )
         for line_id, facet_key, value_key in label_rows:
             labels.setdefault(line_id, {})[facet_key] = value_key
