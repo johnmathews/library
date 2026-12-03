@@ -31,11 +31,18 @@ def test_main_passes_worker_concurrency_to_run_worker(monkeypatch: pytest.Monkey
     def fake_run_worker(**kwargs: object) -> None:
         captured.update(kwargs)
 
+    checked: list[object] = []
+
+    async def roles_are_fine(settings: object) -> None:
+        checked.append(settings)
+
+    monkeypatch.setattr(worker, "check_database_roles", roles_are_fine)
     monkeypatch.setattr(job_app, "open", lambda: contextlib.nullcontext())
     monkeypatch.setattr(job_app, "run_worker", fake_run_worker)
 
     worker.main()
 
+    assert len(checked) == 1, "the worker started without its database role check"
     assert captured["concurrency"] == 3
     # A high prune timeout keeps a crashed worker's row alive long enough for the
     # stalled-job sweep to find and re-enqueue its orphaned job (review fix).

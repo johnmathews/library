@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # The owner, which `alembic upgrade head` runs as (migrations/env.py).
     # Empty: database_url.
     migrate_database_url: str = ""
+    # DEVELOPMENT ONLY, UNSAFE. The api and worker refuse to start when
+    # database_url is a superuser or BYPASSRLS role, or system_database_url
+    # lacks BYPASSRLS (library.db.check_database_roles). True turns that into
+    # a warning, for a local run against one role. Never set it in a
+    # deployment: a superuser app sees every household's data
+    # (docs/deployment.md §1.1.3).
+    unsafe_skip_db_role_check: bool = False
     data_dir: Path = Path("/data")
     environment: str = "production"
     max_upload_bytes: int = 100 * 1024 * 1024

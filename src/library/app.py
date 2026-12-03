@@ -282,37 +282,19 @@ def warn_if_client_ip_header_without_proxies(
         )
 
 
-#: How long the startup role probe waits for the database before giving up.
-DB_ROLE_PROBE_TIMEOUT_S: float = 5.0
+async def check_db_roles_or_refuse(settings: Settings) -> db.DbRole | None:
+    """Run the database role check at startup; log its refusal before raising it.
 
-
-async def probe_db_role() -> db.DbRole | None:
-    """Read, once at startup, what kind of role the api connects as.
-
-    ``/healthz`` reports the answer as ``db_role``. A superuser or a
-    ``BYPASSRLS`` role is logged as a warning and nothing more: a deployment
-    still on the owner role must keep serving until its operator gives the
-    app ``library_app`` (docs/deployment.md §1.1.1). ``None`` when the
-    database cannot be reached in time, also logged; the app starts anyway,
-    as the events broker does.
+    The api must not serve a request when row-level security would bind
+    nothing or the system role would see nothing (:func:`db.check_database_roles`,
+    docs/deployment.md §1.1.3). The refusal is logged on its own line, so it
+    reads plainly above the traceback uvicorn prints as it exits.
     """
     try:
-        role = await asyncio.wait_for(
-            db.connected_role(db.get_engine()), timeout=DB_ROLE_PROBE_TIMEOUT_S
-        )
-    except Exception:
-        logger.warning(
-            "could not read the database role at startup; /healthz reports db_role null",
-            exc_info=True,
-        )
-        return None
-    if role.super or role.bypassrls:
-        logger.warning(
-            "the api connects to the database as a %s, so row-level security will not "
-            "apply to it. Connect as library_app (docs/deployment.md §1.1.1).",
-            "superuser" if role.super else "BYPASSRLS role",
-        )
-    return role
+        return await db.check_database_roles(settings)
+    except db.DatabaseRoleError as error:
+        logger.critical("%s", error)
+        raise
 
 
 class HashedStaticFiles(StaticFiles):
@@ -435,7 +417,7 @@ def create_app() -> FastAPI:
             settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
         )
         _configure_telemetry_from_settings(settings)
-        app.state.db_role = await probe_db_role()
+        app.state.db_role = await check_db_roles_or_refuse(settings)
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
@@ -540,8 +522,12 @@ def create_app() -> FastAPI:
         here, unauthenticated, so a deploy can be verified with a single curl:
         compare it to the commit CI promoted (see docs/deployment.md).
 
-        ``db_role`` is what the lifespan's one startup probe read
-        (:func:`probe_db_role`), so this endpoint still queries nothing.
+        ``db_role`` is the app role the lifespan's startup check read
+        (:func:`check_db_roles_or_refuse`), so this endpoint still queries
+        nothing. A running api reports it as neither superuser nor
+        ``BYPASSRLS``, or the check refused to start it; ``None`` only when
+        ``unsafe_skip_db_role_check`` let it start without reaching the
+        database.
         """
         settings = get_settings()
         role: db.DbRole | None = getattr(app.state, "db_role", None)

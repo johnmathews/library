@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (new: the backend suite's household rules, and the household isolation harness with its route classes, its shrinking ledger and its two passes).
-**Last verified:** 2026-12-03 — method: full. Read `tests/conftest.py`, every module under `tests/isolation/` and the backend job in `.github/workflows/ci.yml`; ran the full backend suite, `pytest tests/isolation` in both passes and with `--ledger-gate`, and saw each guard named here go red when broken by hand.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1: the suite runs under row-level security and the startup role check; §1.4, §1.5: row-level security took the catalog check and the document list and detail routes out of the ledger, which holds 121, and put the two routes in the bypass pass's `RLS_ONLY`). Earlier the same day: the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.1's row-level security paragraphs, §1.4 and §1.5. Read `tests/conftest.py`, `tests/isolation/ledger.py`, `ledger_bypass.py`, `recipes.py`, `test_proves_red.py` and `test_rls_catalog.py`; ran `pytest tests/isolation` in both passes, saw the old ledger's three entries fail as no longer leaking, and ran the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -29,6 +29,25 @@ Two rules from `tests/conftest.py` apply to every test:
   point that must set its own household (a job, the CLI, the consume folder,
   the email poll, an MCP tool call) is marked
   `@pytest.mark.no_test_household` and starts with none.
+
+The suite runs under row-level security
+([architecture.md §1.5.3](architecture.md)). The app under test (`api_app`,
+the clients, and the OAuth apps of `test_mcp_oauth.py` and
+`test_ratelimit.py`) connects as `library_app` with `library_system` as its
+system role, and so does `worker_database`. A test that reads or writes
+through the app role outside a request needs a household: open an ORM
+session (the listener sets household 1), or run
+`set_config('app.household_id', …, true)` in the transaction first. A plain
+connection on the app role with no household sees no rows and cannot
+insert. Reading as the owner (`api_database_url`, as `fetch_all` callers
+do) is not filtered, and neither is a system session.
+
+The api and the worker refuse to start on the wrong database roles
+([deployment.md §1.1.3](deployment.md)), so an app whose lifespan runs must
+connect as `library_app` with `library_system` beside it. The `app` fixture
+and `tests/test_spa.py` build `create_app()` with no database, whose host
+does not resolve; they set `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK` so the
+lifespan starts anyway.
 
 `create_user` and `seed_document` (in `tests/test_documents_api.py`) take an
 optional `household_id`, default 1, and look up or create taxonomy only in
@@ -98,8 +117,10 @@ assumed to let one household reach another's data. A surface is a
 `HOUSEHOLD` or `HOUSEHOLD_ADMIN` route key, an MCP tool, or a path no route
 reaches on its own (`NON_HTTP_SURFACES`: the event stream's fan-out, recipient
 and user matching, payment pairing, file-hash dedup, the storage purge, email
-routing, a job's household, and the row-level security catalog). It starts
-with 124 of the 126 surfaces.
+routing, a job's household, and the row-level security catalog). It started
+with 124 of the 126 surfaces. Row-level security took out three: the catalog
+check, and the document list and detail routes, whose probes now pass in the
+`rls` pass (§1.5). It holds 121.
 
 **Probes.** `recipes.py` holds a recipe per surface it can probe. A recipe acts
 as A, or as M bound to A, and reports two facts: the control (the actor
@@ -109,8 +130,9 @@ decoy's). `test_ledger.py` asserts the control first, then:
 - for a ledgered surface, that the leak is still there (`test_still_leaks`);
 - for any other surface, that there is none (`test_isolated`).
 
-Payment pairing and a job's household are not ledgered: their probes pass
-today. The payment views pair documents by sender, and a document can only
+Payment pairing and a job's household were never ledgered: their probes
+passed from the start. The payment views pair documents by sender, and a
+document can only
 point at a sender in its own household. A document job refuses a document of
 another household before doing any work.
 
@@ -141,7 +163,7 @@ uv run pytest tests/isolation --ledger-gate -m ledger_gate
 ```
 
 **Proving the probes red.** `test_proves_red.py` shows each probe can fail.
-Nothing isolates documents yet, so there is no real filter to break; instead
+The app's routes have no household filter of their own to break yet; instead
 the documents probe is run over a hand-written query with no household
 predicate and over the same query scoped to A, and must tell them apart. A
 pytest subprocess then runs the scoped case with
@@ -149,8 +171,12 @@ pytest subprocess then runs the scoped case with
 The payment probe must see a payment paired across households once the
 composite sender key is dropped (inside a rolled-back transaction); the job
 probe must see a job run for another household once its household check is
-stubbed out; and the catalog probe must report no gap once row-level
-security is switched on (rolled back too).
+stubbed out (in the `rls` pass row-level security then hides B's document
+from the job, which fails instead of refusing, and that counts as a leak
+too); and the catalog probe must report each table that loses its
+protection, by not forcing it, disabling it or dropping its policy (rolled
+back too). The document list and detail probes are seen leaking in the
+`bypass` pass, where nothing but row-level security isolates them.
 
 ## 1.5 Running the two passes
 
@@ -161,8 +187,14 @@ ledger it is judged against:
   row-level security, as in a deployment. Ledger: `ledger.py`.
 - `bypass`: `library_system`, which has `BYPASSRLS`, so only the app's own
   filters isolate. Ledger: `ledger_bypass.py`, which adds `RLS_ONLY`: the
-  surfaces only row-level security closes. Before row-level security exists
-  the two ledgers are the same.
+  surfaces only row-level security closes. Today that is the document list
+  and detail routes, so this ledger holds 123. An entry leaves `RLS_ONLY`
+  when the app filters it itself and its probe passes here too.
+
+The api refuses to start as a `BYPASSRLS` role
+([deployment.md §1.1.3](deployment.md)), so the isolation app of the `bypass`
+pass sets `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`. It is the only test app that
+runs on a role the check refuses on purpose.
 
 `test_db_role.py` checks the role really is the pass's: never a superuser,
 and bypassing row-level security only in the `bypass` pass.

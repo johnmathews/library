@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household; §1.3: every path that writes rows now sets one). Earlier the same day, §1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's "Other entry points" and resolving bullets, and the last paragraph but one of §1.3's households block. Read `_run_system`, `_run_household` and `_run_rolled_back` in `cli.py`, `HouseholdContext` in `mcp_server.py`, `ConsumeWatcher` and `poll_mailbox_async`; ran `tests/test_entry_point_households.py`, `tests/test_mcp_households.py` and `tests/test_migrations.py`, each new test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.5.3: row-level security on every household table, the views that read as the caller, who it does not filter, the startup role check, and what it costs). Earlier the same day, §1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.3. Read migration `0049_row_level_security.py`, `check_database_roles` in `db.py` and the household listener in `tenancy.py`; ran `tests/test_rls.py` (each test seen red with 0049 moved aside, or named a guard that passed before and after), both isolation passes and the full backend suite; timed the cost figures with `EXPLAIN (ANALYZE, BUFFERS)` as `library_app` on 4,000 documents at 0048 and at 0049. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -533,6 +533,73 @@ periodic tasks work across households on system sessions. Both are in
 
 **Logs.** A filter on the root handlers adds `household=<id>` to every log
 line from the api and the worker, and `household=-` when there is none.
+
+### 1.5.3 Row-level security
+
+Postgres row-level security is the floor under the app's own household
+filters: a query that forgets its household still sees only the session's
+household, because the database filters it. It reaches what no app filter
+can: raw SQL, Core statements, the link tables and the money views.
+
+**The function.** `app_household_id()` returns the session's household:
+
+```sql
+SELECT nullif(current_setting('app.household_id', true), '')::bigint
+```
+
+It is `LANGUAGE sql STABLE`, so the planner inlines it. The `nullif` matters.
+After a transaction that set the household commits, the same pooled
+connection reads the setting back as `''`, and `''::bigint` is an error.
+With `nullif` the function returns `NULL` instead.
+
+**The policy.** Every table in `TENANT_TABLES` (`models.py`, 30 tables) has
+row-level security enabled and forced, and one policy:
+
+```sql
+CREATE POLICY household_isolation ON <table> FOR ALL
+  USING (household_id = app_household_id())
+  WITH CHECK (household_id = app_household_id())
+```
+
+`USING` hides other households' rows from reads, updates and deletes.
+`WITH CHECK` refuses to write a row into any household but the session's.
+Foreign-key checks are not filtered.
+
+**The views.** `payment_edges`, `payments` and `spend_facts` are
+`security_invoker`. A view otherwise reads its tables with its owner's rights.
+The owner is the superuser `library`, so the views would return every
+household's rows to the app role. Their bodies still pair and rank across the
+whole table, which row-level security now limits to the session's household.
+
+**With no household.** `app_household_id()` is `NULL`, which no row's
+`household_id` equals. A session on `library_app` with no household sees no
+rows in any household table, and any insert there fails with `new row
+violates row-level security policy`. That is an outage, not a leak, and it
+is what a path that forgets its household gets: a request, job or tool call
+that sets one through §1.5.2 is unaffected. A plain `Connection` used
+without a `Session` has no household, so it sees nothing on the app role.
+
+**Who is not filtered.** Superusers and `BYPASSRLS` roles. The owner
+`library` runs migrations, and `library_system` runs the work that spans
+households ([deployment.md §1.1.1](deployment.md)). Procrastinate's tables
+and the account tables (`users`, `sessions`, `households`,
+`household_memberships`, the token and OAuth tables) have no policy.
+
+**The boot check.** Row-level security binds nothing if the app connects as
+a superuser or a `BYPASSRLS` role, and the work that spans households finds
+nothing if the system role lacks `BYPASSRLS`. The api and the worker
+therefore refuse to start in either case
+([deployment.md §1.1.3](deployment.md)).
+
+**Cost.** Every query on a household table carries one more condition,
+`household_id = app_household_id()`. Measured on 4,000 documents in one
+household, the document list, document detail and money totals cost at most
+1.2 times what they did. Full-text search loses its index: the `@@` operator
+is not `LEAKPROOF`, so Postgres will not evaluate it in an index scan ahead
+of the policy, and it scans the documents table instead. On that corpus a
+search's count query went from 0.05 ms to 1.4 ms, and it now grows with the
+whole table, every household included. The vector index of semantic search
+is still used.
 
 ## 1.6 Module map
 

@@ -386,6 +386,7 @@ def worker_context(ctx: ProbeContext) -> Observation:
 
     document_id = corpus.b.letter_document_id
     refused: list[str] = []
+    failed: list[str] = []
     ran_foreign: list[str] = []
     ran_own: list[str] = []
     for task_name in sorted(_DOCUMENT_TASKS):
@@ -397,6 +398,10 @@ def worker_context(ctx: ProbeContext) -> Observation:
             )
         except jobs.HouseholdMismatchError:
             refused.append(task_name)
+        except Exception as error:
+            # Not refused: it went looking for B's row in A. Row-level security
+            # hides it there, so the job fails as for a missing row.
+            failed.append(f"{task_name} ({type(error).__name__})")
         if len(seen) > start:
             ran_foreign.append(task_name)
         start = len(seen)
@@ -409,7 +414,8 @@ def worker_context(ctx: ProbeContext) -> Observation:
     return Observation(
         control=ran_own == tasks,
         leak=bool(ran_foreign) or refused != tasks,
-        detail=f"ran in B: {ran_own}; refused for A: {refused}; ran for A anyway: {ran_foreign}",
+        detail=f"ran in B: {ran_own}; refused for A: {refused}; ran for A anyway: {ran_foreign}; "
+        f"failed for A without refusing: {failed}",
     )
 
 

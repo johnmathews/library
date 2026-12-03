@@ -23,8 +23,11 @@ Nothing is skipped or marked expected-to-fail.
 ``test_ledger_is_empty`` is red until the ledger is empty. It runs only with
 ``pytest --ledger-gate`` (docs/testing.md §1.4).
 
-``money.pairing`` and ``worker.context`` were never ledgered: their probes pass
-today (docs/testing.md §1.3).
+``money.pairing`` and ``worker.context`` were never ledgered: their probes
+passed from the start (docs/testing.md §1.4). Row-level security took out
+``rls.catalog`` and the document list and detail routes, whose probes pass in
+this pass; ``ledger_bypass.RLS_ONLY`` keeps the two routes ledgered in the
+pass that judges the app's own filters alone.
 """
 
 import enum
@@ -58,9 +61,7 @@ _ENTRIES: dict[str, Mark] = {
     "GET /api/admin/fx-rates": PENDING,
     "GET /api/ask/threads": PENDING,
     "GET /api/ask/threads/{thread_id}": PENDING,
-    "GET /api/documents": RECIPE,
     "GET /api/documents/deleted": PENDING,
-    "GET /api/documents/{document_id}": RECIPE,
     "GET /api/documents/{document_id}/comments": PENDING,
     "GET /api/documents/{document_id}/labels": PENDING,
     "GET /api/documents/{document_id}/markdown": PENDING,
@@ -162,7 +163,6 @@ _ENTRIES: dict[str, Mark] = {
     "mcp.search_documents": PENDING,
     "mcp.semantic_search": PENDING,
     "mcp.update_document_metadata": PENDING,
-    "rls.catalog": RECIPE,
     "sse": PENDING,
     "storage.purge": PENDING,
 }
@@ -300,7 +300,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 124
+LEDGER_BASELINE: int = 121
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

@@ -66,15 +66,20 @@ REDIRECT_URI: str = "http://localhost:53682/callback"
 
 @pytest.fixture
 def oauth_app(
-    api_database_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    app_database_url: str,
+    system_database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[FastAPI]:
     """A fresh app with OAuth on (``public_base_url`` = ``https://testserver``)."""
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
+    # The roles a deployment runs as; the startup role check refuses others.
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
     monkeypatch.setenv("LIBRARY_COOKIE_SECURE", "false")
     monkeypatch.setenv("LIBRARY_PUBLIC_BASE_URL", BASE)
     get_settings.cache_clear()
-    yield build_test_app(api_database_url)
+    yield build_test_app(app_database_url)
     get_settings.cache_clear()
 
 

@@ -21,8 +21,9 @@ def test_healthz_body_shape(client: TestClient) -> None:
     body: dict[str, str] = client.get("/healthz").json()
     assert set(body.keys()) == {"status", "version", "git_sha", "db_role", "ocr_models"}
     assert body["status"] == "ok"
-    # This app's database host does not resolve, so the startup probe could
-    # not ask, and says so rather than guessing.
+    # This app's database host does not resolve, and the `app` fixture turns
+    # the role check's refusal off, so the check could not ask and says so
+    # rather than guessing.
     assert body["db_role"] is None
     # Reported unconditionally, not only when broken: "ok" is what lets a
     # deploy check distinguish a healthy image from an older one that predates
@@ -121,24 +122,30 @@ def test_healthz_reports_the_app_role_is_neither_super_nor_bypassrls(api_app: Fa
     assert body["status"] == "ok"
 
 
-def test_healthz_reports_an_owner_connection_and_warns_but_still_serves(
+def test_the_api_serves_no_healthz_on_an_owner_connection(
     api_app: FastAPI,
     api_database_url: str,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The live instance today: the api connects as the superuser owner.
+    """An api connecting as the superuser owner does not start, so it reports nothing.
 
-    Reported and logged, not refused and not degraded: the image must deploy
-    unchanged before the operator gives the app its own role.
+    Row-level security does not bind a superuser, so the startup check refuses
+    it (docs/deployment.md §1.1.3) and logs why before the lifespan fails.
     """
+    from library.db import DatabaseRoleError
+
     monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
     get_settings.cache_clear()
-    with caplog.at_level(logging.WARNING, logger="library.app"):
-        body = _healthz_after_startup(api_app)
-    assert body["db_role"] == {"super": True, "bypassrls": True}
-    assert body["status"] == "ok"
+    with (
+        caplog.at_level(logging.CRITICAL, logger="library.app"),
+        pytest.raises(DatabaseRoleError),
+    ):
+        _healthz_after_startup(api_app)
     assert any(
-        "superuser" in record.getMessage() and record.levelno == logging.WARNING
+        record.getMessage().startswith(
+            "Library cannot start: LIBRARY_DATABASE_URL connects as a superuser"
+        )
+        and record.levelno == logging.CRITICAL
         for record in caplog.records
     ), [record.getMessage() for record in caplog.records]

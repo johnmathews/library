@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`; new §1.1.2: `LIBRARY_CONSUME_HOUSEHOLD_ID` and `LIBRARY_EMAIL_HOUSEHOLD_ID`; a troubleshooting entry for a consume folder that is not watched). Earlier the same day, §1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the two role rows of §1.1.1, §1.1.2 and the consume-household troubleshooting entry. Read `_run_system` and `_run_household` in `cli.py`, the household checks in `consume.py` and `email_ingest.py`, and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, whose CLI tests read `current_user` of each session, each test seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.1.3: the api and the worker refuse to start on the wrong database roles, with the server step that must come first and the development-only `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`; §1.1.1: both URLs are required; §1.4.1: what `db_role` reads; §1.7.2: the roles before the row-level security image; a troubleshooting entry for "Library cannot start"). Earlier the same day, §1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.1.1's "Both URLs" paragraph, §1.1.3, §1.4.1's `db_role`, §1.7.2 and the "Library cannot start" entry. Read `check_database_roles` in `db.py`, the api lifespan and `worker.main`; ran `tests/test_rls.py` and `tests/test_healthz.py`; brought up a fresh `docker compose` stack, read `/healthz` (`db_role` false/false), uploaded a document that the worker indexed, and saw the api and the worker each refuse to start with the message quoted, on an owner app URL and on an unset system URL. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -102,11 +102,53 @@ and worker. A deployment that wants the owner's password kept from them
 sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
 `environment:` instead.
 
-**Without the new settings nothing changes.** A deployment that sets only
-`LIBRARY_DATABASE_URL` runs migrations, the api, the worker and the system
-URL as that one role, exactly as before. The live instance runs this way
-until its templates change (§1.7.2 point 6). `/healthz` reports which kind
-of role the api connected as (§1.4.1).
+**Both URLs are required.** A deployment that sets only
+`LIBRARY_DATABASE_URL` runs the api, the worker and the system URL as that
+one role, and the api and the worker refuse to start that way: one role
+cannot both be bound by row-level security and bypass it (§1.1.3). Set
+`LIBRARY_DATABASE_URL` to `library_app` and `LIBRARY_SYSTEM_DATABASE_URL`
+to `library_system`. Migrations still fall back to `LIBRARY_DATABASE_URL`
+when `LIBRARY_MIGRATE_DATABASE_URL` is unset, which works only if that is
+the owner. `/healthz` reports which kind of role the api connected as
+(§1.4.1).
+
+### 1.1.3 The database role check at startup
+
+Every household table has row-level security
+([architecture.md §1.5.3](architecture.md)), and it binds only a role that is
+neither a superuser nor `BYPASSRLS`. So the api and the worker check both
+roles once, at startup, before serving a request or taking a job:
+
+| URL | Must be | If not |
+|-----|---------|---------|
+| `LIBRARY_DATABASE_URL` | not a superuser, not `BYPASSRLS` | every request would see every household's data |
+| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset) | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
+
+If either is wrong, or the database cannot be reached within 5 seconds to
+ask, the process logs why and exits instead of starting. The message names
+the variable to change, for example:
+
+```text
+Library cannot start: LIBRARY_DATABASE_URL connects as a superuser. Row-level
+security does not apply to a superuser, so every household would see every
+other household's documents. Point LIBRARY_DATABASE_URL at the library_app
+role (docs/deployment.md §1.1.1, §1.1.3).
+```
+
+Under compose, `restart: unless-stopped` then restarts the container, and
+it starts as soon as the URLs are right and the database answers.
+
+**Before upgrading an instance that still runs as the owner**, give it the
+two roles first (§1.1.1, and §1.7.2 point 6 for the live instance): set
+both URLs, deploy, and confirm `/healthz` reports
+`"db_role":{"super":false,"bypassrls":false}`. Only then deploy the image
+that brings row-level security. An image with row-level security on an
+instance still connecting as `library` will not start.
+
+**Development only:** `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK=true` turns the
+refusal into a warning, for a local `make dev` against one database role.
+Never set it in a deployment. With it, an app connecting as a superuser
+sees every household's data and logs only a warning.
 
 ### 1.1.2 Which household the folder and the mailbox file into
 
@@ -315,10 +357,11 @@ curl -s https://library.<host>/healthz
 ```
 
 `db_role` says whether the role the api connects as is a superuser or has
-`BYPASSRLS` (§1.1.1). The api reads it once, at startup, and logs a
-warning when either is true. It is `null` when the database could not be
-reached at startup. It does not change `status`: an owner connection still
-serves every request.
+`BYPASSRLS` (§1.1.1). The api reads it once, at startup, and does not start
+when either is true (§1.1.3), so a running api reports
+`{"super":false,"bypassrls":false}`. Anything else, or `null` (the database
+could not be reached at startup), means the check was turned off with
+`LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`, which a deployment must never set.
 
 `git_sha` is the `GIT_SHA` build-arg CI bakes in (`ENV LIBRARY_GIT_SHA` →
 `Settings.git_sha`); it is `null` on a locally-built/dev image. To confirm the
@@ -646,12 +689,11 @@ image; proxmox-setup owns how it is run. Concrete details:
    migration twice on 2026-11-06. See the focused
    [deploy runbook](runbooks/deploy.md). The root disk is only 16G, and each
    deploy's leftover image is 1.4GB.
-6. **Database roles.** The live services still connect as the owner,
-   `library`, until the `document_library_lxc` role's templates change.
-   The image runs either way (§1.1.1): migration `0045` creates
-   `library_app` and `library_system` without a login and grants them, and
-   nothing reads the new settings unless they are set. The switch, in the
-   role:
+6. **Database roles.** The live services must connect as `library_app`
+   and `library_system` before an image with row-level security deploys:
+   that image refuses to start as the owner, `library` (§1.1.3). Migration
+   `0045` creates both roles without a login and grants them. The switch,
+   in the `document_library_lxc` role:
    1. give both roles a login and a password, once, as the owner:
       `ALTER ROLE library_app LOGIN PASSWORD '…'` and
       `ALTER ROLE library_system LOGIN PASSWORD '…'` (the same statements
@@ -663,9 +705,14 @@ image; proxmox-setup owns how it is run. Concrete details:
    3. set `LIBRARY_MIGRATE_DATABASE_URL` to the owner URL for
       `library-migrate`, which the WUD deploy script and
       `scripts/deploy.sh --deploy` both run;
-   4. after the deploy, `/healthz` reports `"db_role":{"super":false,…}`.
+   4. after the deploy, `/healthz` reports
+      `"db_role":{"super":false,"bypassrls":false}`. Do not deploy the
+      row-level security image until it does.
 
-   Point `LIBRARY_DATABASE_URL` back at `library` to undo it.
+   Pointing `LIBRARY_DATABASE_URL` back at `library` undoes it only on an
+   image without row-level security. On one with it, roll the image back
+   first: stop WUD, run the migration's downgrade as the owner, and deploy
+   the previous image.
 
 ### 1.7.3 Dependency security updates
 
@@ -732,6 +779,13 @@ weekly version PRs.
 - **Healthcheck failing on `worker`** — almost always the database
   connection (the check is exactly "import + connect"): check `db`
   health and `LIBRARY_DATABASE_URL` in `.env`.
+- **api or worker exits at startup with `Library cannot start:`** — the
+  database role check refused the configured roles (§1.1.3). The line names
+  the variable: `LIBRARY_DATABASE_URL` connects as a superuser or a
+  `BYPASSRLS` role, or `LIBRARY_SYSTEM_DATABASE_URL` (or, when it is unset,
+  `LIBRARY_DATABASE_URL`) connects as a role without `BYPASSRLS`, or the
+  database did not answer within 5 seconds. Fix the URL in `.env`, or bring
+  the database up, and the container starts on its next restart.
 - **`password authentication failed for user "library_app"` or `role
   "library_app" is not permitted to log in`** — the role has no login or a
   different password from the one in the URL. Check that `db-roles` exited

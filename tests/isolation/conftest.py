@@ -116,6 +116,12 @@ def isolation_world(
         patch.setenv("LIBRARY_COOKIE_SECURE", "false")
         patch.setenv("LIBRARY_FRONTEND_DIST", str(isolation_data_dir / "no-frontend"))
         patch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
+        if isolation_pass.bypassrls:
+            # The bypass pass runs the app as library_system on purpose, which
+            # the startup role check refuses (docs/deployment.md §1.1.3).
+            patch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
+        else:
+            patch.delenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", raising=False)
         get_settings.cache_clear()
         app = build_test_app(isolation_app_url)
         world = World(

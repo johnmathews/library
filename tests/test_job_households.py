@@ -32,7 +32,6 @@ from sqlalchemy.pool import NullPool
 
 from library import email_ingest, jobs, tenancy
 from library.config import get_settings
-from library.db import get_sessionmaker
 from library.models import (
     EMBEDDING_DIM,
     Document,
@@ -270,7 +269,9 @@ async def test_defer_for_document_reads_the_documents_household_when_none_is_set
 ) -> None:
     document_id = await _insert_document(api_database_url, second_household)
     if through_session:
-        async with get_sessionmaker()() as session:
+        # As the CLI's backfills call it: on a system session, which row-level
+        # security does not filter, and with no household set.
+        async with tenancy.system_sessionmaker()() as session:
             job_id = await jobs.defer_for_document(
                 jobs.extract_document, document_id=document_id, session=session
             )

@@ -8,16 +8,21 @@ their own (docs/testing.md §1.5).
 
 The same rules hold as in ``ledger.py``: ``UNSCOPED`` is a subset of the
 frozen snapshot, its size equals ``LEDGER_BASELINE`` both ways, and every entry
-has a recipe or a pending mark. Before row-level security exists the two
-passes see the same leaks, so ``RLS_ONLY`` is empty and the baselines are equal.
+has a recipe or a pending mark.
 """
 
 from tests.isolation import ledger
 
 #: Ids the default pass no longer ledgers because row-level security closes
 #: them, while the app's own filters do not yet. Each has a recipe: it left
-#: the default ledger only by passing its probe there.
-RLS_ONLY: frozenset[str] = frozenset()
+#: the default ledger only by passing its probe there. An id leaves this set
+#: when the app filters it itself, and its probe then passes here too.
+RLS_ONLY: frozenset[str] = frozenset(
+    {
+        "GET /api/documents",
+        "GET /api/documents/{document_id}",
+    }
+)
 
 #: What this pass still expects to leak.
 UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
@@ -26,7 +31,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 124
+LEDGER_BASELINE: int = 123
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

@@ -270,10 +270,18 @@ class AuthUser:
 
 
 @pytest.fixture
-def app() -> Iterator[FastAPI]:
-    """A fresh application instance (job queue swapped for an in-memory one)."""
+def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """A fresh application instance (job queue swapped for an in-memory one).
+
+    It has no database: the default URL's host, ``db``, does not resolve.
+    ``LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`` lets its lifespan start anyway,
+    where the role check would otherwise refuse (docs/deployment.md §1.1.3).
+    """
+    monkeypatch.setenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", "true")
+    get_settings.cache_clear()
     with job_app.replace_connector(InMemoryConnector()):
         yield create_app()
+    get_settings.cache_clear()
 
 
 @pytest.fixture

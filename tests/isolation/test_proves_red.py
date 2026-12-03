@@ -1,7 +1,8 @@
 """Each probe can fail: it tells a leak from isolation.
 
-A probe that passes whatever the code does proves nothing. Nothing isolates
-documents yet, so there is no real documents filter to break. Instead:
+A probe that passes whatever the code does proves nothing. The app's document
+routes have no household filter of their own yet, so there is no app filter to
+break. Instead:
 
 - The documents cross-access probe (the judge the ``GET /api/documents/{id}``
   recipe uses) runs over a hand-written query with no household predicate and
@@ -10,11 +11,14 @@ documents yet, so there is no real documents filter to break. Instead:
 - A pytest subprocess runs the scoped case with ``LIBRARY_TEST_SABOTAGE=documents``,
   which drops the predicate, the only thing isolating it, and must fail; the
   same run without the sabotage must pass.
-- The payment, job and catalog probes, which pass or fail on real mechanisms
-  today, are each shown the opposite state: a payment paired across
-  households once the composite sender key is gone, a job run for another
-  household once its check is stubbed out, and row-level security switched
-  on. Database changes happen inside a transaction that is rolled back.
+- The payment, job and catalog probes, which pass or fail on real mechanisms,
+  are each shown the opposite state: a payment paired across households once
+  the composite sender key is gone, a job run for another household once its
+  check is stubbed out, and row-level security switched off on one table.
+  Database changes happen inside a transaction that is rolled back.
+- Row-level security isolates the document list and detail routes in the
+  ``rls`` pass, so their probes are seen leaking in the ``bypass`` pass, where
+  nothing else isolates them (``test_still_leaks`` in ``test_ledger.py``).
 """
 
 import json
@@ -176,18 +180,18 @@ def test_the_job_probe_sees_a_job_that_skips_its_household_check(probe: ProbeCon
     assert observation.leak, observation.detail
 
 
-def test_the_catalog_probe_sees_row_level_security_switched_on(
+def test_the_catalog_probe_sees_row_level_security_switched_off(
     isolation_owner_url: str,
 ) -> None:
-    statements: list[tuple[str, dict[str, Any]]] = []
-    for table in sorted(TENANT_TABLES):
-        # Fixed identifiers from the model, not input: DDL takes no bind parameters.
-        statements += [
-            (f'ALTER TABLE "{table}" ENABLE ROW LEVEL SECURITY', {}),
-            (f'ALTER TABLE "{table}" FORCE ROW LEVEL SECURITY', {}),
-            (f'CREATE POLICY proves_red ON "{table}" USING (true)', {}),
-        ]
-    connection = _open_owner_transaction(isolation_owner_url, statements)
+    """Each way a table can lose its protection is reported: not forced, disabled, no policy."""
+    connection = _open_owner_transaction(
+        isolation_owner_url,
+        [
+            ("ALTER TABLE documents NO FORCE ROW LEVEL SECURITY", {}),
+            ("ALTER TABLE senders DISABLE ROW LEVEL SECURITY", {}),
+            ("DROP POLICY household_isolation ON tags", {}),
+        ],
+    )
     try:
         catalog = rls_catalog(connection_rows(connection))
     finally:
@@ -195,4 +199,4 @@ def test_the_catalog_probe_sees_row_level_security_switched_on(
         connection.close()
 
     assert set(catalog) == TENANT_TABLES
-    assert unprotected_tables(catalog) == frozenset()
+    assert unprotected_tables(catalog) == {"documents", "senders", "tags"}
