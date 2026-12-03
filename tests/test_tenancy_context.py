@@ -24,6 +24,7 @@ import io
 import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Annotated, Any
 
 import anyio.from_thread
@@ -196,14 +197,17 @@ def _probe_router() -> APIRouter:
 
 @pytest.fixture
 def probe_app(
-    api_app: FastAPI, app_database_url: str, monkeypatch: pytest.MonkeyPatch
+    api_app: FastAPI, app_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[FastAPI]:
     """An app like the suite's, plus probe routes behind the ``/api`` dependencies.
 
     Built per test rather than added to the shared app, so no probe route
-    leaks into the route sweeps of other test files.
+    leaks into the route sweeps of other test files. Built without the SPA:
+    its catch-all route would answer the probe routes, added after it, with
+    a 404 wherever the frontend has been built.
     """
     monkeypatch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.setenv("LIBRARY_FRONTEND_DIST", str(tmp_path / "no-frontend"))
     get_settings.cache_clear()
     application = build_test_app(app_database_url)
     application.include_router(
