@@ -5,11 +5,15 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-229 entries.
+230 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
 CI checks it is current.
+
+## December 2026
+
+- **2026-12-03** — [Households, part 1: the foundation](261203-households-foundation.md)
 
 ## November 2026
 
