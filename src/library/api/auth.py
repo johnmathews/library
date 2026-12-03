@@ -13,7 +13,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.auth.deps import CSRF_COOKIE, SESSION_COOKIE, current_household, current_user
+from library.auth.deps import (
+    CSRF_COOKIE,
+    SESSION_COOKIE,
+    choose_household,
+    current_household,
+    current_user,
+    memberships_of,
+)
 from library.auth.ratelimit import begin_login_attempt, client_key, forget_login_attempt
 from library.auth.service import (
     DEVICE_COOKIE,
@@ -28,8 +35,9 @@ from library.auth.service import (
 )
 from library.config import get_settings
 from library.db import get_session
-from library.models import ApiToken, User
+from library.models import ApiToken, Household, User
 from library.schemas import (
+    ActiveHouseholdOut,
     LoginRequest,
     TokenCreatedResponse,
     TokenCreateRequest,
@@ -45,12 +53,34 @@ router: APIRouter = APIRouter(tags=["auth"])
 DEVICE_COOKIE_PATH: str = "/api/auth"
 
 
-def _user_out(user: User) -> UserOut:
+async def _active_household(
+    db: AsyncSession, user: User, credential: object
+) -> ActiveHouseholdOut | None:
+    """The household ``credential``'s requests work in, and the user's role there.
+
+    The same choice the household routes make (``choose_household``); ``None``
+    where they would refuse, so ``/api/auth/me`` still answers a user with no
+    household, or with several and none chosen.
+    """
+    members = await memberships_of(db, user.id)
+    try:
+        household_id = choose_household(members, credential)
+    except HTTPException:
+        return None
+    household = await db.get(Household, household_id)
+    if household is None:
+        return None
+    return ActiveHouseholdOut(id=household.id, name=household.name, role=members[household_id])
+
+
+async def _user_out(db: AsyncSession, user: User, credential: object) -> UserOut:
     return UserOut(
         id=user.id,
         username=user.username,
         display_name=user.display_name,
-        is_admin=user.is_admin,
+        is_operator=user.is_operator,
+        is_admin=user.is_operator,
+        active_household=await _active_household(db, user, credential),
         preferences=resolve_preferences(user.preferences),
     )
 
@@ -128,7 +158,8 @@ async def login(
         secure=settings.cookie_secure,
         samesite="lax",
     )
-    return _user_out(user)
+    # A new session has chosen no household yet: the user's only one, if any.
+    return await _user_out(db, user, None)
 
 
 @router.post(
@@ -154,9 +185,16 @@ async def logout(
 
 
 @router.get("/auth/me", response_model=UserOut, summary="The authenticated user")
-async def me(user: Annotated[User, Depends(current_user)]) -> UserOut:
-    """Works with either credential: session cookie or bearer token."""
-    return _user_out(user)
+async def me(
+    request: Request,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> UserOut:
+    """Works with either credential: session cookie or bearer token.
+
+    Also with no household to work in: ``active_household`` is then null.
+    """
+    return await _user_out(db, user, getattr(request.state, "credential", None))
 
 
 @router.get(

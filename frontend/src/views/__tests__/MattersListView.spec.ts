@@ -14,26 +14,29 @@ vi.mock('@/composables/taxonomyOptions', () => ({
 
 import { createMatter, deleteMatter, listMatters, updateMatter } from '@/api/matters'
 import MattersListView from '../MattersListView.vue'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 const MATTERS = [
   { slug: 'acme-merger', name: 'Acme merger', hint: 'Anything about the Acme deal', document_count: 3, archived: false },
   { slug: 'audit-2026', name: 'Audit 2026', hint: null, document_count: 1, archived: false },
 ]
 
-function setAdmin(isAdmin: boolean): void {
+/** Sign in with this role in the household being worked in (not the operator). */
+function setRole(role: HouseholdRole): void {
   const auth = useAuthStore()
   auth.user = {
     id: 1,
     username: 'root',
     display_name: 'Root',
-    is_admin: isAdmin,
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: [] },
   }
 }
 
-function mountView(isAdmin = true) {
-  setAdmin(isAdmin)
+function mountView(role: HouseholdRole = 'admin') {
+  setRole(role)
   return mount(MattersListView, { global: { stubs: { RouterLink: RouterLinkStub } } })
 }
 
@@ -48,7 +51,7 @@ describe('MattersListView', () => {
   afterEach(() => vi.clearAllMocks())
 
   it('lists matters with counts, hints and admin actions', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     expect(w.get('[data-testid="matter-count-acme-merger"]').text()).toContain('3 documents')
     expect(w.get('[data-testid="matter-count-audit-2026"]').text()).toContain('1 document')
@@ -58,7 +61,7 @@ describe('MattersListView', () => {
   })
 
   it('links each matter name to the matter-filtered dashboard', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     const link = w
       .findAllComponents(RouterLinkStub)
@@ -67,8 +70,16 @@ describe('MattersListView', () => {
     expect(link!.text()).toBe('Acme merger')
   })
 
-  it('hides all mutating controls for non-admins', async () => {
-    const w = mountView(false)
+  it('offers a member create, and not edit or delete', async () => {
+    const w = mountView('member')
+    await flushPromises()
+    expect(w.find('[data-testid="matter-new-button"]').exists()).toBe(true)
+    expect(w.find('[data-testid="matter-edit-acme-merger"]').exists()).toBe(false)
+    expect(w.find('[data-testid="matter-delete-acme-merger"]').exists()).toBe(false)
+  })
+
+  it('hides all mutating controls for a viewer', async () => {
+    const w = mountView('viewer')
     await flushPromises()
     expect(w.find('[data-testid="matter-new-button"]').exists()).toBe(false)
     expect(w.find('[data-testid="matter-edit-acme-merger"]').exists()).toBe(false)
@@ -78,7 +89,7 @@ describe('MattersListView', () => {
   })
 
   it('creates a matter with name and hint', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     await w.get('[data-testid="matter-new-button"]').trigger('click')
     await w.get('[data-testid="matter-create-name"]').setValue('Litigation')
@@ -90,7 +101,7 @@ describe('MattersListView', () => {
   })
 
   it('renames a matter and edits its hint via inline edit', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     await w.get('[data-testid="matter-edit-acme-merger"]').trigger('click')
     await w.get('[data-testid="matter-edit-name-acme-merger"]').setValue('Acme acquisition')
@@ -104,7 +115,7 @@ describe('MattersListView', () => {
   })
 
   it('archives a matter', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     await w.get('[data-testid="matter-archive-acme-merger"]').trigger('click')
     await flushPromises()
@@ -112,7 +123,7 @@ describe('MattersListView', () => {
   })
 
   it('deletes a matter only after a confirm step', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     await w.get('[data-testid="matter-delete-acme-merger"]').trigger('click')
     // Not deleted on the first click — a confirm button appears instead.
@@ -124,7 +135,7 @@ describe('MattersListView', () => {
   })
 
   it('reloads with archived when the toggle is enabled', async () => {
-    const w = mountView(true)
+    const w = mountView('admin')
     await flushPromises()
     await w.get('[data-testid="matter-archived-toggle"]').setValue(true)
     await flushPromises()
@@ -132,7 +143,7 @@ describe('MattersListView', () => {
   })
 
   it('explains what a matter is for in the page lede, for every user', async () => {
-    const w = mountView(false)
+    const w = mountView('viewer')
     await flushPromises()
     const lede = w.get('[data-testid="page-lede"]').text()
     expect(lede).toMatch(/automatically/i)

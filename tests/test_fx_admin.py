@@ -246,7 +246,8 @@ def test_seed_fx_live_provider_error_returns_502(
 def test_fx_routes_reject_non_admin_and_anon(
     api_client: TestClient, anon_client: TestClient
 ) -> None:
-    assert api_client.get("/api/admin/fx-rates").status_code == 403
+    """Any member reads the FX status; seeding a rate is the operator's."""
+    assert api_client.get("/api/admin/fx-rates").status_code == 200
     assert (
         api_client.post(
             "/api/admin/fx-rates",

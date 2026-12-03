@@ -211,6 +211,9 @@ watch(
     if (!isActive) return
     if (!loaded.value && !loading.value) void load()
   },
+  // Immediate: the panel may mount already active (Metadata is the only tab a
+  // household admin sees, so it opens selected).
+  { immediate: true },
 )
 </script>
 

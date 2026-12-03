@@ -26,21 +26,57 @@ const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   email_forward_addresses: [],
 }
 
+/** A user's role in a household, lowest first. */
+export type HouseholdRole = 'viewer' | 'member' | 'admin' | 'owner'
+
+const ROLE_ORDER: HouseholdRole[] = ['viewer', 'member', 'admin', 'owner']
+
+/** The household the user's requests work in, and their role there. */
+export interface ActiveHousehold {
+  id: number
+  name: string
+  role: HouseholdRole
+}
+
 export interface User {
   id: number
   username: string
   display_name: string
+  /** Whether the user runs the instance (docs/admin.md §1.1.1). */
+  is_operator?: boolean
+  /** Deprecated: the same value as `is_operator`, kept for one release. */
   is_admin: boolean
+  /** Null when there is no household to work in. */
+  active_household?: ActiveHousehold | null
   preferences: UserPreferences
+}
+
+function atLeast(role: HouseholdRole | null, minimum: HouseholdRole): boolean {
+  return role !== null && ROLE_ORDER.indexOf(role) >= ROLE_ORDER.indexOf(minimum)
 }
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const isAuthenticated = computed(() => user.value !== null)
 
-  // Whether the signed-in user holds the admin role, gating the /admin area and
-  // its sidebar link. Defaults to false when the user is absent (login page).
-  const isAdmin = computed(() => user.value?.is_admin ?? false)
+  // The two authorities, kept apart (docs/admin.md §1.1). All default to false
+  // when the user is absent (login page). The server enforces both; these only
+  // decide which controls to show.
+  //
+  // The operator runs the instance: users, system pages, LLM backends, FX
+  // seeding. Read from `is_operator`, falling back to the deprecated
+  // `is_admin` for a server that predates it.
+  const isOperator = computed(() => user.value?.is_operator ?? user.value?.is_admin ?? false)
+  // The user's role in the household their requests work in, or null.
+  const householdRole = computed<HouseholdRole | null>(
+    () => user.value?.active_household?.role ?? null,
+  )
+  // An admin or owner of that household: curates its shared vocabulary.
+  const isHouseholdAdmin = computed(() => atLeast(householdRole.value, 'admin'))
+  // A member or above: may change the household's documents (not a viewer).
+  const canWrite = computed(() => atLeast(householdRole.value, 'member'))
+  // Either authority: gates the /admin area and its sidebar link.
+  const canAdminister = computed(() => isOperator.value || isHouseholdAdmin.value)
 
   const dashboardFields = computed<DashboardField[]>(
     () => user.value?.preferences?.dashboard_fields ?? [],
@@ -138,7 +174,11 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     user,
     isAuthenticated,
-    isAdmin,
+    isOperator,
+    householdRole,
+    isHouseholdAdmin,
+    canWrite,
+    canAdminister,
     dashboardFields,
     backgroundTone,
     tilePreview,

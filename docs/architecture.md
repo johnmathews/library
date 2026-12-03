@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4.1: the event broker gives each event only to the streams of its household; §1.5.2: held mail, the recent email skips, the jobs list and pushes filter by household too). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.4.1's event-stream paragraph and §1.5.2's list of filtered modules re-read against `events_broker.py`, `api/events.py`, `api/jobs.py`, `api/held_emails.py`, `api/settings.py`, `email_ingest.py` and `notifications.py` in the working tree, with the isolation harness run in both passes and `test_household_loads_guard.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (the roles paragraph: the operator and the household roles are separate, one table says what each route needs and one dependency checks it; §1.5.2: `current_household_access` works out the household and the caller's role there once per request). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the roles paragraph and §1.5.2's household-dependency paragraph re-read against `auth/deps.py`, `auth/route_policy.py` and `app.py` in the working tree, with `test_route_policy.py`, `test_auth.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -481,9 +481,13 @@ signed in on before count separately from everyone else's, so a stranger cannot
 lock the owner out; see [api.md §1.9.1](api.md), [mcp.md §1.4](mcp.md) and
 [deployment.md §1.5.1](deployment.md).
 
-A single boolean **admin** role (`users.is_admin`) layers on top: admins
-gate global project mutations and an admin-only views surface
-(`/api/admin/*`, the `/admin` page). See [admin.md](admin.md).
+Two kinds of authority layer on top, kept apart: the **operator**
+(`users.is_admin`, `is_operator` in the API) runs the instance, and a
+**household role** (`household_memberships.role`: `viewer`, `member`,
+`admin`, `owner`) says what a user may do in the household a request works
+in. One table, `auth/route_policy.py`, says what each route needs, and one
+dependency on the `/api` router, `enforce_route_policy`, checks it. See
+[admin.md §1.1](admin.md).
 
 ### 1.5.1 Authorization model
 
@@ -523,7 +527,9 @@ can still sign out. It picks the household like this:
   picks its household in a middleware of its own, by the same rules as for a
   static token ([mcp.md §1.4](mcp.md)).
 
-A user with no household gets `403`. A user in several households whose
+The same dependency reads the user's role in the chosen household, for
+the route policy (`current_household_access`); it is worked out once per
+request. A user with no household gets `403`. A user in several households whose
 session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
 messages. Every user is in exactly one household today, so neither happens
 yet. A successful JSON response carries the household's id in the

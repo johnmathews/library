@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2: both retrieval legs search only the household asked in, the archive context names only its vocabulary, and a query of more than 4,000 terms and operators is a tool error that says so; §1.6: a conversation belongs to the household it was started in as well as to its user). Earlier the same day (the archive context names only the user's own recipients in the household asked in; the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in; `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's "Per household" and "Archive context" paragraphs and §1.6's "Per household" paragraph. Read `search.py`, `ask/context.py`, `ask/engine.py`, `api/ask.py` and migration 0054; ran `tests/test_search_too_complex.py` (the Ask search past the cap red, an unhandled database error, before the change), `tests/test_ask_search_filters.py`, `tests/test_semantic_search.py`, `tests/test_ask_context.py`, `tests/test_api_ask.py`, `tests/test_household_search.py`, both isolation passes (the Ask probes red in the `bypass` pass before the change) and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.8: a viewer's Ask is not offered `update_document_metadata`, its prompt does not describe it, and a call to it anyway is answered as an unknown tool). Earlier the same day (§1.2: both retrieval legs search only the household asked in, the archive context names only its vocabulary, and a query of more than 4,000 terms and operators is a tool error that says so; §1.6: a conversation belongs to the household it was started in as well as to its user). Earlier the same day (the archive context names only the user's own recipients in the household asked in; the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in; `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.8's "Only for those who may edit" bullet. Read `ask/engine.py` (`run_ask`, `WRITE_TOOL_GUIDE`, the dispatcher) and `api/ask.py`; ran `tests/test_api_ask.py` (a viewer's and a member's Ask), `tests/test_ask_backend.py` and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -1220,6 +1220,12 @@ below are enforced regardless of what the model does.
 
 ### Guardrails
 
+- **Only for those who may edit.** A user whose role in the household is
+  `viewer` ([admin.md §1.1.2](admin.md)) gets an Ask without the tool: it is
+  not offered to the model, the system prompt does not describe it, and a
+  call to it anyway is answered as an unknown tool. `POST /api/ask` reads the
+  role from the request's household (`run_ask(..., can_edit=False)`); members,
+  admins and owners get the tool.
 - **Only documents surfaced in the conversation.** The tool refuses any
   `document_id` that a read tool did not return earlier in the thread. The
   engine accumulates the cited/returned ids into an `editable_ids` set as the

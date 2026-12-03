@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.8 and §1.8.1: the jobs list and its task names show the household's jobs, and system tasks to the operator only; §1.8.5: the event stream carries the household's events only, ends for a removed member, and holds at most 5 streams per user; §1.10.7 and §1.21: the recent skips and held mail are the household's). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.8, §1.8.1, §1.8.5, §1.10.7 and §1.21 re-read against `api/jobs.py`, `api/events.py`, `events_broker.py`, `api/settings.py` and `api/held_emails.py` in the working tree, with `test_events_sse.py`, `test_jobs_households.py`, `test_held_emails_api.py` and the isolation harness run on them in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (authorization is by household role and the operator flag; §1.9.1: login and `GET /api/auth/me` return `is_operator` and `active_household` {id, name, role}, with `is_admin` kept for one release; §1.9.6: the roles and their `403` texts; §1.6, §1.16, §1.17, §1.18 and the summary table: who may call each route, as `auth/route_policy.py` says). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the authorization paragraph, §1.9.1, §1.9.6 and the who-may-call rows of §1.6, §1.16 to §1.18 and the summary table re-read against `auth/route_policy.py`, `auth/deps.py`, `api/auth.py`, `schemas.py` and `api/settings.py` in the working tree, with `test_route_policy.py` (every route as each of six callers), `test_auth.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -67,15 +67,15 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/recipients` | Recipients with counts |
 | GET    | `/api/tags` | Tags with counts |
 | GET    | `/api/projects` | List projects/collections with counts |
-| POST   | `/api/projects` | Create a project (admin only) |
+| POST   | `/api/projects` | Create a project (member) |
 | GET    | `/api/projects/{slug}` | Project detail |
-| PATCH  | `/api/projects/{slug}` | Edit a project (name/description/archived) (admin only) |
-| DELETE | `/api/projects/{slug}` | Delete a project (memberships cascade) (admin only) |
+| PATCH  | `/api/projects/{slug}` | Edit a project (name/description/archived) (household admin) |
+| DELETE | `/api/projects/{slug}` | Delete a project (memberships cascade) (household admin) |
 | GET    | `/api/matters` | List business matters with counts |
-| POST   | `/api/matters` | Create a matter (admin only) |
+| POST   | `/api/matters` | Create a matter (member) |
 | GET    | `/api/matters/{slug}` | Matter detail |
-| PATCH  | `/api/matters/{slug}` | Edit a matter (name/hint/archived) (admin only) |
-| DELETE | `/api/matters/{slug}` | Delete a matter (memberships cascade) (admin only) |
+| PATCH  | `/api/matters/{slug}` | Edit a matter (name/hint/archived) (household admin) |
+| DELETE | `/api/matters/{slug}` | Delete a matter (memberships cascade) (household admin) |
 | GET    | `/api/facets` | The whole facet vocabulary: facets, values, aliases |
 | GET    | `/api/facets/counts` | Document counts per facet value (what the empty state proposes charts from) |
 | GET    | `/api/facets/label-counts` | Documents actually carrying each facet value — the number the vocabulary panel shows and `delete` enforces (§1.23.6) |
@@ -110,25 +110,25 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | PUT    | `/api/settings/notifications` | Update your Pushover notifications + email forwarding addresses |
 | GET    | `/api/settings/email-triage` | Effective email-in triage configuration (instance-wide, read-only, secret-free) |
 | GET    | `/api/settings/email-triage/recent-skips` | Last 20 emails with a skipped item (read-only skip audit) |
-| GET    | `/api/admin/system` | System & infra context: version, config, deployment, DB stats (admin only) |
-| GET    | `/api/admin/architecture` | Architecture docs as markdown (admin only) |
-| GET    | `/api/admin/coverage` | Latest CI-generated test coverage (admin only) |
-| GET    | `/api/admin/users` | List all users (admin only) |
-| POST   | `/api/admin/users` | Create a user (admin only) |
-| PATCH  | `/api/admin/users/{id}` | Promote/demote, activate/deactivate a user (admin only) |
-| DELETE | `/api/admin/users/{id}` | Delete a user (admin only) |
-| POST   | `/api/admin/recipients` | Create a recipient (dedupes case-insensitively) (admin only) |
-| PATCH  | `/api/admin/recipients/{id}` | Rename or merge a recipient (admin only) |
-| DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents (admin only) |
-| POST   | `/api/admin/senders` | Create a sender (dedupes case-insensitively) (admin only) |
-| PATCH  | `/api/admin/senders/{id}` | Rename or merge a sender (admin only) |
-| DELETE | `/api/admin/senders/{id}` | Delete a sender, reassigning its documents (admin only) |
-| PATCH  | `/api/admin/kinds/{slug}` | Rename a kind's display name; slug is immutable (admin only) |
-| DELETE | `/api/admin/kinds/{slug}` | Delete a kind, reassigning its documents (admin only) |
-| GET    | `/api/admin/currencies` | Distinct currency codes with counts (admin only) |
-| POST   | `/api/admin/currencies/normalize` | Rename a currency code store-wide (admin only) |
-| GET    | `/api/admin/fx-rates` | FX rates per in-use currency (base = USD) (admin only) |
-| POST   | `/api/admin/fx-rates` | Seed an FX rate (live fetch or manual) (admin only) |
+| GET    | `/api/admin/system` | System & infra context: version, config, deployment, DB stats (operator) |
+| GET    | `/api/admin/architecture` | Architecture docs as markdown (operator) |
+| GET    | `/api/admin/coverage` | Latest CI-generated test coverage (operator) |
+| GET    | `/api/admin/users` | List all users (operator) |
+| POST   | `/api/admin/users` | Create a user (operator) |
+| PATCH  | `/api/admin/users/{id}` | Make or unmake the operator, activate/deactivate a user (operator) |
+| DELETE | `/api/admin/users/{id}` | Delete a user (operator) |
+| POST   | `/api/admin/recipients` | Create a recipient (dedupes case-insensitively) (member) |
+| PATCH  | `/api/admin/recipients/{id}` | Rename or merge a recipient (household admin) |
+| DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents (household admin) |
+| POST   | `/api/admin/senders` | Create a sender (dedupes case-insensitively) (member) |
+| PATCH  | `/api/admin/senders/{id}` | Rename or merge a sender (household admin) |
+| DELETE | `/api/admin/senders/{id}` | Delete a sender, reassigning its documents (household admin) |
+| PATCH  | `/api/admin/kinds/{slug}` | Rename a kind's display name; slug is immutable (household admin) |
+| DELETE | `/api/admin/kinds/{slug}` | Delete a kind, reassigning its documents (household admin) |
+| GET    | `/api/admin/currencies` | Distinct currency codes with counts (household admin) |
+| POST   | `/api/admin/currencies/normalize` | Rename a currency code across the household's documents (household admin) |
+| GET    | `/api/admin/fx-rates` | FX rates per in-use currency (base = USD) (any member) |
+| POST   | `/api/admin/fx-rates` | Seed an FX rate (live fetch or manual) (operator) |
 | GET    | `/api/saved-views` | List the caller's saved views |
 | POST   | `/api/saved-views` | Create a saved view |
 | PATCH  | `/api/saved-views/{id}` | Rename / re-target / pin a saved view |
@@ -432,6 +432,8 @@ files are unlinked, so a failed unlink leaves at worst a reclaimable orphan
 file). Returns `204`. `404` unless the
 document exists and is *currently* soft-deleted — you must soft-delete first, so
 this can never one-step nuke a live document (the same guard as restore).
+Needs an admin or owner of the household (§1.9.6); deleting to the trash and
+restoring need a member.
 
 **Purge.** A daily worker task (`purge_deleted_documents`) hard-deletes documents
 whose `deleted_at` is older than `LIBRARY_DELETED_RETENTION_DAYS` (default 30):
@@ -591,9 +593,9 @@ colour}`.
 ### 1.8.4.1 Create a kind — `POST /api/kinds`
 
 Adds a new document kind so users aren't limited to the seeded set (e.g.
-a `quote` kind alongside `invoice`/`receipt`). Available to any
-authenticated user, mirroring how senders/recipients/tags are created
-inline through a document edit.
+a `quote` kind alongside `invoice`/`receipt`). Available to any member of
+the household (not a viewer), mirroring how senders/recipients/tags are
+created inline through a document edit.
 
 - **Body.** `{"name": "Quote"}` — the human display name (1–255 chars).
 - **Slug.** Derived from the name (`slugify`: lowercased, non-alphanumeric
@@ -666,13 +668,16 @@ Two interchangeable credentials, checked by a single dependency on every
 When an `Authorization: Bearer` header is present it is authoritative: the
 token is validated and cookies are ignored.
 
-**Authorization is authentication-only, by design.** Beyond the admin/non-admin
-split, there is no per-user resource ownership: any authenticated user can read
-and mutate the whole library (documents, notes, comments, tags, projects).
-Endpoints do not check the caller against a resource's creator, and
-`uploader_id`/`author_id` are provenance, not access control — this is a
-single-family shared library. See [architecture.md §1.5.1](architecture.md) for
-the full rationale (and what would have to change to support multiple tenants).
+**Authorization is by household role.** Each request works in one household
+(§1.9.5), and what it may do there depends on the caller's role in it:
+`viewer`, `member`, `admin` or `owner`. A few routes belong to the operator,
+who runs the instance, instead. One table says what each route needs
+([admin.md §1.1.3](admin.md)); the refusals are in §1.9.6. Within a household
+there is no per-user resource ownership: a member can change any of the
+household's documents, notes, comments, tags and projects. Endpoints do not
+check the caller against a resource's creator, and `uploader_id`/`author_id`
+are provenance, not access control. Ask conversations and saved views are the
+exception: each belongs to its user.
 
 Passwords are hashed with **Argon2id** (pwdlib). A new password must be 15
 to 64 characters long, with no rules about which characters it contains. It
@@ -699,7 +704,7 @@ library user list
 ### 1.9.1 Sessions — `POST /api/auth/login`
 
 JSON body `{"username": "...", "password": "..."}`. On success, `200` with
-`{id, username, display_name, is_admin, preferences}` and two cookies:
+the user (the shape of `GET /api/auth/me`, below) and two cookies:
 
 | Cookie | Flags | Purpose |
 |--------|-------|---------|
@@ -754,9 +759,31 @@ user signs in again. `POST /api/auth/logout` deletes the session row — the
 cookie is dead server-side immediately — and clears the session and CSRF
 cookies.
 
-`GET /api/auth/me` returns `{id, username, display_name, is_admin, preferences}`
-for the authenticated user (either credential). The login response (`POST
-/api/auth/login`) returns the same shape. `preferences` is the resolved
+`GET /api/auth/me` returns the authenticated user (either credential):
+
+```json
+{
+  "id": 7,
+  "username": "anna",
+  "display_name": "Anna",
+  "is_operator": false,
+  "is_admin": false,
+  "active_household": {"id": 1, "name": "Household", "role": "member"},
+  "preferences": {"...": "..."}
+}
+```
+
+- `is_operator`: whether the user runs the instance ([admin.md §1.1.1](admin.md)).
+  `is_admin` carries the same value under its old name and goes away in a
+  later release; read `is_operator`.
+- `active_household`: the household this request works in (§1.9.5), with its
+  name and the user's `role` there (`owner`, `admin`, `member` or `viewer`).
+  `null` when there is none to work in: the user belongs to no household, or
+  to several and this session or token has not chosen one. `/api/auth/me`
+  still answers `200` then.
+
+The login response (`POST /api/auth/login`) returns the same shape, for the
+new session. `preferences` is the resolved
 preference set (defaults filled; see §1.10) — all nine keys:
 `dashboard_fields`, `background_tone`, `tile_preview`, `dock_position`,
 `phone_columns`, `hide_summary_mobile`, `kind_colors`, `notifications`,
@@ -929,6 +956,34 @@ Two errors, both with a `detail` that says what to do:
 
 `/api/auth/*` keeps working in both cases, so the user can still see who
 they are and sign out.
+
+### 1.9.6 Roles and their refusals
+
+Which role each route needs is one table, `auth/route_policy.py`, listed in
+[admin.md §1.1.3](admin.md). After authentication and the CSRF check, every
+`/api` request is checked against it; a route missing from the table is
+refused. The household is chosen first (§1.9.5), so its `403` and `409` come
+before any role check. Each refusal is a `403` whose `detail` names the
+request (the route's summary, in quotes), why, and who can do it:
+
+- a household role too low, for example a member deleting a document for good:
+  `{"detail": "Library refused \"Permanently delete a soft-deleted document\":
+  in this household that needs the admin role or higher, and yours is member.
+  Ask an owner or admin of this household to do it, or to give you that
+  role."}`. A viewer's refusal adds `, which can read the household's
+  documents but not change them` after `yours is viewer`.
+- not the operator, for example a household owner listing the accounts:
+  `{"detail": "Library refused \"List users\": it belongs to whoever runs
+  this Library (the operator), not to a household, and your account is not
+  the operator's. Ask whoever runs this Library to do it."}`
+- a route the table does not list: `{"detail": "Library refused GET
+  /api/...: the route has no access rule, so it is refused until it gets one.
+  This is a fault in Library; tell whoever runs it."}`
+
+The operator flag is not a household role: an operator who is a member of a
+household is refused that household's admin routes, and an operator who
+belongs to no household gets §1.9.5's `403` on every household route, the
+operator's own routes included.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
@@ -1187,9 +1242,10 @@ per-item trace, ingested siblings included) and projected to a compact shape —
 ### 1.10.8 `GET /api/settings/llm-backends`
 
 Which transport each LLM surface uses to reach Claude — **instance-wide, not
-per-user**. Readable by any authenticated user (it explains why Ask behaves as
-it does); only an admin may change it, which `editable` reports so the client
-renders read-only controls rather than discovering a 403. The narrative — the
+per-user**. Readable by any member of the household, a viewer included (it
+explains why Ask behaves as it does); only the operator may change it, which
+`editable` reports so the client renders read-only controls rather than
+discovering a 403. The narrative — the
 two backends, the per-call harness cost, and provisioning — is in
 [llm-backends.md](llm-backends.md).
 
@@ -1220,14 +1276,14 @@ behind it.
 `backend` is one of `api` (metered Anthropic Messages API) or `subscription`
 (Claude Code CLI against a Claude subscription). `default` is what the
 deployed environment supplies when no override is stored, and `overridden`
-says whether an admin has changed it — so the UI can distinguish deployed
+says whether the operator has changed it — so the UI can distinguish deployed
 config from a person's decision. `model` is the model the surface answers with
 (`SURFACE_MODELS` in `llm/backends.py` maps each surface to its setting); the
 Ask composer shows it with the backend, e.g. `Opus 4.8 · Subscription`.
 
 ### 1.10.9 `PUT /api/settings/llm-backends/{surface}`
 
-Switch one surface's backend. **Admin only** (403 otherwise). Takes effect on
+Switch one surface's backend. **Operator only** (403 otherwise, §1.9.6). Takes effect on
 the next request — no restart, because the value is resolved per request.
 
 **Request:** `{"backend": "api" | "subscription"}` — any other value is a 422.
@@ -1237,19 +1293,19 @@ the next request — no restart, because the value is resolved per request.
 | Status | When |
 | --- | --- |
 | `200` | Saved. Body is the full `GET` payload above, re-resolved. |
-| `403` | Not an admin. |
+| `403` | Not the operator (§1.9.6). |
 | `404` | Unknown `surface`. |
 | `409` | The chosen backend cannot authenticate — e.g. `subscription` with no Claude credentials provisioned. The `detail` names the command to run on the host. |
 
 The `409` is deliberate: the request is well-formed and the value is legal, the
 server simply is not in a state to honour it. Validating on write means the
-admin making the change hears about it, rather than the next person to ask a
+operator making the change hears about it, rather than the next person to ask a
 question discovering it as a failed query.
 
 ### 1.10.10 `DELETE /api/settings/llm-backends/{surface}`
 
-Drop the override so the surface follows the deployed default again. **Admin
-only**; same `403`/`404` semantics. Returns the re-resolved `GET` payload.
+Drop the override so the surface follows the deployed default again.
+**Operator only**; same `403`/`404` semantics. Returns the re-resolved `GET` payload.
 
 ### 1.10.11 `PUT /api/settings/ask-profile`
 
@@ -1286,7 +1342,10 @@ and conversational threading — is in [ask.md](ask.md); this is the wire contra
 ```
 
 `thread_id` is optional. Omit it to start a new conversation; supply it to
-continue an existing one. Auth + CSRF apply (it is a `POST`). Unknown fields
+continue an existing one. Auth + CSRF apply (it is a `POST`). Any member of
+the household may ask, a viewer included; a viewer's Ask is given only the
+read tools, never `update_document_metadata`, so it cannot change a document
+([ask.md](ask.md)). Unknown fields
 are refused with `422` rather than ignored, so a misspelt field cannot turn a
 retry into a plain follow-up.
 
@@ -1438,10 +1497,10 @@ documents and include zero-count projects.
 | Method | Path | Notes |
 |--------|------|-------|
 | GET | `/api/projects` | All projects ordered by name. `?include_archived=true` to include archived ones (hidden by default). Open to all authenticated users. |
-| POST | `/api/projects` | **Admin only** (`403` otherwise). Body `{name, slug?, description?}`. `201`; `409` if the slug already exists. |
+| POST | `/api/projects` | Any member, not a viewer (`403` otherwise, §1.9.6). Body `{name, slug?, description?}`. `201`; `409` if the slug already exists. |
 | GET | `/api/projects/{slug}` | One project; `404` if unknown. Open to all authenticated users. |
-| PATCH | `/api/projects/{slug}` | **Admin only** (`403` otherwise). Body `{name?, description?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
-| DELETE | `/api/projects/{slug}` | **Admin only** (`403` otherwise). Hard-delete; `204`. Memberships cascade away (`document_projects`), the **documents themselves are kept**. `404` if unknown. |
+| PATCH | `/api/projects/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Body `{name?, description?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
+| DELETE | `/api/projects/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Hard-delete; `204`. Memberships cascade away (`document_projects`), the **documents themselves are kept**. `404` if unknown. |
 
 Projects are a global, shared taxonomy, so mutating them is restricted to
 admins (reads stay open). See [admin.md](admin.md).
@@ -1497,9 +1556,12 @@ tags, and kind. Each create/edit/restore also appends an ingestion event
 
 ## 1.18 Admin — `/api/admin`
 
-Admin-only context and user management. Every endpoint requires the **admin**
-role (`require_admin`): anonymous → `401`, non-admin → `403`. Full design notes
-in [admin.md](admin.md).
+The instance's context and user accounts, for the operator, and the
+household's vocabulary and currencies, for its members and admins. The prefix
+is historical: each route needs what the policy table says
+([admin.md §1.1.3](admin.md); the summary table in §1.1 gives it per row), and
+a caller without it gets the `403` of §1.9.6. Anonymous → `401`. Full design
+notes in [admin.md](admin.md).
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -1508,8 +1570,8 @@ in [admin.md](admin.md).
 | GET | `/api/admin/coverage` | Backend/frontend coverage vs gate from the CI-baked summary: `{available, backend, frontend, test_types, generated_at, git_sha}`, where `test_types` lists the CI test types the summary recorded; `available: false` when no summary is baked in. |
 | GET | `/api/admin/users` | Every user: `[{id, username, display_name, is_admin, is_active, created_at}]`. |
 | POST | `/api/admin/users` | Body `{username, password, display_name?, is_admin?}`. `201`; `409` if the username exists. |
-| PATCH | `/api/admin/users/{id}` | Body `{is_admin?, is_active?}`. Promote/demote, activate/deactivate. `404` unknown; `409` if it would remove the **last active admin**. Deactivating also revokes the user's sessions and tokens. |
-| DELETE | `/api/admin/users/{id}` | Permanently delete a user. `204`; `404` unknown; `409` if it would remove the **last active admin**; `400` for your own account. The last-admin check runs first, so a sole admin deleting themselves gets the clearer `409`. Sessions and API tokens cascade away; the linked recipient is only **unlinked** (`recipients.user_id` is `ON DELETE SET NULL`), so documents addressed to that person stay addressed. |
+| PATCH | `/api/admin/users/{id}` | Body `{is_admin?, is_active?}`. `is_admin` is the operator flag. Make or unmake the operator, activate/deactivate. `404` unknown; `409` if it would remove the **last active operator**. Deactivating also revokes the user's sessions and tokens. |
+| DELETE | `/api/admin/users/{id}` | Permanently delete a user. `204`; `404` unknown; `409` if it would remove the **last active operator**; `400` for your own account. The last-operator check runs first, so a sole operator deleting themselves gets the clearer `409`. Sessions and API tokens cascade away; the linked recipient is only **unlinked** (`recipients.user_id` is `ON DELETE SET NULL`), so documents addressed to that person stay addressed. |
 | PATCH | `/api/admin/recipients/{id}` | Rename or merge a recipient. See §1.18.1. |
 | DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents. See §1.18.2. |
 
@@ -1779,13 +1841,14 @@ documents and include zero-count matters.
 | Method | Path | Notes |
 |--------|------|-------|
 | GET | `/api/matters` | All matters ordered by name, each with its document count. `?include_archived=true` to include archived ones (hidden by default). Open to all authenticated users. |
-| POST | `/api/matters` | **Admin only** (`403` otherwise). Body `{name, slug?, hint?}`. `201`; `409` if the slug already exists. |
+| POST | `/api/matters` | Any member, not a viewer (`403` otherwise, §1.9.6). Body `{name, slug?, hint?}`. `201`; `409` if the slug already exists. |
 | GET | `/api/matters/{slug}` | One matter with its document count; `404` if unknown. Open to all authenticated users. |
-| PATCH | `/api/matters/{slug}` | **Admin only** (`403` otherwise). Body `{name?, hint?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
-| DELETE | `/api/matters/{slug}` | **Admin only** (`403` otherwise). Hard-delete; `204`. Memberships cascade away (`document_matters`), the **documents themselves are kept**. `404` if unknown. |
+| PATCH | `/api/matters/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Body `{name?, hint?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
+| DELETE | `/api/matters/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Hard-delete; `204`. Memberships cascade away (`document_matters`), the **documents themselves are kept**. `404` if unknown. |
 
-Matters are a global, shared taxonomy, so mutating them is restricted to admins
-(reads stay open). Editing a hint changes what the classifier sees, so re-file
+Matters belong to a household and are shared by its members: any member may
+create one, and renaming, archiving or deleting one needs a household admin
+(reads are open to every member, a viewer included). Editing a hint changes what the classifier sees, so re-file
 existing documents afterwards with `library sweep-matters` (see
 [admin.md](admin.md) and [ingestion.md](ingestion.md), "Matter classification").
 
@@ -1818,6 +1881,11 @@ document holds **at most one value per facet**. The vocabulary is a
 **closed set**: nothing below ever creates a value implicitly by naming
 one — `POST /api/facet-suggestions/{id}/accept` (§1.23.3) is the only route
 that widens it.
+
+Who may call them ([admin.md §1.1.3](admin.md)): the reads, any member, a
+viewer included; creating a facet or a value, accepting or dismissing a
+suggestion and setting a document's labels, a member; editing, aliasing,
+merging and deleting a value, a household admin.
 
 | Method | Path | Notes |
 |--------|------|-------|

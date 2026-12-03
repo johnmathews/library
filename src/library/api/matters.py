@@ -19,9 +19,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library import matters as matters_service
-from library.auth.deps import require_admin
 from library.db import get_session
-from library.models import Document, Matter, User, document_matters
+from library.models import Document, Matter, document_matters
 from library.tenancy import household_of
 
 router: APIRouter = APIRouter(tags=["matters"])
@@ -143,14 +142,13 @@ async def list_matters(
     status_code=status.HTTP_201_CREATED,
     summary="Create a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Your role in this household is viewer"},
         409: {"description": "A matter with this slug already exists"},
     },
 )
 async def create_matter(
     payload: MatterCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> MatterOut:
     """Create a matter; the slug defaults to ``slugify(name)`` and is unique in the household."""
     slug = matters_service.slugify(payload.slug or payload.name)
@@ -191,7 +189,7 @@ async def get_matter(
     response_model=MatterOut,
     summary="Edit a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown matter"},
     },
 )
@@ -199,7 +197,6 @@ async def update_matter(
     slug: str,
     payload: MatterUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> MatterOut:
     """Update name/hint and/or toggle archived; the slug never changes."""
     matter = await _get_matter_or_404(session, slug)
@@ -220,14 +217,13 @@ async def update_matter(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a matter",
     responses={
-        403: {"description": "Admin privileges required"},
+        403: {"description": "Needs the admin or owner role in this household"},
         404: {"description": "Unknown matter"},
     },
 )
 async def delete_matter(
     slug: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _admin: Annotated[User, Depends(require_admin)],
 ) -> None:
     """Hard-delete a matter; memberships cascade, documents are untouched."""
     matter = await _get_matter_or_404(session, slug)

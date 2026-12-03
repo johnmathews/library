@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1, §1.2, §1.4: a connection belongs to one household, a static token to the one it was created in and an OAuth connection to the one chosen on the consent page, and a connection to a household the user has left is refused with a tool error; §1.3, §1.4: `get_document`, `get_document_file`, `update_document_metadata`, `library_stats` and `money_query` read only that household, and an edit's preview token names it). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the household sentences of §1.1 to §1.4 read against `mcp_server.py` (`_household_for_call`, `_bound_household`, the refusal texts, `_get_document`, `library_stats`, `_preview_token`), `auth/service.py`, `auth/oauth_provider.py`, `auth/oauth_service.py`, `api/oauth.py`, `structured_query.py`, `OAuthConsentView.vue` and `api/oauth.ts` in the working tree, with `test_mcp_oauth.py`, `test_oauth_provider.py`, `test_mcp_households.py`, the consent view's specs and the isolation harness in both passes run on them. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: a connection works with the user's role in its household; a viewer's call to a tool not marked read-only is refused with a tool error, and the tool stays listed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.4's household and **Viewers** bullets read against `mcp_server.py` (`_household_for_call`, `HouseholdContext`, `viewer_refusal`) and `app.py` in the working tree, with `tests/test_mcp_households.py` (the four write tools refused to a viewer, the reads answered, the role read on every call) and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -551,11 +551,12 @@ the returned content, and for a file over 2 MB.
 
 ## 1.4 Security notes
 
-- **Token = full access to one household.** MCP tools run as the token's
-  user (for OAuth, the user who approved the client), in the token's
-  household: the connected LLM can read and search everything in that
-  household, ingest documents, change any of its documents' details and
-  add comments. Edits are preview-first (§1.3): the first
+- **Token = the user's access to one household.** MCP tools run as the
+  token's user (for OAuth, the user who approved the client), in the token's
+  household, with the user's role there: for a member, admin or owner the
+  connected LLM can read and search everything in that household, ingest
+  documents, change any of its documents' details and add comments; for a
+  viewer it can only read (the **Viewers** bullet below). Edits are preview-first (§1.3): the first
   call writes nothing, and the apply needs a token from that preview of
   the same change, which also refuses an edit if the document changed in
   between (for example, another household member edited it). Every
@@ -640,6 +641,20 @@ the returned content, and for a file over 2 MB.
   the app yet, so none of these happens in normal use. A token whose claims
   name no user is refused at the same point, with `No Library user is
   connected to this session; reconnect the app.`
+- **Viewers.** A user whose role in the call's household is `viewer`
+  ([admin.md §1.1.2](admin.md)) may call the read tools only. The same
+  middleware reads the role on every call, so a change of role applies at
+  the next call. A tool that is not marked read-only (`readOnlyHint`):
+  `update_document_metadata`, `add_comment`, `create_note` and
+  `ingest_document` today, and any tool added later without the mark, is
+  refused before it runs, with a tool error the model can pass on:
+  `Library could not run update_document_metadata: it changes the
+  household's documents, and your role in this household is viewer, which
+  can only read. Ask an owner or admin of this household to make you a
+  member.` The write tools stay in the tool list. Refusing at call time,
+  rather than hiding them, keeps one check on the path every call takes,
+  answers a client that cached the list before the role changed, and tells
+  the model why instead of leaving it to guess at a missing tool.
 - **Consent:** only a signed-in browser session can approve or deny a
   client (`POST /api/oauth/requests/{id}/approve|deny` refuses bearer
   tokens with `403` and needs the CSRF header), so a static token cannot

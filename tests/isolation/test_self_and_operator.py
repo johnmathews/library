@@ -5,12 +5,11 @@ Neither class holds a household's rows, so neither has a place in the ledger
 
 - ``OPERATOR``: the instance itself. No household member reaches it as such:
   every actor of the twin corpus (A's owner, B's owner, M) gets a ``403``.
-  Today "operator" is ``users.is_admin``, and no household role is read by
-  any route: the same bit is what a household's owner needs to rename
-  taxonomy, create projects or rewrite currencies. So an owner given what
-  their own household needs is the operator too, and sees every household's
-  user accounts. ``test_household_admin_bit_is_also_the_operator_bit`` pins
-  that until the roles split, and goes red when they do.
+  The operator is ``users.is_admin``; a household's admin routes read the
+  caller's membership role instead. So an owner curates their own
+  household's taxonomy without being the operator, and the operator is
+  nobody's household admin by that flag alone
+  (``test_household_admin_role_is_not_the_operator_flag``).
 - ``SELF`` settings: ``users.preferences``, per user. One user's write
   reaches no other user's row, whatever households they share.
 
@@ -24,7 +23,7 @@ from typing import Any
 import pytest
 
 from tests.isolation.corpus import Actor, TwinCorpus
-from tests.isolation.recipes import UNKNOWN_ID, ProbeContext, World, elevated, token
+from tests.isolation.recipes import UNKNOWN_ID, ProbeContext, World, as_operator, token
 
 pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 
@@ -108,34 +107,46 @@ def test_operator_route_refuses_household_members(route: str, world: World) -> N
 
 
 def test_operator_refusal_is_the_gate(world: World) -> None:
-    """The control: with the admin bit, the same actor is let through."""
+    """The control: with the operator flag, the same actor is let through."""
     corpus = world.corpus
-    with elevated(world, corpus.actor_a):
+    with as_operator(world, corpus.actor_a):
         reply = world.reply(corpus.actor_a, "GET", "/api/admin/system")
     assert reply.status == 200, reply.body[:200]
 
 
-def test_household_admin_bit_is_also_the_operator_bit(world: World) -> None:
-    """Still leaks: what A's owner needs for A's own taxonomy shows them B's users.
+def test_household_admin_role_is_not_the_operator_flag(world: World) -> None:
+    """A's owner curates A's taxonomy by their role, and is refused the operator's routes.
 
-    Today one bit, ``users.is_admin``, opens both the household-admin routes
-    (``POST /api/admin/senders`` here) and the operator's user list, which
-    holds every household's accounts. ``household_memberships.role`` is read
-    by no route. When the operator and household roles split, A's owner gets
-    the first without the second, this test goes red, and it is turned round
-    to assert the ``403``.
+    Until the roles split, one flag, ``users.is_admin``, opened both: what
+    A's owner needed for A's own senders also listed every household's user
+    accounts. Now the household-admin route (deleting a sender) reads A's
+    owner's membership role, and the operator's user list needs the operator
+    flag, which A's owner does not hold. The other way round, M with the
+    operator flag is still only a member of A, and is refused A's
+    household-admin route.
     """
     corpus = world.corpus
     name = f"Probe sender {token()}"
-    with elevated(world, corpus.actor_a):
-        own = world.reply(corpus.actor_a, "POST", "/api/admin/senders", json={"name": name})
+    created = world.reply(corpus.actor_a, "POST", "/api/admin/senders", json={"name": name})
+    sender_id = json.loads(created.body).get("id") if created.status == 201 else UNKNOWN_ID
+    try:
+        with as_operator(world, corpus.actor_m):
+            by_operator = world.reply(corpus.actor_m, "DELETE", f"/api/admin/senders/{sender_id}")
+        by_owner = world.reply(corpus.actor_a, "DELETE", f"/api/admin/senders/{sender_id}")
         users = world.reply(corpus.actor_a, "GET", "/api/admin/users")
-    world.owner_execute("DELETE FROM senders WHERE name = %(n)s", {"n": name})
-    assert own.status == 201, f"the control: A's owner could not create A's sender: {own.body}"
-    listed = {row["username"] for row in json.loads(users.body)} if users.status == 200 else set()
-    assert corpus.actor_b.username in listed, (
-        "no longer leaks: A's admin bit no longer opens the operator's user list "
-        f"({users.status} {users.body[:160]}). Turn this test round to assert the 403."
+    finally:
+        world.owner_execute("DELETE FROM senders WHERE name = %(n)s", {"n": name})
+    assert created.status == 201, f"A's owner could not create a sender: {created.body}"
+    assert by_operator.status == 403, (
+        f"the operator flag made M, a member of A, A's admin: {by_operator.status} "
+        f"{by_operator.body[:160]}"
+    )
+    assert by_owner.status == 204, (
+        f"A's owner could not delete A's own sender: {by_owner.status} {by_owner.body[:160]}"
+    )
+    assert users.status == 403, (
+        "A's owner, not the operator, reached the operator's user list: "
+        f"{users.status} {users.body[:160]}"
     )
 
 

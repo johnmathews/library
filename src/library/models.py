@@ -318,12 +318,34 @@ TENANT_TABLES: frozenset[str] = frozenset(
 
 
 class HouseholdRole(enum.StrEnum):
-    """A member's role in one household (``household_memberships.role``)."""
+    """A member's role in one household (``household_memberships.role``).
+
+    Ordered viewer < member < admin < owner: each role can do everything the
+    ones below it can (``library.auth.route_policy``).
+    """
 
     OWNER = "owner"
     ADMIN = "admin"
     MEMBER = "member"
     VIEWER = "viewer"
+
+    @property
+    def rank(self) -> int:
+        """The role's place in the order: 0 for a viewer, 3 for an owner."""
+        return _HOUSEHOLD_ROLE_ORDER.index(self)
+
+    def at_least(self, minimum: "HouseholdRole") -> bool:
+        """Whether this role is ``minimum`` or above it."""
+        return self.rank >= minimum.rank
+
+
+#: Lowest first.
+_HOUSEHOLD_ROLE_ORDER: tuple[HouseholdRole, ...] = (
+    HouseholdRole.VIEWER,
+    HouseholdRole.MEMBER,
+    HouseholdRole.ADMIN,
+    HouseholdRole.OWNER,
+)
 
 
 def _household_id() -> Mapped[int]:
@@ -443,11 +465,22 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str] = mapped_column(String(255), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    #: The operator flag: whoever runs the instance. Named ``is_operator`` in
+    #: the code and the API; the column keeps its old name (docs/admin.md §1.1).
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     preferences: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
+
+    @property
+    def is_operator(self) -> bool:
+        """Whether this user runs the instance (``users.is_admin``).
+
+        Not a household role, and it gives none: an operator reaches a
+        household's data only through a membership, with that membership's role.
+        """
+        return self.is_admin
 
     sessions: Mapped[list["Session"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", lazy="selectin"

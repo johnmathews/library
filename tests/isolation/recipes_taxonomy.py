@@ -11,10 +11,11 @@ The same shapes as ``recipes_documents.py``, with three things particular:
   A holds (``recipes.probe_collision``): a sender or recipient name, a kind,
   project or matter slug, a facet key. Renaming one's own sender or
   recipient to A's name is probed the same way, in the rename probes.
-- **Today's admin bit.** The household-admin routes, and creating a project
-  or matter, need ``users.is_admin`` until the operator and household roles
-  exist. Those probes hold it for their actors while they run
-  (``recipes.elevated``); everything else runs as the plain actors.
+- **The household admin role.** The household-admin routes read the
+  caller's membership role. Their probes, and a few create probes written
+  when creating needed it too, make their actors admins of their households
+  while they run (``recipes.elevated``); everything else runs as the plain
+  actors.
 """
 
 import json
@@ -605,22 +606,28 @@ FACET_STATE_SQL: str = (
 def _value_writes(
     ctx: ProbeContext, method: str, suffix: str, body: dict[str, Any] | None
 ) -> Observation:
-    """Write a value of A's throwaway facet; of B's and the decoy's, refused as unknown."""
+    """Write a value of A's throwaway facet; of B's and the decoy's, refused as unknown.
+
+    Editing, aliasing, merging and deleting a value are a household admin's,
+    so A and M are admins of their households while the probe runs.
+    """
     world = ctx.world
+    corpus = world.corpus
 
     def make(scratch: Scratch, household_id: int, label: str) -> tuple[str, str]:
         _, key = scratch_facet(scratch, household_id, label)
         return key, FROM_VALUE
 
-    return _writes(
-        ctx,
-        make=make,
-        act=lambda actor, target: world.reply(
-            actor, method, f"/api/facets/{target[0]}/values/{target[1]}{suffix}", json=body
-        ),
-        state=lambda target: world.owner_rows(FACET_STATE_SQL, {"key": target[0]}),
-        unknown=(UNKNOWN_SLUG, FROM_VALUE),
-    )
+    with elevated(world, corpus.actor_a, corpus.actor_m):
+        return _writes(
+            ctx,
+            make=make,
+            act=lambda actor, target: world.reply(
+                actor, method, f"/api/facets/{target[0]}/values/{target[1]}{suffix}", json=body
+            ),
+            state=lambda target: world.owner_rows(FACET_STATE_SQL, {"key": target[0]}),
+            unknown=(UNKNOWN_SLUG, FROM_VALUE),
+        )
 
 
 @recipe("POST /api/facets/{facet_key}/values", CROSS)

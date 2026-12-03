@@ -19,12 +19,12 @@ from library import telemetry
 from library.ask import run_ask
 from library.ask.context import load_archive_context, render_archive_context
 from library.ask.engine import _NO_ANSWER, generate_thread_title
-from library.auth.deps import current_user
+from library.auth.deps import HouseholdAccess, current_household_access, current_user
 from library.config import get_settings
 from library.db import get_session
 from library.llm.backends import resolve_backend
 from library.llm.subscription import SubscriptionBackendError
-from library.models import AskThread, AskTurn, User
+from library.models import AskThread, AskTurn, HouseholdRole, User
 from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
@@ -188,6 +188,7 @@ async def ask(
     request: AskRequest,
     user: Annotated[User, Depends(current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
 ) -> AskResponse:
     """Answer a natural-language question from the document archive.
 
@@ -196,6 +197,9 @@ async def ask(
     otherwise); the ``subscription`` backend authenticates through the Claude
     CLI instead. The answer cost is recorded but not budget-gated in this
     release — under a subscription it is notional (see docs/llm-backends.md).
+
+    A viewer may ask, but their Ask is not given the tool that edits
+    documents (docs/ask.md §1.8).
     """
     settings = get_settings()
     ask_backend = await resolve_backend(session, "ask", settings)
@@ -279,6 +283,7 @@ async def ask(
                     backend=ask_backend,
                     archive_context=archive_context,
                     user_id=user.id,
+                    can_edit=access.role.at_least(HouseholdRole.MEMBER),
                 )
             except SubscriptionBackendError as exc:
                 # 503, not 500: this is a configuration/credential problem an

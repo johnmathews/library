@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4: the jobs routes, `GET /api/events` and `sse` left the ledger, which holds 1, `email.routing`; §1.5: the four held-mail routes and the recent email skips left `RLS_ONLY`, which is empty, the bypass ledger holds 1, and what the `bypass` pass proves covers 122 surfaces). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's ledger paragraphs and §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `ledger.py`, `ledger_bypass.py`, `recipes_activity.py` and `recipes_events.py`; ran both passes with the nine entries taken out and the app unchanged (the `rls` pass red on the jobs routes, `GET /api/events` and `sse`; the `bypass` pass red on those and the five held-mail and recent-skips routes), and after the change (both green, 173 passed); counted the ledgers from the code. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2: `recipes.elevated` raises memberships to `admin` and `recipes.as_operator` sets the operator flag; §1.3: the route classes are derived from `auth/route_policy.py`, `HOUSEHOLD` 84 and `HOUSEHOLD_ADMIN` 17, and `test_route_policy.py` calls every route as six callers; §1.4: the household admin role is not the operator flag). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's roles bullet, §1.3 and §1.4's operator paragraph. Read `route_classes.py`, `recipes.py`, `test_self_and_operator.py` and `test_route_policy.py`; ran the inverted operator test and the role matrix against the previous code (both red) and the new, the isolation harness in both passes and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -76,10 +76,11 @@ fixtures are package-scoped). The per-test truncation never touches it.
   static token's. None is an operator. Actors call the API with bearer
   tokens. The isolation app runs with OAuth on, as a deployment does
   (`LIBRARY_PUBLIC_BASE_URL` is `https://testserver`).
-- **The admin bit.** Today one flag, `users.is_admin`, opens both the
-  household-admin routes and the operator's. A probe of a household-admin
-  route, or of creating a project or matter, holds it for its actors while it
-  runs (`recipes.elevated`), and clears it after.
+- **Roles.** A household-admin route reads the caller's membership role.
+  A probe of one raises its actors' `member` memberships to `admin` while it
+  runs (`recipes.elevated`), and puts them back after; `a` and `b` are owners
+  already. The operator flag, `users.is_admin`, is a separate helper
+  (`recipes.as_operator`), used only where a probe needs the operator.
 - **The twin corpus** (`corpus.py`). B mirrors A row for row: the same sender
   and recipient names, the same tag, kind, project and matter slugs and facet
   key, the same file bytes (so the same `sha256`,
@@ -110,22 +111,31 @@ fixtures are package-scoped). The per-test truncation never touches it.
 
 ## 1.3 Route classes
 
-`route_classes.py` puts every route of the live app in exactly one class:
+`route_classes.py` puts every route of the live app in exactly one class. It
+derives the classes from the app's own route policy
+(`src/library/auth/route_policy.py`, [admin.md §1.1.3](admin.md)), so the two
+cannot drift: `PUBLIC` and `SELF` are the policy's own, `viewer` and `member`
+routes are `HOUSEHOLD`, `household_admin` routes `HOUSEHOLD_ADMIN` and
+`operator` routes `OPERATOR`.
 
 | Class | Meaning | Routes |
 | --- | --- | --- |
 | `PUBLIC` | No sign-in; holds no household's data | 13 |
 | `SELF` | The signed-in user's own account: who am I, sign out, tokens, OAuth consent, display preferences | 16 |
-| `HOUSEHOLD` | One household's data, for any member | 80 |
-| `HOUSEHOLD_ADMIN` | One household's data, for its admins: rename, merge and delete of shared taxonomy, permanent delete, currencies | 21 |
+| `HOUSEHOLD` | One household's data, for any member (some routes only for members who are not viewers) | 84 |
+| `HOUSEHOLD_ADMIN` | One household's data, for its admins and owners: rename, merge and delete of shared taxonomy, permanent delete, currencies | 17 |
 | `OPERATOR` | The instance: system pages, accounts, LLM backends, FX rate writes | 10 |
 
 A route key is `"<METHOD> <path>"`, or `"MOUNT <path>"` for a mounted app.
 The 140 keys are the 127 `/api` method and path pairs, `/healthz`,
 `/metrics`, the four OpenAPI pages, the six OAuth discovery routes under
-`/.well-known/` (the isolation app runs with OAuth on) and the MCP mount. Routes that need an
-admin today are placed where the planned operator and household roles will
-put them, and are marked `# provisional` until those roles exist.
+`/.well-known/` (the isolation app runs with OAuth on) and the MCP mount.
+
+`tests/test_route_policy.py`, outside the harness, calls every route as a
+viewer, a member, an admin, an owner, an operator with no household and an
+operator who is a member, and checks each answer against the policy: through
+the gate, or refused with the role's `403`. It runs on the suite's own app
+and database, and covers a new route as soon as the policy lists it.
 
 `test_route_classification.py` compares the map with the live app in both
 directions and pins the count of each class, so a new route without a class
@@ -285,11 +295,12 @@ surface still leaks.
 **Operator routes and a user's own settings** hold no household's rows and
 so are not ledgered. `test_self_and_operator.py` checks every `OPERATOR`
 route refuses A's owner, B's owner and M with a `403`, and that the same
-actor with the admin bit is let through. It also pins, as still leaking,
-that the admin bit a household owner needs for their own taxonomy opens the
-operator's user list, which shows every household's accounts: no route reads
-`household_memberships.role` yet. A `SELF` settings write (backed by
-`users.preferences`) must change the writer's row alone.
+actor with the operator flag is let through. It also checks the two
+authorities are separate: A's owner curates A's senders by their membership
+role and is refused the operator's user list, which shows every household's
+accounts, and M with the operator flag is still refused A's household-admin
+routes. A `SELF` settings write (backed by `users.preferences`) must change
+the writer's row alone.
 `test_collisions.py` also probes `documents.paperless_id`, which only the
 importer writes, the way the importer does it, in B's household: B imports
 the paperless id A holds, as it would one no household holds.

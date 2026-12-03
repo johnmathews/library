@@ -1113,13 +1113,30 @@ class EmailRecentSkipsOut(BaseModel):
     recent_skips: list[EmailRecentSkipOut]
 
 
+class ActiveHouseholdOut(BaseModel):
+    """The household the user's requests work in, and their role there."""
+
+    id: int
+    name: str
+    role: str = Field(description="viewer, member, admin or owner")
+
+
 class UserOut(BaseModel):
     """The authenticated user (login response and GET /api/auth/me)."""
 
     id: int
     username: str
     display_name: str
-    is_admin: bool
+    is_operator: bool = Field(
+        description="Whether this user runs the instance (docs/admin.md §1.1.1)."
+    )
+    is_admin: bool = Field(
+        description="Deprecated: the same value as is_operator, kept for one release."
+    )
+    active_household: ActiveHouseholdOut | None = Field(
+        description="The household requests work in and the user's role there; null when "
+        "there is none to work in (no membership, or several and none chosen)."
+    )
     preferences: UserPreferences
 
 

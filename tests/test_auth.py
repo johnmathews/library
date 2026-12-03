@@ -24,6 +24,7 @@ from library.auth.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
 from library.config import get_settings
 from library.models import (
     ApiToken,
+    HouseholdRole,
     OAuthAuthorizationCode,
     OAuthClient,
     OAuthGrant,
@@ -156,32 +157,55 @@ def test_me_returns_current_user(api_client: TestClient, auth_user: AuthUser) ->
     assert "password" not in body and "password_hash" not in body
 
 
-def test_me_reports_is_admin_false_for_normal_user(api_client: TestClient) -> None:
-    assert api_client.get("/api/auth/me").json()["is_admin"] is False
+def _household_name(database_url: str, household_id: int) -> str:
+    rows = fetch_all(database_url, "SELECT name FROM households WHERE id = :h", h=household_id)
+    return str(rows[0][0])
 
 
-def test_me_reports_is_admin_true_for_admin_user(admin_client: TestClient) -> None:
-    assert admin_client.get("/api/auth/me").json()["is_admin"] is True
+def test_me_reports_a_member_and_their_household(
+    api_client: TestClient, api_database_url: str
+) -> None:
+    body = api_client.get("/api/auth/me").json()
+    assert body["is_operator"] is False
+    assert body["is_admin"] is False
+    assert body["active_household"] == {
+        "id": 1,
+        "name": _household_name(api_database_url, 1),
+        "role": "member",
+    }
 
 
-async def test_require_admin_allows_admin() -> None:
-    from library.auth.deps import require_admin
-    from library.models import User
+def test_me_reports_the_operator(admin_client: TestClient) -> None:
+    """``is_admin`` stays, with the same value, for one release."""
+    body = admin_client.get("/api/auth/me").json()
+    assert body["is_operator"] is True
+    assert body["is_admin"] is True
+    assert body["active_household"]["role"] == "owner"
 
-    admin = User(id=1, username="a", password_hash="x", is_admin=True)
-    assert await require_admin(admin) is admin
+
+def test_me_and_login_report_a_viewer(
+    api_app: FastAPI, api_database_url: str, anon_client: TestClient
+) -> None:
+    viewer = create_user(api_database_url, role=HouseholdRole.VIEWER)
+    response = anon_client.post(
+        "/api/auth/login", json={"username": viewer.username, "password": viewer.password}
+    )
+    assert response.status_code == 200
+    assert response.json()["active_household"]["role"] == "viewer"
+    assert anon_client.get("/api/auth/me").json()["active_household"]["role"] == "viewer"
 
 
-async def test_require_admin_rejects_non_admin() -> None:
-    from fastapi import HTTPException
-
-    from library.auth.deps import require_admin
-    from library.models import User
-
-    normal = User(id=2, username="b", password_hash="x", is_admin=False)
-    with pytest.raises(HTTPException) as excinfo:
-        await require_admin(normal)
-    assert excinfo.value.status_code == 403
+def test_me_answers_with_no_household_to_work_in(
+    api_database_url: str, anon_client: TestClient
+) -> None:
+    """``/api/auth/me`` works without a household: ``active_household`` is null."""
+    user = create_user(api_database_url, is_admin=True)
+    execute_sql(api_database_url, "DELETE FROM household_memberships WHERE user_id = :u", u=user.id)
+    login(anon_client, user)
+    response = anon_client.get("/api/auth/me")
+    assert response.status_code == 200
+    assert response.json()["active_household"] is None
+    assert response.json()["is_operator"] is True
 
 
 def test_me_includes_default_preferences(api_client: TestClient) -> None:

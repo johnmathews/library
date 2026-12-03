@@ -1,6 +1,9 @@
-"""Integration tests for the admin-only API (W2): /api/admin/*.
+"""Integration tests for the admin API: /api/admin/*.
 
-Gated by ``require_admin``: anonymous → 401, non-admin → 403, admin → 200.
+Gated by the route policy (``library.auth.route_policy``): anonymous → 401,
+a caller without the operator flag or household role a route needs → 403.
+``admin_client`` is the operator and an owner of household 1, so it reaches
+every route.
 Uses the shared API test database; assertions target seeded markers and
 shapes rather than exact table contents.
 """
@@ -781,7 +784,8 @@ def test_sender_mgmt_errors(admin_client: TestClient, api_database_url: str) -> 
 def test_sender_mgmt_rejects_non_admin_and_anon(
     api_client: TestClient, anon_client: TestClient
 ) -> None:
-    assert api_client.post("/api/admin/senders", json={"name": "x"}).status_code == 403
+    """A member may create a sender; renaming and deleting one is a household admin's."""
+    assert api_client.post("/api/admin/senders", json={"name": "x"}).status_code == 201
     assert api_client.patch("/api/admin/senders/1", json={"name": "x"}).status_code == 403
     assert api_client.delete("/api/admin/senders/1").status_code == 403
     assert anon_client.post("/api/admin/senders", json={"name": "x"}).status_code == 401

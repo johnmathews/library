@@ -35,7 +35,12 @@ from library.api import (
     spending,
     taxonomy,
 )
-from library.auth.deps import csrf_protect, current_household, current_user, require_admin
+from library.auth.deps import (
+    csrf_protect,
+    current_household,
+    current_user,
+    enforce_route_policy,
+)
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
@@ -454,11 +459,19 @@ def create_app() -> FastAPI:
     # issuer it puts on the redirect is the one the metadata advertises.
     setattr(app.state, oauth.APP_STATE_KEY, oauth_provider_of(mcp_auth))
 
-    # Auth gate + CSRF for the whole /api surface, attached at include level
-    # so future routers are protected by default. current_user runs first:
-    # anonymous requests get 401, not a confusing CSRF 403.
+    # Auth gate, CSRF and the route policy for the whole /api surface,
+    # attached at include level so future routers are protected by default.
+    # current_user runs first: anonymous requests get 401, not a confusing
+    # CSRF 403. enforce_route_policy then checks what the route needs
+    # (auth/route_policy.py, docs/admin.md §1.1.3), and refuses a route the
+    # table does not list.
     api_router = APIRouter(
-        prefix="/api", dependencies=[Depends(current_user), Depends(csrf_protect)]
+        prefix="/api",
+        dependencies=[
+            Depends(current_user),
+            Depends(csrf_protect),
+            Depends(enforce_route_policy),
+        ],
     )
     # Every data route works in one household (docs/architecture.md §1.5.2):
     # current_household runs after current_user and hands the household to the
@@ -481,9 +494,9 @@ def create_app() -> FastAPI:
     household_router.include_router(events.router)
     household_router.include_router(settings.router)
     household_router.include_router(ask.router)
-    # Admin surface: additionally gated by require_admin (which layers on the
-    # already-attached current_user, so anon → 401, non-admin → 403).
-    household_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    # Admin surface: household-admin routes and the operator's, each as the
+    # route policy says (enforce_route_policy, above).
+    household_router.include_router(admin.router)
     api_router.include_router(household_router)
     # Without a household: the account itself (who am I, sign out, API
     # tokens) and OAuth consent, so a user who has no household, or has not

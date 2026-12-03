@@ -13,12 +13,10 @@ A route's class says whose data it serves, and so what isolation means for it:
 
 ``ROUTE_CLASSES`` is keyed by ``"<METHOD> <path>"``, exactly as
 :func:`live_route_keys` reads the app, plus ``"MOUNT <path>"`` for a mounted
-sub-app. ``test_route_classification.py`` checks it against the live app in
-both directions, so a new route without a class goes red.
-
-The placement of the routes that need an admin today is provisional, marked
-``# provisional`` below, until the operator and household roles split the
-single admin bit (docs/testing.md §1.2).
+sub-app. It is not a list of its own: it is the app's route policy
+(``library.auth.route_policy``), each access mapped to its class
+(:data:`CLASS_OF_ACCESS`). ``test_route_classification.py`` checks it against
+the live app in both directions, so a new route without an entry goes red.
 
 The MCP mount is one route here and one ``HOUSEHOLD`` class, but its tools
 are what touch data, so the isolation ledger tracks them one by one, as
@@ -31,6 +29,8 @@ import enum
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from starlette.routing import Mount, Route
+
+from library.auth.route_policy import ROUTE_POLICY, Access
 
 
 class RouteClass(enum.StrEnum):
@@ -50,160 +50,20 @@ OP = RouteClass.OPERATOR
 #: The key of the MCP mount.
 MCP_MOUNT: str = "MOUNT /mcp"
 
+#: Each access the route policy names, as an isolation class.
+CLASS_OF_ACCESS: dict[Access, RouteClass] = {
+    Access.PUBLIC: P,
+    Access.SELF: S,
+    Access.VIEWER: H,
+    Access.MEMBER: H,
+    Access.HOUSEHOLD_ADMIN: HA,
+    Access.OPERATOR: OP,
+}
+
+#: Every route's class, read from the app's own policy table, so the two
+#: cannot drift (``library.auth.route_policy.ROUTE_POLICY``).
 ROUTE_CLASSES: dict[str, RouteClass] = {
-    # ---- outside /api
-    "GET /openapi.json": P,
-    "GET /docs": P,
-    "GET /docs/oauth2-redirect": P,
-    "GET /redoc": P,
-    "GET /healthz": P,
-    "GET /metrics": P,
-    # OAuth discovery (RFC 9728, RFC 8414), at the site root while OAuth is on.
-    "GET /.well-known/oauth-protected-resource/mcp": P,
-    "GET /.well-known/oauth-protected-resource": P,
-    "GET /.well-known/oauth-authorization-server/mcp": P,
-    "GET /.well-known/oauth-authorization-server": P,
-    "GET /.well-known/openid-configuration/mcp": P,
-    "GET /.well-known/openid-configuration": P,
-    MCP_MOUNT: H,
-    # ---- auth and OAuth consent: no household
-    "POST /api/auth/login": P,
-    "POST /api/auth/logout": S,
-    "GET /api/auth/me": S,
-    "GET /api/auth/tokens": S,
-    "POST /api/auth/tokens": S,
-    "DELETE /api/auth/tokens/{token_id}": S,
-    "GET /api/oauth/requests/{request_id}": S,
-    "POST /api/oauth/requests/{request_id}/approve": S,
-    "POST /api/oauth/requests/{request_id}/deny": S,
-    "GET /api/oauth/grants": S,
-    "DELETE /api/oauth/grants/{grant_id}": S,
-    # ---- documents
-    "POST /api/documents": H,
-    "GET /api/documents": H,
-    "GET /api/documents/deleted": H,
-    "GET /api/documents/{document_id}": H,
-    "GET /api/documents/{document_id}/markdown": H,
-    "PATCH /api/documents/{document_id}": H,
-    "DELETE /api/documents/{document_id}": H,
-    "POST /api/documents/{document_id}/restore": H,
-    "DELETE /api/documents/{document_id}/permanent": HA,  # provisional
-    "POST /api/documents/{document_id}/extract": H,
-    "POST /api/documents/{document_id}/verify": H,
-    "GET /api/documents/{document_id}/original": H,
-    "GET /api/documents/{document_id}/searchable.pdf": H,
-    "GET /api/documents/{document_id}/thumbnail": H,
-    # ---- notes
-    "POST /api/notes": H,
-    "PATCH /api/notes/{document_id}": H,
-    "GET /api/notes/{document_id}/versions": H,
-    "POST /api/notes/{document_id}/versions/{version_no}/restore": H,
-    # ---- payments and spending
-    "GET /api/documents/{document_id}/payment": H,
-    "POST /api/payments/merge": H,
-    "POST /api/payments/split": H,
-    "GET /api/payments/duplicates": H,
-    "GET /api/spending": H,
-    "GET /api/spending/{chart_id}": H,
-    "POST /api/spending": H,
-    "PATCH /api/spending/{chart_id}": H,
-    "DELETE /api/spending/{chart_id}": H,
-    "GET /api/spending/{chart_id}/data": H,
-    "GET /api/spending/{chart_id}/cell": H,
-    "GET /api/spending/{chart_id}/footer/{bucket}": H,
-    "POST /api/spending/preview": H,
-    "POST /api/spending/draft": H,
-    "GET /api/documents/{document_id}/spend-lines": H,
-    "PUT /api/documents/{document_id}/spend-lines": H,
-    "DELETE /api/documents/{document_id}/spend-lines": H,
-    # ---- comments
-    "GET /api/documents/{document_id}/comments": H,
-    "POST /api/documents/{document_id}/comments": H,
-    "PATCH /api/documents/{document_id}/comments/{comment_id}": H,
-    "DELETE /api/documents/{document_id}/comments/{comment_id}": H,
-    # ---- facets
-    "GET /api/facets": H,
-    "GET /api/facets/counts": H,
-    "GET /api/facets/label-counts": H,
-    "POST /api/facets": HA,  # provisional
-    "POST /api/facets/{facet_key}/values": HA,  # provisional
-    "PATCH /api/facets/{facet_key}/values/{value_key}": HA,  # provisional
-    "POST /api/facets/{facet_key}/values/{value_key}/aliases": HA,  # provisional
-    "POST /api/facets/{facet_key}/values/{value_key}/merge": HA,  # provisional
-    "DELETE /api/facets/{facet_key}/values/{value_key}": HA,  # provisional
-    "GET /api/documents/{document_id}/labels": H,
-    "PUT /api/documents/{document_id}/labels": H,
-    "GET /api/facet-suggestions": H,
-    "POST /api/facet-suggestions/{suggestion_id}/accept": H,
-    "POST /api/facet-suggestions/{suggestion_id}/dismiss": H,
-    # ---- taxonomy
-    "GET /api/kinds": H,
-    "POST /api/kinds": H,
-    "GET /api/senders": H,
-    "PATCH /api/senders/{sender_id}": H,
-    "GET /api/recipients": H,
-    "GET /api/tags": H,
-    "GET /api/projects": H,
-    "POST /api/projects": H,  # provisional: admin today, member after the role split
-    "GET /api/projects/{slug}": H,
-    "PATCH /api/projects/{slug}": HA,  # provisional
-    "DELETE /api/projects/{slug}": HA,  # provisional
-    "GET /api/matters": H,
-    "POST /api/matters": H,  # provisional: admin today, member after the role split
-    "GET /api/matters/{slug}": H,
-    "PATCH /api/matters/{slug}": HA,  # provisional
-    "DELETE /api/matters/{slug}": HA,  # provisional
-    # ---- saved views, jobs, held mail, events
-    "GET /api/saved-views": H,
-    "POST /api/saved-views": H,
-    "PATCH /api/saved-views/{view_id}": H,
-    "DELETE /api/saved-views/{view_id}": H,
-    "POST /api/saved-views/reorder": H,
-    "GET /api/jobs": H,
-    "GET /api/jobs/task-names": H,
-    "GET /api/held-emails": H,
-    "GET /api/held-emails/{held_email_id}": H,
-    "POST /api/held-emails/{held_email_id}/ingest": H,
-    "POST /api/held-emails/{held_email_id}/dismiss": H,
-    "GET /api/events": H,
-    # ---- settings
-    "GET /api/settings": S,
-    "PUT /api/settings": S,
-    "PUT /api/settings/appearance": S,
-    "PUT /api/settings/ask-profile": S,
-    "PUT /api/settings/kind-colors": S,
-    "PUT /api/settings/notifications": S,
-    "GET /api/settings/email-triage": H,
-    "GET /api/settings/email-triage/recent-skips": H,
-    "GET /api/settings/llm-backends": H,
-    "PUT /api/settings/llm-backends/{surface}": OP,  # provisional
-    "DELETE /api/settings/llm-backends/{surface}": OP,  # provisional
-    # ---- ask
-    "POST /api/ask": H,
-    "GET /api/ask/threads": H,
-    "GET /api/ask/threads/{thread_id}": H,
-    "PATCH /api/ask/threads/{thread_id}": H,
-    "DELETE /api/ask/threads/{thread_id}": H,
-    # ---- admin
-    "GET /api/admin/system": OP,  # provisional
-    "GET /api/admin/architecture": OP,  # provisional
-    "GET /api/admin/coverage": OP,  # provisional
-    "GET /api/admin/users": OP,  # provisional
-    "POST /api/admin/users": OP,  # provisional
-    "PATCH /api/admin/users/{user_id}": OP,  # provisional
-    "DELETE /api/admin/users/{user_id}": OP,  # provisional
-    "PATCH /api/admin/recipients/{recipient_id}": HA,  # provisional
-    "DELETE /api/admin/recipients/{recipient_id}": HA,  # provisional
-    "POST /api/admin/recipients": HA,  # provisional
-    "POST /api/admin/senders": HA,  # provisional
-    "PATCH /api/admin/senders/{sender_id}": HA,  # provisional
-    "DELETE /api/admin/senders/{sender_id}": HA,  # provisional
-    "PATCH /api/admin/kinds/{slug}": HA,  # provisional
-    "DELETE /api/admin/kinds/{slug}": HA,  # provisional
-    "GET /api/admin/currencies": HA,  # provisional
-    "POST /api/admin/currencies/normalize": HA,  # provisional
-    "GET /api/admin/fx-rates": H,  # provisional: admin today, member after the role split
-    "POST /api/admin/fx-rates": OP,  # provisional
+    f"{method} {path}": CLASS_OF_ACCESS[access] for (method, path), access in ROUTE_POLICY.items()
 }
 
 #: Data surfaces that no HTTP route reaches on its own, each with what it is.

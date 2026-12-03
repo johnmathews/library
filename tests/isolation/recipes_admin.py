@@ -14,7 +14,7 @@ What backs each settings route decides what isolation means for it:
 ``household_settings`` exists but has no setting columns yet, and no route reads it.
 
 The currency routes count and rewrite ``documents.currency``, so they are
-household data, behind today's admin bit (``recipes.elevated``). ``fx_rates``
+household data, for the household's admins (``recipes.elevated``). ``fx_rates``
 itself is instance-wide reference data; the FX status route joins it with
 the household's currency counts.
 """

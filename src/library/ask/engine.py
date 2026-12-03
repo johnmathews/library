@@ -51,6 +51,20 @@ from library.tenancy import get_in_household, household_of
 
 logger = logging.getLogger(__name__)
 
+#: The prompt's description of the write tool, left out for a caller who may
+#: not edit (``run_ask(can_edit=False)``).
+WRITE_TOOL_GUIDE: str = """\
+- update_document_metadata: update a document's metadata (title, summary,
+  sender, recipient, kind, tags, projects, dates, amount, currency, language).
+  You may only edit a document that a tool surfaced earlier in THIS
+  conversation. It is confirmation-gated: FIRST call it with confirmed=false to
+  preview the change (nothing is written), then state the exact proposed change
+  to the user in prose and wait for their explicit agreement. Only AFTER the
+  user agrees in a later message may you call it again with confirmed=true to
+  save. Never edit a document that was not surfaced in this conversation, and
+  never set confirmed=true before the user has explicitly agreed.
+"""
+
 ASK_SYSTEM_PROMPT_TEMPLATE: str = """\
 You answer questions about a personal/family document archive (invoices,
 contracts, utility bills, letters, receipts in Dutch and English).
@@ -72,16 +86,7 @@ Use the tools to find evidence, then answer:
   personal context — trust them over inference from the document alone (e.g.
   a comment saying "this is my current house" settles which address is
   current).
-- update_document_metadata: update a document's metadata (title, summary,
-  sender, recipient, kind, tags, projects, dates, amount, currency, language).
-  You may only edit a document that a tool surfaced earlier in THIS
-  conversation. It is confirmation-gated: FIRST call it with confirmed=false to
-  preview the change (nothing is written), then state the exact proposed change
-  to the user in prose and wait for their explicit agreement. Only AFTER the
-  user agrees in a later message may you call it again with confirmed=true to
-  save. Never edit a document that was not surfaced in this conversation, and
-  never set confirmed=true before the user has explicitly agreed.
-
+{write_tool}
 The user may attach one or more images (a photo or scan of a document) with the
 question. Read them directly as evidence, and combine what they show with tool
 results when answering.
@@ -131,9 +136,14 @@ Rules:
 """
 
 
-def _system_prompt(today: date, archive_context: str | None = None) -> str:
+def _system_prompt(
+    today: date, archive_context: str | None = None, *, can_edit: bool = True
+) -> str:
     """Render the Ask system prompt with concrete dates so the model resolves
     relative references ("last year") against the real current date.
+
+    ``can_edit=False`` leaves out the write tool's description, as
+    :func:`run_ask` leaves out the tool.
 
     ``archive_context`` (see ``library.ask.context``) is appended as the final
     block. It shares the static prompt's cache breakpoint on purpose: the
@@ -144,6 +154,7 @@ def _system_prompt(today: date, archive_context: str | None = None) -> str:
         today=today.isoformat(),
         year=today.year,
         last_year=today.year - 1,
+        write_tool=WRITE_TOOL_GUIDE if can_edit else "",
     )
     if archive_context:
         prompt = f"{prompt}\n{archive_context}"
@@ -219,6 +230,9 @@ _REVIEW_STATUS_PROPERTY: dict[str, Any] = {
     },
 }
 
+
+#: The one tool that changes the archive; a viewer's Ask is not offered it.
+WRITE_TOOL: str = "update_document_metadata"
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -1140,6 +1154,8 @@ async def _run_api_turn(
     result: AskResult,
     used: list[str],
     archive_context: str | None = None,
+    tools: list[dict[str, Any]] = TOOLS,
+    can_edit: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the turn against the metered Messages API.
 
@@ -1154,7 +1170,7 @@ async def _run_api_turn(
     system_prompt: list[dict[str, Any]] = [
         {
             "type": "text",
-            "text": _system_prompt(date.today(), archive_context),
+            "text": _system_prompt(date.today(), archive_context, can_edit=can_edit),
             "cache_control": {"type": "ephemeral"},
         }
     ]
@@ -1206,7 +1222,7 @@ async def _run_api_turn(
             # extraction/judge.py. `messages` is appended to throughout the tool
             # loop below, so it stays a plain list and the assertion is made here.
             system=cast("list[TextBlockParam]", system_prompt),
-            tools=cast("list[ToolParam]", TOOLS),
+            tools=cast("list[ToolParam]", tools),
             messages=cast("list[MessageParam]", messages),
         )
         result.model_calls += 1
@@ -1285,6 +1301,8 @@ async def _run_subscription_turn(
     result: AskResult,
     used: list[str],
     archive_context: str | None = None,
+    tools: list[dict[str, Any]] = TOOLS,
+    can_edit: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the turn against the Claude subscription via the Agent SDK.
 
@@ -1301,9 +1319,9 @@ async def _run_subscription_turn(
     loop = await subscription.tool_loop(
         config_dir=settings.claude_config_dir,
         model=model,
-        system_prompt=_system_prompt(date.today(), archive_context),
+        system_prompt=_system_prompt(date.today(), archive_context, can_edit=can_edit),
         question=question,
-        tools=TOOLS,
+        tools=tools,
         dispatch=dispatch,
         max_turns=max(1, settings.ask_max_tool_turns),
         history_blocks=history,
@@ -1341,6 +1359,7 @@ async def run_ask(
     backend: LLMBackend = "api",
     archive_context: str | None = None,
     user_id: int | None = None,
+    can_edit: bool = True,
 ) -> AskResult:
     """Answer ``question`` from the archive via a bounded Claude tool-use loop.
 
@@ -1367,6 +1386,11 @@ async def run_ask(
     ``user_id`` is the asking user; a confirmed metadata edit records it in its
     ``user_edited`` audit event beside ``edited_by="ask"``. ``None`` (tests that
     drive the engine directly) records no user.
+
+    ``can_edit`` is whether the asking user may change the household's
+    documents (their role is ``member`` or above). Without it the write tool
+    is neither offered nor described, and a call to it anyway is answered as
+    an unknown tool (docs/ask.md §1.8).
     """
     model = settings.ask_model
     result = AskResult(answer="", citations=[], used_tools=[], model=model, backend=backend)
@@ -1395,13 +1419,19 @@ async def run_ask(
         )
     question_msg: dict[str, Any] = {"role": "user", "content": question_content}
 
+    tools = TOOLS if can_edit else [tool for tool in TOOLS if tool["name"] != WRITE_TOOL]
+    offered = {tool["name"] for tool in tools}
+
     async def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Bind this turn's mutable state to the shared tool dispatcher.
 
         ``cited``/``pages`` accumulate what to cite, and ``editable_ids``/
         ``previewed_ids`` carry the write gate. Closing over them means both
-        backends drive identical tool semantics.
+        backends drive identical tool semantics. A tool this turn did not
+        offer is unknown, whatever the model asks for.
         """
+        if name not in offered:
+            return {"error": f"unknown tool {name}"}
         return await _dispatch_tool(
             session,
             settings,
@@ -1426,6 +1456,8 @@ async def run_ask(
             result=result,
             used=used,
             archive_context=archive_context,
+            tools=tools,
+            can_edit=can_edit,
         )
     else:
         answer, new_messages = await _run_api_turn(
@@ -1438,6 +1470,8 @@ async def run_ask(
             result=result,
             used=used,
             archive_context=archive_context,
+            tools=tools,
+            can_edit=can_edit,
         )
 
     result.answer = answer or _NO_ANSWER

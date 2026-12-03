@@ -356,7 +356,7 @@ async def _llm_backends_payload(db: AsyncSession, user: User) -> LLMBackendsOut:
         credentials_status=status,
         credentials_detail=detail,
         api_key_configured=settings.anthropic_api_key is not None,
-        editable=user.is_admin,
+        editable=user.is_operator,
     )
 
 
@@ -372,9 +372,10 @@ async def get_llm_backends(
     """Readable by any signed-in user — it explains why Ask behaves as it does.
 
     Secret-free: reports whether an API key is configured, never the key, and
-    the credential status without the tokens behind it. Writing is admin-only
-    (see the PUT below), which ``editable`` tells the client so it can render
-    the controls read-only rather than let a non-admin discover it via a 403.
+    the credential status without the tokens behind it. Writing is the
+    operator's (the route policy gates the PUT and DELETE below), which
+    ``editable`` tells the client so it can render the controls read-only
+    rather than let anyone else discover it via a 403.
     """
     return await _llm_backends_payload(db, user)
 
@@ -382,7 +383,7 @@ async def get_llm_backends(
 @router.put(
     "/settings/llm-backends/{surface}",
     response_model=LLMBackendsOut,
-    summary="Set one surface's LLM backend (admin only)",
+    summary="Set one surface's LLM backend",
 )
 async def put_llm_backend(
     surface: str,
@@ -393,15 +394,10 @@ async def put_llm_backend(
     """Switch a surface between the metered API and the Claude subscription.
 
     Takes effect on the next request — no restart. The backend is validated
-    before it is stored, so an admin who enables the subscription without
+    before it is stored, so an operator who enables the subscription without
     provisioning credentials is told at the moment they try, rather than the
     next person to ask a question discovering it as a failed query.
     """
-    if not user.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only an admin can change the LLM backend.",
-        )
     try:
         await llm_backends.set_backend(
             db, surface, payload.backend, get_app_settings(), user_id=user.id
@@ -418,7 +414,7 @@ async def put_llm_backend(
 @router.delete(
     "/settings/llm-backends/{surface}",
     response_model=LLMBackendsOut,
-    summary="Revert one surface to the deployed default (admin only)",
+    summary="Revert one surface to the deployed default",
 )
 async def delete_llm_backend(
     surface: str,
@@ -426,11 +422,6 @@ async def delete_llm_backend(
     user: Annotated[User, Depends(current_user)],
 ) -> LLMBackendsOut:
     """Drop the override so the surface follows the environment again."""
-    if not user.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only an admin can change the LLM backend.",
-        )
     try:
         await llm_backends.clear_backend(db, surface)
     except llm_backends.UnknownSurfaceError as exc:

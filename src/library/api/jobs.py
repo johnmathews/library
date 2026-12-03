@@ -206,8 +206,8 @@ async def list_jobs(
 
 
 def _is_operator(user: User) -> bool:
-    """Whether ``user`` runs the instance, and so sees the system tasks: ``users.is_admin``."""
-    return user.is_admin
+    """Whether ``user`` runs the instance, and so sees the system tasks (``User.is_operator``)."""
+    return user.is_operator
 
 
 def _task_names_query(*, operator: bool) -> TextClause:

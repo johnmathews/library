@@ -1,21 +1,26 @@
 """Tests for the /api/ask endpoint (Anthropic + embedder mocked)."""
 
 import hashlib
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from procrastinate import PsycopgConnector
 from sqlalchemy import create_engine, text
 
 from library import search as search_module
 from library.api import ask as ask_module
 from library.ask import engine as ask_engine
 from library.config import get_settings
-from library.models import EMBEDDING_DIM
+from library.jobs import job_app, procrastinate_conninfo
+from library.models import EMBEDDING_DIM, HouseholdRole
 from library.search import SearchReach
+from tests.conftest import create_user, login
 
 pytestmark = pytest.mark.integration
 
@@ -514,6 +519,84 @@ def test_ask_tool_loop_has_headroom_beyond_four_calls(
     # no-answer fallback before ever reaching the real answer.
     assert len(fake.messages.calls) == 6
     assert response.json()["answer"] == "Reached after five tool calls."
+
+
+# --- a viewer's Ask reads only ----------------------------------------------
+
+
+@pytest.fixture
+def viewer_client(
+    api_app: FastAPI, app_database_url: str, api_database_url: str
+) -> Iterator[TestClient]:
+    """Signed in as a viewer of household 1."""
+    viewer = create_user(api_database_url, role=HouseholdRole.VIEWER)
+    connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))
+    with job_app.replace_connector(connector), TestClient(api_app) as test_client:
+        login(test_client, viewer)
+        yield test_client
+
+
+def _asks_for_an_edit(monkeypatch: pytest.MonkeyPatch) -> _FakeAnthropic:
+    """A model that tries the write tool, then answers."""
+    return _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[
+                    _ToolUseBlock(
+                        name="update_document_metadata",
+                        input={"document_id": 1, "title": "Renamed"},
+                        id="t1",
+                    )
+                ],
+                usage=_Usage(100, 20),
+            ),
+            _Response(
+                stop_reason="end_turn",
+                content=[_TextBlock(text="Done.")],
+                usage=_Usage(150, 30),
+            ),
+        ],
+    )
+
+
+def _offered_tools(call: dict[str, Any]) -> set[str]:
+    return {tool["name"] for tool in call["tools"]}
+
+
+def _system_text(call: dict[str, Any]) -> str:
+    return "".join(block["text"] for block in call["system"])
+
+
+def test_a_viewers_ask_has_no_write_tool(
+    viewer_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not offered, not described, and a call to it anyway is an unknown tool."""
+    fake = _asks_for_an_edit(monkeypatch)
+
+    response = viewer_client.post("/api/ask", json={"question": "Rename document 1."})
+
+    assert response.status_code == 200, response.text
+    first, second = fake.messages.calls
+    assert _offered_tools(first) == {"semantic_search", "query_documents", "get_document"}
+    assert "update_document_metadata" not in _system_text(first)
+    tool_result = second["messages"][-1]["content"][0]["content"]
+    assert json.loads(tool_result) == {"error": "unknown tool update_document_metadata"}
+
+
+def test_a_members_ask_keeps_the_write_tool(
+    api_client: TestClient, with_api_key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: a member's Ask is offered the write tool and told about it."""
+    fake = _asks_for_an_edit(monkeypatch)
+
+    response = api_client.post("/api/ask", json={"question": "Rename document 1."})
+
+    assert response.status_code == 200, response.text
+    first = fake.messages.calls[0]
+    assert "update_document_metadata" in _offered_tools(first)
+    assert "update_document_metadata" in _system_text(first)
 
 
 def test_ask_without_api_key_returns_503(api_client: TestClient) -> None:
@@ -1052,6 +1135,7 @@ def test_ask_follow_up_replays_prior_turn(
         backend: str = "api",
         archive_context: str | None = None,
         user_id: int | None = None,
+        can_edit: bool = True,
     ):
         captured["history"] = history_messages
         captured["backend"] = backend
@@ -1867,6 +1951,7 @@ def _scripted_run_ask(monkeypatch: pytest.MonkeyPatch, *, fail_on: str | None = 
         backend: str = "api",
         archive_context: str | None = None,
         user_id: int | None = None,
+        can_edit: bool = True,
     ):
         histories.append(history_messages)
         if question == fail_on:

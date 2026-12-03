@@ -153,47 +153,47 @@ def test_an_unknown_value_is_rejected_with_422_not_created(
 
 
 def test_deleting_a_value_in_use_returns_409(
-    api_client: TestClient, seeded_document_id: int
+    admin_client: TestClient, seeded_document_id: int
 ) -> None:
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
-    assert api_client.delete(f"/api/facets/{key}/values/alpha").status_code == 409
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
+    assert admin_client.delete(f"/api/facets/{key}/values/alpha").status_code == 409
 
 
 def test_merge_moves_labels_and_reports_the_count(
-    api_client: TestClient, seeded_document_id: int
+    admin_client: TestClient, seeded_document_id: int
 ) -> None:
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.post(f"/api/facets/{key}/values", json={"key": "beta", "label": "Beta"})
-    api_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
-    response = api_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "beta"})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "beta", "label": "Beta"})
+    admin_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
+    response = admin_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "beta"})
     assert response.status_code == 200
     assert response.json()["moved"] == 1
     assert (
-        api_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
+        admin_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
         == "beta"
     )
 
 
 def test_a_dry_run_merge_reports_the_count_without_moving_anything(
-    api_client: TestClient, seeded_document_id: int
+    admin_client: TestClient, seeded_document_id: int
 ) -> None:
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.post(f"/api/facets/{key}/values", json={"key": "beta", "label": "Beta"})
-    api_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
-    response = api_client.post(
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "beta", "label": "Beta"})
+    admin_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
+    response = admin_client.post(
         f"/api/facets/{key}/values/alpha/merge", json={"into": "beta", "dry_run": True}
     )
     assert response.json()["moved"] == 1
     # nothing moved: the label and the source value both survive
     assert (
-        api_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
+        admin_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
         == "alpha"
     )
-    body = api_client.get("/api/facets").json()
+    body = admin_client.get("/api/facets").json()
     facet = next(f for f in body["facets"] if f["key"] == key)
     assert "alpha" in {v["key"] for v in facet["values"]}
 
@@ -279,55 +279,55 @@ def test_creating_a_duplicate_value_key_is_409(api_client: TestClient) -> None:
     assert response.status_code == 409, response.text
 
 
-def test_merging_a_value_into_itself_is_409_and_destroys_nothing(api_client: TestClient) -> None:
+def test_merging_a_value_into_itself_is_409_and_destroys_nothing(admin_client: TestClient) -> None:
     """A self-merge is a mistake, not an intent.
 
     Unguarded it returned ``200 {"moved": 0}`` while the copy-then-delete
     re-pointed the value's aliases onto its own id, deleted them, and deleted
     the value — a silent data loss behind a success code.
     """
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.post(f"/api/facets/{key}/values/alpha/aliases", json={"alias": "first letter"})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.post(f"/api/facets/{key}/values/alpha/aliases", json={"alias": "first letter"})
 
-    response = api_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "alpha"})
+    response = admin_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "alpha"})
     assert response.status_code == 409, response.text
 
-    facet = next(f for f in api_client.get("/api/facets").json()["facets"] if f["key"] == key)
+    facet = next(f for f in admin_client.get("/api/facets").json()["facets"] if f["key"] == key)
     value = next(v for v in facet["values"] if v["key"] == "alpha")
     assert value["aliases"] == ["first letter"]
 
 
 def test_merging_an_in_use_value_into_itself_is_409_not_500(
-    api_client: TestClient, seeded_document_id: int
+    admin_client: TestClient, seeded_document_id: int
 ) -> None:
     """With the value in use the same path raised an uncaught IntegrityError."""
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.put(f"/api/documents/{seeded_document_id}/labels", json={"labels": {key: "alpha"}})
 
-    response = api_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "alpha"})
+    response = admin_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "alpha"})
     assert response.status_code == 409, response.text
     assert (
-        api_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
+        admin_client.get(f"/api/documents/{seeded_document_id}/labels").json()["labels"][key]
         == "alpha"
     )
 
 
-def test_a_dry_run_merge_into_an_unknown_value_is_404(api_client: TestClient) -> None:
+def test_a_dry_run_merge_into_an_unknown_value_is_404(admin_client: TestClient) -> None:
     """The dry run resolves both sides, so it fails on everything the merge would."""
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    response = api_client.post(
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    response = admin_client.post(
         f"/api/facets/{key}/values/alpha/merge", json={"into": "nonexistent", "dry_run": True}
     )
     assert response.status_code == 404, response.text
 
 
-def test_a_dry_run_merge_into_itself_is_409(api_client: TestClient) -> None:
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    response = api_client.post(
+def test_a_dry_run_merge_into_itself_is_409(admin_client: TestClient) -> None:
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    response = admin_client.post(
         f"/api/facets/{key}/values/alpha/merge", json={"into": "alpha", "dry_run": True}
     )
     assert response.status_code == 409, response.text
@@ -525,52 +525,78 @@ def _labelled(api_client: TestClient, facet_key: str, value_key: str) -> str:
     return next(v["label"] for v in facet["values"] if v["key"] == value_key)
 
 
-def test_a_value_s_colour_can_be_set_without_renaming_it(api_client: TestClient) -> None:
+def test_a_value_s_colour_can_be_set_without_renaming_it(admin_client: TestClient) -> None:
     """Setting a colour must not force a rename. `label` is optional on the
     patch for the same reason `colour` is: an absent field is left alone."""
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
 
-    response = api_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": "#1f77b4"})
+    response = admin_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": "#1f77b4"})
 
     assert response.status_code == 200, response.text
-    assert _colour(api_client, key, "alpha") == "#1f77b4"
-    assert _labelled(api_client, key, "alpha") == "Alpha"
+    assert _colour(admin_client, key, "alpha") == "#1f77b4"
+    assert _labelled(admin_client, key, "alpha") == "Alpha"
 
 
 def test_an_explicit_null_clears_a_colour_and_an_absent_field_does_not(
-    api_client: TestClient,
+    admin_client: TestClient,
 ) -> None:
     """The `model_fields_set` distinction, which is the whole reason this is not
     one nullable field: "clear it" and "do not touch it" are different requests
     that both look like None."""
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
-    api_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": "#1f77b4"})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    admin_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": "#1f77b4"})
 
-    api_client.patch(f"/api/facets/{key}/values/alpha", json={"label": "Alpha renamed"})
-    assert _colour(api_client, key, "alpha") == "#1f77b4", "an absent colour is left alone"
+    admin_client.patch(f"/api/facets/{key}/values/alpha", json={"label": "Alpha renamed"})
+    assert _colour(admin_client, key, "alpha") == "#1f77b4", "an absent colour is left alone"
 
-    api_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": None})
-    assert _colour(api_client, key, "alpha") is None, "an explicit null clears it"
+    admin_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": None})
+    assert _colour(admin_client, key, "alpha") is None, "an explicit null clears it"
 
 
 @pytest.mark.parametrize("colour", COLOUR_PATTERN_REJECTS)
-def test_a_malformed_colour_is_a_422_not_a_500(api_client: TestClient, colour: str) -> None:
+def test_a_malformed_colour_is_a_422_not_a_500(admin_client: TestClient, colour: str) -> None:
     """Refused by the request model, so the database CHECK is defence in depth
     rather than the error path the owner sees."""
-    key = _make_facet(api_client)
-    api_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
+    key = _make_facet(admin_client)
+    admin_client.post(f"/api/facets/{key}/values", json={"key": "alpha", "label": "Alpha"})
 
-    response = api_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": colour})
+    response = admin_client.patch(f"/api/facets/{key}/values/alpha", json={"colour": colour})
 
     assert response.status_code == 422
 
 
-def test_patching_an_unknown_value_is_still_a_404(api_client: TestClient) -> None:
-    """The behaviour the route had before it became a patch, preserved."""
+def test_curating_a_value_is_refused_to_a_member(
+    api_client: TestClient, seeded_document_id: int
+) -> None:
+    """A member creates facets and values and labels documents; renaming,
+    aliasing, merging and deleting a value is a household admin's."""
     key = _make_facet(api_client)
-    response = api_client.patch(f"/api/facets/{key}/values/absent", json={"label": "X"})
+    for value in ("alpha", "beta"):
+        created = api_client.post(f"/api/facets/{key}/values", json={"key": value, "label": value})
+        assert created.status_code == 201, created.text
+    refused = [
+        api_client.patch(f"/api/facets/{key}/values/alpha", json={"label": "Renamed"}),
+        api_client.post(f"/api/facets/{key}/values/alpha/aliases", json={"alias": "a"}),
+        api_client.post(f"/api/facets/{key}/values/alpha/merge", json={"into": "beta"}),
+        api_client.delete(f"/api/facets/{key}/values/alpha"),
+    ]
+    assert [r.status_code for r in refused] == [403] * 4
+    assert all("yours is member" in r.json()["detail"] for r in refused)
+    labels = [
+        v["label"]
+        for f in api_client.get("/api/facets").json()["facets"]
+        if f["key"] == key
+        for v in f["values"]
+    ]
+    assert sorted(labels) == ["alpha", "beta"]
+
+
+def test_patching_an_unknown_value_is_still_a_404(admin_client: TestClient) -> None:
+    """The behaviour the route had before it became a patch, preserved."""
+    key = _make_facet(admin_client)
+    response = admin_client.patch(f"/api/facets/{key}/values/absent", json={"label": "X"})
     assert response.status_code == 404
 
 

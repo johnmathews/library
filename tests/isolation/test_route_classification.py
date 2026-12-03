@@ -33,8 +33,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 CLASS_COUNTS: dict[RouteClass, int] = {
     RouteClass.PUBLIC: 13,
     RouteClass.SELF: 16,
-    RouteClass.HOUSEHOLD: 80,
-    RouteClass.HOUSEHOLD_ADMIN: 21,
+    RouteClass.HOUSEHOLD: 84,
+    RouteClass.HOUSEHOLD_ADMIN: 17,
     RouteClass.OPERATOR: 10,
 }
 
@@ -70,8 +70,8 @@ def test_every_live_route_has_exactly_one_class(isolation_world: World) -> None:
     assert repeated == [], f"routes registered twice: {repeated}"
     unclassified = sorted(set(live) - set(ROUTE_CLASSES))
     assert unclassified == [], (
-        f"routes with no class: {unclassified}. Add each to ROUTE_CLASSES in "
-        "tests/isolation/route_classes.py (docs/testing.md §1.3)."
+        f"routes with no class: {unclassified}. Add each to ROUTE_POLICY in "
+        "src/library/auth/route_policy.py (docs/testing.md §1.3)."
     )
     gone = sorted(set(ROUTE_CLASSES) - set(live))
     assert gone == [], f"classes for routes the app no longer has: {gone}"

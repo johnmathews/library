@@ -26,7 +26,7 @@ export function listProjects(
   return apiFetch<ProjectOption[]>(`/api/projects${qs}`, { signal })
 }
 
-/** POST /api/projects — create a project by name (admin only). */
+/** POST /api/projects — create a project by name (member role or above; not viewers). */
 export function createProject(name: string, description?: string): Promise<ProjectOption> {
   return apiFetch<ProjectOption>('/api/projects', {
     method: 'POST',
@@ -34,7 +34,7 @@ export function createProject(name: string, description?: string): Promise<Proje
   })
 }
 
-/** PATCH /api/projects/{slug} — rename, edit description, or (un)archive (admin only). */
+/** PATCH /api/projects/{slug} — rename, edit description, or (un)archive (household admins and owners). */
 export function updateProject(
   slug: string,
   patch: { name?: string; description?: string | null; archived?: boolean },
@@ -42,7 +42,7 @@ export function updateProject(
   return apiFetch<ProjectOption>(`/api/projects/${slug}`, { method: 'PATCH', body: patch })
 }
 
-/** DELETE /api/projects/{slug} — hard delete; memberships cascade (admin only). */
+/** DELETE /api/projects/{slug} — hard delete; memberships cascade (household admins and owners). */
 export function deleteProject(slug: string): Promise<void> {
   return apiFetch<void>(`/api/projects/${slug}`, { method: 'DELETE' })
 }

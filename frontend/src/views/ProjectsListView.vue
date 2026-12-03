@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
  * Projects index (route `/projects`): lists every project with its document
- * count, links each to the project-filtered dashboard, and — for admins —
- * supports create, rename/description edit, archive toggle, and delete via the
- * projects REST API. Non-admins get a read-only list.
+ * count, links each to the project-filtered dashboard, and supports create
+ * (any member), rename/description edit, archive toggle, and delete (a
+ * household admin) via the projects REST API. A viewer gets a read-only list.
  */
 import { computed, onMounted, ref } from 'vue'
 
@@ -26,7 +26,10 @@ import {
 } from '@/components/app'
 
 const auth = useAuthStore()
-const isAdmin = computed(() => auth.isAdmin)
+// Creating is any member's; editing, archiving and deleting a household
+// admin's (docs/admin.md §1.2.1).
+const canWrite = computed(() => auth.canWrite)
+const isHouseholdAdmin = computed(() => auth.isHouseholdAdmin)
 
 const projects = ref<ProjectOption[]>([])
 const loading = ref(true)
@@ -178,7 +181,7 @@ async function confirmDelete(slug: string): Promise<void> {
     >
       <template #actions>
         <AppButton
-          v-if="isAdmin && !showCreate"
+          v-if="canWrite && !showCreate"
           variant="primary"
           type="button"
           data-testid="project-new-button"
@@ -189,7 +192,7 @@ async function confirmDelete(slug: string): Promise<void> {
       </template>
     </PageHeader>
 
-    <!-- Create form (admins only). -->
+    <!-- Create form (members and above). -->
     <form
       v-if="showCreate"
       data-testid="project-create-form"
@@ -346,7 +349,7 @@ async function confirmDelete(slug: string): Promise<void> {
             </p>
           </div>
 
-          <div v-if="isAdmin" class="flex flex-wrap items-center gap-2 shrink-0">
+          <div v-if="isHouseholdAdmin" class="flex flex-wrap items-center gap-2 shrink-0">
             <AppButton
               variant="secondary"
               size="sm"

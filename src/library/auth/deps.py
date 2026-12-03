@@ -1,24 +1,33 @@
-"""FastAPI dependencies: the auth gate, the CSRF double-submit check and the
-request's household.
+"""FastAPI dependencies: the auth gate, the CSRF double-submit check, the
+request's household and the route policy.
 
-All three are attached at include-router level in app.py, so every `/api`
+All four are attached at include-router level in app.py, so every `/api`
 route (except the separately-mounted login route) is protected without
 per-endpoint ceremony; ``current_household`` is left off the routes that must
 work without a household (`/api/auth/*`, `/api/oauth/*`). ``current_user`` is
 also usable inside endpoints that need the user object — FastAPI's
 per-request dependency cache means it runs once.
+
+Who may call which route is one table, ``library.auth.route_policy``,
+checked by :func:`enforce_route_policy`. Two notions stay apart there
+(docs/admin.md §1.1): the operator, who runs the instance
+(``users.is_admin``, ``User.is_operator``), and the caller's role in the
+household the request works in (``household_memberships.role``).
 """
 
 import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.auth.route_policy import HOUSEHOLD_MINIMUM, ROUTE_POLICY, Access
 from library.auth.service import validate_api_token_record, validate_session_record
 from library.db import get_session
-from library.models import ApiToken, HouseholdMembership, User
+from library.models import ApiToken, HouseholdMembership, HouseholdRole, User
 from library.models import Session as SessionModel
 from library.tenancy import apply_household
 
@@ -30,6 +39,20 @@ CSRF_HEADER: str = "X-CSRF-Token"
 HOUSEHOLD_HEADER: str = "X-Library-Household"
 
 _CSRF_SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+
+#: The 403 for a user in no household, on every household route.
+NO_HOUSEHOLD_DETAIL: str = (
+    "You are not a member of any household, so there is no library to show. "
+    "Ask whoever runs this Library to add you to a household."
+)
+
+
+@dataclass(frozen=True)
+class HouseholdAccess:
+    """The household a request works in, and the caller's role there."""
+
+    household_id: int
+    role: HouseholdRole
 
 
 def _unauthenticated() -> HTTPException:
@@ -76,13 +99,18 @@ async def current_user(
     raise _unauthenticated()
 
 
-async def current_household(
-    request: Request,
-    response: Response,
-    user: Annotated[User, Depends(current_user)],
-    db: Annotated[AsyncSession, Depends(get_session)],
-) -> int:
-    """The household this request works in; 403 or 409 when there is none.
+async def memberships_of(db: AsyncSession, user_id: int) -> dict[int, HouseholdRole]:
+    """The households ``user_id`` belongs to, each with their role in it."""
+    rows = await db.execute(
+        select(HouseholdMembership.household_id, HouseholdMembership.role).where(
+            HouseholdMembership.user_id == user_id
+        )
+    )
+    return {household_id: HouseholdRole(role) for household_id, role in rows.all()}
+
+
+def choose_household(members: dict[int, HouseholdRole], credential: object) -> int:
+    """The household a request with ``credential`` works in; 403 or 409 when none.
 
     - A browser session uses ``sessions.active_household_id`` while the user
       is still a member of it, else the user's only household.
@@ -92,26 +120,7 @@ async def current_household(
       user's only one when ``current_user`` validated it
       (``auth.service.validate_api_token_record``); one still untied belongs
       to a user in several households, or in none, and is refused.
-    - OAuth access tokens authenticate only ``/mcp``, never this dependency.
-      An MCP tool call picks its household by the same rules
-      (``mcp_server.HouseholdContext``).
-
-    Sets the household on the request's database session, in the
-    transaction ``current_user`` already opened (``library.tenancy``), and
-    in the ``X-Library-Household`` response header. Must stay ``async``: a
-    sync dependency runs in a worker thread, and the context variable it
-    set would not reach the endpoint.
     """
-    members = set(
-        (
-            await db.execute(
-                select(HouseholdMembership.household_id).where(
-                    HouseholdMembership.user_id == user.id
-                )
-            )
-        ).scalars()
-    )
-    credential = getattr(request.state, "credential", None)
     if isinstance(credential, ApiToken) and credential.household_id is not None:
         if credential.household_id not in members:
             raise HTTPException(
@@ -119,51 +128,191 @@ async def current_household(
                 detail="This API token was issued for a household you are no longer a "
                 "member of. Create a new token in a household you belong to.",
             )
-        household_id = credential.household_id
-    elif (
+        return credential.household_id
+    if (
         isinstance(credential, SessionModel)
         and credential.active_household_id is not None
         and credential.active_household_id in members
     ):
-        household_id = credential.active_household_id
-    elif len(members) == 1:
+        return credential.active_household_id
+    if len(members) == 1:
         (household_id,) = members
-    elif not members:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You are not a member of any household, so there is no library to show. "
-            "Ask whoever runs this Library to add you to a household.",
-        )
-    elif isinstance(credential, ApiToken):
+        return household_id
+    if not members:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NO_HOUSEHOLD_DETAIL)
+    if isinstance(credential, ApiToken):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This API token is not tied to a household and you belong to several, "
             "so Library cannot tell which one to use. Create a new token while working in "
             "the household you want.",
         )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You belong to several households and this session has not chosen one. "
-            "Choose a household, then try again.",
-        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="You belong to several households and this session has not chosen one. "
+        "Choose a household, then try again.",
+    )
+
+
+async def current_household_access(
+    request: Request,
+    response: Response,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdAccess:
+    """The household this request works in and the caller's role there.
+
+    Picked by :func:`choose_household`. OAuth access tokens authenticate
+    only ``/mcp``, never this dependency; an MCP tool call picks its
+    household by the same rules (``mcp_server.HouseholdContext``).
+
+    Sets the household on the request's database session, in the
+    transaction ``current_user`` already opened (``library.tenancy``), and
+    in the ``X-Library-Household`` response header. Worked out once per
+    request: the route policy gate and the household router both ask, and
+    the second gets the first's answer from ``request.state``. Must stay
+    ``async``: a sync dependency runs in a worker thread, and the context
+    variable it set would not reach the endpoint.
+    """
+    known = getattr(request.state, "household_access", None)
+    if isinstance(known, HouseholdAccess):
+        return known
+    members = await memberships_of(db, user.id)
+    household_id = choose_household(members, getattr(request.state, "credential", None))
     await apply_household(db, household_id)
     response.headers[HOUSEHOLD_HEADER] = str(household_id)
-    return household_id
+    access = HouseholdAccess(household_id=household_id, role=members[household_id])
+    request.state.household_access = access
+    return access
 
 
-async def require_admin(user: Annotated[User, Depends(current_user)]) -> User:
-    """The authenticated user, but only if they are an admin; else 403.
+async def current_household(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+) -> int:
+    """The id of the household this request works in (:func:`current_household_access`)."""
+    return access.household_id
 
-    Layers on top of ``current_user`` so anonymous requests still get a 401
-    (from ``current_user``) and merely non-admin requests get a 403.
+
+# ---------------------------------------------------------------- refusals
+
+
+def _action(request: Request) -> str:
+    """What the request asked for, in words: the route's summary, else its method and path."""
+    route = request.scope.get("route")
+    summary = getattr(route, "summary", None)
+    if summary:
+        return f'"{summary}"'
+    path = getattr(route, "path", None) or request.scope.get("path", "")
+    return f"{request.method} {path}"
+
+
+def household_role_refusal(action: str, minimum: HouseholdRole, role: HouseholdRole) -> str:
+    """The 403 for a household role below ``minimum``: what, why, and who can."""
+    why = f"in this household that needs the {minimum} role or higher, and yours is {role}"
+    if role is HouseholdRole.VIEWER:
+        why += ", which can read the household's documents but not change them"
+    return (
+        f"Library refused {action}: {why}. Ask an owner or admin of this household "
+        "to do it, or to give you that role."
+    )
+
+
+def operator_refusal(action: str) -> str:
+    """The 403 for a caller who is not the operator: what, why, and who can."""
+    return (
+        f"Library refused {action}: it belongs to whoever runs this Library (the "
+        "operator), not to a household, and your account is not the operator's. "
+        "Ask whoever runs this Library to do it."
+    )
+
+
+def unlisted_route_refusal(method: str, path: str) -> str:
+    """The 403 for a route the policy table does not list."""
+    return (
+        f"Library refused {method} {path}: the route has no access rule, so it is "
+        "refused until it gets one. This is a fault in Library; tell whoever runs it."
+    )
+
+
+# ------------------------------------------------------------- the checks
+
+
+async def require_operator(request: Request, user: Annotated[User, Depends(current_user)]) -> User:
+    """The authenticated user if they are the operator (``User.is_operator``); else 403.
+
+    Layers on ``current_user``, so anonymous requests still get its 401.
     """
-    if not user.is_admin:
+    if not user.is_operator:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="admin privileges required",
+            status_code=status.HTTP_403_FORBIDDEN, detail=operator_refusal(_action(request))
         )
     return user
+
+
+def require_household_role(
+    minimum: HouseholdRole,
+) -> Callable[[Request, Response, User, AsyncSession], Awaitable[HouseholdAccess]]:
+    """A dependency: the request's household access if the role is ``minimum`` or above.
+
+    The role is the caller's ``household_memberships.role`` in the household
+    the request works in (:func:`current_household_access`), never the
+    operator flag: an operator who is only a member is refused an admin's
+    route. Below ``minimum``: 403.
+    """
+
+    async def dependency(
+        request: Request,
+        response: Response,
+        user: Annotated[User, Depends(current_user)],
+        db: Annotated[AsyncSession, Depends(get_session)],
+    ) -> HouseholdAccess:
+        access = await current_household_access(request, response, user, db)
+        if not access.role.at_least(minimum):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=household_role_refusal(_action(request), minimum, access.role),
+            )
+        return access
+
+    return dependency
+
+
+_HOUSEHOLD_CHECKS: dict[
+    Access, Callable[[Request, Response, User, AsyncSession], Awaitable[HouseholdAccess]]
+] = {access: require_household_role(minimum) for access, minimum in HOUSEHOLD_MINIMUM.items()}
+
+
+async def enforce_route_policy(
+    request: Request,
+    response: Response,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """The one gate for every ``/api`` route: what ``ROUTE_POLICY`` says it needs.
+
+    Attached to the ``/api`` router after ``current_user`` and
+    ``csrf_protect``, so anonymous requests get a 401 and a cookie request
+    without its CSRF header a 403 first. A route the table does not list is
+    refused. ``PUBLIC`` and ``SELF`` routes pass; ``OPERATOR`` routes need
+    the operator flag; household routes need the role their access names, in
+    the household the request works in (which this works out, so a user in
+    no household gets that 403 here).
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", None) or request.scope.get("path", "")
+    method = "GET" if request.method == "HEAD" else request.method
+    access = ROUTE_POLICY.get((method, path))
+    if access is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=unlisted_route_refusal(request.method, path),
+        )
+    if access in (Access.PUBLIC, Access.SELF):
+        return
+    if access is Access.OPERATOR:
+        await require_operator(request, user)
+        return
+    await _HOUSEHOLD_CHECKS[access](request, response, user, db)
 
 
 async def csrf_protect(request: Request) -> None:

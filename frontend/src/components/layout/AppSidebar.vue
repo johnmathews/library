@@ -642,7 +642,7 @@ watch(
             </RouterLink>
 
             <!-- Admin link (admins only) -->
-            <RouterLink v-if="auth.isAdmin" v-slot="{ href, navigate, isActive }" to="/admin" custom>
+            <RouterLink v-if="auth.canAdminister" v-slot="{ href, navigate, isActive }" to="/admin" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
                 :class="

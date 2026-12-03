@@ -38,8 +38,10 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+// Signs in as the household's owner (`e2e-admin`, see .github/workflows/ci.yml):
+// renaming, aliasing, merging and deleting facet values are a household admin's (docs/admin.md §1.1.3), and the plain `e2e` user is a member.
+const USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
+const PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 
 requireStack()
 

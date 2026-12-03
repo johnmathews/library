@@ -43,6 +43,7 @@ from tests.isolation.recipes import (
     WriteCase,
     combine,
     document_probe,
+    elevated,
     probe_by_id,
     probe_collision,
     probe_create,
@@ -377,7 +378,10 @@ def document_restore(ctx: ProbeContext) -> Observation:
 
 @recipe("DELETE /api/documents/{document_id}/permanent", CROSS)
 def document_purge(ctx: ProbeContext) -> Observation:
-    return _document_writes(ctx, "DELETE", "/permanent", deleted=True)
+    """Permanent delete is a household admin's: A and M are admins while it runs."""
+    corpus = ctx.world.corpus
+    with elevated(ctx.world, corpus.actor_a, corpus.actor_m):
+        return _document_writes(ctx, "DELETE", "/permanent", deleted=True)
 
 
 @recipe("POST /api/documents/{document_id}/extract", CROSS)

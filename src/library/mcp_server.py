@@ -155,6 +155,7 @@ from library.models import (
     DocumentSource,
     DocumentStatus,
     HouseholdMembership,
+    HouseholdRole,
     IngestionEvent,
     Kind,
     ReviewStatus,
@@ -710,6 +711,15 @@ LEFT_HOUSEHOLD_ERRORS: dict[str, str] = {
 }
 
 
+def viewer_refusal(tool: str) -> str:
+    """The tool error for a viewer calling a tool that changes the household's documents."""
+    return (
+        f"Library could not run {tool}: it changes the household's documents, and your role "
+        "in this household is viewer, which can only read. Ask an owner or admin of this "
+        "household to make you a member."
+    )
+
+
 def _auth_kind(claims: dict[str, Any]) -> str:
     """``oauth`` or ``api_token``: which kind of token the claims came from."""
     return "oauth" if claims.get("auth") == "oauth" else "api_token"
@@ -729,8 +739,10 @@ def _bound_household(claims: dict[str, Any]) -> int | None:
     return household_id if isinstance(household_id, int) else None
 
 
-async def _household_for_call() -> int:
-    """The household this tool call works in; a ``ToolError`` when there is none.
+async def _household_for_call() -> tuple[int, HouseholdRole]:
+    """The household this tool call works in and the caller's role there.
+
+    A ``ToolError`` when there is none.
 
     The same rules as a REST request with a token
     (``library.auth.deps.current_household``): the token's household while
@@ -745,23 +757,20 @@ async def _household_for_call() -> int:
     if user_id is None:
         raise ToolError(NO_USER_ERROR)
     async with _auth_session() as session:
-        members = set(
-            (
-                await session.execute(
-                    select(HouseholdMembership.household_id).where(
-                        HouseholdMembership.user_id == user_id
-                    )
-                )
-            ).scalars()
+        rows = await session.execute(
+            select(HouseholdMembership.household_id, HouseholdMembership.role).where(
+                HouseholdMembership.user_id == user_id
+            )
         )
+        members = {household_id: HouseholdRole(role) for household_id, role in rows.all()}
     bound = _bound_household(claims)
     if bound is not None:
         if bound not in members:
             raise ToolError(LEFT_HOUSEHOLD_ERRORS[_auth_kind(claims)])
-        return bound
+        return bound, members[bound]
     if len(members) == 1:
-        (household_id,) = members
-        return household_id
+        ((household_id, role),) = members.items()
+        return household_id, role
     if not members:
         raise ToolError(NO_HOUSEHOLD_ERROR)
     raise ToolError(SEVERAL_HOUSEHOLDS_ERRORS[_auth_kind(claims)])
@@ -775,6 +784,13 @@ class HouseholdContext(Middleware):
     with ``household_context``, so every session the tool opens is bound to it
     (``_session``), every row it writes takes it, and every job it queues
     carries it. A call with no household to use is refused before the tool runs.
+
+    The caller's role there is read on the same call: a viewer's call to a
+    tool not marked read-only (``readOnlyHint``) is refused before it runs,
+    with :func:`viewer_refusal`. Refused, not hidden: the tool stays listed,
+    so a cached tool list and a role changed mid-connection behave the same,
+    a new write tool is refused by default, and the model can tell the user
+    why (docs/mcp.md §1.4, "Viewers").
     """
 
     async def on_call_tool(
@@ -782,7 +798,13 @@ class HouseholdContext(Middleware):
         context: MiddlewareContext[CallToolRequestParams],
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
-        household_id = await _household_for_call()
+        household_id, role = await _household_for_call()
+        if not role.at_least(HouseholdRole.MEMBER):
+            name = context.message.name
+            tool = await mcp.get_tool(name)
+            # An unknown name is left to FastMCP's own "unknown tool" error.
+            if tool is not None and not (tool.annotations and tool.annotations.readOnlyHint):
+                raise ToolError(viewer_refusal(name))
         with household_context(household_id):
             return await call_next(context)
 

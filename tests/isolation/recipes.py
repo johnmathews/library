@@ -437,13 +437,43 @@ class Scratch:
 
 @contextmanager
 def elevated(world: World, *actors: Actor) -> Iterator[None]:
-    """``actors`` hold today's admin bit (``users.is_admin``) for the length of the block.
+    """``actors`` are admins of every household they belong to, for the length of the block.
 
     The household-admin routes (renaming, merging and deleting shared
-    taxonomy, projects and matters, currencies) are behind that one bit
-    until the operator and household roles exist, and the bit also makes its
-    holder the operator. A probe of those routes needs it to reach its own
-    household's rows at all; it is cleared again however the block ends.
+    taxonomy, projects and matters, currencies, permanent delete) read the
+    caller's membership role. A probe of those routes needs it to reach its
+    own household's rows at all. Only ``member`` and ``viewer`` memberships
+    are raised (A and B own theirs already), and they are put back however
+    the block ends. The operator flag is :func:`as_operator`, and is not
+    touched here.
+    """
+    ids = [actor.user_id for actor in actors]
+    below_admin = "user_id = ANY(%(ids)s) AND role IN ('member', 'viewer')"
+    raised = world.owner_rows(
+        f"SELECT household_id, user_id, role FROM household_memberships WHERE {below_admin}",
+        {"ids": ids},
+    )
+    world.owner_execute(
+        f"UPDATE household_memberships SET role = 'admin' WHERE {below_admin}", {"ids": ids}
+    )
+    try:
+        yield
+    finally:
+        for household_id, user_id, role in raised:
+            world.owner_execute(
+                "UPDATE household_memberships SET role = %(role)s "
+                "WHERE household_id = %(h)s AND user_id = %(u)s",
+                {"role": role, "h": household_id, "u": user_id},
+            )
+
+
+@contextmanager
+def as_operator(world: World, *actors: Actor) -> Iterator[None]:
+    """``actors`` hold the operator flag (``users.is_admin``) for the length of the block.
+
+    It opens the operator's routes and nothing in a household: a household
+    route still reads the actor's membership role. Cleared however the block
+    ends.
     """
     ids = [actor.user_id for actor in actors]
     world.owner_execute("UPDATE users SET is_admin = true WHERE id = ANY(%(ids)s)", {"ids": ids})
