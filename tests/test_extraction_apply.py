@@ -1,5 +1,6 @@
 """Integration tests for applying extraction results (real test Postgres)."""
 
+import dataclasses
 import hashlib
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -21,11 +22,11 @@ from sqlalchemy.ext.asyncio import (
 from library.config import Settings, get_settings
 from library.extraction import apply as apply_module
 from library.extraction.apply import (
+    EXTRACTION_SPEND_SURFACES,
     apply_extraction,
     match_existing_recipient,
     match_user_by_email,
     resolve_recipient_from_email,
-    todays_spend_usd,
     upsert_recipient,
     upsert_sender,
 )
@@ -37,6 +38,7 @@ from library.extraction.extractor import (
 from library.extraction.schema import ExtractedMetadata
 from library.facets.apply import LabellingOutcome
 from library.jobs import advance_pipeline, extract_document, job_app
+from library.llm.metering import HouseholdBudgetExhausted, instance_spend_today_usd
 from library.models import (
     AmountKind,
     Document,
@@ -48,7 +50,9 @@ from library.models import (
     HouseholdMembership,
     HouseholdRole,
     IngestionEvent,
+    LlmSpend,
     Recipient,
+    ReviewStatus,
     Sender,
     SpendLine,
     Tag,
@@ -790,11 +794,15 @@ async def test_budget_exceeded_skips_extraction(
 ) -> None:
     document_id = await make_document(session_factory, "apply-budget")
     async with session_factory() as session:
+        # Today's extraction spend is the AI spend ledger's, every household's.
         session.add(
-            IngestionEvent(
-                document_id=document_id,
-                event="extraction_completed",
-                detail={"cost_usd": 10.0},
+            LlmSpend(
+                household_id=1,
+                surface="extraction_repair",
+                model="claude-haiku-4-5",
+                backend="api",
+                status="settled",
+                cost_usd=Decimal(10),
             )
         )
         await session.commit()
@@ -805,7 +813,7 @@ async def test_budget_exceeded_skips_extraction(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        assert await todays_spend_usd(session) >= 10.0
+        assert await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES) >= 10.0
         await apply_extraction(session, document, settings)
 
     events = await get_events(session_factory, document_id)
@@ -814,6 +822,91 @@ async def test_budget_exceeded_skips_extraction(
     assert skipped[0]["reason"] == "budget"
     assert skipped[0]["spent_usd"] >= 10.0
     assert skipped[0]["budget_usd"] == 5.0
+
+
+async def test_a_household_over_its_cap_skips_extraction(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The metered call refuses before the model; the skip says why, and nothing is set."""
+    patch_extract(monkeypatch, HouseholdBudgetExhausted(1, 5.5, 5.0))
+    document_id = await make_document(session_factory, "apply-household-budget")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        await apply_extraction(session, document, settings)
+
+    events = await get_events(session_factory, document_id)
+    skipped = [detail for event, detail in events if event == "extraction_skipped"]
+    assert skipped == [{"reason": "household_budget", "spent_usd": 5.5, "cap_usd": 5.0}]
+    assert not [event for event, _ in events if event == "extraction_failed"]
+
+
+async def test_labelling_refused_by_the_cap_is_recorded_and_extraction_completes(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def capped_label_and_apply(*args: Any, **kwargs: Any) -> None:
+        raise HouseholdBudgetExhausted(1, 5.5, 5.0)
+
+    monkeypatch.setattr(apply_module, "label_and_apply", capped_label_and_apply)
+    patch_extract(monkeypatch, make_outcome(make_metadata()))
+    document_id = await make_document(session_factory, "apply-labelling-capped")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        await apply_extraction(session, document, settings)
+
+    events = await get_events(session_factory, document_id)
+    assert [detail for event, detail in events if event == "facet_labelling_skipped"] == [
+        {"reason": "household_budget", "spent_usd": 5.5, "cap_usd": 5.0}
+    ]
+    assert [event for event, _ in events if event == "extraction_completed"]
+
+
+async def test_an_escalation_refused_by_the_cap_applies_the_first_result_for_review(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The paid first result is applied, flagged for review, and the refusal recorded;
+    nothing re-runs a capped extraction on its own (the budget backfill is opt-in)."""
+    refused = {"reason": "household_budget", "spent_usd": 4.99, "cap_usd": 5.0}
+    outcome = dataclasses.replace(
+        make_outcome(make_metadata(confidence="low", title="Capped title")),
+        escalation_refused=refused,
+    )
+    patch_extract(monkeypatch, outcome)
+
+    async def validation_breaks(*args: Any, **kwargs: Any) -> None:
+        # Validation's low-confidence rule would flag it too, but validation is
+        # best-effort: the refusal flags the document on its own.
+        raise RuntimeError("validation unavailable")
+
+    monkeypatch.setattr(apply_module, "_apply_validation", validation_breaks)
+    document_id = await make_document(session_factory, "apply-escalation-capped")
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        await apply_extraction(session, document, settings)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.title == "Capped title"
+        assert document.review_status is ReviewStatus.NEEDS_REVIEW
+    events = await get_events(session_factory, document_id)
+    assert [detail for event, detail in events if event == "extraction_escalation_skipped"] == [
+        refused
+    ]
+    [completed] = [detail for event, detail in events if event == "extraction_completed"]
+    assert completed["escalation_refused"] == refused
+    assert not [event for event, _ in events if event == "extraction_skipped"]
 
 
 async def test_apply_sets_needs_review_on_flagged_extraction(

@@ -42,11 +42,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from anthropic import AsyncAnthropic  # noqa: E402
 
 from library.config import Settings, get_settings  # noqa: E402
 from library.extraction import extractor as extraction_extractor  # noqa: E402
 from library.extraction.validation import derive_review_status, validate  # noqa: E402
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client  # noqa: E402
 from library.models import Document, DocumentSource  # noqa: E402
 from library.ocr import router as ocr_router  # noqa: E402
 from library.storage import original_path  # noqa: E402
@@ -114,7 +114,7 @@ def preflight(settings: Settings, allow_degraded: bool) -> int:
 async def record_one(
     path: Path,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     cassettes: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """OCR one document, extract it for real, and record both sides."""
@@ -241,7 +241,10 @@ async def run(dry_run: bool, allow_degraded: bool) -> int:
     cassettes: dict[str, dict[str, Any]] = {}
     snapshots: dict[str, Any] = {}
     total = 0.0
-    async with AsyncAnthropic(api_key=key) as client:
+    # No database here, so nothing is recorded in the ledger: the script
+    # prints its own total below.
+    unrecorded = Meter(Surface.EVAL, recorded=False)
+    async with metered_client(settings, unrecorded, api_key=key) as client:
         for index, path in enumerate(documents, start=1):
             print(f"[{index}/{len(documents)}] {path.name}", file=sys.stderr)
             snapshot = await record_one(path, settings, client, cassettes)

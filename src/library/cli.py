@@ -31,7 +31,6 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import typer
-from anthropic import AsyncAnthropic
 from sqlalchemy import BigInteger, Select, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -71,6 +70,13 @@ from library.jobs import (
     markdown_document,
     process_document,
     run_embed,
+)
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    MeteredClient,
+    Surface,
+    metered_client,
 )
 from library.models import (
     Document,
@@ -227,6 +233,11 @@ def _run_household[T](household_id: int, operation: Callable[[AsyncSession], Awa
             await engine.dispose()
 
     return asyncio.run(_execute())
+
+
+def _echo_cap(refusal: HouseholdBudgetExhausted) -> None:
+    """Print a household's monthly AI cap refusal: the cap, the spend and the reset date."""
+    typer.echo(refusal.notice())
 
 
 def _read_password(*, password_stdin: bool, confirm: bool = True) -> str:
@@ -898,7 +909,11 @@ def label_archive(
         if created:
             typer.echo(f"seeded {created} facet values")
         if only:
-            outcome = await label_and_apply(session, settings, only)
+            try:
+                outcome = await label_and_apply(session, settings, only)
+            except HouseholdBudgetExhausted as exc:
+                typer.echo(exc.notice())
+                return 0, 0, 1
             if outcome is None:
                 return 0, 0, 1
             await session.commit()
@@ -906,7 +921,9 @@ def label_archive(
             if not outcome.applied:
                 return 0, 1, 0
             return 1, 0, 0
-        return await run_backfill(session, settings, relabel=relabel, limit=limit or None)
+        return await run_backfill(
+            session, settings, relabel=relabel, limit=limit or None, on_capped=_echo_cap
+        )
 
     labelled, empty, skipped = _run_household(household, _operation)
     typer.echo(f"labelled {labelled}, empty {empty}, skipped {skipped}")
@@ -969,7 +986,9 @@ def backfill_amounts(
     settings = get_settings()
 
     async def _operation(session: AsyncSession) -> tuple[int, int, int]:
-        return await run_amount_backfill(session, settings, limit=limit or None)
+        return await run_amount_backfill(
+            session, settings, limit=limit or None, on_capped=_echo_cap
+        )
 
     classified, empty, skipped = _run_system(_operation)
     typer.echo(f"classified {classified}, empty {empty}, skipped {skipped}")
@@ -1540,7 +1559,10 @@ def eval_extractions(
             eligible = eligible[:sample]
 
         results: list[JudgeResult] = []
-        async with AsyncAnthropic(api_key=api_key.get_secret_value()) as client:
+        judge_meter = Meter(Surface.EVAL)
+        async with metered_client(
+            settings, judge_meter, api_key=api_key.get_secret_value()
+        ) as client:
             for document in eligible:
                 results.append(await judge(document, client=client, settings=settings))
 
@@ -1963,7 +1985,8 @@ def eval_disclosure(
     async def operation(
         session: AsyncSession,
     ) -> list[tuple[dict[str, Any] | None, DisclosureVerdict | None]]:
-        client = AsyncAnthropic(api_key="unused")  # subscription backend never calls the API
+        # The subscription backend never calls this client; its meter bills the eval.
+        client = MeteredClient(None, Meter(Surface.EVAL))
         results: list[tuple[dict[str, Any] | None, DisclosureVerdict | None]] = []
         for scenario in scenarios:
             try:
@@ -2225,7 +2248,8 @@ def eval_recall(
             (await session.execute(select(func.count()).select_from(Document))).scalar_one()
         )
         ids_by_marker = await _seed_corpus(session)
-        client = AsyncAnthropic(api_key="unused")  # subscription backend never calls the API
+        # The subscription backend never calls this client; its meter bills the eval.
+        client = MeteredClient(None, Meter(Surface.EVAL))
         verdicts: list[RecallVerdict] = []
         for case in cases:
             expected = [ids_by_marker[marker] for marker in case.expected_markers]

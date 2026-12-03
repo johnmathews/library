@@ -9,7 +9,6 @@ import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from anthropic import AsyncAnthropic
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, literal, select, tuple_
@@ -23,6 +22,7 @@ from library.auth.deps import HouseholdAccess, current_household_access, current
 from library.config import get_settings
 from library.db import get_session
 from library.llm.backends import resolve_backend
+from library.llm.metering import HouseholdBudgetExhausted, Meter, Surface, metered_client
 from library.llm.subscription import SubscriptionBackendError
 from library.models import AskThread, AskTurn, HouseholdRole, User
 from library.tenancy import get_in_household, household_of
@@ -195,8 +195,9 @@ async def ask(
     Returns a prose answer grounded in retrieved documents plus the citations
     it used. Requires an Anthropic API key on the ``api`` backend (503
     otherwise); the ``subscription`` backend authenticates through the Claude
-    CLI instead. The answer cost is recorded but not budget-gated in this
-    release — under a subscription it is notional (see docs/llm-backends.md).
+    CLI instead. Each model call is metered against the household's monthly
+    AI cap, on either backend (docs/llm-backends.md §9): over it the answer is
+    ``429`` (``household_ai_budget_exhausted``) and nothing is saved.
 
     A viewer may ask, but their Ask is not given the tool that edits
     documents (docs/ask.md §1.8).
@@ -270,7 +271,8 @@ async def ask(
     # Instrumented HERE rather than inside `run_ask` because this is where the
     # two backends converge: whatever `ask_backend` is, the result has the same
     # shape by this line, so one call site covers both and they stay comparable.
-    async with AsyncAnthropic(api_key=api_key) as client:
+    meter = Meter(Surface.ASK, household_id=household_id, user_id=user.id)
+    async with metered_client(settings, meter, api_key=api_key) as client:
         with telemetry.timed() as clock:
             try:
                 result = await run_ask(
@@ -293,6 +295,12 @@ async def ask(
                 telemetry.record_error(backend=ask_backend, kind="subscription_auth")
                 logger.warning("Ask failed on the subscription backend: %s", exc)
                 raise HTTPException(status_code=503, detail=f"Ask is unavailable: {exc}") from exc
+            except HouseholdBudgetExhausted:
+                # Not a fault: the household's month is used up, and the app
+                # answers 429 (app.py). The refused call was not made, but a
+                # turn refused part-way through its tool loop keeps the calls
+                # it already made in the ledger; no ask_turns row is saved.
+                raise
             except Exception:
                 # Anything else is a real fault. Recorded before re-raising so a
                 # spike in 500s is visible as a metric and not only in the logs.
@@ -343,6 +351,11 @@ async def ask(
                 if title.title:
                     thread.title = title.title
                 turn_cost += title.cost_usd
+            except HouseholdBudgetExhausted as exc:
+                # The answer used up the month: no title call was made.
+                logger.warning(
+                    "Ask thread title skipped, keeping placeholder title: %s", exc.notice()
+                )
             except Exception:
                 logger.warning(
                     "Ask thread title generation failed; keeping placeholder title",

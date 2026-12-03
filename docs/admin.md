@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.1.5: exporting and erasing a household, resetting one from the host, and deleting your own account; §1.1.2 and §1.1.3: owner-only routes). Earlier the same day (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.1.2, §1.1.3 and §1.1.5 read against `households/erase.py`, `households/export.py`, `api/households.py`, `api/auth.py`, `auth/route_policy.py`, `auth/deps.py` and `cli.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.3: the AI spend routes in the table; §1.1.5: the ledger's rows are kept on erasure; new §1.1.6: the operator's view of AI spend and each household's monthly cap. Earlier the same day: new §1.1.5: exporting and erasing a household, resetting one from the host, and deleting your own account; §1.1.2 and §1.1.3: owner-only routes). Earlier the same day (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.1.3, §1.1.5's "Kept" paragraph and §1.1.6 read against `auth/route_policy.py`, `api/households.py`, `households/erase.py` and `llm/metering.py`, with `tests/test_route_policy.py`, `tests/test_ai_usage_api.py` and `tests/test_household_erasure.py` passing. Earlier the same day: partial, §1.1.2, §1.1.3 and §1.1.5 read against `households/erase.py`, `households/export.py`, `api/households.py`, `api/auth.py`, `auth/route_policy.py`, `auth/deps.py` and `cli.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
 
 Library has two kinds of authority, and they do not mix:
@@ -141,15 +141,13 @@ and calls every route as each role to check the table is what the app
 enforces:
 
 <!-- route-policy:start -->
-
 - **public** (13): `GET /openapi.json`, `GET /docs`, `GET /docs/oauth2-redirect`, `GET /redoc`, `GET /healthz`, `GET /metrics`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration/mcp`, `GET /.well-known/openid-configuration`, `POST /api/auth/login`
 - **self** (22): `POST /api/auth/logout`, `GET /api/auth/me`, `DELETE /api/auth/me`, `GET /api/auth/tokens`, `POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`, `GET /api/oauth/requests/{request_id}`, `POST /api/oauth/requests/{request_id}/approve`, `POST /api/oauth/requests/{request_id}/deny`, `GET /api/oauth/grants`, `DELETE /api/oauth/grants/{grant_id}`, `POST /api/auth/active-household`, `GET /api/households`, `POST /api/households`, `POST /api/invites/preview`, `POST /api/invites/accept`, `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/ask-profile`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`
 - **viewer** (54): `MOUNT /mcp`, `GET /api/household`, `POST /api/household/leave`, `GET /api/documents`, `GET /api/documents/deleted`, `GET /api/documents/{document_id}`, `GET /api/documents/{document_id}/markdown`, `GET /api/documents/{document_id}/original`, `GET /api/documents/{document_id}/searchable.pdf`, `GET /api/documents/{document_id}/thumbnail`, `GET /api/notes/{document_id}/versions`, `GET /api/documents/{document_id}/payment`, `GET /api/payments/duplicates`, `GET /api/spending`, `GET /api/spending/{chart_id}`, `GET /api/spending/{chart_id}/data`, `GET /api/spending/{chart_id}/cell`, `GET /api/spending/{chart_id}/footer/{bucket}`, `POST /api/spending/preview`, `POST /api/spending/draft`, `GET /api/documents/{document_id}/spend-lines`, `GET /api/documents/{document_id}/comments`, `GET /api/facets`, `GET /api/facets/counts`, `GET /api/facets/label-counts`, `GET /api/documents/{document_id}/labels`, `GET /api/facet-suggestions`, `GET /api/kinds`, `GET /api/senders`, `GET /api/recipients`, `GET /api/tags`, `GET /api/projects`, `GET /api/projects/{slug}`, `GET /api/matters`, `GET /api/matters/{slug}`, `GET /api/saved-views`, `POST /api/saved-views`, `PATCH /api/saved-views/{view_id}`, `DELETE /api/saved-views/{view_id}`, `POST /api/saved-views/reorder`, `GET /api/jobs`, `GET /api/jobs/task-names`, `GET /api/held-emails`, `GET /api/held-emails/{held_email_id}`, `GET /api/events`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `POST /api/ask`, `GET /api/ask/threads`, `GET /api/ask/threads/{thread_id}`, `PATCH /api/ask/threads/{thread_id}`, `DELETE /api/ask/threads/{thread_id}`, `GET /api/admin/fx-rates`
-- **member** (33): `GET /api/household/members`, `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
+- **member** (34): `GET /api/household/members`, `GET /api/household/ai-usage`, `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
 - **household_admin** (23): `PATCH /api/household`, `PATCH /api/household/members/{user_id}`, `DELETE /api/household/members/{user_id}`, `GET /api/household/invites`, `POST /api/household/invites`, `DELETE /api/household/invites/{invite_id}`, `DELETE /api/documents/{document_id}/permanent`, `PATCH /api/facets/{facet_key}/values/{value_key}`, `POST /api/facets/{facet_key}/values/{value_key}/aliases`, `POST /api/facets/{facet_key}/values/{value_key}/merge`, `DELETE /api/facets/{facet_key}/values/{value_key}`, `PATCH /api/projects/{slug}`, `DELETE /api/projects/{slug}`, `PATCH /api/matters/{slug}`, `DELETE /api/matters/{slug}`, `PATCH /api/admin/recipients/{recipient_id}`, `DELETE /api/admin/recipients/{recipient_id}`, `PATCH /api/admin/senders/{sender_id}`, `DELETE /api/admin/senders/{sender_id}`, `PATCH /api/admin/kinds/{slug}`, `DELETE /api/admin/kinds/{slug}`, `GET /api/admin/currencies`, `POST /api/admin/currencies/normalize`
 - **household_owner** (5): `POST /api/household/export`, `GET /api/household/exports`, `GET /api/household/exports/{export_id}`, `GET /api/household/exports/{export_id}/download`, `DELETE /api/household`
-- **operator** (10): `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `POST /api/admin/fx-rates`
-
+- **operator** (12): `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `GET /api/admin/ai-usage`, `PATCH /api/admin/households/{household_id}/ai-cap`, `POST /api/admin/fx-rates`
 <!-- route-policy:end -->
 
 ### 1.1.4 Members, invites and the last owner
@@ -225,9 +223,9 @@ into it, and its jobs stop. A background job then:
 6. writes one log line with the household's id and how many rows, members
    and files went. No name, email or title.
 
-Kept: the members' accounts (each keeps their other households), and, once
-the AI spend ledger exists, its rows for the household, which hold the
-household's id, dates, models, tokens and cost and no content. If the job
+Kept: the members' accounts (each keeps their other households), and the AI
+spend ledger's rows for the household, which hold the household's id, dates,
+models, tokens and cost and no content (§1.1.6). If the job
 stops halfway it is run again (an hourly job requeues any erasure left
 unfinished), and it finishes from where it stopped.
 
@@ -274,6 +272,22 @@ someone else the operator first (§1.1.1). Otherwise:
 The operator's `DELETE /api/admin/users/{id}` deletes an account the same
 way at the database level, but erases no household: use the account
 deletion above, or erase the households first.
+
+### 1.1.6 AI spend and each household's monthly cap
+
+Every model call is a row of the AI spend ledger, and each household's
+month is capped ([llm-backends.md §9](llm-backends.md)):
+
+- **Any member** (a viewer excepted) sees the household's month, settled and
+  reserved, its cap and the spend by surface (`GET /api/household/ai-usage`).
+- **The operator** sees every household's month, erased households and the
+  evaluation commands included (`GET /api/admin/ai-usage`), and sets one
+  household's cap (`PATCH /api/admin/households/{id}/ai-cap`, `null` for the
+  default `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`). A household admin cannot
+  raise their own cap.
+
+A household over its cap gets no model call: background work records a skip,
+and Ask and chart drafting answer `429`. The other households carry on.
 
 ## 1.2 What the roles gate
 
@@ -322,6 +336,8 @@ member. The prefix is historical: not everything under it is the operator's.
 | `POST /api/admin/currencies/normalize` | household admin | rename a currency code across the household's documents (§1.2.5) |
 | `GET /api/admin/fx-rates` | any member, a viewer included | FX-rate seeding status per in-use currency (§1.2.6) |
 | `POST /api/admin/fx-rates` | operator | seed an FX rate (live fetch or manual entry) so conversion resolves (§1.2.6) |
+| `GET /api/admin/ai-usage` | operator | every household's AI spend this month and its cap (§1.1.6) |
+| `PATCH /api/admin/households/{id}/ai-cap` | operator | set one household's monthly AI cap, or `null` for the default (§1.1.6) |
 
 The system config view only exposes a curated, secret-free subset of settings —
 never API keys, passwords, or internal URLs. All reference-entity mutations

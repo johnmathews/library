@@ -12,8 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from sqlalchemy import Numeric, and_, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
@@ -30,6 +29,13 @@ from library.extraction.validation import (
     validate,
 )
 from library.facets.apply import label_and_apply
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    Surface,
+    instance_spend_today_usd,
+    metered_client,
+)
 from library.models import (
     AmountKind,
     Document,
@@ -38,6 +44,7 @@ from library.models import (
     IngestionEvent,
     Kind,
     Recipient,
+    ReviewStatus,
     Sender,
     SpendLine,
     Tag,
@@ -48,32 +55,12 @@ from library.tenancy import household_of
 logger = logging.getLogger(__name__)
 
 
-# Completion events whose cost counts toward the EXTRACTION daily budget: the
-# main extraction pass plus the fill-only repair pass over the markdown layer
-# (library.extraction.repair) — repair is extraction spend, not markdown spend.
-EXTRACTION_SPEND_EVENTS: tuple[str, ...] = ("extraction_completed", "extraction_repair_completed")
-
-
-async def todays_spend_usd(
-    session: AsyncSession, event: str | tuple[str, ...] = EXTRACTION_SPEND_EVENTS
-) -> float:
-    """Sum today's (UTC) estimated spend recorded by the given completion event(s).
-
-    Defaults to extraction spend (``extraction_completed`` plus
-    ``extraction_repair_completed`` — the repair pass draws on the same budget);
-    pass another completion event name (e.g. ``email_label_completed``) to gate
-    a different budget on its own daily total.
-    """
-    events = (event,) if isinstance(event, str) else event
-    start_of_day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    statement = select(
-        func.coalesce(func.sum(IngestionEvent.detail["cost_usd"].astext.cast(Numeric)), 0)
-    ).where(
-        IngestionEvent.event.in_(events),
-        IngestionEvent.detail.has_key("cost_usd"),
-        IngestionEvent.created_at >= start_of_day,
-    )
-    return float((await session.execute(statement)).scalar_one())
+# The ledger surfaces whose spend counts toward the EXTRACTION daily budget:
+# the main extraction pass plus the fill-only repair pass over the markdown
+# layer (library.extraction.repair) — repair is extraction spend, not markdown
+# spend. Read from the AI spend ledger, across households
+# (``metering.instance_spend_today_usd``, docs/llm-backends.md §9.4).
+EXTRACTION_SPEND_SURFACES: tuple[Surface, ...] = (Surface.EXTRACTION, Surface.EXTRACTION_REPAIR)
 
 
 async def upsert_sender(session: AsyncSession, name: str) -> Sender:
@@ -570,6 +557,11 @@ async def _apply_outcome(
             "output_tokens": outcome.output_tokens,
             "cost_usd": outcome.cost_usd,
             "escalated": outcome.escalated,
+            **(
+                {"escalation_refused": outcome.escalation_refused}
+                if outcome.escalation_refused is not None
+                else {}
+            ),
             "input_mode": outcome.input_mode,
             "fields_set": fields_set,
             # Present only when something was withheld, so the ordinary stamp is
@@ -739,7 +731,7 @@ async def apply_extraction(
         )
         return
 
-    spent = await todays_spend_usd(session)
+    spent = await instance_spend_today_usd(session, EXTRACTION_SPEND_SURFACES)
     if spent >= settings.extraction_daily_budget_usd:
         await _record_event(
             session,
@@ -760,8 +752,9 @@ async def apply_extraction(
     if isinstance(email_to, list) and email_to:
         recipient_hint = await resolve_recipient_hint(session, email_to)
 
+    meter = Meter(Surface.EXTRACTION, household_id=household_of(session), document_id=document.id)
     try:
-        async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client:
+        async with metered_client(settings, meter) as client:
             outcome = await extract(
                 document,
                 document.ocr_text or "",
@@ -773,6 +766,13 @@ async def apply_extraction(
         await _record_event(
             session, document, "extraction_skipped", {"reason": exc.reason, "detail": str(exc)}
         )
+        return
+    except HouseholdBudgetExhausted as exc:
+        # The household's month is used up and nothing usable was paid for: the
+        # first call was refused, or its output did not parse and the
+        # escalation was refused (that call's cost stays in the ledger).
+        # Re-queued by the budget backfill once it is under its cap.
+        await _record_event(session, document, "extraction_skipped", exc.skip_detail())
         return
     except Exception as exc:
         logger.exception("extraction failed for document %s", document.id)
@@ -793,6 +793,18 @@ async def apply_extraction(
         await _apply_validation(session, document, settings)
     except Exception:  # validation is best-effort; never fail the document
         logger.exception("validation failed for document %s", document.id)
+    if outcome.escalation_refused is not None:
+        # The first call's low-confidence result is applied, not thrown away
+        # (it is paid for, and nothing re-runs a capped extraction unless the
+        # budget backfill is on); a person checks it.
+        document.review_status = ReviewStatus.NEEDS_REVIEW
+        session.add(
+            IngestionEvent(
+                document_id=document.id,
+                event="extraction_escalation_skipped",
+                detail=outcome.escalation_refused,
+            )
+        )
 
     # Label the document against the controlled facet vocabulary. Best-effort
     # and self-contained, exactly like the validation step above: a missing
@@ -808,6 +820,15 @@ async def apply_extraction(
     try:
         async with session.begin_nested():
             await label_and_apply(session, settings, document.id)
+    except HouseholdBudgetExhausted as exc:
+        # Recorded, so the document shows why it has no labels; no call made.
+        session.add(
+            IngestionEvent(
+                document_id=document.id,
+                event="facet_labelling_skipped",
+                detail=exc.skip_detail(),
+            )
+        )
     except Exception:  # labelling is best-effort; never fail the document
         logger.exception("facet labelling failed for document %s", document.id)
 
@@ -823,6 +844,11 @@ async def apply_extraction(
             "output_tokens": outcome.output_tokens,
             "cost_usd": outcome.cost_usd,
             "escalated": outcome.escalated,
+            **(
+                {"escalation_refused": outcome.escalation_refused}
+                if outcome.escalation_refused is not None
+                else {}
+            ),
             "input_mode": outcome.input_mode,
             "fields_set": fields_set,
             # Present only when something was withheld, so an ordinary

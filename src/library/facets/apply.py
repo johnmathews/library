@@ -12,7 +12,6 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from anthropic import AsyncAnthropic
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +23,7 @@ from library.facets.vocabulary import (
     load_vocabulary,
     set_document_label,
 )
+from library.llm.metering import MeteredClient
 from library.models import Document, Facet, FacetValueSuggestion, Kind, Sender
 from library.tenancy import household_of
 
@@ -135,7 +135,7 @@ async def label_and_apply(
     settings: Settings,
     document_id: int,
     *,
-    client: AsyncAnthropic | None = None,
+    client: MeteredClient | None = None,
     backend: LLMBackend = "api",
 ) -> LabellingOutcome | None:
     """Label one document end to end. None when the document or the model is absent."""
@@ -143,7 +143,9 @@ async def label_and_apply(
     if fields is None:
         return None
     vocabulary = await load_vocabulary(session)
-    result = await label_document(settings, vocabulary, fields, client=client, backend=backend)
+    result = await label_document(
+        settings, vocabulary, fields, client=client, backend=backend, document_id=document_id
+    )
     if result is None:
         return None
     proposals, _input_tokens, _output_tokens = result

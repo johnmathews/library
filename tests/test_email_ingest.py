@@ -50,8 +50,8 @@ from library.email_ingest import (
     poll_mailbox_async,
 )
 from library.email_label import EmailLabelResult, ItemLabel, LabelOutcome
-from library.extraction.apply import todays_spend_usd
 from library.ingest import IngestResult, ingest_file
+from library.llm.metering import Surface, instance_spend_today_usd
 from library.models import (
     Document,
     DocumentSource,
@@ -376,7 +376,7 @@ _MANIFEST_ITEM_RE = re.compile(r"\[(\d+)\](?: kind=\w+)? filename=(?:'([^']*)'|N
 
 
 class FakeAnthropic:
-    """Stands in for ``library.email_ingest.AsyncAnthropic``.
+    """Stands in for the Anthropic client the poller gets through metering.
 
     Mirrors ``tests/test_email_label.py::_FakeClient`` — ``messages.parse``
     returns a ``SimpleNamespace(parsed_output=EmailLabelResult(...), usage=...)``
@@ -398,7 +398,7 @@ class FakeAnthropic:
         self.messages = SimpleNamespace(parse=self._parse)
 
     def constructor(self, *, api_key: str) -> Self:
-        """The ``AsyncAnthropic(api_key=...)`` call the poller makes."""
+        """The ``new_anthropic_client(api_key=...)`` call metering makes for the poller."""
         self.api_keys.append(api_key)
         return self
 
@@ -437,10 +437,14 @@ class FakeAnthropic:
 
 
 @pytest.fixture
-def patched_anthropic(monkeypatch: pytest.MonkeyPatch) -> FakeAnthropic:
-    """Replace the poller's AsyncAnthropic with a recording fake client."""
+def patched_anthropic(monkeypatch: pytest.MonkeyPatch, runtime_engines: None) -> FakeAnthropic:
+    """Replace the Anthropic client metering builds with a recording fake.
+
+    Each label call is metered, so the AI spend ledger's sessions run on the
+    test database (``runtime_engines``).
+    """
     fake = FakeAnthropic()
-    monkeypatch.setattr("library.email_ingest.AsyncAnthropic", fake.constructor)
+    monkeypatch.setattr("library.llm.metering.new_anthropic_client", fake.constructor)
     return fake
 
 
@@ -2675,7 +2679,7 @@ async def test_label_budget_round_trip(
     )
     mailbox = FakeMailBox([mail_message(raw, uid="100")])
     async with session_factory() as session:
-        spend_before = await todays_spend_usd(session, "email_label_completed")
+        spend_before = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
 
     await poll_mailbox_async(label_settings(), session_factory, mailbox_factory=lambda: mailbox)
 
@@ -2687,7 +2691,7 @@ async def test_label_budget_round_trip(
     cost = label_events[0].detail["cost_usd"]
     assert cost > 0
     async with session_factory() as session:
-        spend_after = await todays_spend_usd(session, "email_label_completed")
+        spend_after = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
     assert spend_after - spend_before == pytest.approx(cost)
     assert len(patched_anthropic.calls) == 1
 
@@ -2719,10 +2723,11 @@ async def test_held_email_spend_counts_toward_label_budget(
     patched_anthropic: FakeAnthropic,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # A held email's label call is billed into the held row's trace, not an
-    # email_label_completed event — the budget gate must count it anyway, or a
-    # stream of held newsletters could run the label pass indefinitely past the
-    # cap. The DB is shared across tests, so only spend DELTAS are asserted.
+    # A held email's label call has no email_label_completed event (its usage
+    # rides in the held row's trace), but it is in the AI spend ledger like any
+    # call, so the budget gate counts it: a stream of held newsletters cannot
+    # run the label pass past the cap. The DB is shared across tests, so only
+    # spend DELTAS are asserted.
     patched_anthropic.email_verdict = "hold"
     patched_anthropic.email_reason = "newsletter blast"
     tag = uuid.uuid4().hex[:8]
@@ -2733,6 +2738,8 @@ async def test_held_email_spend_counts_toward_label_budget(
         attachments=[(f"digest-{tag}.pdf", make_pdf(tag), "application", "pdf")],
     )
     mailbox = FakeMailBox([mail_message(raw, uid="160")])
+    async with session_factory() as session:
+        spend_before = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
 
     await poll_mailbox_async(label_settings(), session_factory, mailbox_factory=lambda: mailbox)
 
@@ -2742,10 +2749,11 @@ async def test_held_email_spend_counts_toward_label_budget(
     assert held_cost > 0
     assert len(patched_anthropic.calls) == 1
     async with session_factory() as session:
-        filed_spend = await todays_spend_usd(session, "email_label_completed")
+        spend_after = await instance_spend_today_usd(session, (Surface.EMAIL_LABEL,))
+    assert spend_after - spend_before == pytest.approx(held_cost)
 
-    # Poll 2, fresh mail. The budget sits ABOVE today's filed (event) spend but
-    # BELOW filed + held spend: the gate binds only if held spend counts.
+    # Poll 2, fresh mail. The budget sits ABOVE today's spend before the held
+    # email but BELOW it after: the gate binds only if held spend counts.
     patched_anthropic.email_verdict = "file"
     patched_anthropic.email_reason = None
     patched_anthropic.noise_markers.append("heldbudget-")  # a labelled poll would flag
@@ -2758,7 +2766,7 @@ async def test_held_email_spend_counts_toward_label_budget(
 
     with caplog.at_level(logging.INFO, logger="library.email_label"):
         await poll_mailbox_async(
-            label_settings(email_label_daily_budget_usd=filed_spend + held_cost / 2),
+            label_settings(email_label_daily_budget_usd=spend_before + held_cost / 2),
             session_factory,
             mailbox_factory=lambda: mailbox_two,
         )

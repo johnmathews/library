@@ -30,7 +30,7 @@ from library import db, worker
 from library.app import create_app
 from library.config import Settings, get_settings
 from library.jobs import job_app
-from library.models import TENANT_TABLES
+from library.models import TENANT_TABLES, LlmSpend
 
 pytestmark = pytest.mark.integration
 
@@ -142,6 +142,12 @@ def two_households(
 # ------------------------------------------------------------------ the catalog
 
 
+#: The tables under the household policy: every tenant table, and the AI spend
+#: ledger, which has the policy but no foreign key to ``households`` and so is
+#: not a tenant table (migration 0057).
+POLICY_TABLES: frozenset[str] = TENANT_TABLES | {LlmSpend.__tablename__}
+
+
 def test_every_tenant_table_is_forced_with_the_household_policy(api_database_url: str) -> None:
     rows = _rows(
         api_database_url,
@@ -152,13 +158,14 @@ def test_every_tenant_table_is_forced_with_the_household_policy(api_database_url
         "WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') "
         "AND (c.relrowsecurity OR c.relforcerowsecurity OR p.oid IS NOT NULL "
         "OR c.relname = ANY(CAST(:tables AS name[])))",
-        tables=sorted(TENANT_TABLES),
+        tables=sorted(POLICY_TABLES),
     )
     by_table: dict[str, list[tuple[Any, ...]]] = {}
     for row in rows:
         by_table.setdefault(str(row[0]), []).append(row[1:])
-    # Exactly the tenant tables, both ways: none missed and none extra.
-    assert set(by_table) == TENANT_TABLES
+    # Exactly the tenant tables and the AI spend ledger, both ways: none missed
+    # and none extra.
+    assert set(by_table) == POLICY_TABLES
     expected = [
         (True, True, "household_isolation", "*", True, POLICY_EXPRESSION, POLICY_EXPRESSION)
     ]

@@ -1,7 +1,7 @@
 # Money facts and payment identity
 
-**Status:** active. **Last updated:** 2026-12-03 (§4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
@@ -607,7 +607,15 @@ classified 5, empty 0, skipped 0
   between selection and lookup, the call could not even be attempted (no
   client and no API key configured), or classifying it raised, most likely a
   network error. A savepoint rollback discards only that document's writes;
-  the run continues with the next one.
+  the run continues with the next one. A document whose household has used
+  its monthly AI cap is skipped too, without a call.
+
+The command runs across every household. Each call is billed to the
+document's own household in the AI spend ledger, as the surface
+`amount_backfill` ([llm-backends.md §9](llm-backends.md)). When a household's
+monthly AI cap refuses a call, the command prints one line naming the cap,
+the month's spend and the date it resets, and passes over that household's
+remaining documents; the other households carry on.
 
 ### 6.1 How the classifier is asked
 

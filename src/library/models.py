@@ -430,6 +430,10 @@ class Household(Base):
     #: no one works in it, and the erasure job deletes it
     #: (``library.households.erase``).
     erasing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The household's AI spend cap per calendar month, in USD (migration
+    #: 0057). ``None``: ``Settings.household_monthly_ai_cap_usd``. Set by the
+    #: operator (docs/llm-backends.md §9.3).
+    monthly_ai_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
 
 
 class HouseholdMembership(Base):
@@ -557,6 +561,86 @@ class HouseholdExport(Base):
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     #: The kind of failure (an exception's class name): never the data.
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class SpendStatus(enum.StrEnum):
+    """Where one model call is in the AI spend ledger (``llm_spend.status``)."""
+
+    #: Reserved before the call: counts its estimate against the cap.
+    RESERVED = "reserved"
+    #: The call answered: counts its cost.
+    SETTLED = "settled"
+    #: The call failed before any answer, or its reservation went stale: counts nothing.
+    RELEASED = "released"
+
+
+class LlmBackendName(enum.StrEnum):
+    """Which backend made a model call (``llm_spend.backend``)."""
+
+    API = "api"
+    SUBSCRIPTION = "subscription"
+
+
+class LlmSpend(Base):
+    """One model call in the AI spend ledger (migration 0057, docs/llm-backends.md §9.1).
+
+    Written only by ``library.llm.metering``. Holds no content: no prompt,
+    question, answer, title or filename. ``household_id`` has no foreign key,
+    so a household's rows outlive its erasure (``households.erase``
+    ``SURVIVES_ERASURE``); it is ``None`` only for the ``eval`` surface. Under
+    the household policy like every household table, but not in
+    ``TENANT_TABLES``, whose tables reference ``households``.
+    """
+
+    __tablename__ = "llm_spend"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ({})".format(", ".join(f"'{status.value}'" for status in SpendStatus)),
+            name="status",
+        ),
+        CheckConstraint(
+            "backend IN ({})".format(", ".join(f"'{name.value}'" for name in LlmBackendName)),
+            name="backend",
+        ),
+        CheckConstraint("household_id IS NOT NULL OR surface = 'eval'", name="household"),
+        Index("ix_llm_spend_household_id_created_at", "household_id", "created_at"),
+        Index("ix_llm_spend_surface_created_at", "surface", "created_at"),
+        Index(
+            "ix_llm_spend_reserved_created_at",
+            "created_at",
+            postgresql_where=text("status = 'reserved'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int | None] = mapped_column(BigInteger)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    document_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("documents.id", ondelete="SET NULL")
+    )
+    surface: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    backend: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        Text, default=SpendStatus.RESERVED.value, server_default=text("'reserved'")
+    )
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    reserved_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal(0), server_default=text("0")
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), default=Decimal(0), server_default=text("0")
+    )
+    #: Copied by migration 0057 from the records kept before the ledger.
+    backfilled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    #: ``cost_usd`` is the reservation's estimate, not an answer's usage: the
+    #: sweep charged a reservation nobody settled, or the answer had no usage.
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class User(Base):

@@ -1,7 +1,7 @@
 # The chart engine
 
-**Status:** active. **Last updated:** 2026-12-03 (§1, §2, new §2.4, §11: `spend_facts` answers for one household and ends with `household_id` (migration 0051); a chart is loaded and listed only in its household, and its name is unique within the household, so the 409s are per household). Earlier, 2026-11-07, §2: the view gains `twin_rank` (migration 0042). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1's uniqueness line, §2's migration note and column list, §2.4 and §11's two 409 rows. Read migration 0051, `api/spending.py`, `spend_lines.py`, `charts/query.py` and `charts/footer.py`; ran `tests/test_api_spending.py` (the rename race seen as a 500 before the fix), `tests/test_spend_facts.py`, the chart and spend-lines isolation probes in both passes (red before, green after) and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§9.1, §11: drafting is a metered model call, counted against the household's monthly AI cap, and answers `429` once it is used up. Earlier the same day: §1, §2, new §2.4, §11: `spend_facts` answers for one household and ends with `household_id` (migration 0051); a chart is loaded and listed only in its household, and its name is unique within the household, so the 409s are per household). Earlier, 2026-11-07, §2: the view gains `twin_rank` (migration 0042). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §9.1's last paragraph and §11's draft row, read against `charts/draft.py`, `api/spending.py` and `llm/metering.py`, with `tests/test_api_spending.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1's uniqueness line, §2's migration note and column list, §2.4 and §11's two 409 rows. Read migration 0051, `api/spending.py`, `spend_lines.py`, `charts/query.py` and `charts/footer.py`; ran `tests/test_api_spending.py` (the rename race seen as a 500 before the fix), `tests/test_spend_facts.py`, the chart and spend-lines isolation probes in both passes (red before, green after) and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/charts/, src/library/api/spending.py, src/library/spend_lines.py, migrations/versions/0035_spend_facts.py, migrations/versions/0036_charts.py, migrations/versions/0037_split_colour.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, migrations/versions/0051_money_views_household.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
@@ -655,6 +655,12 @@ question is an approximation and the client has to say so.
 `*_model` setting of its own: every one of those needs a matching row in
 `MODEL_PRICING_USD_PER_MTOK` or the app refuses to boot.
 
+The call is metered under the surface `chart_draft` and counts against the
+household's monthly AI cap ([llm-backends.md §9](llm-backends.md)). Once the
+cap is used up the route answers `429` with
+`{"detail": "...", "code": "household_ai_budget_exhausted"}`, before any model
+call.
+
 ## 10. Spend lines: the write path
 
 `src/library/spend_lines.py` replaces a document's **whole** allocation. A
@@ -761,7 +767,7 @@ accepted knowingly, not overlooked.
 | `GET` | `/api/spending/{id}/data` | `?grain&split&from&to&currency` |
 | `GET` | `/api/spending/{id}/cell` | `?period&split_value` + all of `/data`'s |
 | `GET` | `/api/spending/{id}/footer/{bucket}` | the documents behind a footer count; `limit` ≤ 100 |
-| `POST` | `/api/spending/draft` | question → rule, split, preview; **calls the model** |
+| `POST` | `/api/spending/draft` | question → rule, split, preview; **calls the model**; 429 when the household's monthly AI budget is used up |
 | `POST` | `/api/spending/preview` | rule → answer, unsaved; **no model call** |
 | `GET` | `/api/documents/{id}/spend-lines` | a document's allocation |
 | `PUT` | `/api/documents/{id}/spend-lines` | replace the whole allocation |

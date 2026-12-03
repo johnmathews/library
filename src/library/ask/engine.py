@@ -19,7 +19,6 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from typing import Any, cast
 
-from anthropic import AsyncAnthropic
 from anthropic.types import MessageParam, TextBlockParam, ToolParam
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -32,6 +31,7 @@ from library.embedding import EmbeddingError, embed_query
 from library.extraction.extractor import estimate_cost_usd
 from library.filter_vocabulary import unknown_filter_values
 from library.llm import subscription
+from library.llm.metering import CallUsage, MeteredClient, Surface
 from library.models import Document, ReviewStatus
 from library.schemas import DocumentUpdate
 from library.search import (
@@ -465,7 +465,7 @@ def _clean_title(raw: str) -> str:
 
 
 async def generate_thread_title(
-    client: AsyncAnthropic,
+    client: MeteredClient,
     *,
     model: str,
     question: str,
@@ -487,7 +487,10 @@ async def generate_thread_title(
     It is passed in rather than resolved here so the caller makes one database
     round-trip per turn, and so the standalone backfill script — which has no
     session — keeps working on the default ``api``.
+
+    Metered under ``client``'s meter, as the surface ``ask_title``.
     """
+    client = client.for_surface(Surface.ASK_TITLE)
     # Cap both sides so a pathologically long input can't inflate the title
     # call's token cost (the question is already ≤1000 chars from the API, but
     # the backfill path reads stored queries — keep the bound explicit).
@@ -499,6 +502,7 @@ async def generate_thread_title(
             model=model,
             system_prompt=_TITLE_SYSTEM_PROMPT,
             prompt=user_text,
+            meter=client.meter,
         )
         return TitleResult(
             title=_clean_title(title_result.text),
@@ -1097,10 +1101,13 @@ def _subscription_cost_usd(model: str, usage: subscription.Usage) -> float:
     cache_write = usage.cache_creation_input_tokens
     write_1h = min(usage.cache_write_1h_tokens, cache_write)
     fresh = max(usage.input_tokens - cache_read - cache_write, 0)
-    billable = (
-        fresh + round(cache_read * 0.1) + round((cache_write - write_1h) * 1.25) + write_1h * 2
-    )
-    return estimate_cost_usd(model, billable, usage.output_tokens)
+    return CallUsage(
+        input_tokens=fresh,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
+        cache_write_1h_tokens=write_1h,
+    ).cost_usd(model)
 
 
 def _cached_usage(usage: Any) -> tuple[int, int]:
@@ -1146,7 +1153,7 @@ def _apply_cache_control(messages: list[dict[str, Any]], history_len: int) -> No
 async def _run_api_turn(
     *,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     model: str,
     history: list[dict[str, Any]],
     question_msg: dict[str, Any],
@@ -1303,8 +1310,11 @@ async def _run_subscription_turn(
     archive_context: str | None = None,
     tools: list[dict[str, Any]] = TOOLS,
     can_edit: bool = True,
+    client: MeteredClient,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the turn against the Claude subscription via the Agent SDK.
+
+    Metered under ``client``'s meter; ``client`` itself is not called.
 
     Here the SDK owns the loop, so ``ask_max_tool_turns`` becomes its turn cap
     rather than our own iteration count, and the transcript is reconstructed
@@ -1326,6 +1336,7 @@ async def _run_subscription_turn(
         max_turns=max(1, settings.ask_max_tool_turns),
         history_blocks=history,
         images=images,
+        meter=client.meter,
     )
 
     used.extend(loop.used_tools)
@@ -1353,7 +1364,7 @@ async def run_ask(
     *,
     question: str,
     settings: Settings,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     history_messages: list[dict[str, Any]] | None = None,
     images: list[dict[str, str]] | None = None,
     backend: LLMBackend = "api",
@@ -1376,8 +1387,10 @@ async def run_ask(
 
     Both backends produce the same ``AskResult``, including ``turn_messages`` in
     Anthropic block form, so a thread stays readable and the write gate keeps
-    working after the setting is flipped either way. ``client`` is only used by
-    the ``api`` backend.
+    working after the setting is flipped either way. ``client`` is called only
+    by the ``api`` backend; its meter bills the turn on both (docs/llm-backends.md
+    §9), so a household over its cap gets
+    :class:`~library.llm.metering.HouseholdBudgetExhausted` before any call.
 
     ``archive_context`` is the rendered ``library.ask.context`` block — who the
     user is and the archive's slug vocabulary — appended to the system prompt on
@@ -1458,6 +1471,7 @@ async def run_ask(
             archive_context=archive_context,
             tools=tools,
             can_edit=can_edit,
+            client=client,
         )
     else:
         answer, new_messages = await _run_api_turn(

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,13 @@ from library.config import LLMBackend, Settings
 from library.extraction.schema import MAX_REFERENCE_CHARS, normalize_amount_kind
 from library.llm import subscription
 from library.llm.envelope import strip_json_envelope
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    MeteredClient,
+    Surface,
+    metered_client,
+)
 from library.models import AmountKind, Document, Kind, Sender
 from library.money.statistics import analyze_money_tables
 
@@ -124,8 +131,10 @@ async def classify_amount(
     amount: str | None,
     currency: str | None,
     excerpt: str | None,
-    client: AsyncAnthropic | None = None,
+    client: MeteredClient | None = None,
     backend: LLMBackend = "api",
+    document_id: int | None = None,
+    household_id: int | None = None,
 ) -> tuple[str | None, str | None, int, int] | None:
     """``(amount_kind, reference, in_tokens, out_tokens)``, or None if unrunnable.
 
@@ -155,17 +164,22 @@ async def classify_amount(
         ]
     )
 
+    # ``household_id`` is the document's: the operator's command runs on a
+    # system session with no household set (cli._run_system), so the meter
+    # cannot take it from the context.
+    meter = Meter(Surface.AMOUNT_BACKFILL, household_id=household_id, document_id=document_id)
     if backend == "subscription":
         result = await subscription.text_call(
             config_dir=settings.claude_config_dir,
             model=settings.extraction_model,
             system_prompt=AMOUNT_SYSTEM_PROMPT,
             prompt=prompt,
+            meter=meter,
         )
         kind_value, reference = _parse(result.text)
         return kind_value, reference, result.usage.input_tokens, result.usage.output_tokens
 
-    async def _call(anthropic: AsyncAnthropic) -> tuple[str | None, str | None, int, int]:
+    async def _call(anthropic: MeteredClient) -> tuple[str | None, str | None, int, int]:
         response = await anthropic.messages.parse(
             model=settings.extraction_model,
             max_tokens=MAX_AMOUNT_TOKENS,
@@ -183,7 +197,7 @@ async def classify_amount(
         return await _call(client)
     if settings.anthropic_api_key is None:
         return None
-    async with AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as owned:
+    async with metered_client(settings, meter) as owned:
         return await _call(owned)
 
 
@@ -201,6 +215,7 @@ async def _classify_one(session: AsyncSession, settings: Settings, document_id: 
     row = (
         await session.execute(
             select(
+                Document.household_id,
                 Document.title,
                 Sender.name,
                 Kind.slug,
@@ -215,7 +230,7 @@ async def _classify_one(session: AsyncSession, settings: Settings, document_id: 
     ).one_or_none()
     if row is None:
         return None
-    title, sender, kind, amount, currency, excerpt = row
+    household_id, title, sender, kind, amount, currency, excerpt = row
     result = await classify_amount(
         settings,
         title=title,
@@ -224,6 +239,8 @@ async def _classify_one(session: AsyncSession, settings: Settings, document_id: 
         amount=str(amount) if amount is not None else None,
         currency=currency,
         excerpt=excerpt,
+        document_id=document_id,
+        household_id=household_id,
     )
     if result is None:
         return None
@@ -241,7 +258,11 @@ async def _classify_one(session: AsyncSession, settings: Settings, document_id: 
 
 
 async def run_amount_backfill(
-    session: AsyncSession, settings: Settings, *, limit: int | None
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    limit: int | None,
+    on_capped: Callable[[HouseholdBudgetExhausted], None] | None = None,
 ) -> tuple[int, int, int]:
     """Classify each selected document. Returns ``(classified, empty, skipped)``.
 
@@ -275,15 +296,35 @@ async def run_amount_backfill(
 
     ``skipped`` counts a document that could not be classified at all: it
     vanished between selection and lookup, the classification call could not
-    even be attempted (no client and no API key configured), or classifying
-    it raised — most likely a network error talking to the model.
+    even be attempted (no client and no API key configured), classifying it
+    raised — most likely a network error talking to the model — or its
+    household is over its monthly AI cap. The first refusal for a household is
+    logged once and handed to ``on_capped`` (the CLI prints it), and that
+    household's remaining documents are passed over without a call.
     """
     ids = await documents_needing_amount_kind(session, limit=limit)
+    households = await session.execute(
+        select(Document.id, Document.household_id).where(Document.id.in_(ids))
+    )
+    household_of_document = {int(row.id): int(row.household_id) for row in households.all()}
+    capped: set[int] = set()
     classified = empty = skipped = 0
     for document_id in ids:
+        if household_of_document.get(document_id) in capped:
+            skipped += 1
+            continue
         try:
             async with session.begin_nested():
                 outcome = await _classify_one(session, settings, document_id)
+        except HouseholdBudgetExhausted as exc:
+            # Every later document of this household would be refused too:
+            # pass over the rest of it, and say so once, with no stack trace.
+            capped.add(exc.household_id)
+            logger.warning("amount classification passed over: %s", exc.notice())
+            if on_capped is not None:
+                on_capped(exc)
+            skipped += 1
+            continue
         except Exception:  # one document must never abort the archive run
             logger.exception("amount classification failed for document %s", document_id)
             skipped += 1

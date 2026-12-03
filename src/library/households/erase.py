@@ -69,10 +69,11 @@ logger = logging.getLogger(__name__)
 #: deletes their rows for the household last, with the household.
 ACCOUNT_TABLES: frozenset[str] = frozenset({"household_memberships", "api_tokens", "oauth_grants"})
 
-#: Household tables whose rows outlive the household's erasure. Empty: the AI
-#: spend ledger adds its table here, whose rows hold the household's id
-#: (with no foreign key), dates, models, tokens and cost, and no content.
-SURVIVES_ERASURE: frozenset[str] = frozenset()
+#: Household tables whose rows outlive the household's erasure: the AI spend
+#: ledger (migration 0057), whose rows hold the household's id (with no foreign
+#: key), dates, surfaces, models, tokens and cost, and no content. Its user and
+#: document are set NULL when those go.
+SURVIVES_ERASURE: frozenset[str] = frozenset({"llm_spend"})
 
 #: The household tables a reset keeps: who is invited and how it is set up.
 RESET_KEEPS: frozenset[str] = frozenset({"household_invites", "household_settings"})

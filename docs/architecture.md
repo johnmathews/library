@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.3.3: the AI spend ledger survives erasure; §1.5.3: the ledger is under the household policy, outside `TENANT_TABLES`; §1.6: `llm/` holds the metering wrapper. Earlier the same day: new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3.3's "Which tables" paragraph, §1.5.3's ledger paragraph and §1.6's `llm/` row read against `households/erase.py`, `models.py`, `llm/metering.py` and migration 0057, with `tests/test_household_erasure.py`, `tests/test_rls.py` and the 0057 tests in `tests/test_migrations.py` passing. Earlier the same day: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -481,8 +481,9 @@ them in the root or the legacy layout.
 tables' rows (in the order `Base.metadata.sorted_tables` gives, reversed),
 then the three tables that tie a user or a credential to a household
 (`api_tokens`, `oauth_grants`, `household_memberships`). Rows of a table in
-`erase.SURVIVES_ERASURE` stay; it is empty until the AI spend ledger
-adds its table, whose rows keep the household id with no foreign key.
+`erase.SURVIVES_ERASURE` stay: that is the AI spend ledger, `llm_spend`,
+whose rows keep the household id with no foreign key and hold no content
+([llm-backends.md §9.1](llm-backends.md)).
 `tests/test_household_erasure.py` reads every base table with a
 `household_id` column from `information_schema` and fails when one is in none
 of those three sets, so a new household table cannot be forgotten; another of
@@ -793,6 +794,13 @@ CREATE POLICY household_isolation ON <table> FOR ALL
 `WITH CHECK` refuses to write a row into any household but the session's.
 Foreign-key checks are not filtered.
 
+The AI spend ledger, `llm_spend` (migration 0057), has the same policy but is
+not in `TENANT_TABLES`: its `household_id` has no foreign key, so its rows can
+outlive the household, and is `NULL` for the evaluation commands' rows, which
+only the system role writes and reads. The instance's daily budgets read
+today's total across households through `llm_spend_today(surfaces)`, a
+`SECURITY DEFINER` function built as `household_invite_by_token` is.
+
 **The views.** `payment_edges`, `payments` and `spend_facts` are
 `security_invoker`. A view otherwise reads its tables with its owner's rights.
 The owner is the superuser `library`, so the views would return every
@@ -909,7 +917,7 @@ top-level modules.
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |
 | `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. `export.py`: exporting a household into a zip file, and deleting expired exports. `erase.py`: erasing a household, resetting one, deleting an account, and the tables erasure covers (§1.3.3). |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
-| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh. See [`llm-backends.md`](llm-backends.md). |
+| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh; and `metering.py`, the one place a model is called from, which reserves, settles and releases each call in the AI spend ledger against the household's monthly cap. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |
 | `src/library/money/` | Payment identity: which documents describe one real-world payment (`amount_kind`, `reference`, the `payment_edges`/`payments` SQL views, and the override write path). `statistics.py` runs `ANALYZE` on the money tables after a backfill or `library import paperless`. |
 | `src/library/ocr/` | Routed OCR: text-layer extraction, OCRmyPDF/Tesseract, OpenCV+RapidOCR, and the pinned RapidOCR weights (`weights.py`). |

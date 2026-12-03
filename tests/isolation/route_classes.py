@@ -81,6 +81,7 @@ NON_HTTP_SURFACES: dict[str, str] = {
     "rls.catalog": "row-level security forced, with a policy, on every tenant table",
     "household.export": "the export job reading a household's rows and files into one zip",
     "household.erasure": "the erasure job deleting one household's rows, files and members",
+    "llm.cap": "the AI spend cap: one household's month and ledger lock, never another's",
 }
 
 #: The MCP server's tools, each a surface of its own. Checked against the

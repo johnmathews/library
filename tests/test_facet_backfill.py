@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -15,6 +16,7 @@ from library.facets import backfill as backfill_module
 from library.facets.apply import LabellingOutcome
 from library.facets.backfill import documents_needing_labels, run_backfill
 from library.facets.vocabulary import create_facet, create_value, set_document_label
+from library.llm.metering import HouseholdBudgetExhausted
 from library.models import Document, DocumentSource, DocumentStatus
 
 pytestmark = pytest.mark.integration
@@ -158,3 +160,39 @@ def test_a_document_with_nothing_applied_counts_as_empty_not_labelled(
     assert labelled == 0
     assert empty == 1
     assert skipped == 0
+
+
+def test_the_households_cap_stops_the_run_and_is_reported_once(
+    api_database_url: str,
+    seeded_document_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Over the cap every later document would be refused too: the run stops at
+    the first refusal, reports the cap once, and logs no stack trace."""
+    _seed_document(api_database_url)
+    seen: list[int] = []
+
+    async def capped(
+        session: AsyncSession, settings: Settings, document_id: int, **_: object
+    ) -> LabellingOutcome:
+        seen.append(document_id)
+        raise HouseholdBudgetExhausted(1, 5.01, 5.0)
+
+    monkeypatch.setattr(backfill_module, "label_and_apply", capped)
+    reported: list[HouseholdBudgetExhausted] = []
+    settings = get_settings()
+    with caplog.at_level(logging.WARNING, logger="library.facets.backfill"):
+        labelled, empty, skipped = asyncio.run(
+            _run(
+                api_database_url,
+                lambda s: run_backfill(
+                    s, settings, relabel=False, limit=None, on_capped=reported.append
+                ),
+            )
+        )
+    assert len(seen) == 1, "every document after the refusal would be refused too"
+    assert [(exc.spent_usd, exc.cap_usd) for exc in reported] == [(5.01, 5.0)]
+    assert (labelled, empty) == (0, 0)
+    assert skipped >= 2
+    assert not [record for record in caplog.records if record.exc_info]

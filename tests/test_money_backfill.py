@@ -9,15 +9,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from library.config import Settings, get_settings
+from library.llm import metering
+from library.llm.metering import HouseholdBudgetExhausted
 from library.models import AmountKind, Document, DocumentSource, DocumentStatus
 from library.money import backfill as backfill_module
 from library.money.backfill import documents_needing_amount_kind, run_amount_backfill
 from library.money.statistics import MONEY_TABLES
+from library.tenancy import household_context, system_session
 
 pytestmark = pytest.mark.integration
 
@@ -126,6 +129,8 @@ def test_a_classification_error_does_not_abort_the_run(
         excerpt: str | None,
         client: object = None,
         backend: str = "api",
+        document_id: int | None = None,
+        household_id: int | None = None,
     ) -> tuple[str | None, str | None, int, int] | None:
         calls.append(title)
         if title == failing_title:
@@ -287,3 +292,120 @@ async def test_an_unparseable_structured_response_raises() -> None:
             excerpt="x",
             client=client,
         )
+
+
+# ------------------------------------------------ the operator's command, metered
+
+
+class _ParsingClient:
+    """The Anthropic client metering builds, answering every parse with one kind."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.messages = SimpleNamespace(parse=self._parse)
+
+    async def _parse(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            parsed_output=backfill_module.AmountClassification(
+                amount_kind="payment_due", reference=None
+            ),
+            usage=SimpleNamespace(input_tokens=100, output_tokens=10),
+        )
+
+    async def __aenter__(self) -> "_ParsingClient":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+async def _household_with_documents(
+    url: str, cleanup: list[int], cap: str, count: int
+) -> tuple[int, list[int]]:
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            household = (
+                await connection.execute(
+                    text(
+                        "INSERT INTO households (name, monthly_ai_cap_usd) "
+                        "VALUES (:n, CAST(:cap AS numeric)) RETURNING id"
+                    ),
+                    {"n": f"Amounts {uuid.uuid4().hex[:8]}", "cap": cap},
+                )
+            ).scalar_one()
+            cleanup.append(int(household))
+            ids = [
+                (
+                    await connection.execute(
+                        text(
+                            "INSERT INTO documents (household_id, sha256, mime_type, source, "
+                            "status, title, amount_total) VALUES (:h, :sha, 'application/pdf', "
+                            "'upload', 'indexed', :t, 10) RETURNING id"
+                        ),
+                        {
+                            "h": household,
+                            "sha": uuid.uuid4().hex * 2,
+                            "t": f"amount {household} {n}",
+                        },
+                    )
+                ).scalar_one()
+                for n in range(count)
+            ]
+    finally:
+        await engine.dispose()
+    return int(household), [int(i) for i in ids]
+
+
+@pytest.mark.usefixtures("runtime_engines")
+async def test_the_command_bills_each_document_to_its_own_household(
+    api_database_url: str, cleanup_households: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``library backfill-amounts`` runs on a system session with no household set
+    (cli._run_system): each call is billed to the document's household, and a
+    household over its cap is reported once and passed over, not crashed on."""
+    fake = _ParsingClient()
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
+    paying, [paid] = await _household_with_documents(
+        api_database_url, cleanup_households, "5.00", 1
+    )
+    capped, capped_ids = await _household_with_documents(
+        api_database_url, cleanup_households, "0.00", 2
+    )
+    reported: list[HouseholdBudgetExhausted] = []
+    settings = Settings(anthropic_api_key="test-key")
+
+    with household_context(None):
+        async with system_session() as session:
+            await run_amount_backfill(session, settings, limit=None, on_capped=reported.append)
+
+    rows = await _owner_rows(
+        api_database_url,
+        "SELECT household_id, document_id, surface, status FROM llm_spend "
+        "WHERE household_id IN (:a, :b) ORDER BY id",
+        a=paying,
+        b=capped,
+    )
+    assert rows == [(paying, paid, "amount_backfill", "settled")]
+    kinds = await _owner_rows(
+        api_database_url,
+        "SELECT id, amount_kind FROM documents WHERE household_id IN (:a, :b) ORDER BY id",
+        a=paying,
+        b=capped,
+    )
+    assert kinds == [(paid, "payment_due"), *[(i, None) for i in capped_ids]]
+    assert [exc.household_id for exc in reported] == [capped]
+    # One call, for the paying household; the capped one's were refused before the model.
+    ours = [call for call in fake.calls if f"amount {paying} " in str(call["messages"])]
+    assert len(ours) == 1
+    assert not [call for call in fake.calls if f"amount {capped} " in str(call["messages"])]
+
+
+async def _owner_rows(url: str, statement: str, **params: object) -> list[tuple[Any, ...]]:
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.connect() as connection:
+            return [tuple(row) for row in (await connection.execute(text(statement), params))]
+    finally:
+        await engine.dispose()

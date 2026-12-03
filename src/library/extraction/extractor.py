@@ -14,12 +14,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from anthropic import AsyncAnthropic
 from anthropic.types import ContentBlockParam
 
 from library.config import Settings
-from library.extraction.pricing import MODEL_PRICING_USD_PER_MTOK
+from library.extraction.pricing import estimate_cost_usd
 from library.extraction.schema import KIND_SLUGS, ExtractedMetadata
+from library.llm.metering import HouseholdBudgetExhausted, MeteredClient
 from library.models import Document
 from library.storage import derived_file, path_for
 
@@ -187,6 +187,9 @@ class ExtractionOutcome:
     input_mode: str  # "text" | "document" | "image"
     escalated: bool
     calls: list[CallUsage] = field(default_factory=list)
+    #: Set when the escalation was refused by the household's monthly AI cap
+    #: (its ``skip_detail()``): the outcome is the first, low-confidence call's.
+    escalation_refused: dict[str, Any] | None = None
 
     @property
     def input_tokens(self) -> int:
@@ -199,21 +202,6 @@ class ExtractionOutcome:
     @property
     def cost_usd(self) -> float:
         return sum(call.cost_usd for call in self.calls)
-
-
-def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    """Estimated USD cost of one call from the static pricing table.
-
-    Raises :class:`KeyError` for a model with no pricing row — silently
-    returning 0 would zero the recorded cost *and* the daily-spend budget
-    gate. Configured ``*_model`` knobs are validated against the table at
-    startup (see :class:`library.config.Settings`), so this only fires for a
-    model passed programmatically that was never priced.
-    """
-    if model not in MODEL_PRICING_USD_PER_MTOK:
-        raise KeyError(f"no pricing row for model {model!r}; add it to MODEL_PRICING_USD_PER_MTOK")
-    input_price, output_price = MODEL_PRICING_USD_PER_MTOK[model]
-    return input_tokens / 1_000_000 * input_price + output_tokens / 1_000_000 * output_price
 
 
 def _email_context_block(recipient_hint: str | None) -> dict[str, Any] | None:
@@ -330,7 +318,7 @@ def _thin_scan_prefers_vision(document: Document, text: str, min_chars_per_page:
 
 
 async def _attempt(
-    client: AsyncAnthropic, model: str, content: list[dict[str, Any]]
+    client: MeteredClient, model: str, content: list[dict[str, Any]]
 ) -> tuple[ExtractedMetadata, CallUsage]:
     """One ``messages.parse`` call; raises on parse/validation failure."""
     response = await client.messages.parse(
@@ -359,7 +347,7 @@ async def extract(
     document: Document,
     ocr_text: str,
     *,
-    client: AsyncAnthropic,
+    client: MeteredClient,
     settings: Settings,
     recipient_hint: str | None = None,
 ) -> ExtractionOutcome:
@@ -431,9 +419,30 @@ async def extract(
         except ExtractionSkipped:
             escalation_content, escalation_mode = content, input_mode
 
-    metadata, usage = await _attempt(
-        client, settings.extraction_escalation_model, escalation_content
-    )
+    try:
+        escalated, usage = await _attempt(
+            client, settings.extraction_escalation_model, escalation_content
+        )
+    except HouseholdBudgetExhausted as refused:
+        if metadata is None:
+            raise
+        # The first call is paid for and usable: keep it rather than throw it
+        # away. The caller flags it for review (apply.apply_extraction).
+        logger.info(
+            "document %s: escalation refused by the household's AI cap; keeping %s's result",
+            document.id,
+            settings.extraction_model,
+        )
+        return ExtractionOutcome(
+            metadata=metadata,
+            model=settings.extraction_model,
+            prompt_version=PROMPT_VERSION,
+            input_mode=input_mode,
+            escalated=False,
+            calls=calls,
+            escalation_refused=refused.skip_detail(),
+        )
+    metadata = escalated
     calls.append(usage)
     return ExtractionOutcome(
         metadata=metadata,

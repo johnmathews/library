@@ -84,7 +84,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from anthropic import AsyncAnthropic
 from imap_tools import AND, H, MailBox, MailMessage
 from PIL import Image
 from sqlalchemy import select
@@ -100,6 +99,7 @@ from library.ingest import (
     detect_mime,
     ingest_file,
 )
+from library.llm.metering import Meter, MeteredClient, Surface, metered_client
 from library.markdown.html import html_to_markdown
 from library.models import (
     DocumentSource,
@@ -1871,7 +1871,7 @@ async def _persist_held_email(
 
 async def _label_email_on_loop(
     session_factory: async_sessionmaker[AsyncSession],
-    client: AsyncAnthropic,
+    client: MeteredClient,
     settings: Settings,
     request: LabelRequest,
 ) -> LabelOutcome:
@@ -2061,12 +2061,13 @@ async def poll_mailbox_async(
             raise
 
     # The optional per-email LLM label pass is wired only when enabled AND an API
-    # key is set; the Anthropic client's lifetime spans the whole poll.
+    # key is set; the Anthropic client's lifetime spans the whole poll. Each call
+    # bills the household it runs in (``_in_household``) as ``email_label``.
     async with AsyncExitStack() as stack:
         label: LabelCallable | None = None
         if settings.email_label_enabled and settings.anthropic_api_key is not None:
             client = await stack.enter_async_context(
-                AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
+                metered_client(settings, Meter(Surface.EMAIL_LABEL))
             )
 
             def label_on_loop(request: LabelRequest) -> LabelOutcome:

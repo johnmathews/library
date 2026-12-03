@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 ("Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 ("Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -1100,6 +1100,8 @@ seeded sampling is a documented follow-up.
 | No `LIBRARY_ANTHROPIC_API_KEY` | `extraction_skipped` `{reason: "missing_api_key"}` | continues to `indexed` |
 | Already extracted at the current `PROMPT_VERSION` (pipeline resume) | `extraction_skipped` `{reason: "already_extracted", prompt_version}` | continues to `indexed`, metadata untouched |
 | Daily budget spent | `extraction_skipped` `{reason: "budget", spent_usd, budget_usd}` | continues to `indexed` |
+| The household's monthly AI cap is used up | `extraction_skipped` `{reason: "household_budget", spent_usd, cap_usd}` | continues to `indexed` |
+| The cap refuses the escalation after a usable low-confidence first call | `extraction_escalation_skipped` `{reason: "household_budget", spent_usd, cap_usd}`, then `extraction_completed` with `escalation_refused` | the first call's metadata applied, `review_status: needs_review` |
 | Unusable/oversized input | `extraction_skipped` `{reason: "input_unusable" \| "file_too_large"}` | continues to `indexed` |
 | API error after SDK retries, double parse failure | `extraction_failed` `{error, prompt_version}` | continues to `indexed` |
 | Success | `extraction_completed` `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode}` | metadata populated |
@@ -1111,23 +1113,34 @@ note-edit reprocess, the importer, and `library backfill` (including
 `--include-current`) all re-extract exactly as before.
 
 **Cost guard:** every completed call stores its estimated cost
-(`cost_usd`, from the pricing constants above) in the event detail.
-Before each extraction, one query sums today's `cost_usd` across
-`ingestion_events` — over both `extraction_completed` **and**
-`extraction_repair_completed` events (the fill-only repair pass draws on this
-same budget; see "Fill-only extraction repair" under the Markdown layer); at
-or over `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` (default 5.0) extraction is
-skipped with `reason: "budget"` until the next UTC day.
+(`cost_usd`, from the pricing constants above) in the event detail, and every
+model call is a row of the AI spend ledger
+([llm-backends.md §9](llm-backends.md)). Before each extraction, one query sums
+today's spend in the ledger, across every household, on the surfaces
+`extraction` **and** `extraction_repair` (the fill-only repair pass draws on
+this same budget; see "Fill-only extraction repair" under the Markdown layer);
+at or over `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` (default 5.0) extraction is
+skipped with `reason: "budget"` until the next UTC day. The markdown, email
+label and matter classification budgets read the ledger the same way, each on
+its own surface.
+
+The household's **monthly AI cap** is checked at each call: over it, the call
+is not made, and extraction, repair and markdown record their `*_skipped`
+event with `reason: "household_budget"` (facet labelling records
+`facet_labelling_skipped`, matter classification
+`matter_classification_skipped`). The document continues to `indexed`.
 
 **Budget-skip visibility & recovery.** A burst that exhausts the daily budget
 leaves documents `indexed` but without LLM metadata. These are surfaced so they
 are not lost silently: the admin **System** view reports
 `stats.documents_budget_skipped` — the count of documents whose *latest*
-extraction or markdown outcome was a budget skip (a later success clears it),
-computed by `library.budget_backfill`. Recover them by running `library
+extraction or markdown outcome was a budget skip, for the daily budget or the
+household's monthly cap (a later success clears it), computed by
+`library.budget_backfill`. Recover them by running `library
 backfill` (see "Backfill" above), or set `LIBRARY_BUDGET_BACKFILL_ENABLED=true`
 to let the daily `backfill_budget_skipped` task (03:17 UTC, after the budget
-resets) re-enqueue them automatically. The auto-backfill is **off by default**
+resets) re-enqueue them automatically; a document its household's cap skipped
+is re-queued only once that household is under its cap again. The auto-backfill is **off by default**
 because it spends money.
 
 Every configured `*_model` knob (extraction, escalation, judge, markdown,
@@ -2175,11 +2188,12 @@ Append-only audit trail in `ingestion_events`:
 | `status_changed` | pipeline | `{from, to}` |
 | `ocr_completed` | OCR stage | `{engine, confidence, pages, characters}`; plus `gate: {tesseract_confidence, rapidocr_confidence}` when the confidence gate retried |
 | `ocr_failed` | OCR stage | `{error}` |
-| `extraction_completed` | extraction stage | `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode, fields_set}`, plus `skipped_fields` when a write was withheld (see "Allocated amounts are withheld") |
-| `extraction_skipped` | extraction stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_extracted`, `budget`, `input_unusable`, `file_too_large` |
+| `extraction_completed` | extraction stage | `{model, prompt_version, confidence, input_tokens, output_tokens, cost_usd, escalated, input_mode, fields_set}`, plus `skipped_fields` when a write was withheld (see "Allocated amounts are withheld"), and `escalation_refused` when the household's monthly AI cap refused the escalation |
+| `extraction_escalation_skipped` | extraction stage | `{reason: "household_budget", spent_usd, cap_usd}`: the first call's result was applied for review instead ([llm-backends.md §9.3](llm-backends.md)) |
+| `extraction_skipped` | extraction stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_extracted`, `budget`, `household_budget`, `input_unusable`, `file_too_large` |
 | `extraction_failed` | extraction stage | `{error, prompt_version}` |
 | `markdown_completed` | markdown stage | `{model, prompt_version, pages, input_tokens, output_tokens, cost_usd}`; born-digital text instead records `{engine: "passthrough", model: null, pages: 1, cost_usd: 0.0}` |
-| `markdown_skipped` | markdown stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_generated`, `budget`, `input_unusable`, `no_text` |
+| `markdown_skipped` | markdown stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_generated`, `budget`, `household_budget`, `input_unusable`, `no_text` |
 | `markdown_failed` | markdown stage | `{error, prompt_version}` |
 | `extraction_repair_completed` | markdown stage (repair pass) | `{model, prompt_version, input: "markdown", confidence, input_tokens, output_tokens, cost_usd, fields_filled, gaps}` — counts toward the **extraction** daily budget (see "Fill-only extraction repair") |
 | `extraction_repair_skipped` | markdown stage (repair pass) | `{reason, ...}` — `disabled`, `missing_api_key`, `no_markdown`, `no_extraction`, `already_repaired`, `no_gaps`, `budget`, `error` |

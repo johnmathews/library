@@ -23,6 +23,10 @@ from library.config import Settings
 from library.facets.vocabulary import add_alias, load_vocabulary
 from tests.conftest import StubAnthropic
 
+#: Each draft is metered as ``chart_draft``: the AI spend ledger's sessions run
+#: on the test database.
+pytestmark = pytest.mark.usefixtures("runtime_engines")
+
 
 @pytest.mark.asyncio
 async def test_a_drafted_value_outside_the_vocabulary_is_dropped_and_reported(

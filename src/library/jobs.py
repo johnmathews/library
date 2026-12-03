@@ -23,7 +23,7 @@ Which tasks retry, and why not the rest, is pinned by
 every task in this module, so a new task cannot be added without an explicit
 decision. Two groups deliberately do not retry: ``generate_thumbnail`` (a
 deterministic render of one file; a failure is a bad file, not bad luck, and the
-thumbnail is best-effort) and the six ``@job_app.periodic`` tasks, where the
+thumbnail is best-effort) and the seven ``@job_app.periodic`` tasks, where the
 next scheduled tick *is* the retry and adding a second recovery mechanism would
 race the schedule.
 
@@ -1030,6 +1030,31 @@ async def sweep_stalled_jobs(timestamp: int) -> None:
         )
 
 
+@job_app.periodic(cron="*/5 * * * *")
+@job_app.task(name="library.jobs.sweep_llm_reservations")
+async def sweep_llm_reservations(timestamp: int) -> None:
+    """Periodic task: charge AI spend reservations no call settled their estimate.
+
+    A worker killed mid-call, or a settle that could not be written, leaves its
+    ``llm_spend`` row ``reserved``. Each tick settles every reservation older
+    than ``metering.RESERVATION_TTL`` (35 minutes, longer than any call can
+    run) at its estimate, marked ``estimated``, in every household, on the
+    system role (docs/llm-backends.md §9.2): the call may well have been
+    billed, so it keeps counting against the cap and the daily budgets. A call
+    that does answer after that still settles its row at its real cost.
+    """
+    from library.llm.metering import settle_stale_reservations
+
+    charged = await settle_stale_reservations()
+    if charged:
+        logger.warning(
+            "sweep_llm_reservations (scheduled for %s): charged %s stale reservation(s) "
+            "their estimate",
+            timestamp,
+            charged,
+        )
+
+
 @job_app.periodic(cron="17 3 * * *")
 @job_app.task(name="library.jobs.backfill_budget_skipped")
 async def backfill_budget_skipped(timestamp: int) -> None:
@@ -1038,9 +1063,16 @@ async def backfill_budget_skipped(timestamp: int) -> None:
     A burst can exhaust the per-day extraction/markdown budget, leaving documents
     ``indexed`` but without LLM metadata (an ``extraction_skipped`` /
     ``markdown_skipped`` event with ``reason: budget``). The budget resets daily,
-    so this runs in the small hours and re-enqueues those documents — reusing the
+    so this runs in the small hours and re-enqueues those documents, and those a
+    household's monthly AI cap skipped (``reason: household_budget``) once that
+    household is under its cap again — reusing the
     same ``extract_document`` + ``markdown_document`` path as the backfill CLI, so
     it honours ``extra["user_edited_fields"]`` and re-checks the budget itself.
+    A matter classification the cap skipped is re-queued on its own
+    (``classify_document_matters``) once the household is under its cap. Facet
+    labelling and the fill-only repair are not: they have no job of their own,
+    and re-running them means re-paying the extraction or markdown they follow
+    (docs/llm-backends.md §9.3).
     Opt-in: instant no-op unless ``budget_backfill_enabled`` is set (it spends).
     """
     settings = get_settings()
@@ -1049,15 +1081,30 @@ async def backfill_budget_skipped(timestamp: int) -> None:
     # Imported lazily: budget_backfill only needs models, but keeping the import
     # local mirrors poll_email_inbox and avoids widening this module's import at
     # start-up for an opt-in feature.
-    from library.budget_backfill import budget_skipped_documents
+    from library.budget_backfill import budget_skipped_documents, cap_skipped_matter_documents
 
     # Across every household, so on the system role; each document's jobs
     # carry its own household.
     async with system_session() as session:
         documents = await budget_skipped_documents(session)
+        matters = await cap_skipped_matter_documents(session)
     for document_id, household_id in documents:
         for task in (extract_document, markdown_document):
             await defer_for_document(task, document_id=document_id, household_id=household_id)
+    for document_id, household_id in matters:
+        await defer_for_document(
+            classify_document_matters,
+            document_id=document_id,
+            household_id=household_id,
+            skip_if_classified=True,
+        )
+    if matters:
+        logger.info(
+            "backfill_budget_skipped (scheduled for %s): re-enqueued matter classification "
+            "for %s document(s) the household cap skipped",
+            timestamp,
+            len(matters),
+        )
     if documents:
         logger.info(
             "backfill_budget_skipped (scheduled for %s): re-enqueued %s budget-skipped document(s)",

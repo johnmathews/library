@@ -23,6 +23,7 @@ from library.extraction.extractor import (
     extract,
 )
 from library.extraction.schema import ExtractedMetadata
+from library.llm.metering import HouseholdBudgetExhausted
 from library.models import Document, DocumentSource
 
 
@@ -133,6 +134,36 @@ async def test_low_confidence_escalates_to_sonnet(settings: Settings) -> None:
     assert outcome.cost_usd == pytest.approx(0.002 + 0.012)
     assert outcome.input_tokens == 3_000
     assert outcome.output_tokens == 600
+
+
+async def test_an_escalation_refused_by_the_cap_keeps_the_paid_first_result(
+    settings: Settings,
+) -> None:
+    """The first call is paid for and usable: a refused escalation must not throw it away."""
+    refusal = HouseholdBudgetExhausted(1, 4.99, 5.0)
+    client = make_client(make_response(make_metadata(confidence="low")), refusal)
+
+    outcome = await extract(
+        make_document(), "garbled but long enough text", client=client, settings=settings
+    )
+
+    assert client.messages.parse.await_count == 2
+    assert outcome.metadata.confidence == "low"
+    assert outcome.model == "claude-haiku-4-5"
+    assert outcome.escalated is False
+    assert outcome.escalation_refused == refusal.skip_detail()
+    assert outcome.cost_usd == pytest.approx(0.002)
+
+
+async def test_a_refused_escalation_with_nothing_usable_is_still_refused(
+    settings: Settings,
+) -> None:
+    client = make_client(make_response(None), HouseholdBudgetExhausted(1, 4.99, 5.0))
+
+    with pytest.raises(HouseholdBudgetExhausted):
+        await extract(
+            make_document(), "garbled but long enough text", client=client, settings=settings
+        )
 
 
 async def test_parse_failure_escalates_to_sonnet(settings: Settings) -> None:

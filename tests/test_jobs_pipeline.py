@@ -150,6 +150,7 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
         "design — the defer failure is already recorded as an event.",
     ),
     "library.jobs.sweep_stalled_jobs": (False, "periodic: the next tick is the retry"),
+    "library.jobs.sweep_llm_reservations": (False, "periodic: the next tick is the retry"),
     "library.jobs.backfill_budget_skipped": (False, "periodic: the next tick is the retry"),
     "library.jobs.purge_deleted_documents": (False, "periodic: the next tick is the retry"),
     "library.jobs.purge_expired_exports": (False, "periodic: the next tick is the retry"),

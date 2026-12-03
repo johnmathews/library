@@ -21,6 +21,10 @@ down, an empty prompt costs a few hundred tokens; see ``docs/llm-backends.md`` �
 Usage reported back to callers counts cache-creation and cache-read tokens in
 ``input_tokens``, so the total is the true context size, and keeps the split so
 the cost can weight each kind as the API would (``ask.engine._subscription_cost_usd``).
+
+Every run is metered: ``query()`` is called only through
+``library.llm.metering.agent_run``, under the caller's ``Meter``, and is
+stopped after ``metering.AGENT_RUN_TIMEOUT`` (docs/llm-backends.md §9).
 """
 
 import json
@@ -36,7 +40,6 @@ from claude_agent_sdk import (
     ClaudeSDKError,
     SdkMcpTool,
     create_sdk_mcp_server,
-    query,
 )
 from claude_agent_sdk.types import (
     AssistantMessage,
@@ -49,7 +52,8 @@ from claude_agent_sdk.types import (
 )
 
 from library.config import Settings, get_settings
-from library.llm import oauth
+from library.llm import metering, oauth
+from library.llm.metering import Meter
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +343,9 @@ async def _run(
     prompt: str | AsyncIterator[dict[str, Any]],
     options: ClaudeAgentOptions,
     config_dir: Path,
+    *,
+    meter: Meter,
+    estimate: float,
 ) -> tuple[list[Message], Usage]:
     """Drive one ``query()`` to completion, returning its messages and usage.
 
@@ -347,6 +354,7 @@ async def _run(
 
     * The SDK raises :class:`ClaudeSDKError` mid-iteration — which is what a
       missing credential actually does, before any result message is seen.
+      A run that outlasts ``metering.AGENT_RUN_TIMEOUT`` ends the same way.
     * A result message arrives flagged as an error. That one is recorded and
       raised *after* the loop, never from inside it: raising mid-iteration
       abandons the SDK's async generator while it is still running, and the
@@ -359,17 +367,25 @@ async def _run(
     failure: str | None = None
 
     try:
-        async for message in query(prompt=prompt, options=options):
-            messages.append(message)
-            if isinstance(message, ResultMessage):
-                usage.add(message.usage)
-                usage.model_calls += int(message.num_turns or 0)
-                # Running out of turns is also reported as an error result, but
-                # it is a normal outcome the caller handles — not a failure.
-                if message.is_error and message.subtype != _MAX_TURNS_SUBTYPE:
-                    failure = message.result or message.subtype
+        run = await metering.agent_run(
+            prompt=prompt, options=options, meter=meter, estimate=estimate
+        )
     except ClaudeSDKError as exc:
         raise SubscriptionBackendError(_explain(str(exc), config_dir)) from exc
+    except TimeoutError as exc:
+        minutes = int(metering.AGENT_RUN_TIMEOUT.total_seconds() // 60)
+        raise SubscriptionBackendError(
+            f"the Claude subscription backend did not finish within {minutes} minutes"
+        ) from exc
+    for message in run:
+        messages.append(message)
+        if isinstance(message, ResultMessage):
+            usage.add(message.usage)
+            usage.model_calls += int(message.num_turns or 0)
+            # Running out of turns is also reported as an error result, but
+            # it is a normal outcome the caller handles — not a failure.
+            if message.is_error and message.subtype != _MAX_TURNS_SUBTYPE:
+                failure = message.result or message.subtype
 
     if failure is not None:
         raise SubscriptionBackendError(_explain(failure, config_dir))
@@ -393,8 +409,9 @@ async def text_call(
     model: str,
     system_prompt: str,
     prompt: str,
+    meter: Meter,
 ) -> TextResult:
-    """One prompt in, one answer out — no tools.
+    """One prompt in, one answer out — no tools. Metered under ``meter``.
 
     ``max_turns=1`` because with every tool blocked there is nothing a second
     turn could do.
@@ -403,7 +420,8 @@ async def text_call(
     options = build_options(
         model=model, system_prompt=system_prompt, config_dir=config_dir, max_turns=1
     )
-    messages, usage = await _run(prompt, options, config_dir)
+    estimate = metering.agent_estimate_usd(meter, model, system_prompt, prompt)
+    messages, usage = await _run(prompt, options, config_dir, meter=meter, estimate=estimate)
     return TextResult(text=_text_of(messages), usage=usage)
 
 
@@ -557,8 +575,9 @@ async def tool_loop(
     max_turns: int,
     history_blocks: list[dict[str, Any]] | None = None,
     images: list[dict[str, str]] | None = None,
+    meter: Meter,
 ) -> ToolLoopResult:
-    """Answer ``question`` by letting Claude drive library's own tools.
+    """Answer ``question`` by letting Claude drive library's own tools. Metered under ``meter``.
 
     ``tools`` and ``dispatch`` come straight from the caller — this function
     owns the transport, never the tool semantics.
@@ -598,7 +617,10 @@ async def tool_loop(
             "session_id": "library-ask",
         }
 
-    messages, usage = await _run(stream(), options, config_dir)
+    estimate = metering.agent_estimate_usd(
+        meter, model, system_prompt, content, tools, turns=max_turns
+    )
+    messages, usage = await _run(stream(), options, config_dir, meter=meter, estimate=estimate)
     answer = _text_of(messages)
     hit_limit = any(
         isinstance(message, ResultMessage) and message.subtype == _MAX_TURNS_SUBTYPE

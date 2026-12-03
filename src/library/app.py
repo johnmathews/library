@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
+from starlette.requests import Request as StarletteRequest
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 import library
@@ -47,6 +48,7 @@ from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
 from library.jobs import job_app, procrastinate_conninfo
 from library.llm import oauth as llm_oauth
+from library.llm.metering import HouseholdBudgetExhausted
 from library.mcp_rejected_log import McpRejectedLog
 from library.mcp_server import build_mcp_auth, create_mcp_http_app, oauth_provider_of
 
@@ -466,6 +468,20 @@ def create_app() -> FastAPI:
     # The consent API (api/oauth.py) answers for this provider, so the
     # issuer it puts on the redirect is the one the metadata advertises.
     setattr(app.state, oauth.APP_STATE_KEY, oauth_provider_of(mcp_auth))
+
+    @app.exception_handler(HouseholdBudgetExhausted)
+    async def household_budget_exhausted(
+        request: StarletteRequest, exc: HouseholdBudgetExhausted
+    ) -> JSONResponse:
+        """A household over its monthly AI cap: ``429`` with a code the client can act on.
+
+        Raised by ``library.llm.metering`` before any model call, from Ask and
+        chart drafting (docs/llm-backends.md §9.3). ``detail`` is the message,
+        as every other error's is.
+        """
+        return JSONResponse(
+            {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
+        )
 
     # Auth gate, CSRF and the route policy for the whole /api surface,
     # attached at include level so future routers are protected by default.

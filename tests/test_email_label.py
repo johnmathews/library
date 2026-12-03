@@ -18,6 +18,7 @@ from library.email_label import (
     LabelItem,
     label_email_items,
 )
+from library.llm.metering import HouseholdBudgetExhausted, Surface
 
 
 def _settings() -> Settings:
@@ -48,16 +49,12 @@ class _FakeClient:
 
 @pytest.fixture(autouse=True)
 def _cheap_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Default: no spend today (filed or held), so the gate is open unless overridden."""
+    """Default: no spend today, so the gate is open unless overridden."""
 
-    async def _spend(session: object, event: str) -> float:
+    async def _spend(session: object, surfaces: object) -> float:
         return 0.0
 
-    async def _held_spend(session: object) -> float:
-        return 0.0
-
-    monkeypatch.setattr(email_label, "todays_spend_usd", _spend)
-    monkeypatch.setattr(email_label, "_todays_held_label_spend_usd", _held_spend)
+    monkeypatch.setattr(email_label, "instance_spend_today_usd", _spend)
 
 
 ITEMS = [
@@ -109,10 +106,13 @@ async def test_verdicts_mapped_by_index() -> None:
 
 
 async def test_budget_gate_skips_without_calling(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _over(session: object, event: str) -> float:
+    read: list[object] = []
+
+    async def _over(session: object, surfaces: object) -> float:
+        read.append(surfaces)
         return 99.0
 
-    monkeypatch.setattr(email_label, "todays_spend_usd", _over)
+    monkeypatch.setattr(email_label, "instance_spend_today_usd", _over)
     client = _FakeClient(parsed=EmailLabelResult(items=[]))
 
     outcome = await _label(client)
@@ -122,28 +122,21 @@ async def test_budget_gate_skips_without_calling(monkeypatch: pytest.MonkeyPatch
     assert outcome.email_verdict == "file"  # a skipped pass must never hold
     assert outcome.usage is None
     assert client.messages.calls == []  # no API call when over budget
+    # The daily budget is the email labeller's own line of the AI spend ledger,
+    # which holds every label call, the held emails' too.
+    assert read == [(Surface.EMAIL_LABEL,)]
 
 
-async def test_budget_gate_counts_held_spend(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Filed (event) spend alone is under budget; held-trace spend pushes the
-    # combined total over. The gate must bind on the SUM — held spend has no
-    # email_label_completed event, only held_emails.trace["label_usage"].
-    async def _filed(session: object, event: str) -> float:
-        return 1.0  # under the $2 budget on its own
-
-    async def _held(session: object) -> float:
-        return 1.5  # combined 2.5 >= 2.0
-
-    monkeypatch.setattr(email_label, "todays_spend_usd", _filed)
-    monkeypatch.setattr(email_label, "_todays_held_label_spend_usd", _held)
-    client = _FakeClient(parsed=EmailLabelResult(items=[]))
+async def test_a_household_over_its_cap_keeps_everything_and_files() -> None:
+    """The metered call refuses before the model is called: fail open."""
+    client = _FakeClient(error=HouseholdBudgetExhausted(1, 5.01, 5.0))
 
     outcome = await _label(client)
 
-    assert outcome.skip_reason == "budget"
+    assert outcome.skip_reason == "household_budget"
     assert outcome.verdicts == {}
     assert outcome.email_verdict == "file"
-    assert client.messages.calls == []  # no API call when over the combined budget
+    assert outcome.usage is None
 
 
 async def test_api_error_fails_open() -> None:
@@ -159,28 +152,10 @@ async def test_budget_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch) -
     # A DB hiccup in the budget read must NOT propagate — the label pass runs
     # before the ingest loop, so a raised exception would abort the whole message
     # and leave real attachments un-ingested. It must keep everything instead.
-    async def _boom(session: object, event: str) -> float:
+    async def _boom(session: object, surfaces: object) -> float:
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(email_label, "todays_spend_usd", _boom)
-    client = _FakeClient(parsed=EmailLabelResult(items=[ItemLabel(index=0, verdict="keep")]))
-
-    outcome = await _label(client)
-
-    assert outcome.skip_reason == "error"
-    assert outcome.verdicts == {}  # keep everything
-    assert outcome.email_verdict == "file"  # a DB failure must never hold
-    assert client.messages.calls == []  # never reached the API
-
-
-async def test_held_spend_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The held-spend read is part of the guarded budget read: a DB hiccup there
-    # must fail open exactly like a todays_spend_usd failure — keep everything,
-    # never hold, never reach the API, never propagate.
-    async def _boom(session: object) -> float:
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(email_label, "_todays_held_label_spend_usd", _boom)
+    monkeypatch.setattr(email_label, "instance_spend_today_usd", _boom)
     client = _FakeClient(parsed=EmailLabelResult(items=[ItemLabel(index=0, verdict="keep")]))
 
     outcome = await _label(client)

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 import library.matter_classifier as matter_classifier
 from library.config import Settings
+from library.llm.metering import HouseholdBudgetExhausted, Meter, MeteredClient, Surface
 from library.matter_classifier import MatterClassificationResult, apply_matter_classification
 from library.models import Document, DocumentSource, Matter
 
@@ -65,10 +66,10 @@ class _FakeClient:
 def _cheap_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default: no spend today, so the gate is open unless a test overrides it."""
 
-    async def _spend(session: object, event: object) -> float:
+    async def _spend(session: object, surfaces: object) -> float:
         return 0.0
 
-    monkeypatch.setattr(matter_classifier, "todays_spend_usd", _spend)
+    monkeypatch.setattr(matter_classifier, "instance_spend_today_usd", _spend)
 
 
 @pytest.fixture
@@ -259,10 +260,10 @@ async def test_budget_exceeded_skips_fail_open(
     await _vocab(session)
     document = await _document(session, "doc7")
 
-    async def _over(session: object, event: object) -> float:
+    async def _over(session: object, surfaces: object) -> float:
         return 99.0
 
-    monkeypatch.setattr(matter_classifier, "todays_spend_usd", _over)
+    monkeypatch.setattr(matter_classifier, "instance_spend_today_usd", _over)
     client = _FakeClient(slugs=["car-insurance"])
 
     # Must not raise.
@@ -301,21 +302,53 @@ async def test_unparseable_response_fails_open(session: AsyncSession) -> None:
 
 
 @pytest.mark.integration
+async def test_a_household_over_its_cap_records_why_and_files_nothing(
+    session: AsyncSession,
+) -> None:
+    """The metered call refuses before the model is called; the skip is recorded."""
+    from sqlalchemy import select
+
+    from library.models import IngestionEvent
+
+    await _vocab(session)
+    document = await _document(session, "capped-doc")
+    client = _FakeClient(error=HouseholdBudgetExhausted(1, 5.25, 5.0))
+
+    await apply_matter_classification(session, document, _settings(), client=client)
+    await session.flush()
+
+    assert document.matters == []
+    assert "matter_classification" not in document.extra
+    skipped = (
+        await session.scalars(
+            select(IngestionEvent.detail).where(
+                IngestionEvent.document_id == document.id,
+                IngestionEvent.event == "matter_classification_skipped",
+            )
+        )
+    ).all()
+    assert skipped == [{"reason": "household_budget", "spent_usd": 5.25, "cap_usd": 5.0}]
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("worker_database")
 async def test_records_spend_event_and_real_budget_accrues(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A successful pass records a matter_classification_completed event carrying
-    cost_usd, so the REAL todays_spend_usd accrues and the daily budget gates a
-    later call. Guards the no-op-budget regression: the gate reads these events,
-    so the classifier must emit one."""
+    cost_usd, and its metered call settles in the AI spend ledger, so the REAL
+    daily budget accrues and gates a later call. Guards the no-op-budget
+    regression: the gate reads the ledger, so the call must be metered."""
     from sqlalchemy import select
 
-    from library.extraction.apply import todays_spend_usd
+    from library.llm import metering
     from library.matter_classifier import CLASSIFICATION_EVENT
     from library.models import IngestionEvent
 
     # Use the REAL spend function, not the autouse stub, so accrual is exercised.
-    monkeypatch.setattr(matter_classifier, "todays_spend_usd", todays_spend_usd)
+    monkeypatch.setattr(
+        matter_classifier, "instance_spend_today_usd", metering.instance_spend_today_usd
+    )
 
     await _vocab(session)
     first = await _document(session, "budget-doc-1")
@@ -326,7 +359,8 @@ async def test_records_spend_event_and_real_budget_accrues(
         matter_classification_daily_budget_usd=0.0000001,
     )
 
-    await apply_matter_classification(session, first, settings, client=_FakeClient(slugs=[]))
+    metered = MeteredClient(_FakeClient(slugs=[]), Meter(Surface.MATTER_CLASSIFIER))
+    await apply_matter_classification(session, first, settings, client=metered)
     await session.commit()
 
     events = (

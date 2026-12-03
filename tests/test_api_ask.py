@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -18,6 +19,7 @@ from library.api import ask as ask_module
 from library.ask import engine as ask_engine
 from library.config import get_settings
 from library.jobs import job_app, procrastinate_conninfo
+from library.llm import metering
 from library.models import EMBEDDING_DIM, HouseholdRole
 from library.search import SearchReach
 from tests.conftest import create_user, login
@@ -99,7 +101,7 @@ def _install_anthropic(
     """Install the fake SDK and return it, so a test can assert on the kwargs
     each `messages.create` actually received."""
     fake = _FakeAnthropic(responses)
-    monkeypatch.setattr(ask_module, "AsyncAnthropic", lambda api_key: fake)
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
     return fake
 
 
@@ -1318,9 +1320,10 @@ async def test_run_semantic_search_excerpt_concatenates_passages(
 # --- Conversation titles ----------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_engines")
 async def test_generate_thread_title_cleans_and_costs() -> None:
-    """A model title is stripped of quotes/trailing period and priced."""
-    from typing import cast
+    """A model title is stripped of quotes/trailing period and priced, and metered as a title."""
+    from library.llm.metering import Meter, MeteredClient, Surface
 
     fake = _FakeAnthropic(
         [
@@ -1332,7 +1335,7 @@ async def test_generate_thread_title_cleans_and_costs() -> None:
         ]
     )
     result = await ask_engine.generate_thread_title(
-        cast(Any, fake),
+        MeteredClient(fake, Meter(Surface.ASK)),
         model="claude-haiku-4-5",
         question="Do I have a travel allowance?",
         answer="Yes, 0.21 per km.",
@@ -1409,6 +1412,42 @@ def test_title_failure_keeps_placeholder(
 
     summary = next(t for t in api_client.get("/api/ask/threads").json() if t["id"] == thread_id)
     assert summary["title"] == "A question about invoices?"
+
+
+def test_a_title_refused_by_the_cap_keeps_the_placeholder_and_names_the_cap(
+    api_client: TestClient,
+    api_database_url: str,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The household's month ran out between the answer and its title: the answer
+    stands, the placeholder stays, and the log names the cap (no stack trace)."""
+
+    async def _capped(client: Any, **kwargs: Any) -> Any:
+        raise metering.HouseholdBudgetExhausted(1, 5.01, 5.0)
+
+    monkeypatch.setattr(ask_module, "generate_thread_title", _capped)
+    _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="end_turn",
+                content=[_TextBlock(text="An answer.")],
+                usage=_Usage(8, 3),
+            )
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="library.api.ask"):
+        response = api_client.post("/api/ask", json={"question": "Which invoices are open?"})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
+    summary = next(t for t in api_client.get("/api/ask/threads").json() if t["id"] == thread_id)
+    assert summary["title"] == "Which invoices are open?"
+    [record] = [r for r in caplog.records if "title" in r.getMessage()]
+    assert "AI budget" in record.getMessage()
+    assert "$5.01 of $5.00" in record.getMessage()
+    assert record.exc_info is None
 
 
 def _create_thread(api_client: TestClient, monkeypatch: pytest.MonkeyPatch, question: str) -> int:

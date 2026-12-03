@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.3 and §1.6: the periodic task `sweep_llm_reservations`, and the budget backfill works per household. Earlier the same day: §1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3's items 1 and 5 and §1.6's list, read against `jobs.py`, `llm/metering.py` and `budget_backfill.py`, with `tests/test_jobs_pipeline.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -112,7 +112,7 @@ restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
 ### 1.2.3 Periodic tasks and households
 
 Each document job runs in its document's household (see
-[ingestion.md](ingestion.md), "Households in jobs"). The six periodic tasks
+[ingestion.md](ingestion.md), "Households in jobs"). The seven periodic tasks
 work across every household, so none of them runs in one:
 
 1. `purge_deleted_documents` and `backfill_budget_skipped` read and write
@@ -120,7 +120,14 @@ work across every household, so none of them runs in one:
    (`LIBRARY_SYSTEM_DATABASE_URL`, [deployment.md §1.1.1](deployment.md)) that
    carries no household. The budget backfill reads each document's household
    with its id and queues that document's `extract_document` and
-   `markdown_document` jobs with it.
+   `markdown_document` jobs with it. It works per household: a document
+   skipped for the instance's daily budget (`reason: budget`) is queued again
+   whatever its household, and one skipped for its household's monthly AI cap
+   (`reason: household_budget`, [llm-backends.md §9.3](llm-backends.md)) only
+   once that household is under its cap again. A matter classification the
+   cap skipped is queued again too, as `classify_document_matters`, once the
+   household is under its cap; facet labelling and the repair pass are not
+   (llm-backends.md §9.3 says why).
 2. `poll_email_inbox` gives the mail poll a session factory on the system
    role whose sessions carry no household. A document the poll files is
    written with no household, so it lands in household 1, as the column's
@@ -135,6 +142,14 @@ work across every household, so none of them runs in one:
    second queues `erase_household` again for each household marked for
    erasure more than ten minutes ago that has no erasure job queued or
    running, so an erasure whose job was lost still finishes.
+5. `sweep_llm_reservations` (every five minutes) settles each AI spend
+   reservation still `reserved` 36 minutes after it was made, longer than
+   any call can run, at its estimate (marked `estimated`), in every
+   household, on a system session: the call it held for died with its
+   worker or request, or its settle could not be written, and may well have
+   been billed, so it keeps counting against the cap and the daily budgets. A
+   late answer still settles it at its real cost
+   ([llm-backends.md §9.2](llm-backends.md)).
 
 Two household jobs come from the household routes, not from documents:
 `export_household` (one export's zip file) and `erase_household` (one
@@ -347,9 +362,10 @@ Two groups do not retry:
 - **`generate_thumbnail`** — a deterministic render of one file. A failure means
   a bad file, not bad luck, so retrying repeats the same outcome. It is
   best-effort by design.
-- **The six `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
+- **The seven `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
   `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`,
-  `purge_expired_exports`, `resume_household_erasures`) — the next scheduled
+  `purge_expired_exports`, `resume_household_erasures`,
+  `sweep_llm_reservations`) — the next scheduled
   tick *is* the retry. `poll_email_inbox` additionally carries
   both `queueing_lock` and `lock`, so a retry would be a second recovery
   mechanism racing the schedule for no gain.

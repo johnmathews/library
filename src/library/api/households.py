@@ -16,9 +16,14 @@ Switching the household a browser session works in is ``POST
 
 Exporting the household and erasing it are an owner's
 (``households.export``, ``households.erase``, docs/api.md §1.26.4 and §1.26.5).
+
+The household's AI spend this month is a member's to read; every household's,
+and each household's monthly AI cap, are the operator's (``llm.metering``,
+docs/api.md §1.26.6).
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -53,6 +58,7 @@ from library.households.service import (
     set_role,
 )
 from library.jobs import defer_erasure, defer_in_household, export_household
+from library.llm import metering
 from library.models import (
     INVITE_ROLES,
     ExportStatus,
@@ -62,7 +68,7 @@ from library.models import (
     HouseholdRole,
     User,
 )
-from library.tenancy import HouseholdErasingError
+from library.tenancy import HouseholdErasingError, system_session
 
 account_router: APIRouter = APIRouter(tags=["households"])
 router: APIRouter = APIRouter(tags=["households"])
@@ -790,3 +796,154 @@ async def delete_household(
     await db.commit()
     await defer_erasure(access.household_id)
     return HouseholdErasingOut(id=access.household_id, erasing_at=erasing_at)
+
+
+# ------------------------------------------------------------------ AI spend
+
+
+class SurfaceUsageOut(BaseModel):
+    """One surface's calls this month: settled cost and open reservations."""
+
+    surface: str
+    calls: int
+    settled_usd: float
+    reserved_usd: float
+
+
+class HouseholdAiUsageOut(BaseModel):
+    """The household's AI spend this month, against its cap (docs/api.md §1.26.6)."""
+
+    household_id: int
+    month: str
+    cap_usd: float
+    cap_is_default: bool
+    settled_usd: float
+    reserved_usd: float
+    remaining_usd: float
+    by_surface: list[SurfaceUsageOut]
+
+
+class AdminHouseholdAiUsageOut(BaseModel):
+    """One household's month, in the operator's list; ``name`` is ``null`` once erased."""
+
+    household_id: int
+    name: str | None
+    cap_usd: float
+    cap_is_default: bool
+    settled_usd: float
+    reserved_usd: float
+    remaining_usd: float
+
+
+class AdminAiUsageOut(BaseModel):
+    """Every household's AI spend this month, and the evaluation commands'."""
+
+    month: str
+    default_cap_usd: float
+    households: list[AdminHouseholdAiUsageOut]
+    eval_usd: float
+
+
+class AiCapIn(BaseModel):
+    """The household's monthly AI cap in USD; ``null`` puts it back on the default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    monthly_ai_cap_usd: float | None = Field(ge=0, le=1_000_000)
+
+
+def _month() -> str:
+    return metering.month_start().strftime("%Y-%m")
+
+
+def _usd(value: float) -> float:
+    """Rounded to a hundredth of a cent, as the ledger's sums need no more."""
+    return round(value, 4)
+
+
+def _admin_entry(spend: metering.HouseholdSpend, name: str | None) -> AdminHouseholdAiUsageOut:
+    return AdminHouseholdAiUsageOut(
+        household_id=spend.household_id,
+        name=name,
+        cap_usd=spend.cap_usd,
+        cap_is_default=spend.cap_is_default,
+        settled_usd=_usd(spend.settled_usd),
+        reserved_usd=_usd(spend.reserved_usd),
+        remaining_usd=_usd(spend.remaining_usd),
+    )
+
+
+@router.get(
+    "/household/ai-usage",
+    response_model=HouseholdAiUsageOut,
+    summary="The household's AI spend this month",
+)
+async def get_household_ai_usage(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> HouseholdAiUsageOut:
+    """Settled and reserved spend this month (UTC), by surface, against the household's cap."""
+    spend = await metering.household_spend(db, access.household_id)
+    return HouseholdAiUsageOut(
+        household_id=spend.household_id,
+        month=_month(),
+        cap_usd=spend.cap_usd,
+        cap_is_default=spend.cap_is_default,
+        settled_usd=_usd(spend.settled_usd),
+        reserved_usd=_usd(spend.reserved_usd),
+        remaining_usd=_usd(spend.remaining_usd),
+        by_surface=[
+            SurfaceUsageOut(
+                surface=item.surface,
+                calls=item.calls,
+                settled_usd=_usd(item.settled_usd),
+                reserved_usd=_usd(item.reserved_usd),
+            )
+            for item in spend.by_surface
+        ],
+    )
+
+
+@router.get(
+    "/admin/ai-usage",
+    response_model=AdminAiUsageOut,
+    summary="Every household's AI spend this month",
+)
+async def get_admin_ai_usage() -> AdminAiUsageOut:
+    """Each household's month, erased ones whose spend remains included, for the operator.
+
+    Read on the system role: the operator's request works in one household,
+    and this is every household's.
+    """
+    async with system_session() as session:
+        spend = await metering.instance_spend(session)
+    return AdminAiUsageOut(
+        month=_month(),
+        default_cap_usd=get_settings().household_monthly_ai_cap_usd,
+        households=[_admin_entry(entry, name) for entry, name in spend.households],
+        eval_usd=_usd(spend.eval_usd),
+    )
+
+
+@router.patch(
+    "/admin/households/{household_id}/ai-cap",
+    response_model=AdminHouseholdAiUsageOut,
+    summary="Set a household's monthly AI cap",
+    responses={404: {"description": "No such household"}},
+)
+async def set_household_ai_cap(household_id: int, payload: AiCapIn) -> AdminHouseholdAiUsageOut:
+    """Set the household's cap, or put it back on the default with ``null``.
+
+    On the system role, like the operator's list: the household is usually
+    not the one the operator works in.
+    """
+    async with system_session() as session:
+        household = await session.get(Household, household_id)
+        if household is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
+        name = household.name
+        cap = payload.monthly_ai_cap_usd
+        household.monthly_ai_cap_usd = None if cap is None else Decimal(str(cap))
+        await session.commit()
+        spend = await metering.household_spend(session, household_id)
+    return _admin_entry(spend, name)

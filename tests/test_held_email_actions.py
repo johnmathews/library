@@ -78,10 +78,14 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def patched_anthropic(monkeypatch: pytest.MonkeyPatch) -> FakeAnthropic:
-    """Replace the poller's AsyncAnthropic with a recording fake client."""
+def patched_anthropic(monkeypatch: pytest.MonkeyPatch, runtime_engines: None) -> FakeAnthropic:
+    """Replace the Anthropic client metering builds with a recording fake.
+
+    Each label call is metered, so the AI spend ledger's sessions run on the
+    test database (``runtime_engines``).
+    """
     fake = FakeAnthropic()
-    monkeypatch.setattr("library.email_ingest.AsyncAnthropic", fake.constructor)
+    monkeypatch.setattr("library.llm.metering.new_anthropic_client", fake.constructor)
     return fake
 
 

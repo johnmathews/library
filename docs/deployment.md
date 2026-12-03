@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -201,6 +201,14 @@ instead, also default 1.
    Edit `.env`. The minimum for a useful production instance:
    - `LIBRARY_ANTHROPIC_API_KEY` — without it everything works except
      Claude metadata extraction (documents stay searchable by OCR text).
+     Set an organisation spend limit for the key in the Anthropic Console too,
+     as a backstop to the caps below.
+   - `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` — each household's AI spend cap
+     per calendar month (UTC), for a household whose own cap the operator has
+     not set (`PATCH /api/admin/households/{id}/ai-cap`). Every model call
+     counts, on either LLM backend
+     ([llm-backends.md §9](llm-backends.md)). Set it very high to turn the
+     caps off.
    - Leave `LIBRARY_COOKIE_SECURE=true` and plan for HTTPS (1.5); set it
      to `false` only while testing over plain HTTP.
 
@@ -872,7 +880,10 @@ backup.
   `missing_api_key` (set `LIBRARY_ANTHROPIC_API_KEY`), `disabled`
   (`LIBRARY_EXTRACTION_ENABLED`), `budget` (raise
   `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next UTC day),
-  `input_unusable`/`file_too_large`. Re-run per document with
+  `household_budget` (the household's monthly AI cap is used up: raise it with
+  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
+  daily budget backfill re-queues the document once the household is under
+  its cap), `input_unusable`/`file_too_large`. Re-run per document with
   `POST /api/documents/{id}/extract` (or the detail page's button).
 - **Cannot log in over plain HTTP** — the browser is dropping the
   `Secure` session cookie. Use HTTPS (1.5) or set

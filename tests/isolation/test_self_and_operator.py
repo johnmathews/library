@@ -52,6 +52,12 @@ OPERATOR_REQUESTS: dict[str, tuple[str, str, dict[str, Any] | None]] = {
         {"is_active": False},
     ),
     "DELETE /api/admin/users/{user_id}": ("DELETE", f"/api/admin/users/{UNKNOWN_ID}", None),
+    "GET /api/admin/ai-usage": ("GET", "/api/admin/ai-usage", None),
+    "PATCH /api/admin/households/{household_id}/ai-cap": (
+        "PATCH",
+        f"/api/admin/households/{UNKNOWN_ID}/ai-cap",
+        {"monthly_ai_cap_usd": 1000.0},
+    ),
     "POST /api/admin/fx-rates": (
         "POST",
         "/api/admin/fx-rates",

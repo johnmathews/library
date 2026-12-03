@@ -579,27 +579,42 @@ def api_app(
 
 
 @pytest.fixture
-async def worker_database(
+async def runtime_engines(
     app_database_url: str,
     system_database_url: str,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[None]:
-    """Point the process-wide engines at the test database, as the worker has them.
+    """Point the process-wide engines at the test database, as the runtime has them.
 
-    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
-    not through an injected factory. With this fixture those connect as
-    ``library_app``, and the system sessions as ``library_system``, as they do
-    in a compose deployment. ``data_dir`` is ``tmp_path``. The engines are
-    disposed on both sides: asyncpg connections belong to the test's own loop.
+    Code that opens its own sessions through ``library.db`` and
+    ``library.tenancy`` (a task, the AI spend ledger) then connects as
+    ``library_app``, and its system sessions as ``library_system``, as in a
+    compose deployment. The engines are disposed on both sides: asyncpg
+    connections belong to the test's own loop. Leaves ``data_dir`` alone.
     """
     monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
     monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
-    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     await dispose_engine()
     yield
     await dispose_engine()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+async def worker_database(
+    runtime_engines: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """The process-wide engines on the test database (``runtime_engines``), as the worker has them.
+
+    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
+    not through an injected factory. ``data_dir`` is ``tmp_path``.
+    """
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    yield
     get_settings.cache_clear()
 
 
@@ -1279,7 +1294,7 @@ class _StubMessages:
 
 
 class StubAnthropic:
-    """Stands in for ``AsyncAnthropic`` in ``library.charts.draft``.
+    """Stands in for the Anthropic client ``library.charts.draft`` gets through metering.
 
     Is both the *class* (called with ``api_key=``), the async context manager it
     yields, and the client — so the production path under test is the real one,
@@ -1332,15 +1347,17 @@ class StubAnthropic:
 def stub_anthropic(monkeypatch: pytest.MonkeyPatch) -> StubAnthropic:
     """A stubbed Anthropic client for ``library.charts.draft``.
 
-    Patched over the module's ``AsyncAnthropic`` name (not passed in as an
-    argument) so the test drives ``draft_rule``'s real two-argument signature,
+    Patched over ``metering.new_anthropic_client``, the one place a client is
+    built (not passed in as an argument), so the test drives ``draft_rule``'s
+    real two-argument signature and the real metering around the call,
     and over ``get_settings`` so the key branch is satisfied without an env var.
     """
     from library.charts import draft as draft_module
     from library.config import Settings
+    from library.llm import metering
 
     stub = StubAnthropic()
-    monkeypatch.setattr(draft_module, "AsyncAnthropic", stub)
+    monkeypatch.setattr(metering, "new_anthropic_client", stub)
     monkeypatch.setattr(
         draft_module, "get_settings", lambda: Settings(anthropic_api_key="stub-key")
     )

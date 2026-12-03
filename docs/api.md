@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-03 (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -53,6 +53,9 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/household/exports` | Your exports of the household (owner) |
 | GET    | `/api/household/exports/{id}` | One of your exports: its state (owner) |
 | GET    | `/api/household/exports/{id}/download` | Download a finished export, a zip file (owner) |
+| GET    | `/api/household/ai-usage` | The household's AI spend this month, and its cap (member and above; §1.26.6) |
+| GET    | `/api/admin/ai-usage` | Every household's AI spend this month (operator; §1.26.6) |
+| PATCH  | `/api/admin/households/{id}/ai-cap` | Set a household's monthly AI cap (operator; §1.26.6) |
 | POST   | `/api/ask` | Ask a natural-language question; cited answer |
 | GET    | `/api/ask/threads` | List your Ask conversations |
 | GET    | `/api/ask/threads/{id}` | Full thread detail (all turns) |
@@ -1404,6 +1407,19 @@ new answer exists, in the same commit as the new turn, so a failed attempt
 (a `503`, say) leaves the thread exactly as it was. It requires `thread_id`
 (`422` without one), and a turn of another thread is `404`.
 
+**429** — the household has used its AI budget for this month
+([llm-backends.md §9.3](llm-backends.md)). Nothing was asked of the model, and
+nothing is saved:
+
+```json
+{
+  "detail": "This household has used its AI budget for this month ($5.02 of $5.00). It starts again on the 1st; the operator can raise it.",
+  "code": "household_ai_budget_exhausted"
+}
+```
+
+`POST /api/spending/draft` answers the same `429` ([charts.md §11](charts.md)).
+
 **503** — Ask cannot reach a model. Two causes, distinguished by the `detail`:
 the `api` backend with no `LIBRARY_ANTHROPIC_API_KEY` configured, or the
 `subscription` backend that cannot authenticate. The latter names the command
@@ -1441,8 +1457,10 @@ unsupported `media_type`.
   (`semantic_search`, `query_documents`, `get_document`)
   and the metadata write tool (`update_document_metadata`) when the turn
   previewed or saved a metadata edit (see [ask.md §1.8](ask.md)).
-- `cost_usd` — estimated answer cost for this turn (recorded in `ask_turns`,
-  not gated; thread total = sum of its turns).
+- `cost_usd` — estimated answer cost for this turn (recorded in `ask_turns`;
+  thread total = sum of its turns). Each model call of the turn is also a row
+  of the AI spend ledger, which the household's monthly cap reads
+  ([llm-backends.md §9](llm-backends.md)).
 - `thread_id` — the conversation thread this turn belongs to (new or existing).
 - `turn_id` — the id the turn was stored under; pass it as
   `replace_from_turn_id` to retry or edit it.
@@ -1450,7 +1468,8 @@ unsupported `media_type`.
   `cost_usd` is what the turn would have cost on the API, not money spent
   ([llm-backends.md §3.3](llm-backends.md)).
 
-**Errors:** `503` when no model can be reached (see above); `422` when the
+**Errors:** `429` when the household's monthly AI budget is used up, and
+`503` when no model can be reached (see above); `422` when the
 question is empty or too long, a field is unknown, or `replace_from_turn_id`
 comes without `thread_id`; `404` when `thread_id` does not exist or belongs to
 another user, or `replace_from_turn_id` is not a turn of that thread.
@@ -1621,6 +1640,8 @@ notes in [admin.md](admin.md).
 | DELETE | `/api/admin/users/{id}` | Permanently delete a user. `204`; `404` unknown; `409` if it would remove the **last active operator**; `400` for your own account. The last-operator check runs first, so a sole operator deleting themselves gets the clearer `409`. Sessions and API tokens cascade away; the linked recipient is only **unlinked** (`recipients.user_id` is `ON DELETE SET NULL`), so documents addressed to that person stay addressed. |
 | PATCH | `/api/admin/recipients/{id}` | Rename or merge a recipient. See §1.18.1. |
 | DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents. See §1.18.2. |
+| GET | `/api/admin/ai-usage` | Every household's AI spend this month, for the operator. See §1.26.6. |
+| PATCH | `/api/admin/households/{id}/ai-cap` | Set one household's monthly AI cap, for the operator. See §1.26.6. |
 
 The system `config` view exposes only a curated, secret-free subset of settings
 — never API keys, passwords, or internal URLs.
@@ -2310,3 +2331,58 @@ itself, and revokes its members' tokens and MCP connections for it
 For household 1, while files from before households had storage roots remain
 (`library storage adopt-legacy --check` fails), the answer is `409` and
 nothing changes.
+
+### 1.26.6 AI spend and the monthly cap
+
+Every model call is a row of the AI spend ledger, and each household has a
+monthly cap ([llm-backends.md §9](llm-backends.md)). Amounts are US dollars;
+the month is the calendar month in UTC.
+
+`GET /api/household/ai-usage` (a member or above) answers for the household
+the request works in:
+
+```json
+{
+  "household_id": 1,
+  "month": "2026-12",
+  "cap_usd": 5.0,
+  "cap_is_default": true,
+  "settled_usd": 1.2345,
+  "reserved_usd": 0.06,
+  "remaining_usd": 3.7055,
+  "by_surface": [
+    {"surface": "extraction", "calls": 41, "settled_usd": 0.9, "reserved_usd": 0.0}
+  ]
+}
+```
+
+`settled_usd` includes reservations the sweep charged at their estimate
+(llm-backends.md §9.2). `remaining_usd` is the cap less settled and reserved
+spend, never below 0.
+`cap_is_default` says the cap is `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`
+because the operator set none for the household. `by_surface` lists only
+surfaces with a call this month, in name order.
+
+`GET /api/admin/ai-usage` (the operator) answers for the instance:
+
+```json
+{
+  "month": "2026-12",
+  "default_cap_usd": 5.0,
+  "households": [
+    {"household_id": 1, "name": "Home", "cap_usd": 5.0, "cap_is_default": true,
+     "settled_usd": 1.2345, "reserved_usd": 0.06, "remaining_usd": 3.7055}
+  ],
+  "eval_usd": 0.42
+}
+```
+
+Every household is listed, and so is any erased household whose spend this
+month remains (its `name` is `null`). `eval_usd` is this month's spend of the
+evaluation commands, which belong to no household.
+
+`PATCH /api/admin/households/{household_id}/ai-cap` (the operator) with
+`{"monthly_ai_cap_usd": 20.0}` sets that household's cap; `null` puts it back
+on the default. The answer is `200` with the household's entry, as in the
+operator's list. A negative cap or an unknown field is a `422`, and a
+household that does not exist a `404`.

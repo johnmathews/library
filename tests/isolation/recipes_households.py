@@ -18,17 +18,23 @@ Two pipeline probes run the worker's side on the pass's role:
 ``household.erasure`` (erasing a third household changes no row or file of
 A's or B's, and keeps its member's membership and token in A).
 
+The AI spend: ``GET /api/household/ai-usage`` shows A's month whatever B and
+the decoy spend, and ``llm.cap`` (a pipeline probe) shows B over its monthly
+cap, with its ledger lock held, neither refusing nor holding up a call of A's.
+
 The household creation, switching and invite-by-token routes are ``SELF``
 (in no household): ``tests/test_households_api.py`` and
 ``tests/test_household_invites.py`` cover them.
 """
 
+import asyncio
 import json
 import secrets
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +46,8 @@ from library.config import get_settings
 from library.households.erase import run_erasure
 from library.households.export import export_path, run_export
 from library.jobs import job_app
+from library.llm import metering
+from library.llm.metering import HouseholdBudgetExhausted, Meter, MeteredClient, Surface
 from library.models import (
     TENANT_TABLES,
     ApiToken,
@@ -47,9 +55,11 @@ from library.models import (
     ExportStatus,
     HouseholdExport,
     HouseholdInvite,
+    LlmSpend,
     User,
 )
 from library.storage import household_root
+from library.tenancy import household_session
 from tests.isolation.corpus import Actor
 from tests.isolation.recipes import (
     UNKNOWN_ID,
@@ -199,6 +209,42 @@ def invites(ctx: ProbeContext) -> Observation:
             reads=_reads(world, "/api/household/invites", f"own-{corpus.a.marker}"),
             seed=_hostile_members_and_invites(world),
             foreign_markers=_markers(world),
+        )
+
+
+def _spend(household_id: int, surface: str, usd: str) -> LlmSpend:
+    """A settled ledger row of ``household_id``'s month."""
+    return LlmSpend(
+        household_id=household_id,
+        surface=surface,
+        model="claude-haiku-4-5",
+        backend="api",
+        status="settled",
+        cost_usd=Decimal(usd),
+    )
+
+
+@recipe("GET /api/household/ai-usage", LISTS)
+def ai_usage(ctx: ProbeContext) -> Observation:
+    """A's month (its own ``chart_draft`` call), unmoved by B's and the decoy's spend.
+
+    The hostile rows are on a surface A never used, so B's spend counted in
+    A's totals, or listed by surface, both show.
+    """
+    world = ctx.world
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_spend(household_id, "amount_backfill", "0.75"))
+
+    with throwaway(world) as own:
+        own.add(_spend(corpus.a.household_id, "chart_draft", "0.01"))
+        return probe_differential(
+            world,
+            reads=_reads(world, "/api/household/ai-usage", "chart_draft"),
+            seed=seed,
+            foreign_markers=[*_markers(world), "amount_backfill"],
         )
 
 
@@ -762,4 +808,106 @@ def household_erasure_job(ctx: ProbeContext) -> Observation:
         detail=f"{report.outcome.value}; left {left or 'nothing'}; other households' rows "
         f"changed {changed or 'none'}; files outside changed {files_changed[:5] or 'none'}; "
         f"the member's token bound to A {token_state}, memberships {memberships}",
+    )
+
+
+# ------------------------------------------------------------- the AI spend cap
+
+
+class _RecordingMessages:
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.calls.append(str(kwargs["model"]))
+        usage = type("Usage", (), {"input_tokens": 10, "output_tokens": 1})()
+        return type("Response", (), {"usage": usage})()
+
+
+class _RecordingClient:
+    """Stands in for the Anthropic client: records each call, calls nothing."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.messages = _RecordingMessages(self.calls)
+
+
+_REQUEST: dict[str, Any] = {
+    "model": "claude-haiku-4-5",
+    "max_tokens": 10,
+    "messages": [{"role": "user", "content": "probe"}],
+}
+
+
+async def _call(household_id: int, *, timeout: float) -> tuple[str, list[str]]:
+    """One metered call billed to ``household_id``: how it went, and the calls the model got."""
+    client = _RecordingClient()
+    try:
+        await asyncio.wait_for(
+            MeteredClient(
+                client, Meter(Surface.EXTRACTION, household_id=household_id)
+            ).messages.create(**_REQUEST),
+            timeout=timeout,
+        )
+    except HouseholdBudgetExhausted as refused:
+        return f"refused at ${refused.spent_usd:.2f} of ${refused.cap_usd:.2f}", client.calls
+    except TimeoutError:
+        return "kept waiting on a ledger lock", client.calls
+    return "called", client.calls
+
+
+@recipe("llm.cap", PIPELINE)
+def llm_cap(ctx: ProbeContext) -> Observation:
+    """B's ledger lock held open, and then B over its monthly AI cap, do not touch A.
+
+    First B reserves a call, as production does, and holds its transaction
+    open: a second call of B's waits for that lock (the control), and A's
+    must not. Then B's month is far over its cap: B's call is refused before
+    the model is called (the control), and A's must still be made. Run on the
+    pass's role, in the app's loop, with no household set.
+    """
+    world = ctx.world
+    corpus = world.corpus
+    a, b = corpus.a.household_id, corpus.b.household_id
+    [(before,)] = world.owner_rows("SELECT coalesce(max(id), 0) FROM llm_spend", {})
+
+    async def while_b_holds_its_lock() -> tuple[str, str, list[str]]:
+        async with household_session(b) as held:
+            await metering.reserve_in(
+                held,
+                Meter(Surface.EXTRACTION),
+                b,
+                model=str(_REQUEST["model"]),
+                backend=metering.LlmBackendName.API,
+                estimate=0.01,
+            )
+            b_second, _ = await _call(b, timeout=1)
+            a_outcome, a_calls = await _call(a, timeout=5)
+            await held.rollback()
+        return b_second, a_outcome, a_calls
+
+    async def b_over_its_cap() -> tuple[str, list[str], str, list[str]]:
+        b_outcome, b_calls = await _call(b, timeout=5)
+        a_outcome, a_calls = await _call(a, timeout=5)
+        return b_outcome, b_calls, a_outcome, a_calls
+
+    with throwaway(world) as scratch:
+        try:
+            b_waited, a_beside_lock, a_lock_calls = world.run_async(while_b_holds_its_lock)
+            scratch.add(_spend(b, "extraction", "99999"))
+            b_capped, b_calls, a_beside_cap, a_cap_calls = world.run_async(b_over_its_cap)
+        finally:
+            world.owner_execute(
+                "DELETE FROM llm_spend WHERE id > %(before)s AND household_id IN (%(a)s, %(b)s)",
+                {"before": before, "a": a, "b": b},
+            )
+    return Observation(
+        control=b_waited.startswith("kept waiting")
+        and b_capped.startswith("refused")
+        and b_calls == [],
+        leak=a_beside_lock != "called"
+        or a_beside_cap != "called"
+        or len(a_lock_calls) + len(a_cap_calls) != 2,
+        detail=f"B's lock held: B's second call {b_waited}, A {a_beside_lock}; B over its cap: "
+        f"B {b_capped} (model calls {b_calls}), A {a_beside_cap}",
     )

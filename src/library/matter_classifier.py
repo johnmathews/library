@@ -25,15 +25,22 @@ commit — the caller (the classification job, W4) owns the transaction.
 """
 
 import logging
+from typing import Any
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
-from library.extraction.apply import todays_spend_usd
 from library.extraction.extractor import estimate_cost_usd
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    MeteredClient,
+    Surface,
+    instance_spend_today_usd,
+    metered_client,
+)
 from library.matters import MatterCount, list_matters
 from library.models import Document, IngestionEvent, Matter, Sender
 from library.tenancy import get_in_household
@@ -97,7 +104,7 @@ async def apply_matter_classification(
     session: AsyncSession,
     document: Document,
     settings: Settings,
-    client: AsyncAnthropic | None = None,
+    client: MeteredClient | None = None,
     *,
     replace: bool = False,
 ) -> None:
@@ -118,8 +125,10 @@ async def apply_matter_classification(
       replace only ever touches auto-assigned memberships, never hand-curated
       ones.
 
-    ``client`` may be injected (tests); when None a client is constructed from
-    ``settings.anthropic_api_key``.
+    ``client`` may be injected (tests); when None a metered client is
+    constructed from ``settings.anthropic_api_key``, billing the household's
+    monthly AI cap as ``matter_classifier``. Over the cap, no call is made and
+    a ``matter_classification_skipped`` event records why (the caller commits).
     """
     if "matters" in set(document.extra.get("user_edited_fields", [])):
         logger.info("matter-classify: document %s has user-edited matters; skipping", document.id)
@@ -131,7 +140,7 @@ async def apply_matter_classification(
         return
 
     try:
-        spend = await todays_spend_usd(session, CLASSIFICATION_EVENT)
+        spend = await instance_spend_today_usd(session, (Surface.MATTER_CLASSIFIER,))
         if spend >= settings.matter_classification_daily_budget_usd:
             logger.info(
                 "matter-classify: daily budget $%.2f reached ($%.4f spent); skipping document %s",
@@ -156,24 +165,24 @@ async def apply_matter_classification(
             f"Offered matters:\n{_vocabulary_block(vocabulary)}"
         )
 
-        owns_client = client is None
-        if client is None:
-            if settings.anthropic_api_key is None:
-                logger.info("matter-classify: no API key; skipping document %s", document.id)
-                return
-            client = AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
-
-        try:
-            response = await client.messages.parse(
+        async def _parse(anthropic: MeteredClient) -> Any:
+            return await anthropic.messages.parse(
                 model=settings.matter_classifier_model,
                 max_tokens=_MAX_OUTPUT_TOKENS,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": user_content}],
                 output_format=MatterClassificationResult,
             )
-        finally:
-            if owns_client:
-                await client.close()
+
+        if client is not None:
+            response = await _parse(client)
+        else:
+            if settings.anthropic_api_key is None:
+                logger.info("matter-classify: no API key; skipping document %s", document.id)
+                return
+            meter = Meter(Surface.MATTER_CLASSIFIER, document_id=document.id)
+            async with metered_client(settings, meter) as owned:
+                response = await _parse(owned)
 
         parsed = response.parsed_output
         if parsed is None:
@@ -181,6 +190,15 @@ async def apply_matter_classification(
                 "matter-classify: no parseable output; leaving document %s unchanged", document.id
             )
             return
+    except HouseholdBudgetExhausted as exc:
+        session.add(
+            IngestionEvent(
+                document_id=document.id,
+                event="matter_classification_skipped",
+                detail=exc.skip_detail(),
+            )
+        )
+        return
     except Exception:
         logger.exception(
             "matter-classify: classification failed; leaving document %s unchanged", document.id
@@ -234,9 +252,8 @@ async def apply_matter_classification(
         "output_tokens": response.usage.output_tokens,
     }
     document.extra = {**document.extra, "matter_classification": provenance}
-    # Record the spend event so ``todays_spend_usd(CLASSIFICATION_EVENT)`` can
-    # accrue the daily budget — the gate above reads these events, so without
-    # this the budget would never accumulate.
+    # The audit event: what was filed and what it cost. The daily budget
+    # reads the AI spend ledger, which the metered call already settled.
     session.add(
         IngestionEvent(
             document_id=document.id,

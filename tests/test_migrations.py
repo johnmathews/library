@@ -1461,6 +1461,7 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
         "household_memberships",
         "api_tokens",
         "oauth_grants",
+        "llm_spend",
     }
     # Tables made after row-level security (0049) carry their own policy.
     assert (
@@ -1475,6 +1476,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
             assert default == "1", table
     for table in ("api_tokens", "oauth_grants"):
         assert by_table[table][:3] == ("YES", "bigint", None)
+    # The AI spend ledger (0057): no foreign key, so its rows outlive an erasure.
+    assert by_table["llm_spend"] == ("YES", "bigint", None, False)
 
 
 # --- A user's recipient per household (0053) ---------------------------------
@@ -1792,3 +1795,145 @@ def test_0056_refuses_an_exports_table_it_did_not_create(admin_database_url: str
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0055",)]
     assert fetch_all(url, _ERASURE_STATE) == [(False, "n")]
+
+
+# --- The AI spend ledger and the monthly cap (0057) ---------------------------
+
+#: ``llm_spend`` as the catalog has it, as ``_EXPORTS_STATE``, with its function and the cap.
+_LEDGER_STATE = """
+SELECT c.relrowsecurity, c.relforcerowsecurity,
+       (SELECT array_agg(p.polname ORDER BY p.polname) FROM pg_policy p WHERE p.polrelid = c.oid),
+       (SELECT array_agg(k.conname ORDER BY k.conname) FROM pg_constraint k
+        WHERE k.conrelid = c.oid),
+       (SELECT pg_get_userbyid(f.proowner) || ' ' || CAST(f.prosecdef AS text)
+        FROM pg_proc f WHERE f.oid = to_regprocedure('public.llm_spend_today(text[])')),
+       EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'households' AND column_name = 'monthly_ai_cap_usd')
+FROM pg_class c WHERE c.oid = to_regclass('public.llm_spend')
+"""
+
+#: Spend from before the ledger, at 0056: this month's and last month's.
+_SPEND_AT_0056: tuple[str, ...] = (
+    "INSERT INTO users (id, username, password_hash, display_name) "
+    "VALUES (901, 'probe-spender', 'x', '')",
+    "INSERT INTO documents (id, sha256, mime_type, source) "
+    "VALUES (911, 'probe-spend-sha', 'application/pdf', 'upload')",
+    "INSERT INTO ingestion_events (document_id, event, detail) VALUES "
+    "(911, 'extraction_completed', "
+    """'{"cost_usd": 0.25, "model": "claude-haiku-4-5", "input_tokens": 900, """
+    """"output_tokens": 80}'),"""
+    " (911, 'markdown_completed', '{\"cost_usd\": 0.5}'),"
+    " (911, 'received', '{}'),"
+    " (911, 'extraction_skipped', '{\"reason\": \"budget\"}')",
+    "INSERT INTO ingestion_events (document_id, event, detail, created_at) VALUES "
+    "(911, 'extraction_completed', '{\"cost_usd\": 9.0}', now() - interval '40 days')",
+    "INSERT INTO held_emails (id, verdict, imap_folder, trace) VALUES (912, 'llm_hold', 'INBOX', "
+    """'{"label_usage": {"cost_usd": 0.01, "model": "claude-haiku-4-5"}}')""",
+    "INSERT INTO ask_threads (id, user_id, title) VALUES (913, 901, 't')",
+    "INSERT INTO ask_turns (id, thread_id, query, answer, model, input_tokens, output_tokens, "
+    "cost_usd, backend) VALUES "
+    "(914, 913, 'q', 'a', 'claude-sonnet-4-6', 100, 10, 0.02, 'subscription'), "
+    "(915, 913, 'q', 'a', 'claude-sonnet-4-6', 100, 10, 0.0, 'api')",
+)
+
+#: What 0057 copies into the ledger, in a stable order.
+_BACKFILLED = """
+SELECT household_id, user_id, document_id, surface, model, backend, status,
+       CAST(cost_usd AS text), backfilled
+FROM llm_spend ORDER BY surface, cost_usd
+"""
+
+
+def test_0057_round_trip_adds_and_removes_the_ledger(admin_database_url: str) -> None:
+    """0057 -> 0056 -> 0057, twice. The upgrade adds the ledger forced under the
+    household policy, its daily-sum function owned by the system role, and the
+    household cap; the downgrade removes all three."""
+    url = create_database(admin_database_url, "library_ledger_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    assert fetch_all(url, _LEDGER_STATE) == []
+
+    table = [
+        (
+            True,
+            True,
+            ["household_isolation"],
+            [
+                "ck_llm_spend_backend",
+                "ck_llm_spend_household",
+                "ck_llm_spend_status",
+                "fk_llm_spend_document_id_documents",
+                "fk_llm_spend_user_id_users",
+                "pk_llm_spend",
+            ],
+            f"{SYSTEM_ROLE} true",
+            True,
+        )
+    ]
+    for _ in range(2):
+        command.upgrade(config, "0057")
+        assert fetch_all(url, _LEDGER_STATE) == table
+        privileges = fetch_all(
+            url,
+            "SELECT has_table_privilege(:role, 'llm_spend', 'SELECT, INSERT, UPDATE'), "
+            "has_function_privilege(:role, 'public.llm_spend_today(text[])', 'EXECUTE'), "
+            "has_function_privilege('public', 'public.llm_spend_today(text[])', 'EXECUTE')",
+            role=APP_ROLE,
+        )
+        assert privileges == [(True, True, False)]
+        command.downgrade(config, "0056")
+        assert fetch_all(url, _LEDGER_STATE) == []
+        assert fetch_all(url, "SELECT to_regprocedure('public.llm_spend_today(text[])')") == [
+            (None,)
+        ]
+
+
+def test_0057_backfills_this_months_spend(admin_database_url: str) -> None:
+    """The month's costs from before the ledger become settled, backfilled rows;
+    last month's, events without a cost and a zero-cost turn do not."""
+    url = create_database(admin_database_url, "library_ledger_backfill")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    asyncio.run(_execute(url, list(_SPEND_AT_0056)))
+
+    command.upgrade(config, "0057")
+
+    assert fetch_all(url, _BACKFILLED) == [
+        (1, 901, None, "ask", "claude-sonnet-4-6", "subscription", "settled", "0.020000", True),
+        (1, None, None, "email_label", "claude-haiku-4-5", "api", "settled", "0.010000", True),
+        (1, None, 911, "extraction", "claude-haiku-4-5", "api", "settled", "0.250000", True),
+        (1, None, 911, "markdown", "unknown", "api", "settled", "0.500000", True),
+    ]
+    assert fetch_all(
+        url, "SELECT input_tokens, output_tokens FROM llm_spend WHERE surface = 'extraction'"
+    ) == [(900, 80)]
+
+
+def test_0057_refuses_a_ledger_it_did_not_create(admin_database_url: str) -> None:
+    """A table, or a function, of that name already there may be anyone's: the
+    upgrade refuses, names it, and changes nothing."""
+    url = create_database(admin_database_url, "library_ledger_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0056")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "CREATE TABLE llm_spend (id bigint)",
+                "CREATE FUNCTION public.llm_spend_today(text[]) RETURNS numeric "
+                "LANGUAGE sql AS 'SELECT 0'",
+            ],
+        )
+    )
+
+    with pytest.raises(RuntimeError) as refused:
+        command.upgrade(config, "0057")
+
+    assert "the table llm_spend already exists" in str(refused.value)
+    assert r"public.llm_spend_today(text[]) already exists" in str(refused.value)
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0056",)]
+    assert fetch_all(
+        url,
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_name = 'households' AND column_name = 'monthly_ai_cap_usd'",
+    ) == [(0,)]

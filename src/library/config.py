@@ -152,6 +152,11 @@ class Settings(BaseSettings):
     # scanned letters ~2700 and contracts ~10000 must stay on text.
     extraction_vision_min_chars_per_page: int = 800
     extraction_daily_budget_usd: float = 5.0
+    # Each household's AI spend cap per calendar month (UTC), for a household
+    # whose ``households.monthly_ai_cap_usd`` is NULL. Every model call counts
+    # against it, on either backend (docs/llm-backends.md §9.3). This is the
+    # one place the default is set.
+    household_monthly_ai_cap_usd: float = 5.0
     extraction_validation_ocr_floor: float = 50.0
     extraction_judge_model: str = "claude-sonnet-4-6"
     extraction_judge_inline: bool = False  # reserved; judge is batch-only this phase
