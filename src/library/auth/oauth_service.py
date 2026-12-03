@@ -17,6 +17,14 @@ request, and every function here takes that cookie's value as ``binding``. A
 missing or different binding reads exactly like an unknown request, so a
 consent link forwarded to someone else — who is signed in, but whose browser
 never followed ``/authorize`` — cannot be approved by them (consent phishing).
+
+A connection is **tied to one household** (``oauth_grants.household_id``),
+chosen when the user approves: their only household, or the one they pick
+when they belong to several. Every token issued under the grant works in that
+household alone (``oauth_provider.load_access_token`` puts it in the claims).
+Approving the same client again for another household moves the grant there
+and revokes the tokens it issued before, so a connection never reads one
+household today and another tomorrow without a new consent.
 """
 
 import secrets
@@ -31,6 +39,8 @@ from sqlalchemy.orm import joinedload
 
 from library.auth.service import sha256_hex
 from library.models import (
+    Household,
+    HouseholdMembership,
     OAuthAuthorizationCode,
     OAuthAuthorizationRequest,
     OAuthClient,
@@ -126,6 +136,105 @@ class AuthorizationRequestExpired(AuthorizationRequestError):
     """Known but older than ``AUTHORIZATION_REQUEST_TTL``; the client must restart."""
 
 
+class ConsentHouseholdError(AuthorizationRequestError):
+    """The approval names no household the app can be connected to.
+
+    Raised before the request is consumed, so it stays pending and the
+    consent page can ask again. ``str(error)`` is the user-facing reason.
+    """
+
+
+class NotAMemberOfHousehold(ConsentHouseholdError):
+    """The household chosen is not one of the approving user's."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "You can't connect this app to that household: your account is not a member "
+            "of it. Choose one of your own households and approve again."
+        )
+
+
+class NoHouseholdToConnect(ConsentHouseholdError):
+    """The approving user belongs to no household at all."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "You can't connect this app: your account is not a member of any household, so "
+            "there is no library for it to use. Ask whoever runs this Library to add you to "
+            "a household."
+        )
+
+
+class HouseholdChoiceRequired(ConsentHouseholdError):
+    """The approving user belongs to several households and chose none."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Choose which household to connect this app to: your account belongs to "
+            "several, and an app works in one of them."
+        )
+
+
+@dataclass(frozen=True)
+class HouseholdChoiceInfo:
+    """A household the user can connect an app to, as the consent page lists it."""
+
+    id: int
+    name: str
+
+
+async def consent_households(session: AsyncSession, user: User) -> list[HouseholdChoiceInfo]:
+    """The households ``user`` belongs to, in id order: what an app can be tied to."""
+    rows = (
+        await session.execute(
+            select(Household.id, Household.name)
+            .join(HouseholdMembership, HouseholdMembership.household_id == Household.id)
+            .where(HouseholdMembership.user_id == user.id)
+            .order_by(Household.id)
+        )
+    ).all()
+    return [HouseholdChoiceInfo(id=household_id, name=name) for household_id, name in rows]
+
+
+async def _consent_household(session: AsyncSession, user: User, chosen: int | None) -> int:
+    """The household an approval by ``user`` ties the app to; raises when there is none.
+
+    ``chosen`` must be one of the user's households. Without it, the user's
+    only household; with none or several, a :class:`ConsentHouseholdError`.
+    """
+    members = set(
+        (
+            await session.execute(
+                select(HouseholdMembership.household_id).where(
+                    HouseholdMembership.user_id == user.id
+                )
+            )
+        ).scalars()
+    )
+    if chosen is not None:
+        if chosen not in members:
+            raise NotAMemberOfHousehold()
+        return chosen
+    if len(members) == 1:
+        (only,) = members
+        return only
+    if not members:
+        raise NoHouseholdToConnect()
+    raise HouseholdChoiceRequired()
+
+
+async def _revoke_issued(session: AsyncSession, grant_id: int) -> None:
+    """Revoke every live token and unredeemed code of a grant (caller commits)."""
+    await session.execute(
+        update(OAuthToken)
+        .where(OAuthToken.grant_id == grant_id, OAuthToken.revoked_at.is_(None))
+        .values(revoked_at=now())
+    )
+    await session.execute(
+        delete(OAuthAuthorizationCode).where(OAuthAuthorizationCode.grant_id == grant_id)
+    )
+
+
 @dataclass(frozen=True)
 class AuthorizationRequestInfo:
     """What the consent page shows about a pending authorization request."""
@@ -210,25 +319,51 @@ async def get_authorization_request(
 
 
 async def approve_authorization_request(
-    session: AsyncSession, *, user: User, request_id: str, binding: str | None, issuer: str
+    session: AsyncSession,
+    *,
+    user: User,
+    request_id: str,
+    binding: str | None,
+    issuer: str,
+    household_id: int | None = None,
 ) -> str:
     """Approve as ``user``: mint a single-use code and return the client redirect.
 
     Creates the user-and-client grant (or reuses a live one; a revoked one is
-    replaced, so tokens from before the revocation stay dead). The request is
-    consumed atomically (one DELETE … RETURNING), so concurrent approvals of
-    one request mint one code. The returned URL is the client's redirect_uri with ``code``,
-    ``state`` (when the client sent one) and ``iss`` (RFC 9207) appended.
+    replaced, so tokens from before the revocation stay dead), tied to
+    ``household_id``, or to the user's only household when it is ``None``.
+    A live grant tied to another household is moved to this one, and the
+    tokens and codes it issued before are revoked; one tied to the same
+    household, or to none yet, keeps them. The request is consumed
+    atomically (one DELETE … RETURNING), so concurrent approvals of one
+    request mint one code. The returned URL is the client's redirect_uri with
+    ``code``, ``state`` (when the client sent one) and ``iss`` (RFC 9207)
+    appended.
 
     Raises ``AuthorizationRequestNotFound`` (also for a ``binding`` that is
-    not this request's cookie) / ``AuthorizationRequestExpired``.
+    not this request's cookie) / ``AuthorizationRequestExpired``, and a
+    :class:`ConsentHouseholdError` when there is no household to tie the app
+    to. That one is raised before the request is consumed, so it stays
+    pending for another try.
     """
+    loaded = await _load_request(session, request_id, binding)
+    if loaded is None:
+        await session.rollback()
+        raise AuthorizationRequestNotFound(request_id)
+    chosen: int | None = None
+    # An expired request is answered as expired whatever the household.
+    if loaded[0].expires_at > now():
+        try:
+            chosen = await _consent_household(session, user, household_id)
+        except ConsentHouseholdError:
+            await session.rollback()
+            raise
     consumed = await _consume_request(session, request_id, binding)
     if consumed is None:
         await session.rollback()
         raise AuthorizationRequestNotFound(request_id)
     client_id, params, expires_at = consumed
-    if expires_at <= now():
+    if expires_at <= now() or chosen is None:
         await session.commit()  # the request stays consumed
         raise AuthorizationRequestExpired(request_id)
 
@@ -244,9 +379,14 @@ async def approve_authorization_request(
         await session.flush()
         grant = None
     if grant is None:
-        grant = OAuthGrant(user_id=user.id, client_id=client_id)
+        grant = OAuthGrant(user_id=user.id, client_id=client_id, household_id=chosen)
         session.add(grant)
         await session.flush()
+    elif grant.household_id != chosen:
+        if grant.household_id is not None:
+            # Moved to another household: what it issued for the old one dies.
+            await _revoke_issued(session, grant.id)
+        grant.household_id = chosen
 
     code = new_secret()
     session.add(
@@ -297,6 +437,7 @@ class GrantInfo:
     client_name: str | None
     created_at: datetime
     last_used_at: datetime | None
+    household_id: int | None
 
 
 async def list_grants(session: AsyncSession, user: User) -> list[GrantInfo]:
@@ -320,6 +461,7 @@ async def list_grants(session: AsyncSession, user: User) -> list[GrantInfo]:
             client_name=grant.client.client_name,
             created_at=grant.created_at,
             last_used_at=grant.last_used_at,
+            household_id=grant.household_id,
         )
         for grant in grants
     ]
@@ -342,15 +484,7 @@ async def revoke_grant(session: AsyncSession, user: User, grant_id: int) -> bool
     ).scalar_one_or_none()
     if grant is None:
         return False
-    moment = now()
-    grant.revoked_at = moment
-    await session.execute(
-        update(OAuthToken)
-        .where(OAuthToken.grant_id == grant.id, OAuthToken.revoked_at.is_(None))
-        .values(revoked_at=moment)
-    )
-    await session.execute(
-        delete(OAuthAuthorizationCode).where(OAuthAuthorizationCode.grant_id == grant.id)
-    )
+    grant.revoked_at = now()
+    await _revoke_issued(session, grant.id)
     await session.commit()
     return True

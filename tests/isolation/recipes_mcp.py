@@ -4,7 +4,9 @@ A tool is called the way a client calls it: a stateless JSON-RPC
 ``tools/call`` POSTed to ``/mcp/`` through the isolation app, whose lifespan
 (and so the MCP session manager) is already running, with the actor's bearer
 token. A is bound to A by being a member of A alone; M is a member of both,
-with a token bound to A, so each probe as M checks the binding holds.
+with a token bound to A, so each probe as M checks the binding holds. Each
+probe as M runs twice: with M's API token, and with M's OAuth access token,
+whose connection is tied to A (``m_oauth``).
 
 A tool's answer is read as a :class:`~tests.isolation.recipes.Reply`: ``200``
 and what the client sees (the result, with any base64 file content decoded)
@@ -66,6 +68,7 @@ from tests.isolation.recipes import (
     WriteCase,
     combine,
     foreign_markers,
+    mcp_working_in_a,
     probe_by_id,
     probe_create,
     probe_differential,
@@ -73,7 +76,6 @@ from tests.isolation.recipes import (
     recipe,
     throwaway,
     token,
-    working_in_a,
 )
 from tests.isolation.recipes_documents import document_state, throwaway_document
 from tests.isolation.recipes_money import hostile_money
@@ -172,7 +174,7 @@ def _by_id(
                 foreign_markers=foreign_markers(corpus),
                 unknown_id=corpus.unknown_document_id,
             )
-            for name, actor in working_in_a(corpus).items()
+            for name, actor in mcp_working_in_a(corpus).items()
         }
     )
 
@@ -232,7 +234,7 @@ def _writes(ctx: ProbeContext, act: Callable[[Actor, Any], Reply]) -> Observatio
                 scratch.one(throwaway_document(corpus.a.household_id, f"mcp {name}")),
                 foreign,
             )
-            for name, actor in working_in_a(corpus).items()
+            for name, actor in mcp_working_in_a(corpus).items()
         }
         return probe_write(
             cases,
@@ -306,7 +308,10 @@ def create_note(ctx: ProbeContext) -> Observation:
             return reply, note_id
 
         return probe_create(
-            {name: (actor, corpus.a.household_id) for name, actor in working_in_a(corpus).items()},
+            {
+                name: (actor, corpus.a.household_id)
+                for name, actor in mcp_working_in_a(corpus).items()
+            },
             create=create,
             household_of=world.household_of("documents"),
         )
@@ -377,7 +382,7 @@ def ingest_document(ctx: ProbeContext) -> Observation:
             document.sha256 = stored.sha256
             return content, scratch.one(document)
 
-        for name, actor in working_in_a(corpus).items():
+        for name, actor in mcp_working_in_a(corpus).items():
             fresh, fresh_id, fresh_duplicate = _ingest(
                 world, actor, f"Fresh ingest {secrets.token_hex(8)}\n".encode(), scratch
             )
@@ -427,7 +432,7 @@ def _differential(
         world,
         reads={
             f"{actor_name} {read_name}": (lambda read=read, actor=actor: read(actor), own_marker)
-            for actor_name, actor in working_in_a(corpus).items()
+            for actor_name, actor in mcp_working_in_a(corpus).items()
             for read_name, (read, own_marker) in reads.items()
         },
         seed=seed,
@@ -687,7 +692,7 @@ def money_query(ctx: ProbeContext) -> Observation:
         "list": (query("list"), corpus.a.marker),
     }
     observations = {"differential": _differential(ctx, reads, hostile_money(world))}
-    for actor_name, actor in working_in_a(corpus).items():
+    for actor_name, actor in mcp_working_in_a(corpus).items():
         observations[f"{actor_name} total"] = _own_total(query("sum_amount")(actor))
         for read_name, (read, _) in reads.items():
             seen = _cited_households(world, read(actor))

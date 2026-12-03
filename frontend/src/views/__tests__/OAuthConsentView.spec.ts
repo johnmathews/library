@@ -22,6 +22,7 @@ const REQUEST = {
   scopes: ['library'],
   expires_at: '2026-11-04T19:10:00Z',
   expired: false,
+  households: [{ id: 1, name: 'Home' }],
 }
 
 const NOT_FOUND_DETAIL =
@@ -282,6 +283,103 @@ describe('OAuthConsentView', () => {
     await w.find('[data-testid="consent-retry"]').trigger('click')
     await flushPromises()
     expect(approveBtn(w).exists()).toBe(true)
+  })
+
+  describe('households', () => {
+    const SEVERAL = {
+      ...REQUEST,
+      households: [
+        { id: 1, name: 'Home' },
+        { id: 2, name: 'Parents' },
+      ],
+    }
+    const approveBody = (): unknown => {
+      const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/approve'))!
+      return init.body === undefined ? undefined : JSON.parse(init.body as string)
+    }
+
+    it('names the only household, reads only it, and approves without a choice', async () => {
+      stubApi({
+        'GET /api/oauth/requests/req-1': () => jsonResponse(REQUEST),
+        'POST /api/oauth/requests/req-1/approve': () => jsonResponse({ redirect_to: APPROVED }),
+      })
+      const w = await mountAt()
+
+      expect(w.find('[data-testid="consent-household"]').text()).toBe('Home')
+      expect(w.find('[data-testid="consent-household-choice"]').exists()).toBe(false)
+      expect(w.find('[data-testid="consent-access"]').text()).toMatch(/every document in Home/)
+
+      await approveBtn(w).trigger('click')
+      await flushPromises()
+      expect(approveBody()).toBeUndefined()
+      expect(assign).toHaveBeenCalledExactlyOnceWith(APPROVED)
+    })
+
+    it('with several, nothing is preselected and Approve asks for a choice first', async () => {
+      stubApi({ 'GET /api/oauth/requests/req-1': () => jsonResponse(SEVERAL) })
+      const w = await mountAt()
+
+      const radios = w.findAll<HTMLInputElement>('[data-testid="consent-household-choice"] input[type="radio"]')
+      expect(radios.map((radio) => radio.element.checked)).toEqual([false, false])
+      expect(w.find('[data-testid="consent-household-choice"]').text()).toContain('Parents')
+
+      await approveBtn(w).trigger('click')
+      await flushPromises()
+
+      expect(calls('POST /api/oauth/requests/req-1/approve')).toBe(0)
+      expect(w.find('[data-testid="consent-household-choice"]').text()).toContain(
+        'Choose the household to connect it to.',
+      )
+      expect(assign).not.toHaveBeenCalled()
+    })
+
+    it('with several, approving sends the household chosen', async () => {
+      stubApi({
+        'GET /api/oauth/requests/req-1': () => jsonResponse(SEVERAL),
+        'POST /api/oauth/requests/req-1/approve': () => jsonResponse({ redirect_to: APPROVED }),
+      })
+      const w = await mountAt()
+
+      await w.findAll('[data-testid="consent-household-choice"] input[type="radio"]')[1]!.setValue(true)
+      await approveBtn(w).trigger('click')
+      await flushPromises()
+
+      expect(approveBody()).toEqual({ household_id: 2 })
+      expect(assign).toHaveBeenCalledExactlyOnceWith(APPROVED)
+    })
+
+    it('shows why the API refused the household and keeps the request answerable', async () => {
+      const refusal =
+        "You can't connect this app to that household: your account is not a member of it. " +
+        'Choose one of your own households and approve again.'
+      stubApi({
+        'GET /api/oauth/requests/req-1': () => jsonResponse(SEVERAL),
+        'POST /api/oauth/requests/req-1/approve': () => jsonResponse({ detail: refusal }, 403),
+      })
+      const w = await mountAt()
+
+      await w.findAll('[data-testid="consent-household-choice"] input[type="radio"]')[0]!.setValue(true)
+      await approveBtn(w).trigger('click')
+      await flushPromises()
+
+      expect(w.find('[data-testid="consent-submit-error"]').text()).toContain(refusal)
+      expect(approveBtn(w).attributes('disabled')).toBeUndefined()
+      expect(assign).not.toHaveBeenCalled()
+    })
+
+    it('with no household, says why and offers only Deny', async () => {
+      stubApi({
+        'GET /api/oauth/requests/req-1': () => jsonResponse({ ...REQUEST, households: [] }),
+      })
+      const w = await mountAt()
+
+      expect(w.find('[data-testid="consent-no-household"]').text()).toMatch(
+        /not a member of any household/,
+      )
+      expect(approveBtn(w).exists()).toBe(false)
+      expect(denyBtn(w).exists()).toBe(true)
+      expect(w.find('[data-testid="consent-access"]').exists()).toBe(false)
+    })
   })
 
   it('"Not you?" signs out and returns to login with the consent URL as the redirect', async () => {

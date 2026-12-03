@@ -13,10 +13,15 @@
  * `/login?redirect=…` and back with the query intact. Renders without the app
  * shell (like `/login`) because it is a stop on the way back to another app.
  * The API contract is docs/api.md §1.9.4.
+ *
+ * An app works in one household. With one, the page names it and approving
+ * sends no choice. With several, the user picks one (nothing is preselected)
+ * and approving sends it. With none, there is nothing to approve: the page
+ * says why and offers only Deny.
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AppBanner, AppButton, AppErrorSummary } from '@/components/app'
+import { AppBanner, AppButton, AppErrorSummary, AppRadios } from '@/components/app'
 import AppLogo from '@/components/layout/AppLogo.vue'
 import { ApiError } from '@/api/client'
 import {
@@ -46,6 +51,22 @@ const submitting = ref(false)
 const submitError = ref<string | null>(null)
 
 const START_AGAIN = 'Start connecting again from the app that sent you here.'
+
+/** The household picked in the radios, as a string id; '' until one is picked. */
+const chosenHousehold = ref('')
+/** Shown on the radios when Approve is pressed with none picked. */
+const choiceError = ref('')
+
+const households = computed(() => request.value?.households ?? [])
+const onlyHousehold = computed(() => (households.value.length === 1 ? households.value[0] : null))
+const choosing = computed(() => households.value.length > 1)
+const householdItems = computed(() =>
+  households.value.map((household) => ({ value: String(household.id), text: household.name })),
+)
+/** Where the access list says the app reads. */
+const accessScope = computed(() =>
+  onlyHousehold.value ? onlyHousehold.value.name : 'the household you choose',
+)
 
 /** The app's registered name, or the host it redirects to when it gave none. */
 const appName = computed(() => request.value?.client_name || request.value?.redirect_host || 'The app')
@@ -106,11 +127,25 @@ async function answer(send: (id: string) => Promise<OAuthRedirect>): Promise<voi
     submitting.value = false
     if (error instanceof ApiError && error.status === 410) state.value = 'expired'
     else if (error instanceof ApiError && error.status === 404) showNotFound(error.detail)
+    // No household to connect to: the API says why, and the request stays pending.
+    else if (error instanceof ApiError && (error.status === 403 || error.status === 422) && error.detail)
+      submitError.value = error.detail
     else submitError.value = 'Sorry, there is a problem with the service. Try again.'
   }
 }
 
-const approve = (): Promise<void> => answer(approveAuthorizationRequest)
+const CHOOSE_A_HOUSEHOLD = 'Choose the household to connect it to.'
+
+function approve(): Promise<void> {
+  if (!choosing.value) return answer((id) => approveAuthorizationRequest(id))
+  if (!chosenHousehold.value) {
+    choiceError.value = CHOOSE_A_HOUSEHOLD
+    return Promise.resolve()
+  }
+  choiceError.value = ''
+  const householdId = Number(chosenHousehold.value)
+  return answer((id) => approveAuthorizationRequest(id, householdId))
+}
 const deny = (): Promise<void> => answer(denyAuthorizationRequest)
 
 /** Sign out and come back here as someone else; the request stays pending. */
@@ -241,11 +276,26 @@ const headingClass = 'text-2xl font-[650] text-ink'
             </dd>
           </div>
 
-          <div id="oauth-consent-access">
+          <div v-if="!choosing" id="oauth-consent-household">
+            <dt :class="labelClass">Household</dt>
+            <dd class="mt-1">
+              <span
+                v-if="onlyHousehold"
+                class="block text-base font-medium text-ink"
+                data-testid="consent-household"
+              >{{ onlyHousehold.name }}</span>
+              <span v-else :class="bodyClass" class="block" data-testid="consent-no-household">
+                Your account is not a member of any household, so there is no library for
+                {{ appName }} to use. Ask whoever runs this Library to add you to a household.
+              </span>
+            </dd>
+          </div>
+
+          <div v-if="households.length" id="oauth-consent-access">
             <dt :class="labelClass">{{ appName }} will be able to</dt>
             <dd class="mt-2" data-testid="consent-access">
               <ul class="list-disc space-y-1 pl-5 text-sm text-ink">
-                <li>Search and read every document in the Library, including ones others added</li>
+                <li>Search and read every document in {{ accessScope }}, including ones others added</li>
                 <li>Download document files</li>
                 <li>Add new documents</li>
                 <li>Change document details and add comments</li>
@@ -257,6 +307,18 @@ const headingClass = 'text-2xl font-[650] text-ink'
             </dd>
           </div>
         </dl>
+
+        <AppRadios
+          v-if="choosing"
+          id="oauth-consent-household-choice"
+          v-model="chosenHousehold"
+          class="mt-6"
+          legend="Connect it to"
+          hint="It works in one household. To use another, connect it again later."
+          :items="householdItems"
+          :error-message="choiceError || undefined"
+          data-testid="consent-household-choice"
+        />
 
         <AppErrorSummary
           v-if="submitError"
@@ -276,6 +338,7 @@ const headingClass = 'text-2xl font-[650] text-ink'
             Deny
           </AppButton>
           <AppButton
+            v-if="households.length"
             type="button"
             :disabled="submitting"
             data-testid="consent-approve"

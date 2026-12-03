@@ -41,15 +41,17 @@ NO_HOUSEHOLD = (
     "so there is no library to work in. Ask whoever runs this Library to add you to a "
     "household."
 )
+#: The two refusals of a static token; OAuth connections have their own
+#: (tests/test_mcp_oauth.py), which say to reconnect instead.
 SEVERAL_HOUSEHOLDS = (
-    "Library could not run this tool: your account belongs to several households and "
-    "this connection is not tied to one of them, so Library cannot tell which household "
-    "to work in. A connection cannot choose a household yet; ask whoever runs this "
-    "Library for help."
+    "Library could not run this tool: this API token is not tied to a household and your "
+    "account belongs to several, so Library cannot tell which one to work in. Create a new "
+    "API token in Library while working in the household you want, and connect with it."
 )
 LEFT_HOUSEHOLD = (
-    "Library could not run this tool: this connection was set up for a household your "
-    "account is no longer a member of. Create a new API token and connect with it."
+    "Library could not run this tool: this API token was created for a household your "
+    "account is no longer a member of. Create a new API token in Library while working in "
+    "a household you belong to, and connect with it."
 )
 
 

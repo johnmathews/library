@@ -1,7 +1,7 @@
 # Money facts and payment identity
 
-**Status:** active. **Last updated:** 2026-12-03 (§4, new §4.4: the money views answer for one household, filtering every table they read and matching `household_id` on every join (migration 0051), with no rows when none is set; the money routes and `sum_amount` filter by household too; the cost of the change; §7, §8: another household's document is a 404 to the payment routes, and the duplicates are the household's). Earlier, 2026-11-07, §5.2: the twin order lives in the view only, as `spend_facts.twin_rank` (migration 0042). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §4's intro, §4.4, and the payment-route rows of §7 and §8. Read migration 0051 against 0034 and 0042, `money/payments.py`, `api/payments.py` and `structured_query.sum_amount`; ran `tests/test_money_households.py` (red before the migration and code on the system role and the owner, green after, on the app role, the system role and the owner), the 0051 round trip in `tests/test_migrations.py`, both isolation passes and the full backend suite; measured the canonical sum and `sum_amount` with EXPLAIN ANALYZE before and after, JIT on and off. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
@@ -323,7 +323,9 @@ merge and split routes look up both documents in the caller's household, so
 another household's document gets the same 404 as an unknown id, and an
 override is written in the caller's household. `sum_amount` filters its
 documents by household too, so its coverage counts only the household's
-documents.
+documents, and so do the other two answers of `structured_query`,
+`distinct_senders` and `list`, behind MCP's `money_query` and Ask's
+`query_documents`: their rows and coverage are the household's alone.
 
 Two households may hold the same documents: the same sender name, amount,
 date and reference on an invoice and its receipt. Each pair is one payment of

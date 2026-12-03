@@ -209,16 +209,24 @@ class Connected:
 
 
 async def connect(
-    machine: httpx.AsyncClient, browser: httpx.AsyncClient, *, scope: str | None = None
+    machine: httpx.AsyncClient,
+    browser: httpx.AsyncClient,
+    *,
+    scope: str | None = None,
+    household_id: int | None = None,
+    client_id: str | None = None,
 ) -> Connected:
     """The whole flow by hand: register → authorize → approve → token.
 
-    ``browser`` must already be signed in as the approving user.
+    ``browser`` must already be signed in as the approving user. With
+    ``household_id`` the approval chooses that household; with ``client_id``
+    an already registered client connects again.
     """
-    client_id = await register(machine)
+    client_id = client_id or await register(machine)
     verifier, challenge = pkce_pair()
     request_id = await start_authorization(browser, client_id, challenge, scope=scope)
-    approved = await browser.post(f"/api/oauth/requests/{request_id}/approve")
+    body = None if household_id is None else {"household_id": household_id}
+    approved = await browser.post(f"/api/oauth/requests/{request_id}/approve", json=body)
     assert approved.status_code == 200, approved.text
     code = query_of(approved.json()["redirect_to"])["code"]
     tokens = await exchange_code(machine, client_id, code, verifier)
@@ -439,19 +447,21 @@ async def test_static_token_claims_name_their_kind(
     oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser
 ) -> None:
     """Static tokens say ``auth: api_token`` (OAuth ones say ``oauth``),
-    name the household they were issued for (none here), and hold the one
-    scope, which no route requires."""
+    name the household they are tied to, and hold the one scope, which no
+    route requires."""
     from library.mcp_server import LibraryTokenVerifier
 
     raw, _ = await _insert_token(api_database_url, auth_user.id, "claims")
     async with running(oauth_app, api_database_url):
         token = await LibraryTokenVerifier().verify_token(raw)
     assert token is not None
+    # Made with no household, as before tokens named one: tied to the user's
+    # only household by this first use.
     assert token.claims == {
         "user_id": auth_user.id,
         "username": auth_user.username,
         "auth": "api_token",
-        "household_id": None,
+        "household_id": 1,
     }
     assert token.scopes == ["library"]
 
@@ -722,6 +732,334 @@ async def test_other_users_grant_not_deletable(
     assert stranger_delete.json() == unknown_delete.json()  # says nothing about whose
     tool_ok(still_works)
     assert [grant["id"] for grant in owner_list.json()] == [grant_id]
+
+
+# ---------------------------------------------------------------- households
+
+#: The tool errors of an OAuth connection with no household to use. Static
+#: tokens have their own (tests/test_mcp_households.py).
+OAUTH_LEFT_HOUSEHOLD: str = (
+    "Library could not run this tool: this connection was set up for a household your "
+    "account is no longer a member of. Disconnect Library in this app and connect it "
+    "again, then choose one of your households on Library's consent page."
+)
+OAUTH_SEVERAL_HOUSEHOLDS: str = (
+    "Library could not run this tool: this connection is not tied to a household and your "
+    "account belongs to several, so Library cannot tell which one to work in. Disconnect "
+    "Library in this app and connect it again, then choose a household on Library's "
+    "consent page."
+)
+CHOOSE_A_HOUSEHOLD: str = (
+    "Choose which household to connect this app to: your account belongs to several, "
+    "and an app works in one of them."
+)
+NOT_YOUR_HOUSEHOLD: str = (
+    "You can't connect this app to that household: your account is not a member of it. "
+    "Choose one of your own households and approve again."
+)
+NO_HOUSEHOLD_TO_CONNECT: str = (
+    "You can't connect this app: your account is not a member of any household, so there "
+    "is no library for it to use. Ask whoever runs this Library to add you to a household."
+)
+
+
+def tool_error(response: httpx.Response) -> str:
+    """The text of the tool error the server answered ``response`` with."""
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["isError"] is True, result
+    message: str = result["content"][0]["text"]
+    return message
+
+
+async def _sql(database_url: str, statement: str, **params: object) -> list[tuple[object, ...]]:
+    """One statement as the owner, committed; its rows when it returns any."""
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            result = await connection.execute(text(statement), params)
+            return [tuple(row) for row in result.all()] if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+async def _join(database_url: str, user: AuthUser, household_id: int) -> None:
+    await _sql(
+        database_url,
+        "INSERT INTO household_memberships (household_id, user_id, role) VALUES (:h, :u, 'member')",
+        h=household_id,
+        u=user.id,
+    )
+
+
+async def _grant_households(database_url: str, user: AuthUser) -> list[object]:
+    rows = await _sql(
+        database_url, "SELECT household_id FROM oauth_grants WHERE user_id = :u", u=user.id
+    )
+    return [row[0] for row in rows]
+
+
+async def _note_household(
+    machine: httpx.AsyncClient, database_url: str, access_token: str
+) -> object:
+    """Create a note over MCP with ``access_token``; the household it landed in."""
+    note = tool_ok(
+        await call_tool(
+            machine,
+            access_token,
+            "create_note",
+            {"title": "Where am I", "body_markdown": "Written over OAuth."},
+        )
+    )
+    [(household_id,)] = await _sql(
+        database_url, "SELECT household_id FROM documents WHERE id = :id", id=note["id"]
+    )
+    return household_id
+
+
+async def test_consent_names_the_only_household_and_ties_the_connection_to_it(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser
+) -> None:
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        client_id = await register(machine)
+        _, challenge = pkce_pair()
+        request_id = await start_authorization(browser, client_id, challenge)
+        shown = (await browser.get(f"/api/oauth/requests/{request_id}")).json()
+
+        connected = await connect(machine, browser, client_id=client_id)
+        landed = await _note_household(machine, api_database_url, connected.access_token)
+        grants = (await browser.get("/api/oauth/grants")).json()
+
+    [(name,)] = await _sql(api_database_url, "SELECT name FROM households WHERE id = 1")
+    assert shown["households"] == [{"id": 1, "name": name}]
+    assert landed == 1
+    assert await _grant_households(api_database_url, auth_user) == [1]
+    assert [grant["household_id"] for grant in grants] == [1]
+
+
+async def test_consent_in_several_households_needs_a_choice_and_ties_the_chosen_one(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """Without a choice the approval is refused and the request stays pending;
+    with one, every token of the connection works in the chosen household."""
+    await _join(api_database_url, auth_user, second_household)
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        client_id = await register(machine)
+        verifier, challenge = pkce_pair()
+        request_id = await start_authorization(browser, client_id, challenge)
+        shown = (await browser.get(f"/api/oauth/requests/{request_id}")).json()
+        unchosen = await browser.post(f"/api/oauth/requests/{request_id}/approve")
+        still_pending = await browser.get(f"/api/oauth/requests/{request_id}")
+        approved = await browser.post(
+            f"/api/oauth/requests/{request_id}/approve",
+            json={"household_id": second_household},
+        )
+        assert approved.status_code == 200, approved.text
+        code = query_of(approved.json()["redirect_to"])["code"]
+        tokens = (await exchange_code(machine, client_id, code, verifier)).json()
+        landed = await _note_household(machine, api_database_url, tokens["access_token"])
+
+    assert [household["id"] for household in shown["households"]] == [1, second_household]
+    assert unchosen.status_code == 422
+    assert unchosen.json() == {"detail": CHOOSE_A_HOUSEHOLD}
+    assert still_pending.status_code == 200
+    assert landed == second_household
+    assert await _grant_households(api_database_url, auth_user) == [second_household]
+
+
+async def test_consent_refuses_a_household_the_user_is_not_in(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """Refused, nothing granted, and the request is still there to approve."""
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        client_id = await register(machine)
+        _, challenge = pkce_pair()
+        request_id = await start_authorization(browser, client_id, challenge)
+        foreign = await browser.post(
+            f"/api/oauth/requests/{request_id}/approve",
+            json={"household_id": second_household},
+        )
+        granted_before = await _grant_households(api_database_url, auth_user)
+        misspelt = await browser.post(
+            f"/api/oauth/requests/{request_id}/approve", json={"household": 1}
+        )
+        own = await browser.post(f"/api/oauth/requests/{request_id}/approve")
+
+    assert foreign.status_code == 403
+    assert foreign.json() == {"detail": NOT_YOUR_HOUSEHOLD}
+    assert granted_before == []
+    assert misspelt.status_code == 422
+    assert own.status_code == 200, own.text
+    assert await _grant_households(api_database_url, auth_user) == [1]
+
+
+async def test_consent_without_a_household_is_refused_saying_why(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser
+) -> None:
+    await _sql(
+        api_database_url, "DELETE FROM household_memberships WHERE user_id = :u", u=auth_user.id
+    )
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        client_id = await register(machine)
+        _, challenge = pkce_pair()
+        request_id = await start_authorization(browser, client_id, challenge)
+        shown = (await browser.get(f"/api/oauth/requests/{request_id}")).json()
+        refused = await browser.post(f"/api/oauth/requests/{request_id}/approve")
+
+    assert shown["households"] == []
+    assert refused.status_code == 403
+    assert refused.json() == {"detail": NO_HOUSEHOLD_TO_CONNECT}
+
+
+async def test_connecting_again_for_another_household_retires_the_earlier_tokens(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """One connection per app: moving it to household 2 kills household 1's tokens."""
+    await _join(api_database_url, auth_user, second_household)
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        first = await connect(machine, browser, household_id=1)
+        assert await _note_household(machine, api_database_url, first.access_token) == 1
+        moved = await connect(
+            machine, browser, household_id=second_household, client_id=first.client_id
+        )
+        old_token = await call_tool(machine, first.access_token, "library_stats")
+        old_refresh = await machine.post(
+            "/mcp/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": first.refresh_token,
+                "client_id": first.client_id,
+            },
+        )
+        landed = await _note_household(machine, api_database_url, moved.access_token)
+
+    assert old_token.status_code == 401
+    assert old_refresh.status_code in (400, 401), old_refresh.text
+    assert landed == second_household
+    assert await _grant_households(api_database_url, auth_user) == [second_household]
+
+
+async def test_an_oauth_connection_to_a_household_the_user_left_is_refused(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """Over MCP a tool error that says to reconnect, and nothing written; the REST
+    API never takes an OAuth token at all. It is not moved to household 1."""
+    await _join(api_database_url, auth_user, second_household)
+    async with (
+        running(oauth_app, api_database_url),
+        asgi_client(oauth_app) as machine,
+        asgi_client(oauth_app) as browser,
+    ):
+        await log_in(browser, auth_user)
+        connected = await connect(machine, browser, household_id=second_household)
+        await _sql(
+            api_database_url,
+            "DELETE FROM household_memberships WHERE user_id = :u AND household_id = :h",
+            u=auth_user.id,
+            h=second_household,
+        )
+        refused = await call_tool(
+            machine,
+            connected.access_token,
+            "create_note",
+            {"title": "Moved", "body_markdown": "Not a member any more."},
+        )
+        rest = await machine.get(
+            "/api/documents", headers={"Authorization": f"Bearer {connected.access_token}"}
+        )
+
+    assert tool_error(refused) == OAUTH_LEFT_HOUSEHOLD
+    assert await _sql(api_database_url, "SELECT count(*) FROM documents") == [(0,)]
+    assert rest.status_code == 401
+
+
+async def _existing_connection(database_url: str, user: AuthUser, household_id: int | None) -> str:
+    """A connection made before this change, as rows: a client, a grant tied to
+    ``household_id`` (1, as migration 0046 left them, or none) and a live
+    access token for ``RESOURCE``; the token's secret."""
+    client_id = f"existing-{secrets.token_hex(4)}"
+    access = f"libmcp_at_{secrets.token_urlsafe(32)}"
+    await _sql(
+        database_url,
+        "INSERT INTO oauth_clients (client_id, client_name, client_info) "
+        "VALUES (:c, 'Existing app', CAST('{}' AS jsonb))",
+        c=client_id,
+    )
+    [(grant_id,)] = await _sql(
+        database_url,
+        "INSERT INTO oauth_grants (user_id, client_id, household_id) VALUES (:u, :c, :h) "
+        "RETURNING id",
+        u=user.id,
+        c=client_id,
+        h=household_id,
+    )
+    await _sql(
+        database_url,
+        "INSERT INTO oauth_tokens (grant_id, kind, token_hash, family_id, resource, scopes, "
+        "expires_at) VALUES (:g, 'access', :t, :f, :r, CAST(:s AS jsonb), "
+        "now() + interval '1 hour')",
+        g=grant_id,
+        t=hashlib.sha256(access.encode()).hexdigest(),
+        f=secrets.token_hex(8),
+        r=RESOURCE,
+        s='["library"]',
+    )
+    return access
+
+
+@pytest.mark.parametrize("household_id", [1, None], ids=["tied-to-1", "untied"])
+async def test_an_existing_connection_keeps_working_unchanged(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, household_id: int | None
+) -> None:
+    """Connections made before households keep working without reconnecting:
+    one migration 0046 tied to household 1, and one with no household, which
+    its first use ties to the user's only household for good."""
+    access = await _existing_connection(api_database_url, auth_user, household_id)
+    async with running(oauth_app, api_database_url), asgi_client(oauth_app) as machine:
+        stats = tool_ok(await call_tool(machine, access, "library_stats"))
+        landed = await _note_household(machine, api_database_url, access)
+    assert "total_documents" in stats
+    assert landed == 1
+    assert await _grant_households(api_database_url, auth_user) == [1]
+
+
+async def test_an_untied_connection_of_a_user_in_several_households_is_refused(
+    oauth_app: FastAPI, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    await _join(api_database_url, auth_user, second_household)
+    access = await _existing_connection(api_database_url, auth_user, None)
+    async with running(oauth_app, api_database_url), asgi_client(oauth_app) as machine:
+        refused = await call_tool(
+            machine, access, "create_note", {"title": "Which", "body_markdown": "Two."}
+        )
+    assert tool_error(refused) == OAUTH_SEVERAL_HOUSEHOLDS
+    assert await _grant_households(api_database_url, auth_user) == [None]
+    assert await _sql(api_database_url, "SELECT count(*) FROM documents") == [(0,)]
 
 
 # --------------------------------------------------------------- OAuth off

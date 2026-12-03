@@ -22,7 +22,11 @@ policy:
   refresh ``libmcp_rt_…`` (30 d, rotated on every use; replaying a rotated one
   revokes its whole family). An access token is bound to ``resource_url`` and
   carries the user's id in its claims, which is what ``mcp_server`` reads for
-  attribution.
+  attribution, and its grant's household (``household_id``), the one the user
+  chose at consent, which is what ``mcp_server`` runs the call in. A grant
+  made before grants named a household is tied at its first use to the
+  user's only household (``auth.service.only_household_of``); for a user in
+  several it stays untied, and the tool call is refused.
 
 Database access goes through the shared session factory
 (``library.db.get_sessionmaker``), resolved per call so a disposed engine is
@@ -74,7 +78,7 @@ from library.auth.oauth_service import (
     now,
     revoke_family,
 )
-from library.auth.service import TOUCH_INTERVAL, sha256_hex
+from library.auth.service import TOUCH_INTERVAL, only_household_of, sha256_hex
 from library.db import get_sessionmaker
 from library.models import (
     OAuthAuthorizationCode,
@@ -565,8 +569,16 @@ class LibraryOAuthProvider(OAuthProvider):
                 or record.resource != self.resource_url
             ):
                 return None
+            changed = False
+            if grant.household_id is None:
+                household_id = await only_household_of(session, user.id)
+                if household_id is not None:
+                    grant.household_id = household_id
+                    changed = True
             if grant.last_used_at is None or moment - grant.last_used_at >= TOUCH_INTERVAL:
                 grant.last_used_at = moment
+                changed = True
+            if changed:
                 await session.commit()
         return AccessToken(
             token=token,
@@ -575,7 +587,14 @@ class LibraryOAuthProvider(OAuthProvider):
             expires_at=_timestamp(record.expires_at),
             resource=self.resource_url,
             subject=str(user.id),
-            claims={"user_id": user.id, "username": user.username, "auth": "oauth"},
+            claims={
+                "user_id": user.id,
+                "username": user.username,
+                "auth": "oauth",
+                # The household the user connected the app to; None only for an
+                # untied grant of a user in several households.
+                "household_id": grant.household_id,
+            },
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:

@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3.3: search and the document list cover only the household worked in, and a search of more than 4,000 terms and operators is a `422`; §1.12: a conversation belongs to a user in one household; §1.20: so does a saved view, and views are numbered per household). Earlier the same day (§1.18.6: the currency routes count and rename only the household's documents; §1.24: the payment routes answer `404` for another household's document, and the duplicates are the household's). Earlier the same day: Restore and Permanent delete remove only the household's stored copy; §1.9.5: the household a request works in. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3.3's household and too-many-terms bullets, §1.12's and §1.20's opening paragraphs. Read `search.py`, `api/documents.py`, `api/ask.py` and `api/saved_views.py`; ran `tests/test_search_too_complex.py` (the search past the cap red, an unhandled database error, before the change), `tests/test_household_search.py`, `tests/test_household_ask_views.py`, `tests/test_documents_api.py`, the Ask and saved-view isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.18.6 and §1.24's table, and to the Restore and Permanent delete paragraphs and §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.9.3: an API token is created for the household worked in and lists it; §1.9.4: the consent request lists the user's households, approving ties the connection to one, choosing another revokes the earlier tokens, and a grant lists its household; §1.9.5: a token with no household is tied to the user's only household at first use, and one for a user in several is a `409` that says what to do). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.9.3 to §1.9.5 re-read against `api/auth.py`, `api/oauth.py`, `auth/oauth_service.py`, `auth/service.py`, `auth/deps.py` and `schemas.py` (`TokenCreatedResponse`, `TokenInfo`, `OAuthRequestOut`, `OAuthApproveIn`, `OAuthGrantOut`) in the working tree, with `test_auth.py`, `test_tenancy_context.py`, `test_mcp_oauth.py` and `test_oauth_provider.py` run on them. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -763,13 +763,19 @@ requests carrying an `Authorization: Bearer` header, and
 `POST /api/auth/tokens` with `{"name": "ios-shortcut"}` returns `201`:
 
 ```json
-{"id": 4, "name": "ios-shortcut", "token": "library_3q2…", "created_at": "…"}
+{"id": 4, "name": "ios-shortcut", "token": "library_3q2…", "created_at": "…", "household_id": 1}
 ```
+
+The token is tied to the household the request works in (§1.9.5): a browser
+session's chosen household, or the user's only one. It reads and writes
+only that household, on the REST API and over MCP. Creating one needs a
+household, so it answers the `403` and `409` of §1.9.5 when there is none to
+use.
 
 **The `token` secret is shown exactly once.** Only its SHA-256 hash is
 stored; it cannot be retrieved again — lose it, revoke it, make a new one.
-`GET /api/auth/tokens` lists your tokens as
-`[{id, name, created_at, last_used_at, revoked_at}, …]` (never secrets;
+`GET /api/auth/tokens` lists your tokens, in every household, as
+`[{id, name, created_at, last_used_at, revoked_at, household_id}, …]` (never secrets;
 `last_used_at` updates are throttled to ~5-minute granularity).
 `DELETE /api/auth/tokens/{id}` revokes the token (sets `revoked_at`;
 takes effect immediately) and returns `204`; tokens belonging to other
@@ -802,10 +808,10 @@ first.
 
 | Method | Path | Success | Errors |
 |--------|------|---------|--------|
-| GET | `/api/oauth/requests/{request_id}` | `200` `{client_id, client_name, redirect_uri, redirect_host, scopes, expires_at, expired}` | `404` unknown, already answered, cleaned up, or no binding cookie for it |
-| POST | `/api/oauth/requests/{request_id}/approve` | `200` `{redirect_to}` | `403` bearer-token request or missing CSRF header; `404` as above; `410` expired |
+| GET | `/api/oauth/requests/{request_id}` | `200` `{client_id, client_name, redirect_uri, redirect_host, scopes, expires_at, expired, households}` | `404` unknown, already answered, cleaned up, or no binding cookie for it |
+| POST | `/api/oauth/requests/{request_id}/approve` | `200` `{redirect_to}` | `403` bearer-token request, missing CSRF header, or a household the user is not in (or none at all); `404` as above; `410` expired; `422` no household chosen by a user in several |
 | POST | `/api/oauth/requests/{request_id}/deny` | `200` `{redirect_to}` | `403`, `404` as above |
-| GET | `/api/oauth/grants` | `200` `[{id, client_id, client_name, created_at, last_used_at}, …]`, newest first | — |
+| GET | `/api/oauth/grants` | `200` `[{id, client_id, client_name, created_at, last_used_at, household_id}, …]`, newest first | — |
 | DELETE | `/api/oauth/grants/{id}` | `204` | `404` unknown, already revoked, or another user's (indistinguishable) |
 
 - **Request id.** The `request` query value of the consent URL: an opaque
@@ -834,6 +840,24 @@ first.
   a user can check against the app they started from (`claude.ai`,
   `chatgpt.com`, `localhost` for Claude Code). `scopes` is `["library"]`
   or `[]`; both mean full access as the approving user.
+- **`households`** lists the households the signed-in user belongs to, as
+  `[{id, name}, …]` in id order, for the page to name the one the app will
+  work in or to offer a choice.
+- **Choosing the household.** Approve takes an optional JSON body,
+  `{"household_id": 2}`; any other field is a `422`. The connection, and
+  every token issued under it, works in that household only
+  ([mcp.md §1.4](mcp.md)). Without a body the user's only household is
+  used. These refusals leave the request pending, so the page can ask again:
+  - a household the user is not a member of: `403` `{"detail": "You can't
+    connect this app to that household: your account is not a member of
+    it. Choose one of your own households and approve again."}`;
+  - a user in no household: `403` `{"detail": "You can't connect this app:
+    your account is not a member of any household, so there is no library
+    for it to use. Ask whoever runs this Library to add you to a
+    household."}`;
+  - a user in several households and no `household_id`: `422` `{"detail":
+    "Choose which household to connect this app to: your account belongs
+    to several, and an app works in one of them."}`.
 - **Approve and deny are browser-only.** Both refuse any request carrying
   `Authorization: Bearer` with `403`, even a valid `library_…` token, and
   need the session cookie plus `X-CSRF-Token` (§1.9.2). A script cannot
@@ -843,7 +867,12 @@ first.
   sent one) and `iss` (RFC 9207, the issuer `https://<host>/mcp`). Deny:
   the same URI with `error=access_denied`, `state` and `iss`.
 - **Grants.** Approving creates (or reuses) one grant per user and
-  client. Deleting it revokes the grant and every access and refresh token
+  client, tied to the household chosen (`household_id`; `null` only for a
+  grant made before households, which is tied at its first use,
+  [mcp.md §1.4](mcp.md)). Approving the same client again for another
+  household moves the grant there and revokes every access and refresh token
+  issued under it before, at once; for the same household those tokens keep
+  working. Deleting a grant revokes it and every access and refresh token
   under it at once; the client has to be approved again to reconnect.
   Only live grants are listed. The `GET` and `DELETE` grant routes accept
   either credential, like `/api/auth/tokens`.
@@ -856,8 +885,10 @@ household, chosen after authentication:
 - a browser session uses the household it has selected, when the user is
   still a member of it, and otherwise the user's only household;
 - an API token bound to a household uses that one, and is refused if the
-  user is no longer a member of it; an unbound token uses the user's only
-  household.
+  user is no longer a member of it. A token with no household (one made
+  before tokens were tied to households) is tied to the user's only
+  household the first time it is used, and keeps it from then on; for a
+  user in several households it stays untied and is refused.
 
 Every account is in exactly one household today, so this always picks it.
 A successful JSON response carries its id in the `X-Library-Household`
@@ -873,7 +904,11 @@ Two errors, both with a `detail` that says what to do:
   in a household you belong to."}`.
 - `409` when the user belongs to several households and this session has not
   chosen one: `{"detail": "You belong to several households and this
-  session has not chosen one. Choose a household, then try again."}`.
+  session has not chosen one. Choose a household, then try again."}`. For an
+  API token tied to no household the `409` says what to do instead:
+  `{"detail": "This API token is not tied to a household and you belong to
+  several, so Library cannot tell which one to use. Create a new token while
+  working in the household you want."}`.
 
 `/api/auth/*` keeps working in both cases, so the user can still see who
 they are and sign out.

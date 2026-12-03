@@ -88,9 +88,13 @@ async def current_household(
       is still a member of it, else the user's only household.
     - An API token bound to a household uses it, and is refused once the
       user has left it: a token issued for one household never moves to
-      another. An unbound token uses the user's only household.
+      another. A token made before tokens named a household was tied to the
+      user's only one when ``current_user`` validated it
+      (``auth.service.validate_api_token_record``); one still untied belongs
+      to a user in several households, or in none, and is refused.
     - OAuth access tokens authenticate only ``/mcp``, never this dependency.
-      Binding them, and MCP tool calls, to a household is separate work.
+      An MCP tool call picks its household by the same rules
+      (``mcp_server.HouseholdContext``).
 
     Sets the household on the request's database session, in the
     transaction ``current_user`` already opened (``library.tenancy``), and
@@ -129,6 +133,13 @@ async def current_household(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not a member of any household, so there is no library to show. "
             "Ask whoever runs this Library to add you to a household.",
+        )
+    elif isinstance(credential, ApiToken):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This API token is not tied to a household and you belong to several, "
+            "so Library cannot tell which one to use. Create a new token while working in "
+            "the household you want.",
         )
     else:
         raise HTTPException(

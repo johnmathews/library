@@ -28,7 +28,10 @@ RLS_ONLY: frozenset[str] = frozenset(
         # which share their services. Ask threads and saved views filter by
         # household and user; search and the archive context name the
         # household in every statement, so the MCP search tools and
-        # get_library_context, which share them, are isolated here too.
+        # get_library_context, which share them, are isolated here too. The
+        # MCP tools that read by id load the document through
+        # tenancy.get_in_household, and library_stats and money_query name the
+        # household in every statement, so every MCP tool is isolated here.
         # held mail: no filter at all.
         "GET /api/held-emails",
         "GET /api/held-emails/{held_email_id}",
@@ -36,17 +39,6 @@ RLS_ONLY: frozenset[str] = frozenset(
         "POST /api/held-emails/{held_email_id}/dismiss",
         # settings: the recent skips select every trace.
         "GET /api/settings/email-triage/recent-skips",
-        # MCP: these tools read with no household predicate of their own: the
-        # documents by id with session.get, the statistics and money_query
-        # over every row the role can see.
-        # create_note stamps the call's household and is isolated here too, and
-        # add_comment goes through comments_service, which loads the document
-        # with tenancy.get_in_household.
-        "mcp.get_document",
-        "mcp.get_document_file",
-        "mcp.update_document_metadata",
-        "mcp.library_stats",
-        "mcp.money_query",
     }
 )
 
@@ -57,7 +49,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 15
+LEDGER_BASELINE: int = 10
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

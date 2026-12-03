@@ -43,12 +43,21 @@ Households
 Every tool call runs in one household. ``HouseholdContext``, a middleware
 inside ``ToolCallMetrics``, picks it once per call (``_household_for_call``)
 and runs the call inside ``household_context``; ``_session()`` binds each
-tool session to it and refuses to open one without it. A static token bound
-to a household uses that household while the user is still a member of it;
-any other token, OAuth ones included, uses the user's only household. With
-none to use the call is a ``ToolError`` saying what failed and why, and the
-tool never runs. ``_bound_household`` is the one place that reads a token's
-binding, and the seam where OAuth tokens' own binding is to be read.
+tool session to it and refuses to open one without it. A token uses the
+household it is tied to while the user is still a member of it: a static
+token the one it was created in (``api_tokens.household_id``), an OAuth
+access token its grant's, chosen at consent (``oauth_grants.household_id``).
+Both verifiers put it in the claims, where ``_bound_household`` reads it. A
+token tied to none (made before tokens named a household, for a user who
+belongs to several) is refused, and so is one tied to a household the user
+has left: with no household to use the call is a ``ToolError`` saying what
+failed, why and what to do, and the tool never runs.
+
+Every tool also filters by that household itself, on top of row-level
+security: a document by id loads through ``tenancy.get_in_household``, and
+every list and aggregate names the household (``library_stats`` here, the
+services the other tools share for theirs). An edit's preview token names it
+too.
 
 Errors
 ------
@@ -106,7 +115,7 @@ from mcp.types import (
 )
 from pydantic import AnyHttpUrl, AnyUrl, BaseModel, Field, StringConstraints
 from pydantic_core import to_jsonable_python
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -187,7 +196,7 @@ from library.structured_query import (
     SenderGroup,
     query_documents,
 )
-from library.tenancy import household_context, require_household
+from library.tenancy import get_in_household, household_context, household_of, require_household
 
 logger = logging.getLogger(__name__)
 
@@ -665,31 +674,56 @@ mcp.add_middleware(ToolCallMetrics())
 NO_USER_ERROR: str = "No Library user is connected to this session; reconnect the app."
 
 #: The tool errors for a call with no household to work in. Written for the
-#: model, which reads them verbatim: what failed, why, and what to do.
+#: model, which reads them verbatim: what failed, why, and what to do. What to
+#: do depends on the kind of token: an OAuth connection is made again on the
+#: consent page, a static token is replaced by a new one.
 NO_HOUSEHOLD_ERROR: str = (
     "Library could not run this tool: your account is not a member of any household, "
     "so there is no library to work in. Ask whoever runs this Library to add you to a "
     "household."
 )
-SEVERAL_HOUSEHOLDS_ERROR: str = (
-    "Library could not run this tool: your account belongs to several households and "
-    "this connection is not tied to one of them, so Library cannot tell which household "
-    "to work in. A connection cannot choose a household yet; ask whoever runs this "
-    "Library for help."
-)
-LEFT_HOUSEHOLD_ERROR: str = (
-    "Library could not run this tool: this connection was set up for a household your "
-    "account is no longer a member of. Create a new API token and connect with it."
-)
+SEVERAL_HOUSEHOLDS_ERRORS: dict[str, str] = {
+    "oauth": (
+        "Library could not run this tool: this connection is not tied to a household and "
+        "your account belongs to several, so Library cannot tell which one to work in. "
+        "Disconnect Library in this app and connect it again, then choose a household on "
+        "Library's consent page."
+    ),
+    "api_token": (
+        "Library could not run this tool: this API token is not tied to a household and "
+        "your account belongs to several, so Library cannot tell which one to work in. "
+        "Create a new API token in Library while working in the household you want, and "
+        "connect with it."
+    ),
+}
+LEFT_HOUSEHOLD_ERRORS: dict[str, str] = {
+    "oauth": (
+        "Library could not run this tool: this connection was set up for a household your "
+        "account is no longer a member of. Disconnect Library in this app and connect it "
+        "again, then choose one of your households on Library's consent page."
+    ),
+    "api_token": (
+        "Library could not run this tool: this API token was created for a household your "
+        "account is no longer a member of. Create a new API token in Library while working "
+        "in a household you belong to, and connect with it."
+    ),
+}
+
+
+def _auth_kind(claims: dict[str, Any]) -> str:
+    """``oauth`` or ``api_token``: which kind of token the claims came from."""
+    return "oauth" if claims.get("auth") == "oauth" else "api_token"
 
 
 def _bound_household(claims: dict[str, Any]) -> int | None:
-    """The household the caller's token is bound to, or None.
+    """The household the caller's token is tied to, or None.
 
-    A static token carries ``api_tokens.household_id`` in its claims
-    (``LibraryTokenVerifier``). OAuth access tokens carry none yet, so they
-    fall through to the user's only household; binding them at consent is
-    read here once their claims carry it.
+    Both kinds of token carry it in their claims: a static token
+    ``api_tokens.household_id`` (``LibraryTokenVerifier``), an OAuth access
+    token its grant's ``oauth_grants.household_id``, chosen at consent
+    (``LibraryOAuthProvider.load_access_token``). Either verifier has already
+    tied a token from before households to the user's only household, so
+    None means the user belongs to none or to several.
     """
     household_id = claims.get("household_id")
     return household_id if isinstance(household_id, int) else None
@@ -699,8 +733,11 @@ async def _household_for_call() -> int:
     """The household this tool call works in; a ``ToolError`` when there is none.
 
     The same rules as a REST request with a token
-    (``library.auth.deps.current_household``): a bound token's household while
-    the user is still a member of it, else the user's only household.
+    (``library.auth.deps.current_household``): the token's household while
+    the user is still a member of it. A token tied to none uses the user's
+    only household, which its verifier has normally tied it to already.
+    Membership is read on every call, so leaving a household cuts off its
+    tokens at the next call.
     """
     token = get_access_token()
     claims: dict[str, Any] = getattr(token, "claims", None) or {}
@@ -720,14 +757,14 @@ async def _household_for_call() -> int:
     bound = _bound_household(claims)
     if bound is not None:
         if bound not in members:
-            raise ToolError(LEFT_HOUSEHOLD_ERROR)
+            raise ToolError(LEFT_HOUSEHOLD_ERRORS[_auth_kind(claims)])
         return bound
     if len(members) == 1:
         (household_id,) = members
         return household_id
     if not members:
         raise ToolError(NO_HOUSEHOLD_ERROR)
-    raise ToolError(SEVERAL_HOUSEHOLDS_ERROR)
+    raise ToolError(SEVERAL_HOUSEHOLDS_ERRORS[_auth_kind(claims)])
 
 
 class HouseholdContext(Middleware):
@@ -756,9 +793,12 @@ mcp.add_middleware(HouseholdContext())
 async def _get_document(
     session: AsyncSession, document_id: int, *, for_update: bool = False
 ) -> Document:
-    """The live document, or a ``ToolError``; ``for_update`` row-locks it
-    until the session's transaction ends."""
-    document = await session.get(Document, document_id, with_for_update=for_update)
+    """The live document of the call's household, or a ``ToolError``;
+    ``for_update`` row-locks it until the session's transaction ends.
+
+    Another household's document reads exactly like an id no document has.
+    """
+    document = await get_in_household(session, Document, document_id, with_for_update=for_update)
     if document is None or document.deleted_at is not None:
         raise ToolError(f"document {document_id} not found")
     return document
@@ -1745,18 +1785,19 @@ ClearableField = Literal[
 ]
 
 #: Versions the preview-token hash, so a change to what it covers can never
-#: accept a token minted under the old scheme.
-_PREVIEW_TOKEN_DOMAIN: str = "library-mcp-edit-preview-v2"
+#: accept a token minted under the old scheme. v3 added the household.
+_PREVIEW_TOKEN_DOMAIN: str = "library-mcp-edit-preview-v3"
 
 _UNCHANGED: str = "Omit to leave unchanged."
 
 
-def _preview_token(document_id: int, changes: dict[str, Any]) -> str:
-    """The preview token: SHA-256 over the document id and, for each field
-    the edit sets, its current value and the value applying would store
-    (``preview_update``'s output, read back from its rolled-back dry run;
-    keys sorted). Hashing the stored value, not the input, means the token
-    approves exactly what the user was shown.
+def _preview_token(household_id: int, document_id: int, changes: dict[str, Any]) -> str:
+    """The preview token: SHA-256 over the household, the document id and,
+    for each field the edit sets, its current value and the value applying
+    would store (``preview_update``'s output, read back from its rolled-back
+    dry run; keys sorted). Hashing the stored value, not the input, means the
+    token approves exactly what the user was shown, in the household it was
+    shown in.
 
     Stateless, because MCP gives a server no conversation to remember a
     preview in: apply recomputes the hash from the database and the
@@ -1773,7 +1814,12 @@ def _preview_token(document_id: int, changes: dict[str, Any]) -> str:
     resistance and catches a concurrent edit.
     """
     canonical = json.dumps(
-        {"domain": _PREVIEW_TOKEN_DOMAIN, "document_id": document_id, "changes": changes},
+        {
+            "domain": _PREVIEW_TOKEN_DOMAIN,
+            "household_id": household_id,
+            "document_id": document_id,
+            "changes": changes,
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -1963,7 +2009,7 @@ async def update_document_metadata(
             changes = await preview_update(session, document, update)
         except (DocumentEditError, AllocationError) as exc:
             raise ToolError(str(exc)) from exc
-        expected = _preview_token(document_id, changes)
+        expected = _preview_token(household_of(session), document_id, changes)
         if not apply:
             return {
                 "document_id": document_id,
@@ -2201,7 +2247,8 @@ async def library_stats() -> dict[str, Any]:
     """
     week_ago = datetime.now(UTC) - timedelta(days=7)
     async with _session() as session:
-        active = Document.deleted_at.is_(None)
+        # The household's live documents: every figure below is counted over these.
+        active = and_(Document.household_id == household_of(session), Document.deleted_at.is_(None))
         total = (
             await session.execute(select(func.count()).select_from(Document).where(active))
         ).scalar_one()

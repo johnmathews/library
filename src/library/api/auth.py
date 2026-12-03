@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.auth.deps import CSRF_COOKIE, SESSION_COOKIE, current_user
+from library.auth.deps import CSRF_COOKIE, SESSION_COOKIE, current_household, current_user
 from library.auth.ratelimit import begin_login_attempt, client_key, forget_login_attempt
 from library.auth.service import (
     DEVICE_COOKIE,
@@ -185,6 +185,7 @@ async def list_tokens(
             created_at=token.created_at,
             last_used_at=token.last_used_at,
             revoked_at=token.revoked_at,
+            household_id=token.household_id,
         )
         for token in tokens
     ]
@@ -195,16 +196,31 @@ async def list_tokens(
     response_model=TokenCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create an API token",
+    responses={
+        403: {"description": "The user belongs to no household"},
+        409: {"description": "The user belongs to several and this session chose none"},
+    },
 )
 async def create_token(
     payload: TokenCreateRequest,
     db: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(current_user)],
+    household_id: Annotated[int, Depends(current_household)],
 ) -> TokenCreatedResponse:
-    """Returns the bearer secret — the only time it is ever shown."""
-    raw, token = await create_api_token(db, user, payload.name)
+    """Returns the bearer secret — the only time it is ever shown.
+
+    The token is tied to the household this request works in
+    (``current_household``: the session's chosen household or the user's only
+    one), and reads and writes only that household. With none to use, the
+    dependency answers 403 or 409 and nothing is created.
+    """
+    raw, token = await create_api_token(db, user, payload.name, household_id=household_id)
     return TokenCreatedResponse(
-        id=token.id, name=token.name, token=raw, created_at=token.created_at
+        id=token.id,
+        name=token.name,
+        token=raw,
+        created_at=token.created_at,
+        household_id=household_id,
     )
 
 

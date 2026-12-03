@@ -317,7 +317,8 @@ def test_create_token_returns_secret_once(
     body = make_token(api_client, "ios-shortcut")
     secret = body["token"]
     assert isinstance(secret, str) and secret.startswith("library_")
-    assert set(body) == {"id", "name", "token", "created_at"}
+    assert set(body) == {"id", "name", "token", "created_at", "household_id"}
+    assert body["household_id"] == 1
 
     # Only the hash is stored.
     [(stored_hash,)] = fetch_all(
@@ -329,7 +330,8 @@ def test_create_token_returns_secret_once(
     # And the list never shows it again.
     listed = api_client.get("/api/auth/tokens").json()
     [item] = [entry for entry in listed if entry["id"] == body["id"]]
-    assert set(item) == {"id", "name", "created_at", "last_used_at", "revoked_at"}
+    assert set(item) == {"id", "name", "created_at", "last_used_at", "revoked_at", "household_id"}
+    assert item["household_id"] == 1
     assert secret not in str(listed) and stored_hash not in str(listed)
 
 
@@ -534,7 +536,7 @@ async def test_validate_api_token_accepts_then_rejects_revoked(
 ) -> None:
     async with _service_session(api_database_url) as db:
         user = await _load_user(db, auth_user.id)
-        raw, token = await service.create_api_token(db, user, "unit-token")
+        raw, token = await service.create_api_token(db, user, "unit-token", household_id=1)
 
         accepted = await service.validate_api_token(db, raw)
         assert accepted is not None and accepted.id == auth_user.id
@@ -610,8 +612,8 @@ async def test_revoke_all_credentials_deletes_sessions_and_revokes_live_tokens(
         other_grant = await _seed_oauth(db, bystander.id, client_id)
         raw_a = await service.create_session(db, user)
         raw_b = await service.create_session(db, user)
-        _, live = await service.create_api_token(db, user, "live-token")
-        _, already = await service.create_api_token(db, user, "already-revoked")
+        _, live = await service.create_api_token(db, user, "live-token", household_id=1)
+        _, already = await service.create_api_token(db, user, "already-revoked", household_id=1)
 
         # Pre-revoke one token so we can assert revoke_all leaves its stamp alone.
         await service.revoke_api_token(db, user, already.id)

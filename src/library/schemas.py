@@ -1136,6 +1136,9 @@ class TokenCreatedResponse(BaseModel):
     name: str
     token: str = Field(description="The bearer secret. Shown once; store it now.")
     created_at: datetime
+    household_id: int = Field(
+        description="The household the token works in: the one the request worked in."
+    )
 
 
 class TokenInfo(BaseModel):
@@ -1146,14 +1149,21 @@ class TokenInfo(BaseModel):
     created_at: datetime
     last_used_at: datetime | None
     revoked_at: datetime | None
+    household_id: int | None = Field(
+        description="The household the token works in; null for a token made before "
+        "tokens named one and not used since."
+    )
+
+
+class HouseholdChoice(BaseModel):
+    """A household the signed-in user can connect an app to."""
+
+    id: int
+    name: str
 
 
 class OAuthRequestOut(BaseModel):
-    """GET /api/oauth/requests/{id}: what the consent page shows.
-
-    These routes take no request body (the request id is in the path), so
-    there is no body model to forbid extra fields on.
-    """
+    """GET /api/oauth/requests/{id}: what the consent page shows."""
 
     client_id: str
     client_name: str | None = Field(description="As the client registered it; may be absent.")
@@ -1162,6 +1172,27 @@ class OAuthRequestOut(BaseModel):
     scopes: list[str]
     expires_at: datetime
     expired: bool = Field(description="True once past expires_at; approving then answers 410.")
+    households: list[HouseholdChoice] = Field(
+        description="The signed-in user's households, in id order: the app is connected to "
+        "one of them. With several, approving needs household_id."
+    )
+
+
+class OAuthApproveIn(BaseModel):
+    """Optional body of POST /api/oauth/requests/{id}/approve.
+
+    ``extra="forbid"``: a misspelt field is a 422, never a silently
+    ignored choice that connects the app to another household.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: int | None = Field(
+        default=None,
+        ge=1,
+        le=2**63 - 1,
+        description="The household to connect the app to; omit when the user has only one.",
+    )
 
 
 class OAuthRedirectOut(BaseModel):
@@ -1180,6 +1211,10 @@ class OAuthGrantOut(BaseModel):
     client_name: str | None
     created_at: datetime
     last_used_at: datetime | None
+    household_id: int | None = Field(
+        description="The household the app works in; null for a connection made before "
+        "connections named one and not used since."
+    )
 
 
 class JobInfo(BaseModel):

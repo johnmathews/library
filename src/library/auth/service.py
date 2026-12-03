@@ -5,6 +5,12 @@ their SHA-256 hex digest (``token_hash``), so a database leak does not
 leak credentials. Validation refreshes sliding expiry / last-used
 timestamps, write-throttled to roughly once per ``TOUCH_INTERVAL`` so
 every request does not become an UPDATE.
+
+An API token, like an OAuth grant, is tied to one household
+(``household_id``), named when it is created. One made before tokens named a
+household is tied at its first validation to its user's household, when the
+user has exactly one (:func:`only_household_of`), and keeps it from then on:
+a token never moves to another household on its own.
 """
 
 import hashlib
@@ -19,6 +25,7 @@ from library.auth.passwords import hash_password, verify_password
 from library.config import get_settings
 from library.models import (
     ApiToken,
+    HouseholdMembership,
     OAuthAuthorizationCode,
     OAuthGrant,
     OAuthToken,
@@ -200,13 +207,45 @@ async def remember_device(
     return token
 
 
+# ------------------------------------------------------------------ households
+
+
+async def only_household_of(db: AsyncSession, user_id: int) -> int | None:
+    """The household ``user_id`` is a member of when there is exactly one; else None.
+
+    What a token or grant made before they named a household is tied to at
+    its first use: with one household there is no doubt which was meant, and
+    with none or several Library does not guess.
+    """
+    households = (
+        (
+            await db.execute(
+                select(HouseholdMembership.household_id)
+                .where(HouseholdMembership.user_id == user_id)
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return households[0] if len(households) == 1 else None
+
+
 # ------------------------------------------------------------------ API tokens
 
 
-async def create_api_token(db: AsyncSession, user: User, name: str) -> tuple[str, ApiToken]:
-    """Create a named API token; returns (one-time secret, token row)."""
+async def create_api_token(
+    db: AsyncSession, user: User, name: str, *, household_id: int
+) -> tuple[str, ApiToken]:
+    """Create a named API token tied to ``household_id``; returns (one-time secret, token row).
+
+    The caller has checked that ``user`` is a member of the household: the
+    route passes the household its request works in.
+    """
     raw = API_TOKEN_PREFIX + secrets.token_urlsafe(_TOKEN_BYTES)
-    token = ApiToken(user_id=user.id, name=name, token_hash=sha256_hex(raw))
+    token = ApiToken(
+        user_id=user.id, name=name, token_hash=sha256_hex(raw), household_id=household_id
+    )
     db.add(token)
     await db.commit()
     return raw, token
@@ -219,7 +258,12 @@ async def validate_api_token(db: AsyncSession, raw: str) -> User | None:
 
 
 async def validate_api_token_record(db: AsyncSession, raw: str) -> ApiToken | None:
-    """As :func:`validate_api_token`, but the token row, with its ``user`` loaded."""
+    """As :func:`validate_api_token`, but the token row, with its ``user`` loaded.
+
+    A token with no household is tied here to its user's only household
+    (:func:`only_household_of`); with none or several it stays untied, and
+    the caller refuses it when it needs a household.
+    """
     token = (
         await db.execute(
             select(ApiToken)
@@ -229,9 +273,17 @@ async def validate_api_token_record(db: AsyncSession, raw: str) -> ApiToken | No
     ).scalar_one_or_none()
     if token is None or token.revoked_at is not None or not token.user.is_active:
         return None
+    changed = False
+    if token.household_id is None:
+        household_id = await only_household_of(db, token.user_id)
+        if household_id is not None:
+            token.household_id = household_id
+            changed = True
     now = _now()
     if token.last_used_at is None or now - token.last_used_at >= TOUCH_INTERVAL:
         token.last_used_at = now
+        changed = True
+    if changed:
         await db.commit()
     return token
 

@@ -8,6 +8,12 @@
  */
 import { apiFetch } from './client'
 
+/** A household the signed-in user can connect an app to. */
+export interface HouseholdChoice {
+  id: number
+  name: string
+}
+
 /** GET /api/oauth/requests/{id}: what the consent page shows. */
 export interface OAuthRequest {
   client_id: string
@@ -21,6 +27,11 @@ export interface OAuthRequest {
   expires_at: string
   /** True once past `expires_at`; approving then answers 410. */
   expired: boolean
+  /**
+   * The signed-in user's households, in id order. The app works in one of
+   * them: with several, approving must name it.
+   */
+  households: HouseholdChoice[]
 }
 
 /** POST …/approve|deny: send the browser here next. */
@@ -35,6 +46,8 @@ export interface OAuthGrant {
   client_name: string | null
   created_at: string
   last_used_at: string | null
+  /** The household the app works in; null for an older connection not used since. */
+  household_id: number | null
 }
 
 function requestPath(requestId: string): string {
@@ -46,9 +59,20 @@ export function getAuthorizationRequest(requestId: string): Promise<OAuthRequest
   return apiFetch<OAuthRequest>(requestPath(requestId))
 }
 
-/** POST /api/oauth/requests/{id}/approve. 410 when the request expired. */
-export function approveAuthorizationRequest(requestId: string): Promise<OAuthRedirect> {
-  return apiFetch<OAuthRedirect>(`${requestPath(requestId)}/approve`, { method: 'POST' })
+/**
+ * POST /api/oauth/requests/{id}/approve, connecting the app to `householdId`
+ * (omit it when the user has only one household). 410 when the request
+ * expired; 403 for a household the user is not in, or none; 422 when the
+ * user has several and named none. A 403 or 422 leaves the request pending.
+ */
+export function approveAuthorizationRequest(
+  requestId: string,
+  householdId?: number,
+): Promise<OAuthRedirect> {
+  return apiFetch<OAuthRedirect>(`${requestPath(requestId)}/approve`, {
+    method: 'POST',
+    body: householdId === undefined ? undefined : { household_id: householdId },
+  })
 }
 
 /** POST /api/oauth/requests/{id}/deny: the redirect carries `error=access_denied`. */

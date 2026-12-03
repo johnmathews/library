@@ -655,6 +655,14 @@ def working_in_a(corpus: TwinCorpus) -> dict[str, Actor]:
     return {"a": corpus.actor_a, "m": corpus.actor_m}
 
 
+def mcp_working_in_a(corpus: TwinCorpus) -> dict[str, Actor]:
+    """The MCP callers who work in A: :func:`working_in_a`, and M over OAuth tied to A.
+
+    An OAuth access token reaches only ``/mcp``, so only the MCP probes call with it.
+    """
+    return {**working_in_a(corpus), "m_oauth": corpus.actor_m_oauth}
+
+
 def foreign_markers(corpus: TwinCorpus) -> list[str]:
     """What only another household's data shows to A.
 

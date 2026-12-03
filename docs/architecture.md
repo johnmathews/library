@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: search, Ask and saved views filter by household too; §1.5.3: full-text search keeps its index under row-level security through `documents_matching`, with the measurements behind it). Earlier the same day (§1.3: matching a name or an address to a user looks only at the household's members, a member's recipient is per household, and seeding a household with its founder makes the founder's recipient; §1.6: the `households` row says so). Earlier the same day (§1.3: the lookup tables, collections and facet vocabulary belong to a household, their names and slugs are unique within it, and `seed_household` gives a new household the default kinds and facets; §1.5.2: the taxonomy, projects, matters and facets routers and services filter by household too; §1.6: the `households` package). Earlier the same day (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's list of filtered modules and §1.5.3's "Cost" and "Full-text search" paragraphs. Read `search.py`, `api/ask.py`, `api/saved_views.py`, `ask/context.py`, `ask/engine.py` and migration 0054; measured the search and count statements with `EXPLAIN (ANALYZE, BUFFERS)` on the app role over 4, 16 and 17 households; ran `tests/test_household_search.py`, `tests/test_household_ask_views.py`, `tests/test_migrations.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: a token or OAuth grant with no household is tied at its first use; §1.5.2: an API token is created for the household worked in, an OAuth connection for the one chosen at consent, and the MCP tools and `money_query`'s sender and list answers filter by household too). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, §1.3 and §1.5.2 re-read against `auth/service.py`, `auth/oauth_provider.py`, `auth/oauth_service.py`, `auth/deps.py`, `mcp_server.py` and `structured_query.py` in the working tree, with the isolation harness run in both passes and `test_household_loads_guard.py`. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -360,9 +360,12 @@ instance-wide uniques are still in place alongside the per-household ones, so
 for now each of those names is still unique across the whole instance.
 
 `sessions.active_household_id`, `api_tokens.household_id` and
-`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.
-Deleting a household clears a session's active household and deletes the API
-tokens and OAuth grants bound to it.
+`oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows,
+and every token and grant created since names its household (§1.5.2). One
+left with none, made by an older image, is tied to its user's household the
+first time it is used, when the user has exactly one. Deleting a household
+clears a session's active household and deletes the API tokens and OAuth
+grants bound to it.
 
 A new row's `household_id` comes from the household the code is working in
 (§1.5.2), through a Python-side default on every `household_id` column, the
@@ -504,13 +507,18 @@ can still sign out. It picks the household like this:
 - **Browser session:** `sessions.active_household_id`, when it is set and the
   user is still a member of that household. Otherwise the user's only
   household.
-- **API token:** `api_tokens.household_id`, when it is set. The user must
-  still be a member of it; a token bound to a household the user has left is
-  refused rather than moved to another one. A token with no household uses
-  the user's only household.
+- **API token:** `api_tokens.household_id`, set when the token is created to
+  the household its creator was working in. The user must still be a member
+  of it; a token bound to a household the user has left is refused rather
+  than moved to another one. A token with no household, from before tokens
+  named one, is tied to the user's only household at its first use
+  (`auth.service.validate_api_token_record`); for a user in several it is
+  refused with `409`.
 - **OAuth access tokens** reach only `/mcp`, which this dependency does not
-  cover. An MCP tool call picks its household in a middleware of its own,
-  by the same rules for a static token ([mcp.md §1.4](mcp.md)).
+  cover. Their household is their grant's, `oauth_grants.household_id`, set
+  on the consent page, and they carry it in their claims. An MCP tool call
+  picks its household in a middleware of its own, by the same rules as for a
+  static token ([mcp.md §1.4](mcp.md)).
 
 A user with no household gets `403`. A user in several households whose
 session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
@@ -590,7 +598,11 @@ loads and lists a user's threads and turns in the household worked in, and
 `ask/context.py` and `ask/engine.py` read its vocabulary, documents and
 citations there; `api/saved_views.py` lists, edits and numbers a user's
 views per household. A thread or saved view belongs to a user in one
-household, and another household's reads like an id no row has. The admin taxonomy and
+household, and another household's reads like an id no row has. So do the
+MCP tools (`mcp_server.py`): a document by id loads through
+`get_in_household`, `library_stats` counts the household's documents, and
+`structured_query`'s sender and list answers, behind `money_query` and Ask's
+`query_documents`, name the household as its total does. The admin taxonomy and
 currency routes take their advisory locks per household, through `lock_in_household`, as
 `pg_advisory_xact_lock(key, household_id)`. Code that needs the household itself, for a
 list or an aggregate, reads it with `household_of(session)`, which follows the

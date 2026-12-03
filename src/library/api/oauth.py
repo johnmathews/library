@@ -19,6 +19,10 @@ The request routes also need the request's **binding cookie**, which
 link forwarded to someone else — they answer the same 404 as an unknown
 request, telling the user to start again from their app. Approving or denying
 clears the cookie.
+
+Approving ties the app to one of the user's households: the one in the body,
+or their only one. With none to use the approval is refused (403 or 422) and
+the request stays pending (``oauth_service.ConsentHouseholdError``).
 """
 
 from typing import Annotated
@@ -31,8 +35,11 @@ from library.auth.oauth_provider import LibraryOAuthProvider
 from library.auth.oauth_service import (
     AuthorizationRequestExpired,
     AuthorizationRequestNotFound,
+    ConsentHouseholdError,
+    HouseholdChoiceRequired,
     approve_authorization_request,
     binding_cookie_name,
+    consent_households,
     deny_authorization_request,
     get_authorization_request,
     list_grants,
@@ -40,7 +47,13 @@ from library.auth.oauth_service import (
 )
 from library.db import get_session
 from library.models import User
-from library.schemas import OAuthGrantOut, OAuthRedirectOut, OAuthRequestOut
+from library.schemas import (
+    HouseholdChoice,
+    OAuthApproveIn,
+    OAuthGrantOut,
+    OAuthRedirectOut,
+    OAuthRequestOut,
+)
 
 router: APIRouter = APIRouter(tags=["oauth"])
 
@@ -105,9 +118,10 @@ CurrentUser = Annotated[User, Depends(current_user)]
     },
 )
 async def get_request(
-    request_id: RequestId, db: Session, binding: Binding, _provider: Provider
+    request_id: RequestId, db: Session, user: CurrentUser, binding: Binding, _provider: Provider
 ) -> OAuthRequestOut:
-    """What the consent page shows: which app asks, and where the answer goes.
+    """What the consent page shows: which app asks, where the answer goes, and
+    the signed-in user's households, one of which the app will work in.
 
     An expired request still answers 200 with ``expired: true``, so the page
     can say so; approving it then answers 410.
@@ -123,6 +137,10 @@ async def get_request(
         scopes=info.scopes,
         expires_at=info.expires_at,
         expired=info.expired,
+        households=[
+            HouseholdChoice(id=household.id, name=household.name)
+            for household in await consent_households(db, user)
+        ],
     )
 
 
@@ -132,12 +150,16 @@ async def get_request(
     summary="Approve an OAuth authorization request",
     dependencies=[Depends(oauth_provider), Depends(browser_session_only)],
     responses={
-        403: {"description": "Bearer-token request, or missing CSRF header"},
+        403: {
+            "description": "Bearer-token request, missing CSRF header, or a household the "
+            "user is not a member of (or none at all)"
+        },
         404: {
             "description": "Unknown or already answered request, no matching binding cookie, "
             "or OAuth is off"
         },
         410: {"description": "The request expired; the client must start again"},
+        422: {"description": "The user belongs to several households and chose none"},
     },
 )
 async def approve(
@@ -147,17 +169,31 @@ async def approve(
     binding: Binding,
     provider: Provider,
     response: Response,
+    payload: OAuthApproveIn | None = None,
 ) -> OAuthRedirectOut:
-    """Connect the app to the signed-in user's account.
+    """Connect the app to the signed-in user's account, in one of their households.
 
-    Returns the client's redirect URL carrying a single-use ``code``, the
-    client's ``state`` and ``iss`` (RFC 9207). The page sends the browser
-    there. The request is consumed either way.
+    The body's ``household_id`` names the household; without it, the user's
+    only one. Returns the client's redirect URL carrying a single-use
+    ``code``, the client's ``state`` and ``iss`` (RFC 9207). The page sends
+    the browser there. The request is consumed, except when there is no
+    household to connect to: then the answer says why and it stays pending.
     """
     try:
         redirect_to = await approve_authorization_request(
-            db, user=user, request_id=request_id, binding=binding, issuer=provider.issuer
+            db,
+            user=user,
+            request_id=request_id,
+            binding=binding,
+            issuer=provider.issuer,
+            household_id=None if payload is None else payload.household_id,
         )
+    except HouseholdChoiceRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from None
+    except ConsentHouseholdError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except AuthorizationRequestExpired:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=_EXPIRED) from None
     except AuthorizationRequestNotFound:
@@ -210,6 +246,7 @@ async def get_grants(db: Session, user: CurrentUser, _provider: Provider) -> lis
             client_name=grant.client_name,
             created_at=grant.created_at,
             last_used_at=grant.last_used_at,
+            household_id=grant.household_id,
         )
         for grant in await list_grants(db, user)
     ]

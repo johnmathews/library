@@ -31,7 +31,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 
 #: How many routes each class holds. A new route changes one of these on purpose.
 CLASS_COUNTS: dict[RouteClass, int] = {
-    RouteClass.PUBLIC: 7,
+    RouteClass.PUBLIC: 13,
     RouteClass.SELF: 16,
     RouteClass.HOUSEHOLD: 80,
     RouteClass.HOUSEHOLD_ADMIN: 21,

@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5: the Ask and saved-views routes and the MCP `search_documents`, `semantic_search` and `get_library_context` tools left `RLS_ONLY`, which holds 10, the bypass ledger 15, and what the `bypass` pass proves covers 108 surfaces). Earlier the same day (§1.4: `matching.user` left `ledger.py`, which holds 5; §1.5: `matching.recipient` left `RLS_ONLY`, which holds 23, the bypass ledger 28, and what the `bypass` pass proves covers 95 surfaces). Earlier the same day (§1.1: `second_household` is seeded as a new household is; §1.2: households A and B are too; §1.3: the taxonomy names, slugs and keys left twin pending, which is now empty; §1.4: the taxonomy collisions and `matching.recipient` left `ledger.py`, which holds 6; §1.5: the taxonomy, projects, matters, facets and admin taxonomy routes and six MCP list tools left `RLS_ONLY`, `matching.recipient` joined it, and it holds 24, the bypass ledger 30; what the `bypass` pass proves). Earlier the same day: the money routes left `RLS_ONLY` and a chart's name left twin pending; the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `ledger_bypass.py`, `recipes_activity.py` and `recipes_mcp.py`; ran the `bypass` pass with the ten Ask and saved-view entries taken out and the app unchanged (all ten red) and after the change (green, the three MCP search and context tools with them); counted the ledgers from the code; ran the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2: M also holds an OAuth connection tied to A, and every MCP probe runs as it too; §1.3: the six OAuth discovery routes join `PUBLIC`, which holds 13 of 140 keys; §1.5: the MCP `get_document`, `get_document_file`, `update_document_metadata`, `library_stats` and `money_query` tools left `RLS_ONLY`, which holds 5, the bypass ledger 10, and what the `bypass` pass proves covers 113 surfaces). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's actors, §1.3's counts and §1.5's `RLS_ONLY` paragraph and what-it-proves list. Read `corpus.py`, `conftest.py`, `recipes.py`, `recipes_mcp.py`, `route_classes.py` and `ledger_bypass.py`; ran the `bypass` pass with the five MCP entries taken out and the app unchanged (all five red) and after the change (green); broke `m_oauth`'s token resource and saw all 17 MCP probes go red; counted the ledgers and route classes from the code. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -70,8 +70,12 @@ fixtures are package-scoped). The per-test truncation never touches it.
   holds one decoy document, and no actor belongs to it. Households A and B
   are seeded as a new household is (`seed_household`), and hold the corpus.
 - **Actors.** `a` owns A, `b` owns B, and `m` is a member of both with an API
-  token bound to A. None is an operator. Actors call the API with bearer
-  tokens.
+  token bound to A. `m` also holds an OAuth connection tied to A, with an
+  access token of its own (`m_oauth`), which the MCP probes call with as
+  well, so the household an OAuth connection is tied to is probed like a
+  static token's. None is an operator. Actors call the API with bearer
+  tokens. The isolation app runs with OAuth on, as a deployment does
+  (`LIBRARY_PUBLIC_BASE_URL` is `https://testserver`).
 - **The admin bit.** Today one flag, `users.is_admin`, opens both the
   household-admin routes and the operator's. A probe of a household-admin
   route, or of creating a project or matter, holds it for its actors while it
@@ -110,15 +114,16 @@ fixtures are package-scoped). The per-test truncation never touches it.
 
 | Class | Meaning | Routes |
 | --- | --- | --- |
-| `PUBLIC` | No sign-in; holds no household's data | 7 |
+| `PUBLIC` | No sign-in; holds no household's data | 13 |
 | `SELF` | The signed-in user's own account: who am I, sign out, tokens, OAuth consent, display preferences | 16 |
 | `HOUSEHOLD` | One household's data, for any member | 80 |
 | `HOUSEHOLD_ADMIN` | One household's data, for its admins: rename, merge and delete of shared taxonomy, permanent delete, currencies | 21 |
 | `OPERATOR` | The instance: system pages, accounts, LLM backends, FX rate writes | 10 |
 
 A route key is `"<METHOD> <path>"`, or `"MOUNT <path>"` for a mounted app.
-The 134 keys are the 127 `/api` method and path pairs, `/healthz`,
-`/metrics`, the four OpenAPI pages and the MCP mount. Routes that need an
+The 140 keys are the 127 `/api` method and path pairs, `/healthz`,
+`/metrics`, the four OpenAPI pages, the six OAuth discovery routes under
+`/.well-known/` (the isolation app runs with OAuth on) and the MCP mount. Routes that need an
 admin today are placed where the planned operator and household roles will
 put them, and are marked `# provisional` until those roles exist.
 
@@ -240,7 +245,7 @@ routing). Their shapes:
   stubbed out, and also checks that the archive context and history handed
   to the model name nothing of B's or the decoy's.
 - **MCP tools** are called as JSON-RPC `tools/call` posts to `/mcp/` with A's
-  or M's bearer token, on the isolation app. They use the same shapes: by id
+  token, M's API token or M's OAuth access token, on the isolation app. They use the same shapes: by id
   (a tool error for B's row must read exactly like the one for an unknown
   id), writes, creates and differential snapshots. `money_query` must also
   answer A's money alone and cite only A's documents. `ingest_document` uses
@@ -361,16 +366,12 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 10 surfaces, grouped by router in the file: the four
-held-mail routes and the recent email skips; and 5 MCP tools, the document,
-document file, metadata update, statistics and money tools, which read
-through a session with no household predicate of their own (`money_query`'s
-total is filtered by household, but its sender and list answers are not
-yet). This ledger holds 15: the 5 of `ledger.py` and the 10.
+this one. It holds 5 surfaces: the four held-mail routes and the recent
+email skips. This ledger holds 10: the 5 of `ledger.py` and the 5.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 108
+pairing, a job's household and the catalog check (§1.4), that covers 113
 surfaces:
 
 - The 19 documents, notes and comments routes that read, write or list
@@ -416,6 +417,11 @@ surfaces:
   tools. They share `search.py` and `ask/context.py`, which name the
   household in every statement: the document query, both legs of the hybrid
   retrieval, its coverage counts and the vocabulary.
+- The MCP `get_document`, `get_document_file`, `update_document_metadata`,
+  `library_stats` and `money_query` tools. The first three load the document
+  through `get_in_household`; the statistics and every `money_query` answer
+  (the total, the senders and the list) count only the household's
+  documents. So all 17 MCP tools are isolated by the app's own filters.
 
 In this pass a write on another household's document by a route still in
 `RLS_ONLY` often fails with a `500` instead of succeeding: the composite

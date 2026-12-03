@@ -13,7 +13,9 @@
   note. A probe that confuses the two households sees the other's marker.
 - **Actors.** ``a`` is an owner of A, ``b`` an owner of B, and ``m`` a member of
   both whose token is bound to A. None is an operator. Each signs in with an
-  API token, so requests carry no cookie and need no CSRF header.
+  API token, so requests carry no cookie and need no CSRF header. ``m_oauth``
+  is M again, over an OAuth connection tied to A (a grant and a live access
+  token, as approving on the consent page makes them), for the MCP probes.
 - **Per-user rows.** Each household also holds an Ask thread and a saved view
   of its owner's, and another of M's. M's rows in B are what a probe as M
   must never reach while M works in A.
@@ -40,7 +42,7 @@ Seeded once per session, as the owner, with ``tenancy.STRICT`` on and no
 import hashlib
 import secrets
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -49,6 +51,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from library.auth.oauth_service import ACCESS_TOKEN_PREFIX
 from library.auth.passwords import hash_password
 from library.auth.service import API_TOKEN_PREFIX, sha256_hex
 from library.households.seed import seed_household
@@ -78,6 +81,9 @@ from library.models import (
     Kind,
     Matter,
     NoteVersion,
+    OAuthClient,
+    OAuthGrant,
+    OAuthToken,
     Project,
     Recipient,
     SavedView,
@@ -89,6 +95,11 @@ from library.ocr.tesseract import SEARCHABLE_PDF_NAME
 from library.storage import derived_dir, store
 from library.tenancy import household_context
 from library.thumbnails import THUMBNAIL_NAME
+
+#: The isolation app's public origin. OAuth is on, as in a deployment, so an
+#: OAuth access token is accepted at ``/mcp``; it must be for this resource.
+ISOLATION_BASE_URL: str = "https://testserver"
+ISOLATION_MCP_RESOURCE: str = f"{ISOLATION_BASE_URL}/mcp"
 
 #: Fields B cannot share with A while an instance-wide unique stands behind
 #: each. Empty: a document's ``sha256`` and ``paperless_id`` and an open hold's
@@ -231,6 +242,8 @@ class TwinCorpus:
     actor_a: Actor
     actor_b: Actor
     actor_m: Actor
+    #: M over an OAuth connection tied to A: the same user, an OAuth access token.
+    actor_m_oauth: Actor
     #: A document id no row has, for "unknown id" comparisons.
     unknown_document_id: int
 
@@ -290,6 +303,36 @@ async def _actor(
     )
     await session.flush()
     return Actor(user.id, user.username, raw, token_household_id)
+
+
+async def _oauth_actor(session: AsyncSession, actor: Actor, household_id: int) -> Actor:
+    """``actor`` over an OAuth connection tied to ``household_id``.
+
+    The rows approving on the consent page and exchanging the code leave: a
+    client, the user's grant for it, tied to the household, and a live access
+    token for :data:`ISOLATION_MCP_RESOURCE`.
+    """
+    client_id = f"isolation-client-{secrets.token_hex(4)}"
+    session.add(OAuthClient(client_id=client_id, client_name="Isolation client", client_info={}))
+    await session.flush()
+    grant = OAuthGrant(user_id=actor.user_id, client_id=client_id, household_id=household_id)
+    session.add(grant)
+    await session.flush()
+    raw = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    session.add(
+        OAuthToken(
+            grant_id=grant.id,
+            kind="access",
+            token_hash=sha256_hex(raw),
+            family_id=secrets.token_hex(16),
+            resource=ISOLATION_MCP_RESOURCE,
+            scopes=["library"],
+            # Longer than a real access token's hour: the corpus serves a whole run.
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    )
+    await session.flush()
+    return Actor(actor.user_id, actor.username, raw, household_id)
 
 
 def _write_derived(sha256: str, marker: str, household_id: int, data_dir: Path) -> None:
@@ -610,6 +653,7 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
             actor_m = await _actor(
                 session, "m", {a_id: HouseholdRole.MEMBER, b_id: HouseholdRole.MEMBER}, a_id
             )
+            actor_m_oauth = await _oauth_actor(session, actor_m, a_id)
 
             corpus_a = await _household_corpus(session, "a", a_id, actor_a, actor_m, data_dir)
             corpus_b = await _household_corpus(session, "b", b_id, actor_b, actor_m, data_dir)
@@ -648,6 +692,7 @@ async def seed_twin_corpus(owner_url: str, data_dir: Path) -> TwinCorpus:
                 actor_a=actor_a,
                 actor_b=actor_b,
                 actor_m=actor_m,
+                actor_m_oauth=actor_m_oauth,
                 unknown_document_id=int(unknown),
             )
     finally:
@@ -669,5 +714,6 @@ def corpus_from_json(data: Any) -> TwinCorpus:
             "actor_a": Actor(**data["actor_a"]),
             "actor_b": Actor(**data["actor_b"]),
             "actor_m": Actor(**data["actor_m"]),
+            "actor_m_oauth": Actor(**data["actor_m_oauth"]),
         }
     )

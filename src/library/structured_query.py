@@ -10,6 +10,12 @@ rather than document text.
 Every result carries the contributing document ids (capped) so the caller
 can cite sources. Filters reuse ``library.search.DocumentFilters`` so the
 two retrieval paths share one filter vocabulary.
+
+Every answer counts only the documents of the household the session works in
+(``tenancy.household_of``): each statement names the household itself, on top
+of row-level security, through ``search.household_conditions`` or, for the
+total, its own condition beside the money views (which filter by household
+themselves).
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ from library.models import (
     Sender,
     spend_facts,
 )
-from library.search import DocumentFilters, filter_conditions
+from library.search import DocumentFilters, filter_conditions, household_conditions
 from library.tenancy import household_of
 
 # How many contributing document ids to attach to each aggregated row.
@@ -238,7 +244,8 @@ async def count_coverage(
     on "review_status matches", so a document that fails the trust filter is
     counted there and nowhere else — the partition invariant survives.
     """
-    conditions = filter_conditions(replace(filters, review_status=None))
+    # The household's documents only, as every answer here counts.
+    conditions = household_conditions(household_of(session), replace(filters, review_status=None))
 
     review_status_ok: ColumnElement[bool] | None = None
     if filters.review_status is not None:
@@ -294,9 +301,10 @@ async def list_documents(
     exclusion rather than silently shrinking ``matched`` before ``over_limit``
     is even computed.
     """
+    household_id = household_of(session)
     statement = (
         select(Document)
-        .where(*filter_conditions(filters))
+        .where(*household_conditions(household_id, filters))
         .order_by(
             Document.document_date.desc().nulls_last(),
             Document.created_at.desc(),
@@ -320,7 +328,7 @@ async def list_documents(
         for document in documents
     ]
 
-    baseline_conditions = filter_conditions(replace(filters, review_status=None))
+    baseline_conditions = household_conditions(household_id, replace(filters, review_status=None))
     if filters.review_status is not None:
         review_status_ok = Document.review_status == filters.review_status
         row = (
@@ -383,7 +391,7 @@ async def distinct_senders(
             func.array_agg(Document.id),
         )
         .join(Sender, Document.sender_id == Sender.id)
-        .where(*filter_conditions(filters))
+        .where(*household_conditions(household_of(session), filters))
         .group_by(Sender.id, Sender.name)
         .order_by(func.count(Document.id).desc(), Sender.name)
     )

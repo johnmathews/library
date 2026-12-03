@@ -58,6 +58,13 @@ ROUTE_CLASSES: dict[str, RouteClass] = {
     "GET /redoc": P,
     "GET /healthz": P,
     "GET /metrics": P,
+    # OAuth discovery (RFC 9728, RFC 8414), at the site root while OAuth is on.
+    "GET /.well-known/oauth-protected-resource/mcp": P,
+    "GET /.well-known/oauth-protected-resource": P,
+    "GET /.well-known/oauth-authorization-server/mcp": P,
+    "GET /.well-known/oauth-authorization-server": P,
+    "GET /.well-known/openid-configuration/mcp": P,
+    "GET /.well-known/openid-configuration": P,
     MCP_MOUNT: H,
     # ---- auth and OAuth consent: no household
     "POST /api/auth/login": P,

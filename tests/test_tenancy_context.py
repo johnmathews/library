@@ -103,7 +103,10 @@ def make_token(database_url: str, user: AuthUser, household_id: int | None) -> s
         try:
             async with AsyncSession(engine, expire_on_commit=False) as session:
                 row = (await session.execute(select(User).where(User.id == user.id))).scalar_one()
-                raw, token = await service.create_api_token(session, row, "tenancy-test")
+                raw, token = await service.create_api_token(
+                    session, row, "tenancy-test", household_id=household_id or 1
+                )
+                # None stands for a token made before tokens named a household.
                 token.household_id = household_id
                 await session.commit()
                 return raw
@@ -344,13 +347,99 @@ def test_a_session_whose_household_was_left_falls_back_to_the_only_one(
     assert response.headers[HOUSEHOLD_HEADER] == "1"
 
 
-def test_an_unbound_token_uses_the_only_household(
-    anon_client: TestClient, api_database_url: str, auth_user: AuthUser
+def token_household(database_url: str, raw: str) -> object:
+    """The ``household_id`` stored on the token whose secret is ``raw``."""
+    [(household_id,)] = execute(
+        database_url,
+        "SELECT household_id FROM api_tokens WHERE token_hash = :h",
+        h=service.sha256_hex(raw),
+    )
+    return household_id
+
+
+def test_an_unbound_token_is_tied_to_the_only_household_at_first_use(
+    anon_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
 ) -> None:
+    """A token from before tokens named a household keeps the household it
+    first worked in, so joining a second one later does not strand it, and it
+    never moves on its own."""
     raw = make_token(api_database_url, auth_user, None)
     response = anon_client.get("/api/documents", headers=bearer(raw))
     assert response.status_code == 200, response.text
     assert response.headers[HOUSEHOLD_HEADER] == "1"
+    assert token_household(api_database_url, raw) == 1
+
+    join(api_database_url, auth_user, second_household)
+    again = anon_client.get("/api/documents", headers=bearer(raw))
+    assert again.status_code == 200, again.text
+    assert again.headers[HOUSEHOLD_HEADER] == "1"
+
+
+def test_an_unbound_token_of_a_user_in_several_households_says_what_to_do(
+    anon_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    join(api_database_url, auth_user, second_household)
+    raw = make_token(api_database_url, auth_user, None)
+
+    response = anon_client.get("/api/documents", headers=bearer(raw))
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "This API token is not tied to a household and you belong to several, "
+        "so Library cannot tell which one to use. Create a new token while working in "
+        "the household you want."
+    }
+    assert token_household(api_database_url, raw) is None
+
+
+def test_a_new_token_is_tied_to_the_household_worked_in(
+    api_client: TestClient,
+    anon_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    """Created in household 2 by a member of 1 and 2: it works in 2 only."""
+    join(api_database_url, auth_user, second_household)
+    choose(api_database_url, auth_user, second_household)
+
+    created = api_client.post("/api/auth/tokens", json={"name": "for two"})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["household_id"] == second_household
+    assert token_household(api_database_url, body["token"]) == second_household
+    [listed] = [t for t in api_client.get("/api/auth/tokens").json() if t["id"] == body["id"]]
+    assert listed["household_id"] == second_household
+
+    choose(api_database_url, auth_user, 1)
+    response = anon_client.get("/api/documents", headers=bearer(body["token"]))
+    assert response.status_code == 200, response.text
+    assert response.headers[HOUSEHOLD_HEADER] == str(second_household)
+
+
+def test_creating_a_token_needs_a_household_to_tie_it_to(
+    api_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    """In several households with none chosen, nothing is created."""
+    join(api_database_url, auth_user, second_household)
+
+    response = api_client.post("/api/auth/tokens", json={"name": "which one"})
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "You belong to several households and this session has not chosen one. "
+        "Choose a household, then try again."
+    }
+    assert execute(
+        api_database_url, "SELECT count(*) FROM api_tokens WHERE user_id = :u", u=auth_user.id
+    ) == [(0,)]
 
 
 def test_a_token_whose_household_the_user_left_is_refused(
