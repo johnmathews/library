@@ -11,6 +11,7 @@ from library import budget_backfill, jobs
 from library.budget_backfill import budget_skipped_count, budget_skipped_documents
 from library.config import get_settings
 from library.jobs import backfill_budget_skipped, job_app
+from library.llm.metering import cap_usd
 from library.models import Document, DocumentSource, IngestionEvent, LlmSpend
 
 pytestmark = pytest.mark.integration
@@ -90,7 +91,7 @@ async def test_a_household_cap_skip_is_rerun_only_once_the_household_is_under_it
             model="claude-sonnet-4-6",
             backend="api",
             status="settled",
-            cost_usd=Decimal(get_settings().household_monthly_ai_cap_usd),
+            cost_usd=Decimal(str((await cap_usd(session, 1))[0])),  # its own cap (0060)
         )
     )
     await session.commit()
@@ -142,7 +143,7 @@ async def test_a_matter_classification_the_cap_skipped_is_requeued_once_under_th
             model="claude-haiku-4-5",
             backend="api",
             status="settled",
-            cost_usd=Decimal(get_settings().household_monthly_ai_cap_usd),
+            cost_usd=Decimal(str((await cap_usd(session, 1))[0])),  # its own cap (0060)
         )
     )
     await session.commit()

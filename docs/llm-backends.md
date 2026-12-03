@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-03 (§2.1 and §4.1: the backend tab is the operator's, in Admin, and a household reads only which backend answers it; an empty API key counts as none. Earlier the same day: new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §2.1, §4.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
+**Status:** active. **Last updated:** 2026-12-03 (§9.3: household 1 starts with a $50 cap of its own. Earlier the same day: §2.1 and §4.1: the backend tab is the operator's, in Admin, and a household reads only which backend answers it; an empty API key counts as none. Earlier the same day: new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, the household 1 sentence of §9.3 read against migration 0060, with its three tests in `tests/test_migrations.py` run. Earlier the same day: partial, scoped to §2.1, §4.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -559,8 +559,10 @@ cannot drift apart.
 
 Each household has a cap per calendar month (UTC): `households.monthly_ai_cap_usd`
 when the operator set one, else `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`
-(docs/deployment.md). Setting a household's cap very high turns it off for
-that household. One household reaching its cap stops only that household's
+(docs/deployment.md). The operator's household, household 1, starts with a cap
+of $50 of its own (migration 0060), because it already had a month of spend
+when caps arrived; every other household starts on the setting. Setting a
+household's cap very high turns it off for that household. One household reaching its cap stops only that household's
 calls; the others carry on.
 
 Over the cap:

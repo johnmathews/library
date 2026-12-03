@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from decimal import Decimal
 
 import pytest
 from alembic import command
@@ -2043,3 +2044,58 @@ def test_0059_refuses_a_table_it_did_not_create(admin_database_url: str) -> None
         command.upgrade(config, "0059")
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0058",)]
+
+
+# --- The operator's household's AI cap (0060) ---------------------------------
+
+_HOUSEHOLD_1_CAP: str = "SELECT monthly_ai_cap_usd FROM households WHERE id = 1"
+
+
+def test_0060_round_trip_sets_household_1_s_cap_and_takes_it_back(
+    admin_database_url: str,
+) -> None:
+    """0060 -> 0059 -> 0060, twice: household 1's cap is $50, then NULL again;
+    no other household's cap is touched."""
+    url = create_database(admin_database_url, "library_household_1_cap_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    asyncio.run(_execute(url, ["INSERT INTO households (id, name) VALUES (2, 'Other')"]))
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(None,)]
+
+    for _ in range(2):
+        command.upgrade(config, "0060")
+        assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("50.00"),)]
+        assert fetch_all(url, "SELECT monthly_ai_cap_usd FROM households WHERE id = 2") == [(None,)]
+        command.downgrade(config, "0059")
+        assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(None,)]
+
+
+def test_0060_keeps_a_cap_household_1_already_has(admin_database_url: str) -> None:
+    """A cap someone chose survives the upgrade, and the downgrade too."""
+    url = create_database(admin_database_url, "library_household_1_cap_kept")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    asyncio.run(_execute(url, ["UPDATE households SET monthly_ai_cap_usd = 12.5 WHERE id = 1"]))
+
+    command.upgrade(config, "0060")
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("12.50"),)]
+    command.downgrade(config, "0059")
+    assert fetch_all(url, _HOUSEHOLD_1_CAP) == [(Decimal("12.50"),)]
+
+
+def test_0060_refuses_without_household_1(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_household_1_cap_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0059")
+    # Its seeded rows reference it; replica mode skips those foreign keys.
+    asyncio.run(
+        _execute(
+            url,
+            ["SET session_replication_role = replica", "DELETE FROM households WHERE id = 1"],
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="there is no household 1"):
+        command.upgrade(config, "0060")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0059",)]

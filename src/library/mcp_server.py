@@ -2278,7 +2278,10 @@ async def library_stats() -> dict[str, Any]:
         ).scalar_one()
         by_status = (
             await session.execute(
-                select(Document.status, func.count()).where(active).group_by(Document.status)
+                select(Document.status, func.count())
+                .where(active)
+                .group_by(Document.status)
+                .order_by(Document.status)
             )
         ).all()
         by_kind = (
@@ -2287,6 +2290,8 @@ async def library_stats() -> dict[str, Any]:
                 .join_from(Document, Kind, Document.kind_id == Kind.id, isouter=True)
                 .where(active)
                 .group_by(Kind.slug)
+                # A fixed order: the same counts always read the same.
+                .order_by(Kind.slug.nulls_last())
             )
         ).all()
         recent = (

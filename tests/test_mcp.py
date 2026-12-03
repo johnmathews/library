@@ -1425,6 +1425,17 @@ async def test_library_stats(mcp_connect: McpConnector, api_database_url: str) -
     }
 
 
+async def test_library_stats_lists_its_groups_in_a_fixed_order(
+    mcp_connect: McpConnector, api_database_url: str
+) -> None:
+    """Kinds by slug with unclassified last, so equal counts always read the same."""
+    for marker, kind in (("receipt", "receipt"), ("none", None), ("invoice", "invoice")):
+        await _seed_document(api_database_url, f"mcp-stats-order-{marker}", kind_slug=kind)
+    async with mcp_connect() as session:
+        stats = payload(await session.call_tool("library_stats", {}))
+    assert list(stats["by_kind"]) == ["invoice", "receipt", "unclassified"]
+
+
 # --- auth --------------------------------------------------------------------
 
 

@@ -52,7 +52,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 #: suite tests the Postgres and pgvector builds a deployment gets.
 #: tests/test_db_roles.py checks the two stay equal.
 POSTGRES_IMAGE: str = (
-    "pgvector/pgvector:pg17@sha256:dd467f03ca5c5581222490e5217e48a262864ccb659be559f8491bbafdc97da0"
+    "pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8"
 )
 
 #: The runtime roles migration 0045 creates without a login, and the passwords
