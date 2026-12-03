@@ -1,7 +1,7 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.2: a user created with `POST /api/admin/users` joins household 1, as an owner when created as admin, else as a member). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the `POST /api/admin/users` row in §1.2.2. Read `create_user` in `api/admin/users.py`, and ran `tests/test_admin_api.py` (`test_create_user_joins_household_one`, seen red first). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1: the admin routes also need a household; a user with none gets `403` before the admin check). Earlier the same day, §1.2.2: a user created with `POST /api/admin/users` joins household 1, as an owner when created as admin, else as a member. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the enforcement list in §1.1. Read `require_admin` and `current_household` in `auth/deps.py` and the router assembly in `app.py`; ran `tests/test_tenancy_context.py` and `tests/test_admin_api.py`. Earlier the same day: partial, scoped to the `POST /api/admin/users` row in §1.2.2 (`create_user` in `api/admin/users.py`, `tests/test_admin_api.py`). The rest carries its earlier verifications forward.
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
@@ -17,9 +17,12 @@ user.
 finer-grained RBAC — it is deliberately one bit.
 
 Enforcement is the `require_admin` FastAPI dependency
-(`src/library/auth/deps.py`). It layers on `current_user`, so:
+(`src/library/auth/deps.py`). It layers on `current_user`, and runs after
+`current_household`, like every data route ([api.md §1.9.5](api.md)), so:
 
 - anonymous → **401**,
+- authenticated, but in no household → **403** (or **409** when in several
+  and none is chosen), whether admin or not,
 - authenticated non-admin → **403**,
 - admin → allowed.
 

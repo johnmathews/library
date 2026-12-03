@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-02 — method: partial, a covered-files check. Three covered files changed: `config.py` (database URLs for the system and migrate roles), `db.py` (a system engine and sessionmaker) and `app.py` (`/healthz` reports `db_role`). Read each change and searched this doc for database, `healthz` and role prose; it describes none of them, and the MCP server's sessions are unchanged apart from the role the deployment connects as. Earlier the same day: partial, scoped to §1.4's rate-limit point (`OAUTH_LIMITS` and `client_key` in `auth/ratelimit.py`, `OAuthRateLimit` in `app.py`, `tests/test_ratelimit.py`). Earlier, 2026-11-22: partial, scoped to §1.2's mcp point. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: MCP tool calls run without a household, unlike REST requests). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, a covered-files check. Two covered files changed: `app.py` (the data routes of `/api` gain the `current_household` dependency; `/api/oauth` does not) and `auth/service.py` (`validate_session_record` and `validate_api_token_record` return the row; `validate_api_token`, which the MCP verifier calls, returns the user as before). Read each change and searched this doc for token validation, household and `app.py` prose; added the household point to §1.4's auth mechanism. Earlier, 2026-12-02: a covered-files check of `config.py`, `db.py` and `app.py`, and partial, scoped to §1.4's rate-limit point. Earlier, 2026-11-22: partial, scoped to §1.2's mcp point. The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -559,7 +559,9 @@ the returned content, and for a file over 2 MB.
   REST API; with OAuth on, a `MultiAuth` tries the OAuth provider's
   `libmcp_at_…` tokens first, then that verifier. Either way the user's id
   rides in the token's claims (with `auth: "oauth"` or `"api_token"`),
-  and tools attribute their writes to it. OAuth access tokens are bound to
+  and tools attribute their writes to it. Unlike a REST request
+  ([architecture.md §1.5.2](architecture.md)), a tool call does not run in a
+  household yet, and a static token's `household_id` is not read here. OAuth access tokens are bound to
   the resource `https://<host>/mcp`; one minted for another resource is
   refused.
 - **Consent:** only a signed-in browser session can approve or deny a

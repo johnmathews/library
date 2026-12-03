@@ -1,8 +1,8 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3: household-owned rows reference their parents by `(household_id, id)`, and names are unique per household, migration 0047; `POST /api/admin/users` adds the new user to household 1). Earlier the same day, §1.3: the households tables and the `household_id` column, migration 0046. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's households block. Read migration 0047, the composite keys, per-household uniques and pinned relationships in `models.py`, and `create_user` in `api/admin/users.py`; ran `tests/test_tenancy_schema.py`, `tests/test_migrations.py` and the full backend suite. The rest carries its earlier verifications forward.
-**Covers:** src/library/auth/deps.py
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: how a request's household is resolved and handed to the database; §1.3: new rows take the current household's id, and log lines name the household). Earlier the same day, §1.3: household-owned rows reference their parents by `(household_id, id)`, names are unique per household (migration 0047), and the households tables and the `household_id` column (migration 0046). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2 and the last two paragraphs of §1.3's households block. Read `tenancy.py`, `current_user` in `auth/deps.py`, the router assembly in `app.py` and the `household_id` columns in `models.py`; ran `tests/test_tenancy_context.py`, each test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
 describes the system design. The original decision record (with research and
@@ -344,8 +344,16 @@ unique across the whole instance.
 Deleting a household clears a session's active household and deletes the API
 tokens and OAuth grants bound to it.
 
-Nothing reads `household_id` yet. No query filters by it, and new rows take the
-default, so the live behaviour is still the one §1.5.1 describes.
+A new row's `household_id` comes from the household the code is working in
+(§1.5.2), through a Python-side default on every `household_id` column, the
+link tables' included. Where no household is set, which is still the case
+for the worker, the CLI and MCP, it falls back to 1, as the database default
+does. `library.tenancy.STRICT` turns that fallback into an error; it is off
+until every path that writes rows sets a household.
+
+Nothing filters by `household_id` yet. Each API request knows its household,
+but no query uses it, so the live behaviour is still the one §1.5.1
+describes.
 
 ## 1.4 Interfaces
 
@@ -425,6 +433,66 @@ Until the household rollout ships, the live behaviour is still the archived
 model: every authenticated user can read and write the whole library, apart
 from per-user Ask threads and saved views.
 
+### 1.5.2 Household context
+
+Every authenticated `/api` request works in one household, and
+`library.tenancy` hands that household to the database.
+
+**Resolving it.** The `current_household` dependency runs after
+`current_user` on every `/api` route except the `/api/auth/*` routes (sign
+in, sign out, the current user and API tokens) and the OAuth consent routes
+under `/api/oauth`. Those work without a household, so a user who has none
+can still sign out. It picks the household like this:
+
+- **Browser session:** `sessions.active_household_id`, when it is set and the
+  user is still a member of that household. Otherwise the user's only
+  household.
+- **API token:** `api_tokens.household_id`, when it is set. The user must
+  still be a member of it; a token bound to a household the user has left is
+  refused rather than moved to another one. A token with no household uses
+  the user's only household.
+- **OAuth access tokens** reach only `/mcp`, which this dependency does not
+  cover. MCP still runs without a household.
+
+A user with no household gets `403`. A user in several households whose
+session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
+messages. Every user is in exactly one household today, so neither happens
+yet. A successful JSON response carries the household's id in the
+`X-Library-Household` header, so the web app can tell when another tab
+switched household. Errors, files and event streams do not carry it.
+
+**Handing it to the database.** Postgres reads the household from the
+setting `app.household_id`. It is set with
+`set_config('app.household_id', h, true)`, which lasts only until the
+transaction ends. Two things set it:
+
+1. An `after_begin` listener on SQLAlchemy's `Session` runs at the start of
+   every transaction. It uses the session's own household
+   (`session.info["household_id"]`), else the `current_household` context
+   variable, else nothing. Sessions marked `session.info["system"]` are
+   skipped.
+2. `apply_household(session, h)` sets `session.info`, the context variable
+   and, when the session already has a transaction open, runs `set_config`
+   in it. This matters for the request's own session: `current_user` has
+   already started its transaction, so the listener ran before anyone knew
+   the household.
+
+After a commit the setting is gone, and the next transaction's
+`after_begin` sets it again. Any other session the request opens, through
+`get_sessionmaker()`, inherits the context variable, because a dependency
+that sets it is `async` and runs in the same task as the endpoint. A sync
+dependency runs in a worker thread with a copy of the context, so a value it
+set would never reach the endpoint. A plain `Connection` used without a
+`Session` gets no listener and no setting.
+
+`household_session(h)` opens a session bound to one household, and
+`system_session()` opens one on the system role, marked so the listener
+leaves it alone. `require_household()` returns the current household or
+raises.
+
+**Logs.** A filter on the root handlers adds `household=<id>` to every log
+line from the api and the worker, and `household=-` when there is none.
+
 ## 1.6 Module map
 
 Where things live under `src/library/`. Packages first, then the substantial
@@ -461,6 +529,7 @@ top-level modules.
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |
 | `src/library/document_reads.py` | The one document-read path: a document's pages and comments (`load_pages`, `load_comments`), its readable text (`document_text`: page markdown, paged and capped, else OCR text), and the list-row fields (`list_item_fields`), shared by the REST list/detail/markdown routes, Ask's and MCP's `get_document`, MCP's `search_documents`, the comments list route, the embed stage, and the document link in notifications (`document_web_url`). |
 | `src/library/config.py` | Settings, loaded from the environment with the `LIBRARY_` prefix. |
+| `src/library/tenancy.py` | The household a request or job works in: the context variable, the `after_begin` listener that hands it to Postgres, household and system session factories, the `household_id` column default and the log filter (§1.5.2). |
 | `src/library/app.py` | The FastAPI app factory: routers, the SPA fallback, `/metrics`, `/healthz`, and the `/mcp` slashless rewrite, and the lifespan (telemetry, the events broker, the scheduled Claude credential check, and disposing the shared DB engine on exit). |
 | `src/library/spend_lines.py` | Manual allocation of a document's amount across spend lines: the replace-whole write path behind the `spend_lines`/`line_labels` tables, whose sum against `documents.amount_total` is enforced by the deferred constraint triggers of migration 0035. |
 | `src/library/structured_query.py` | Structured aggregation over extracted metadata (`sum_amount`, `distinct_senders`, `list_documents`) behind the `/ask` `query_documents` tool and the MCP `money_query` tool, which also quote its model-facing wording on sign, dedup and coverage (`SUM_AMOUNT_GUIDE`, `COVERAGE_GUIDE`); each result carries a `Coverage` object reporting what the rows leave out. `sum_amount` builds its rows from the `spend_facts` view, so an Ask money total is signed, kind-filtered and payment-deduplicated like a chart's; coverage is still counted over `documents`. |

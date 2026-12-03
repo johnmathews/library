@@ -35,7 +35,7 @@ from library.api import (
     spending,
     taxonomy,
 )
-from library.auth.deps import csrf_protect, current_user, require_admin
+from library.auth.deps import csrf_protect, current_household, current_user, require_admin
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
@@ -475,37 +475,39 @@ def create_app() -> FastAPI:
     # Auth gate + CSRF for the whole /api surface, attached at include level
     # so future routers are protected by default. current_user runs first:
     # anonymous requests get 401, not a confusing CSRF 403.
-    #
-    # NOTE (deliberate authorization model): authentication is the ONLY gate on
-    # the library. There is intentionally no per-user resource ownership — beyond
-    # the admin/non-admin split, any authenticated user has full read+write access
-    # to the entire library (every document, note, comment, tag, project, series).
-    # `uploader_id`/`author_id` are provenance, not authz. This is a single-family
-    # shared library by design; endpoints do NOT check the caller against a
-    # resource's creator, and that is not a bug. See docs/architecture.md §1.5.1.
     api_router = APIRouter(
         prefix="/api", dependencies=[Depends(current_user), Depends(csrf_protect)]
     )
-    api_router.include_router(documents.router)
-    api_router.include_router(notes.router)
-    api_router.include_router(payments.router)
-    api_router.include_router(spending.router)
-    api_router.include_router(comments.router)
-    api_router.include_router(facets.router)
-    api_router.include_router(taxonomy.router)
-    api_router.include_router(projects.router)
-    api_router.include_router(matters.router)
-    api_router.include_router(saved_views.router)
-    api_router.include_router(jobs.router)
-    api_router.include_router(held_emails.router)
-    api_router.include_router(events.router)
-    api_router.include_router(settings.router)
-    api_router.include_router(ask.router)
-    api_router.include_router(auth.router)
-    api_router.include_router(oauth.router)
+    # Every data route works in one household (docs/architecture.md §1.5.2):
+    # current_household runs after current_user and hands the household to the
+    # request's database session. A router added here gets it by default.
+    # Nothing filters by household yet, so any member still sees the whole
+    # library (§1.5.1).
+    household_router = APIRouter(dependencies=[Depends(current_household)])
+    household_router.include_router(documents.router)
+    household_router.include_router(notes.router)
+    household_router.include_router(payments.router)
+    household_router.include_router(spending.router)
+    household_router.include_router(comments.router)
+    household_router.include_router(facets.router)
+    household_router.include_router(taxonomy.router)
+    household_router.include_router(projects.router)
+    household_router.include_router(matters.router)
+    household_router.include_router(saved_views.router)
+    household_router.include_router(jobs.router)
+    household_router.include_router(held_emails.router)
+    household_router.include_router(events.router)
+    household_router.include_router(settings.router)
+    household_router.include_router(ask.router)
     # Admin surface: additionally gated by require_admin (which layers on the
     # already-attached current_user, so anon → 401, non-admin → 403).
-    api_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    household_router.include_router(admin.router, dependencies=[Depends(require_admin)])
+    api_router.include_router(household_router)
+    # Without a household: the account itself (who am I, sign out, API
+    # tokens) and OAuth consent, so a user who has no household, or has not
+    # chosen one, can still see who they are and sign out.
+    api_router.include_router(auth.router)
+    api_router.include_router(oauth.router)
     app.include_router(api_router)
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).

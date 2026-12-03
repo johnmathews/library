@@ -1,0 +1,589 @@
+"""The household a request works in, and how it reaches Postgres.
+
+Row-level security will read ``current_setting('app.household_id')``. The
+setting is transaction-local, so these tests read it back from inside a
+request at each point where it could be lost:
+
+* in the request's own session, whose transaction ``current_user`` opened
+  before anyone knew the household;
+* after the endpoint commits in the middle of the request;
+* in another session the request opens, from an ``async`` and from a sync
+  dependency;
+* for a bearer API token bound to a household.
+
+The probes are routes added to an app built for these tests, behind the
+same dependencies, in the same order, as the production ``/api`` routes.
+Separate tests hit real routes to prove production attaches the dependency.
+
+Household 2 is inserted directly. Nothing filters by household yet, so the
+tests can read every row from the owner's connection.
+"""
+
+import asyncio
+import io
+import logging
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from typing import Annotated, Any
+
+import anyio.from_thread
+import pytest
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.testclient import TestClient
+from procrastinate.testing import InMemoryConnector
+from sqlalchemy import select, text
+from sqlalchemy.exc import StatementError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from library import telemetry, tenancy
+from library.auth import service
+from library.auth.deps import HOUSEHOLD_HEADER, csrf_protect, current_household, current_user
+from library.config import get_settings
+from library.db import dispose_engine, get_session, get_sessionmaker
+from library.jobs import job_app
+from library.models import (
+    TENANT_TABLES,
+    Base,
+    Document,
+    DocumentSource,
+    DocumentStatus,
+    Tag,
+    User,
+)
+from tests.conftest import AuthUser, _fetch_all, build_test_app, create_user, login
+
+#: What the probes read: the setting row-level security will use.
+_SETTING = text("SELECT current_setting('app.household_id', true)")
+
+
+# ------------------------------------------------------------------- helpers
+
+
+async def _execute(database_url: str, statement: str, **params: object) -> list[Any]:
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            result = await connection.execute(text(statement), params)
+            return list(result.all()) if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+def execute(database_url: str, statement: str, **params: object) -> list[Any]:
+    """Run one statement as the owner, committed, from sync test code."""
+    return asyncio.run(_execute(database_url, statement, **params))
+
+
+def join(database_url: str, user: AuthUser, household_id: int) -> None:
+    execute(
+        database_url,
+        "INSERT INTO household_memberships (household_id, user_id, role) VALUES (:h, :u, 'member')",
+        h=household_id,
+        u=user.id,
+    )
+
+
+def leave(database_url: str, user: AuthUser, household_id: int) -> None:
+    execute(
+        database_url,
+        "DELETE FROM household_memberships WHERE household_id = :h AND user_id = :u",
+        h=household_id,
+        u=user.id,
+    )
+
+
+def make_token(database_url: str, user: AuthUser, household_id: int | None) -> str:
+    """A bearer API token for ``user``, bound to ``household_id`` (or unbound)."""
+
+    async def _create() -> str:
+        engine = create_async_engine(database_url, poolclass=NullPool)
+        try:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                row = (await session.execute(select(User).where(User.id == user.id))).scalar_one()
+                raw, token = await service.create_api_token(session, row, "tenancy-test")
+                token.household_id = household_id
+                await session.commit()
+                return raw
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_create())
+
+
+def choose(database_url: str, user: AuthUser, household_id: int | None) -> None:
+    """Set the active household of every browser session of ``user``."""
+    execute(
+        database_url,
+        "UPDATE sessions SET active_household_id = :h WHERE user_id = :u",
+        h=household_id,
+        u=user.id,
+    )
+
+
+def bearer(raw: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {raw}"}
+
+
+# ------------------------------------------------------------------ fixtures
+
+
+@pytest.fixture
+def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
+    """A second household, removed again with every row that points at it.
+
+    ``households`` is never truncated between tests (household 1 must
+    survive), so this fixture empties the household's rows first and then
+    deletes it.
+    """
+    [(household_id,)] = execute(
+        api_database_url, "INSERT INTO households (name) VALUES ('Second') RETURNING id"
+    )
+    assert household_id != 1
+    yield household_id
+    tenant = [table.name for table in Base.metadata.sorted_tables if table.name in TENANT_TABLES]
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute(f"TRUNCATE TABLE {', '.join(tenant)} CASCADE")
+        cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
+
+
+def _probe_router() -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/_probe/request-session")
+    async def request_session(
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> dict[str, Any]:
+        transaction_was_open = session.in_transaction()
+        setting = (await session.execute(_SETTING)).scalar_one()
+        return {"transaction_was_open": transaction_was_open, "setting": setting}
+
+    @router.get("/_probe/after-commit")
+    async def after_commit(
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> dict[str, Any]:
+        before = (await session.execute(_SETTING)).scalar_one()
+        await session.commit()
+        after = (await session.execute(_SETTING)).scalar_one()
+        return {"before": before, "after": after}
+
+    async def read_in_helper_session() -> str | None:
+        async with get_sessionmaker()() as helper:
+            value: str | None = (await helper.execute(_SETTING)).scalar_one()
+            return value
+
+    async def from_async_dependency() -> str | None:
+        return await read_in_helper_session()
+
+    def from_sync_dependency() -> str | None:
+        # A sync dependency runs in a worker thread; this is how it reaches
+        # the event loop that owns the engine.
+        return anyio.from_thread.run(read_in_helper_session)
+
+    @router.get("/_probe/helper-sessions")
+    async def helper_sessions(
+        async_dependency: Annotated[str | None, Depends(from_async_dependency)],
+        sync_dependency: Annotated[str | None, Depends(from_sync_dependency)],
+    ) -> dict[str, Any]:
+        return {
+            "async_dependency": async_dependency,
+            "sync_dependency": sync_dependency,
+            "endpoint": await read_in_helper_session(),
+        }
+
+    async def sets_in_async() -> None:
+        tenancy.current_household.set(-7)
+
+    def sets_in_sync() -> None:
+        tenancy.current_household.set(-7)
+
+    @router.get("/_probe/set-by-async-dependency", dependencies=[Depends(sets_in_async)])
+    async def set_by_async() -> dict[str, Any]:
+        return {"seen": tenancy.current_household.get()}
+
+    @router.get("/_probe/set-by-sync-dependency", dependencies=[Depends(sets_in_sync)])
+    async def set_by_sync() -> dict[str, Any]:
+        return {"seen": tenancy.current_household.get()}
+
+    return router
+
+
+@pytest.fixture
+def probe_app(
+    api_app: FastAPI, app_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[FastAPI]:
+    """An app like the suite's, plus probe routes behind the ``/api`` dependencies.
+
+    Built per test rather than added to the shared app, so no probe route
+    leaks into the route sweeps of other test files.
+    """
+    monkeypatch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
+    get_settings.cache_clear()
+    application = build_test_app(app_database_url)
+    application.include_router(
+        _probe_router(),
+        prefix="/api",
+        dependencies=[Depends(current_user), Depends(csrf_protect), Depends(current_household)],
+    )
+    yield application
+
+
+@pytest.fixture
+def probe_client(probe_app: FastAPI, auth_user: AuthUser) -> Iterator[TestClient]:
+    with job_app.replace_connector(InMemoryConnector()), TestClient(probe_app) as client:
+        login(client, auth_user)
+        yield client
+
+
+@pytest.fixture
+def anon_probe_client(probe_app: FastAPI) -> Iterator[TestClient]:
+    with job_app.replace_connector(InMemoryConnector()), TestClient(probe_app) as client:
+        yield client
+
+
+# ------------------------------------------- the setting, at each risky point
+
+
+def test_the_request_session_carries_the_household_after_current_user(
+    probe_client: TestClient,
+) -> None:
+    """``current_user`` opened the transaction and did not commit (its touch is
+    throttled), so the ``after_begin`` listener ran before the household was
+    known. The dependency must set it in that open transaction."""
+    response = probe_client.get("/api/_probe/request-session")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transaction_was_open"] is True
+    assert body["setting"] == "1"
+
+
+def test_the_setting_survives_a_commit_in_the_middle_of_a_request(
+    probe_client: TestClient,
+) -> None:
+    response = probe_client.get("/api/_probe/after-commit")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"before": "1", "after": "1"}
+
+
+def test_helper_sessions_the_request_opens_carry_the_household(
+    probe_client: TestClient,
+) -> None:
+    response = probe_client.get("/api/_probe/helper-sessions")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"async_dependency": "1", "sync_dependency": "1", "endpoint": "1"}
+
+
+def test_a_household_set_in_an_async_dependency_reaches_the_endpoint_and_a_sync_one_does_not(
+    probe_client: TestClient,
+) -> None:
+    """Why ``current_household`` must stay ``async``.
+
+    FastAPI runs a sync dependency in a worker thread with a copy of the
+    request's context, so whatever it sets is lost when it returns.
+    """
+    assert probe_client.get("/api/_probe/set-by-async-dependency").json() == {"seen": -7}
+    assert probe_client.get("/api/_probe/set-by-sync-dependency").json() == {"seen": 1}
+
+
+def test_a_bearer_token_bound_to_a_household_works_in_it(
+    anon_probe_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    join(api_database_url, auth_user, second_household)
+    raw = make_token(api_database_url, auth_user, second_household)
+
+    response = anon_probe_client.get("/api/_probe/request-session", headers=bearer(raw))
+    assert response.status_code == 200, response.text
+    assert response.json()["setting"] == str(second_household)
+    helpers = anon_probe_client.get("/api/_probe/helper-sessions", headers=bearer(raw))
+    assert set(helpers.json().values()) == {str(second_household)}
+
+
+# ----------------------------------------------- resolution, on real routes
+
+
+def test_real_api_routes_report_the_household_in_a_header(api_client: TestClient) -> None:
+    response = api_client.get("/api/documents")
+    assert response.status_code == 200, response.text
+    assert response.headers[HOUSEHOLD_HEADER] == "1"
+
+
+def test_a_user_with_no_household_is_refused_but_can_still_sign_out(
+    anon_client: TestClient, api_database_url: str
+) -> None:
+    user = create_user(api_database_url)
+    leave(api_database_url, user, 1)
+    login(anon_client, user)
+
+    response = anon_client.get("/api/documents")
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "You are not a member of any household, so there is no library to show. "
+        "Ask whoever runs this Library to add you to a household."
+    }
+    assert anon_client.get("/api/auth/me").status_code == 200
+    assert anon_client.post("/api/auth/logout").status_code == 204
+
+
+def test_a_user_in_several_households_must_choose_one(
+    api_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    join(api_database_url, auth_user, second_household)
+
+    response = api_client.get("/api/documents")
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "You belong to several households and this session has not chosen one. "
+        "Choose a household, then try again."
+    }
+
+    choose(api_database_url, auth_user, second_household)
+    response = api_client.get("/api/documents")
+    assert response.status_code == 200, response.text
+    assert response.headers[HOUSEHOLD_HEADER] == str(second_household)
+
+
+def test_a_session_whose_household_was_left_falls_back_to_the_only_one(
+    api_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    choose(api_database_url, auth_user, second_household)
+
+    response = api_client.get("/api/documents")
+    assert response.status_code == 200, response.text
+    assert response.headers[HOUSEHOLD_HEADER] == "1"
+
+
+def test_an_unbound_token_uses_the_only_household(
+    anon_client: TestClient, api_database_url: str, auth_user: AuthUser
+) -> None:
+    raw = make_token(api_database_url, auth_user, None)
+    response = anon_client.get("/api/documents", headers=bearer(raw))
+    assert response.status_code == 200, response.text
+    assert response.headers[HOUSEHOLD_HEADER] == "1"
+
+
+def test_a_token_whose_household_the_user_left_is_refused(
+    anon_client: TestClient,
+    api_database_url: str,
+    auth_user: AuthUser,
+    second_household: int,
+) -> None:
+    """Not moved to the household the user still has: the token was issued for
+    another one."""
+    raw = make_token(api_database_url, auth_user, second_household)
+
+    response = anon_client.get("/api/documents", headers=bearer(raw))
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "This API token was issued for a household you are no longer a member of. "
+        "Create a new token in a household you belong to."
+    }
+
+
+# --------------------------------------------- the household_id column default
+
+
+@pytest.fixture
+async def household_sessions(
+    api_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[None]:
+    """Point the process-wide engines at the test database, as the owner."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", api_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", api_database_url)
+    get_settings.cache_clear()
+    await dispose_engine()
+    yield
+    await dispose_engine()
+    get_settings.cache_clear()
+
+
+def _document(marker: str, **fields: Any) -> Document:
+    return Document(
+        sha256=uuid.uuid5(uuid.NAMESPACE_URL, marker).hex * 2,
+        mime_type="application/pdf",
+        source=DocumentSource.UPLOAD,
+        status=DocumentStatus.INDEXED,
+        title=marker,
+        **fields,
+    )
+
+
+async def test_an_orm_tag_link_takes_the_household_of_the_session(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """The ORM writes a link row with its two references and nothing else.
+
+    With only the database default, the row lands in household 1 and the
+    composite key to a household-2 document fails.
+    """
+    marker = f"tenancy-link-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(second_household) as session:
+        tag = Tag(household_id=second_household, slug=marker, name=marker)
+        document = _document(marker, household_id=second_household, tags=[tag])
+        session.add(document)
+        await session.commit()
+        document_id = document.id
+
+    rows = await _fetch_all(
+        api_database_url,
+        "SELECT household_id FROM document_tags WHERE document_id = :id",
+        id=document_id,
+    )
+    assert rows == [(second_household,)]
+
+
+async def test_rows_written_in_a_household_session_land_in_that_household(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    marker = f"tenancy-row-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(second_household) as session:
+        document = _document(marker, tags=[Tag(slug=marker, name=marker)])
+        session.add(document)
+        await session.commit()
+        document_id = document.id
+        setting = (await session.execute(_SETTING)).scalar_one()
+
+    assert setting == str(second_household)
+    assert await _fetch_all(
+        api_database_url, "SELECT household_id FROM documents WHERE id = :id", id=document_id
+    ) == [(second_household,)]
+    assert await _fetch_all(
+        api_database_url,
+        "SELECT household_id FROM document_tags WHERE document_id = :id",
+        id=document_id,
+    ) == [(second_household,)]
+    assert tenancy.current_household.get() is None
+
+
+async def test_without_a_household_rows_fall_back_to_household_one(
+    household_sessions: None, api_database_url: str
+) -> None:
+    marker = f"tenancy-fallback-{uuid.uuid4().hex[:8]}"
+    async with get_sessionmaker()() as session:
+        session.add(Tag(slug=marker, name=marker))
+        await session.commit()
+    assert await _fetch_all(
+        api_database_url, "SELECT household_id FROM tags WHERE slug = :slug", slug=marker
+    ) == [(1,)]
+
+
+async def test_the_strict_switch_refuses_a_row_without_a_household(
+    household_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tenancy, "STRICT", True)
+    marker = f"tenancy-strict-{uuid.uuid4().hex[:8]}"
+    async with get_sessionmaker()() as session:
+        session.add(Tag(slug=marker, name=marker))
+        with pytest.raises(StatementError) as raised:
+            await session.flush()
+    assert isinstance(raised.value.orig, tenancy.NoHouseholdError)
+    assert "no household" in str(raised.value.orig)
+
+
+async def test_the_strict_switch_lets_a_household_session_write(
+    household_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tenancy, "STRICT", True)
+    marker = f"tenancy-strict-ok-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(1) as session:
+        session.add(Tag(slug=marker, name=marker))
+        await session.commit()
+
+
+# -------------------------------------------------- sessions and the context
+
+
+async def test_system_sessions_carry_no_household(household_sessions: None) -> None:
+    token = tenancy.current_household.set(1)
+    try:
+        async with tenancy.system_session() as session:
+            setting = (await session.execute(_SETTING)).scalar_one()
+            inside = tenancy.current_household.get()
+        assert tenancy.current_household.get() == 1
+    finally:
+        tenancy.current_household.reset(token)
+    assert setting in (None, "")
+    assert inside is None
+
+
+async def test_apply_household_sets_the_open_transaction_and_the_next_one(
+    household_sessions: None,
+) -> None:
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(_SETTING)).scalar_one() in (None, "")
+        await tenancy.apply_household(session, 1)
+        assert (await session.execute(_SETTING)).scalar_one() == "1"
+        await session.commit()
+        assert (await session.execute(_SETTING)).scalar_one() == "1"
+
+
+def test_require_household() -> None:
+    with pytest.raises(tenancy.NoHouseholdError):
+        tenancy.require_household()
+    token = tenancy.current_household.set(3)
+    try:
+        assert tenancy.require_household() == 3
+    finally:
+        tenancy.current_household.reset(token)
+
+
+async def test_a_plain_connection_gets_no_household(household_sessions: None) -> None:
+    """Only sessions get the listener: a bare connection sees nothing."""
+    from library.db import get_engine
+
+    token = tenancy.current_household.set(1)
+    try:
+        async with get_engine().connect() as connection:
+            setting = (await connection.execute(_SETTING)).scalar_one()
+    finally:
+        tenancy.current_household.reset(token)
+    assert setting in (None, "")
+
+
+# ----------------------------------------------------------------------- logs
+
+
+def test_log_lines_name_the_household() -> None:
+    logger = logging.getLogger("library.tests.tenancy")
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter(telemetry.LOG_FORMAT))
+    tenancy.install_household_log_filter([handler])
+    tenancy.install_household_log_filter([handler])
+    assert sum(isinstance(f, tenancy.HouseholdLogFilter) for f in handler.filters) == 1
+    logger.addHandler(handler)
+    try:
+        logger.warning("outside")
+        token = tenancy.current_household.set(2)
+        try:
+            logger.warning("inside")
+        finally:
+            tenancy.current_household.reset(token)
+    finally:
+        logger.removeHandler(handler)
+    outside, inside = stream.getvalue().splitlines()
+    assert "household=- outside" in outside
+    assert "household=2 inside" in inside
+
+
+def test_configure_logging_filters_every_root_handler() -> None:
+    root = logging.getLogger()
+    telemetry.configure_logging(logging.WARNING)
+    try:
+        assert root.handlers
+        for handler in root.handlers:
+            assert any(isinstance(f, tenancy.HouseholdLogFilter) for f in handler.filters)
+    finally:
+        for handler in root.handlers:
+            for log_filter in [
+                f for f in handler.filters if isinstance(f, tenancy.HouseholdLogFilter)
+            ]:
+                handler.removeFilter(log_filter)

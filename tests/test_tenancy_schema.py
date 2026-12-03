@@ -690,7 +690,9 @@ async def test_tag_links_write_only_the_link_columns(
     orm_session: tuple[AsyncSession, list[str]],
 ) -> None:
     """Removing a tag deletes by the link's key alone, and adding one inserts
-    the two references and leaves ``household_id`` to the column default."""
+    the two references plus ``household_id`` from the column's Python-side
+    default: the current household, here none, so household 1. The
+    relationship itself never writes ``household_id``."""
     session, statements = orm_session
     old, new = Tag(slug="orm-old", name="old"), Tag(slug="orm-new", name="new")
     document = Document(
@@ -710,7 +712,7 @@ async def test_tag_links_write_only_the_link_columns(
     delete = _only(statements, "DELETE FROM DOCUMENT_TAGS")
     assert re.findall(r"document_tags\.(\w+) =", delete) == ["document_id", "tag_id"]
     insert = _only(statements, "INSERT INTO DOCUMENT_TAGS")
-    assert _insert_columns(insert) == ["document_id", "tag_id"]
+    assert _insert_columns(insert) == ["household_id", "document_id", "tag_id"]
     links = (
         await session.execute(
             text("SELECT household_id, tag_id FROM document_tags WHERE document_id = :d"),
@@ -723,6 +725,8 @@ async def test_tag_links_write_only_the_link_columns(
 async def test_a_child_appended_to_a_document_takes_only_its_reference(
     orm_session: tuple[AsyncSession, list[str]],
 ) -> None:
+    """The relationship writes ``document_id``; ``household_id`` is written
+    once, by the column's Python-side default (``library.tenancy``)."""
     session, statements = orm_session
     document = Document(
         sha256="orm-events", mime_type="application/pdf", source=DocumentSource.UPLOAD
@@ -737,7 +741,7 @@ async def test_a_child_appended_to_a_document_takes_only_its_reference(
 
     insert = _only(statements, "INSERT INTO INGESTION_EVENTS")
     columns = _insert_columns(insert)
-    assert "document_id" in columns and "household_id" not in columns
+    assert "document_id" in columns and columns.count("household_id") == 1
 
 
 # --- The migration on a database with data -----------------------------------

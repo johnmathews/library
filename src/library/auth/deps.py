@@ -1,25 +1,33 @@
-"""FastAPI dependencies: the auth gate and the CSRF double-submit check.
+"""FastAPI dependencies: the auth gate, the CSRF double-submit check and the
+request's household.
 
-Both are attached at include-router level in app.py, so every `/api`
+All three are attached at include-router level in app.py, so every `/api`
 route (except the separately-mounted login route) is protected without
-per-endpoint ceremony. ``current_user`` is also usable inside endpoints
-that need the user object — FastAPI's per-request dependency cache means
-it runs once.
+per-endpoint ceremony; ``current_household`` is left off the routes that must
+work without a household (`/api/auth/*`, `/api/oauth/*`). ``current_user`` is
+also usable inside endpoints that need the user object — FastAPI's
+per-request dependency cache means it runs once.
 """
 
 import secrets
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.auth.service import validate_api_token, validate_session
+from library.auth.service import validate_api_token_record, validate_session_record
 from library.db import get_session
-from library.models import User
+from library.models import ApiToken, HouseholdMembership, User
+from library.models import Session as SessionModel
+from library.tenancy import apply_household
 
 SESSION_COOKIE: str = "library_session"
 CSRF_COOKIE: str = "library_csrftoken"
 CSRF_HEADER: str = "X-CSRF-Token"
+#: Carries the request's household id on JSON responses, so the web app can
+#: tell when another tab switched household.
+HOUSEHOLD_HEADER: str = "X-Library-Household"
 
 _CSRF_SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -48,19 +56,89 @@ async def current_user(
 
     A presented ``Authorization: Bearer`` header is authoritative: when it
     is invalid the request fails even if a valid session cookie rides along.
+
+    The token or session row that authenticated the request is kept on
+    ``request.state.credential`` for ``current_household``.
     """
     bearer = _bearer_token(request)
     if bearer is not None:
-        user = await validate_api_token(db, bearer)
-        if user is not None:
-            return user
+        token = await validate_api_token_record(db, bearer)
+        if token is not None:
+            request.state.credential = token
+            return token.user
         raise _unauthenticated()
     raw = request.cookies.get(SESSION_COOKIE)
     if raw:
-        user = await validate_session(db, raw)
-        if user is not None:
-            return user
+        session = await validate_session_record(db, raw)
+        if session is not None:
+            request.state.credential = session
+            return session.user
     raise _unauthenticated()
+
+
+async def current_household(
+    request: Request,
+    response: Response,
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> int:
+    """The household this request works in; 403 or 409 when there is none.
+
+    - A browser session uses ``sessions.active_household_id`` while the user
+      is still a member of it, else the user's only household.
+    - An API token bound to a household uses it, and is refused once the
+      user has left it: a token issued for one household never moves to
+      another. An unbound token uses the user's only household.
+    - OAuth access tokens authenticate only ``/mcp``, never this dependency.
+      Binding them, and MCP tool calls, to a household is separate work.
+
+    Sets the household on the request's database session, in the
+    transaction ``current_user`` already opened (``library.tenancy``), and
+    in the ``X-Library-Household`` response header. Must stay ``async``: a
+    sync dependency runs in a worker thread, and the context variable it
+    set would not reach the endpoint.
+    """
+    members = set(
+        (
+            await db.execute(
+                select(HouseholdMembership.household_id).where(
+                    HouseholdMembership.user_id == user.id
+                )
+            )
+        ).scalars()
+    )
+    credential = getattr(request.state, "credential", None)
+    if isinstance(credential, ApiToken) and credential.household_id is not None:
+        if credential.household_id not in members:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This API token was issued for a household you are no longer a "
+                "member of. Create a new token in a household you belong to.",
+            )
+        household_id = credential.household_id
+    elif (
+        isinstance(credential, SessionModel)
+        and credential.active_household_id is not None
+        and credential.active_household_id in members
+    ):
+        household_id = credential.active_household_id
+    elif len(members) == 1:
+        (household_id,) = members
+    elif not members:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a member of any household, so there is no library to show. "
+            "Ask whoever runs this Library to add you to a household.",
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You belong to several households and this session has not chosen one. "
+            "Choose a household, then try again.",
+        )
+    await apply_household(db, household_id)
+    response.headers[HOUSEHOLD_HEADER] = str(household_id)
+    return household_id
 
 
 async def require_admin(user: Annotated[User, Depends(current_user)]) -> User:

@@ -55,6 +55,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from library.tenancy import household_id_default
+
 # Dimensionality of the bge-m3 embeddings stored in ``document_chunks``.
 EMBEDDING_DIM: int = 1024
 
@@ -250,8 +252,8 @@ class Base(DeclarativeBase):
 #
 # A household owns its documents and everything hung off them (migration 0046).
 # Each table in ``TENANT_TABLES`` carries ``household_id``; nothing filters on
-# it yet, and rows written without one land in household 1 through the column's
-# server default.
+# it yet. A row written without one takes the current household
+# (``library.tenancy.household_id_default``), else household 1.
 #
 # None of these columns has an ORM relationship to ``Household``, on purpose.
 # A relationship would let the ORM write ``household_id`` itself (and null it
@@ -267,7 +269,9 @@ class Base(DeclarativeBase):
 # ``sender_id`` to NULL and leaves ``household_id``; unpinned, it would null
 # ``household_id`` too. A link row the ORM inserts for ``Document.tags``,
 # ``projects`` or ``matters`` carries the two references and takes
-# ``household_id`` from the column default.
+# ``household_id`` from the column's Python-side default, the current
+# household. The database default (1) would put a link to another
+# household's document in household 1, which its composite key refuses.
 # ``tests/test_tenancy_schema.py`` checks every such relationship.
 
 #: Every table that holds a household's data: each has ``household_id NOT NULL``
@@ -326,10 +330,14 @@ def _household_id() -> Mapped[int]:
 
     The foreign key's name comes from the naming convention
     (``fk_<table>_household_id_households``), which is the name 0046 gives it.
+    An insert that leaves it out gets the current household from the
+    Python-side default, so the database default is reached only by an
+    INSERT written as SQL text.
     """
     return mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
         server_default=text("1"),
     )
 
@@ -341,6 +349,7 @@ def _household_id_column() -> Column[int]:
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
         nullable=False,
+        default=household_id_default,
         server_default=text("1"),
     )
 

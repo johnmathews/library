@@ -107,6 +107,12 @@ async def validate_session(db: AsyncSession, raw: str) -> User | None:
     Invalid means unknown, idle past its sliding expiry, older than
     ``session_absolute_days`` however active, or its user disabled.
     """
+    record = await validate_session_record(db, raw)
+    return None if record is None else record.user
+
+
+async def validate_session_record(db: AsyncSession, raw: str) -> SessionModel | None:
+    """As :func:`validate_session`, but the session row, with its ``user`` loaded."""
     record = (
         await db.execute(
             select(SessionModel)
@@ -123,7 +129,7 @@ async def validate_session(db: AsyncSession, raw: str) -> User | None:
         record.last_seen_at = now
         record.expires_at = now + timedelta(days=get_settings().session_ttl_days)
         await db.commit()
-    return record.user
+    return record
 
 
 async def revoke_session(db: AsyncSession, raw: str) -> None:
@@ -208,6 +214,12 @@ async def create_api_token(db: AsyncSession, user: User, name: str) -> tuple[str
 
 async def validate_api_token(db: AsyncSession, raw: str) -> User | None:
     """The token's active user, touching last_used_at; None if invalid/revoked."""
+    token = await validate_api_token_record(db, raw)
+    return None if token is None else token.user
+
+
+async def validate_api_token_record(db: AsyncSession, raw: str) -> ApiToken | None:
+    """As :func:`validate_api_token`, but the token row, with its ``user`` loaded."""
     token = (
         await db.execute(
             select(ApiToken)
@@ -221,7 +233,7 @@ async def validate_api_token(db: AsyncSession, raw: str) -> User | None:
     if token.last_used_at is None or now - token.last_used_at >= TOUCH_INTERVAL:
         token.last_used_at = now
         await db.commit()
-    return token.user
+    return token
 
 
 async def revoke_api_token(db: AsyncSession, user: User, token_id: int) -> bool:

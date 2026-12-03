@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-02 (§1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.9 and §1.9.1. Read `api/auth.py`, `auth/service.py`, `auth/ratelimit.py` and `auth/password_policy.py`, and ran `tests/test_ratelimit.py`, `tests/test_auth.py`, `tests/test_password_policy.py` and `tests/test_admin_api.py`, each new test seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.9.5: the household a request works in, the `X-Library-Household` header, and the `403` and `409` a user without a household gets). Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.9.5. Read `tenancy.py`, `current_user` in `auth/deps.py` and the router assembly in `app.py`, and ran `tests/test_tenancy_context.py`, each test seen red first. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1 (`api/auth.py`, `auth/service.py`, `auth/ratelimit.py`, `auth/password_policy.py`, and their tests). The rest carries its earlier verifications forward.
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -834,6 +834,36 @@ first.
   under it at once; the client has to be approved again to reconnect.
   Only live grants are listed. The `GET` and `DELETE` grant routes accept
   either credential, like `/api/auth/tokens`.
+
+### 1.9.5 Household
+
+Every `/api` route except `/api/auth/*` and `/api/oauth/*` works in one
+household, chosen after authentication:
+
+- a browser session uses the household it has selected, when the user is
+  still a member of it, and otherwise the user's only household;
+- an API token bound to a household uses that one, and is refused if the
+  user is no longer a member of it; an unbound token uses the user's only
+  household.
+
+Every account is in exactly one household today, so this always picks it.
+A successful JSON response carries its id in the `X-Library-Household`
+header. Errors, files and event streams do not.
+
+Two errors, both with a `detail` that says what to do:
+
+- `403` when the user belongs to no household: `{"detail": "You are not a
+  member of any household, so there is no library to show. Ask whoever runs
+  this Library to add you to a household."}`. The same status refuses an API
+  token whose household the user has left: `{"detail": "This API token was
+  issued for a household you are no longer a member of. Create a new token
+  in a household you belong to."}`.
+- `409` when the user belongs to several households and this session has not
+  chosen one: `{"detail": "You belong to several households and this
+  session has not chosen one. Choose a household, then try again."}`.
+
+`/api/auth/*` keeps working in both cases, so the user can still see who
+they are and sign out.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
