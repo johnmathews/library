@@ -38,7 +38,12 @@ from library.extraction.apply import upsert_sender
 from library.importer.client import ChecksumMismatchError, PaperlessClient
 from library.importer.mapper import MappedDocument, Taxonomies, map_document
 from library.ingest import ingest_file
-from library.jobs import extract_document, generate_thumbnail, process_document
+from library.jobs import (
+    defer_for_document,
+    extract_document,
+    generate_thumbnail,
+    process_document,
+)
 from library.models import (
     Document,
     DocumentSource,
@@ -267,14 +272,18 @@ async def _import_one(
         )
         # Commit before deferring (job rows are visible immediately).
         await session.commit()
-        if not no_extract:
-            await extract_document.defer_async(document_id=document.id)
-        await generate_thumbnail.defer_async(document_id=document.id)
+        tasks = [generate_thumbnail] if no_extract else [extract_document, generate_thumbnail]
+        for task in tasks:
+            await defer_for_document(
+                task, document_id=document.id, household_id=document.household_id
+            )
     else:
         # No usable text from paperless: run the full pipeline (OCR + extract;
         # the OCR stage also defers the thumbnail job).
         await session.commit()
-        await process_document.defer_async(document_id=document.id)
+        await defer_for_document(
+            process_document, document_id=document.id, household_id=document.household_id
+        )
 
     report.imported += 1
     return document.id

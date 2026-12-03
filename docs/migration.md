@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
 **Status:** active. **Last updated:** 2026-11-06 (§1.3.3: the import analyses the money tables when it has written documents). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/cli.py` change: `library user add` now also adds the new user to household 1. Grepped this doc for `user add`, `household` and `membership`: it does not describe `library user add` or memberships, so no prose changed. The rest carries its earlier verifications forward.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/importer/` and `src/library/cli.py` changes: the import and the CLI's backfill, sweep and unlock commands queue their jobs through `defer_for_document`, which adds each document's household to the job's arguments. Grepped this doc for `defer`, `job` and `household`: it names no job arguments, so no prose changed. The rest carries its earlier verifications forward.
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running

@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-02 (new §1.1.1: the api and worker connect as `library_app`, not the owner; the `db-roles` one-shot, the new database URL and password settings, and `/healthz`'s `db_role`; §1.4.1, §1.6, §1.7.2 point 6 and §1.8 follow). Earlier the same day, §1.5.1 and §1.5.2 (client-IP header and account security settings) and §1.7.2 point 4 (`.env` and the compose file are templated by ansible).
-**Last verified:** 2026-12-02 — method: partial, scoped to §1.1.1 and the role notes in §1.4.1, §1.6, §1.7.2 point 6 and §1.8. Read the role migration, `docker/db-roles.sql`, `docker-compose.yml`, `config.py`, `db.py`, `app.py` and `migrations/env.py`; ran `tests/test_db_roles.py`, `tests/test_healthz.py`, `tests/test_money_statistics.py` and `tests/test_migrations.py`, each new test seen red first; booted a fresh compose volume and connected as `library_app`. Earlier the same day, partial, scoped to §1.5.1 and §1.5.2, and to §1.7.2 point 4. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the `library_system` row of §1.1.1. Read `system_session` and `system_sessionmaker` in `tenancy.py` and their callers in `jobs.py`; ran `tests/test_job_households.py`, whose periodic-task tests read `current_user` of each session. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -52,7 +52,7 @@ the cluster:
 |------|---------|----------------|
 | `library` | `migrate`, `db-roles`, backups | Owns every table and runs migrations. It is the image's `POSTGRES_USER`, so it is the cluster's bootstrap superuser, and that cannot be reassigned |
 | `library_app` | `api`, `worker` (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
-| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The setting exists, but no code path connects with it yet |
+| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. Unset, it is `LIBRARY_DATABASE_URL` |
 
 Row-level security never applies to a superuser or a `BYPASSRLS` role, so
 any per-household policy needs the api and worker on `library_app`.

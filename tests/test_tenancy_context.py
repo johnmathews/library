@@ -43,8 +43,6 @@ from library.config import get_settings
 from library.db import dispose_engine, get_session, get_sessionmaker
 from library.jobs import job_app
 from library.models import (
-    TENANT_TABLES,
-    Base,
     Document,
     DocumentSource,
     DocumentStatus,
@@ -126,25 +124,6 @@ def bearer(raw: str) -> dict[str, str]:
 
 
 # ------------------------------------------------------------------ fixtures
-
-
-@pytest.fixture
-def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
-    """A second household, removed again with every row that points at it.
-
-    ``households`` is never truncated between tests (household 1 must
-    survive), so this fixture empties the household's rows first and then
-    deletes it.
-    """
-    [(household_id,)] = execute(
-        api_database_url, "INSERT INTO households (name) VALUES ('Second') RETURNING id"
-    )
-    assert household_id != 1
-    yield household_id
-    tenant = [table.name for table in Base.metadata.sorted_tables if table.name in TENANT_TABLES]
-    with _api_truncate_connection.cursor() as cursor:
-        cursor.execute(f"TRUNCATE TABLE {', '.join(tenant)} CASCADE")
-        cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
 
 
 def _probe_router() -> APIRouter:

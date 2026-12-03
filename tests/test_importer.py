@@ -392,7 +392,8 @@ def jobs_named(connector: InMemoryConnector, task_name: str, document_id: int) -
     return [
         job
         for job in connector.jobs.values()
-        if job["task_name"] == task_name and job["args"] == {"document_id": document_id}
+        if job["task_name"] == task_name
+        and job["args"] == {"document_id": document_id, "household_id": 1}
     ]
 
 

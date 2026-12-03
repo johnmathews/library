@@ -49,6 +49,7 @@ from library.importer.runner import ImportReport, format_report, run_import
 from library.ingest import resolve_owner_id
 from library.jobs import (
     classify_document_matters,
+    defer_for_document,
     embed_document,
     extract_document,
     job_app,
@@ -392,8 +393,8 @@ def backfill(
             return len(document_ids)
         async with job_app.open_async():
             for document_id in document_ids:
-                await extract_document.defer_async(document_id=document_id)
-                await markdown_document.defer_async(document_id=document_id)
+                for task in (extract_document, markdown_document):
+                    await defer_for_document(task, document_id=document_id, session=session)
         return len(document_ids)
 
     count = _run(operation)
@@ -439,7 +440,7 @@ def backfill_embeddings(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await embed_document.defer_async(document_id=document_id)
+                await defer_for_document(embed_document, document_id=document_id, session=session)
         return len(document_ids)
 
     count = _run(operation)
@@ -520,7 +521,9 @@ def backfill_markdown(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await markdown_document.defer_async(document_id=document_id)
+                await defer_for_document(
+                    markdown_document, document_id=document_id, session=session
+                )
         return len(document_ids)
 
     count = _run(operation)
@@ -558,7 +561,7 @@ def backfill_summaries(
         document_ids = list((await session.execute(statement)).scalars().all())
         async with job_app.open_async():
             for document_id in document_ids:
-                await extract_document.defer_async(document_id=document_id)
+                await defer_for_document(extract_document, document_id=document_id, session=session)
         return len(document_ids)
 
     count = _run(operation)
@@ -721,8 +724,11 @@ def sweep_matters(
             return len(document_ids)
         async with job_app.open_async():
             for document_id in document_ids:
-                await classify_document_matters.defer_async(
-                    document_id=document_id, replace=reclassify
+                await defer_for_document(
+                    classify_document_matters,
+                    document_id=document_id,
+                    session=session,
+                    replace=reclassify,
                 )
         return len(document_ids)
 
@@ -1086,7 +1092,9 @@ def sweep_encrypted(
         if unlocked_ids:
             async with job_app.open_async():
                 for document_id in unlocked_ids:
-                    await process_document.defer_async(document_id=document_id)
+                    await defer_for_document(
+                        process_document, document_id=document_id, session=session
+                    )
         return unlocked_ids, collisions
 
     unlocked_ids, collisions = _run(apply_operation)

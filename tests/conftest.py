@@ -27,11 +27,12 @@ from library.app import create_app
 from library.auth.deps import CSRF_COOKIE, CSRF_HEADER
 from library.auth.passwords import hash_password
 from library.config import get_settings
-from library.db import get_session
+from library.db import dispose_engine, get_session
 from library.extraction import apply as extraction_apply_module
 from library.facets.vocabulary import create_facet, create_value, set_document_label
 from library.jobs import job_app, procrastinate_conninfo
 from library.models import (
+    TENANT_TABLES,
     AmountKind,
     Base,
     Document,
@@ -468,6 +469,57 @@ def api_app(
     get_settings.cache_clear()
     yield _api_app_instance
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def worker_database(
+    app_database_url: str,
+    system_database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """Point the process-wide engines at the test database, as the worker has them.
+
+    Tasks open their sessions through ``library.db`` and ``library.tenancy``,
+    not through an injected factory. With this fixture those connect as
+    ``library_app``, and the system sessions as ``library_system``, as they do
+    in a compose deployment. ``data_dir`` is ``tmp_path``. The engines are
+    disposed on both sides: asyncpg connections belong to the test's own loop.
+    """
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    await dispose_engine()
+    yield
+    await dispose_engine()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def second_household(api_database_url: str, _api_truncate_connection: Any) -> Iterator[int]:
+    """A second household, inserted as the owner and removed again after the test.
+
+    ``households`` is never truncated between tests (household 1 must
+    survive), so this fixture deletes the household's own rows, children
+    first, and then the household. Only its rows: a ``TRUNCATE`` of the
+    household tables would also empty household 1's seeded kinds for every
+    later test.
+    """
+    with _api_truncate_connection.cursor() as cursor:
+        cursor.execute("INSERT INTO households (name) VALUES ('Second') RETURNING id")
+        row = cursor.fetchone()
+    assert row is not None
+    household_id = int(row[0])
+    assert household_id != 1
+    yield household_id
+    tenant = [
+        table.name for table in reversed(Base.metadata.sorted_tables) if table.name in TENANT_TABLES
+    ]
+    with _api_truncate_connection.cursor() as cursor:
+        for table in tenant:
+            cursor.execute(f"DELETE FROM {table} WHERE household_id = %s", (household_id,))
+        cursor.execute("DELETE FROM households WHERE id = %s", (household_id,))
 
 
 @pytest.fixture

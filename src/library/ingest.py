@@ -25,7 +25,7 @@ from library.extraction.validation import (
     findings_to_payload,
 )
 from library.images import CONVERTED_JPEG_NAME, HEIC_MIME_TYPES, normalize_image
-from library.jobs import process_document
+from library.jobs import defer_for_document, process_document
 from library.models import Document, DocumentSource, IngestionEvent, User
 from library.notifications import dispatch_loaded_document_notification
 from library.pdf_unlock import PdfLockedError, unlock_pdf
@@ -349,7 +349,9 @@ async def ingest_file(
             extra_event_detail=extra_event_detail,
         )
     if defer_processing:
-        await process_document.defer_async(document_id=document.id)
+        await defer_for_document(
+            process_document, document_id=document.id, household_id=document.household_id
+        )
     logger.info(
         "ingested document %s (sha256 %s, %s, created=%s)",
         document.id,

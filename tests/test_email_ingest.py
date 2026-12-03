@@ -535,7 +535,7 @@ async def test_attachment_creates_document_and_moves_message(
         job
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.process_document"
-        and job["args"] == {"document_id": document.id}
+        and job["args"] == {"document_id": document.id, "household_id": 1}
     ]
     assert len(process_jobs) == 1
     # The message was moved to the processed folder (created on demand).
@@ -2088,7 +2088,7 @@ async def test_flagged_document_needs_review_at_ingest_without_extraction(
         job
         for job in job_connector.jobs.values()
         if job["task_name"] == "library.jobs.process_document"
-        and job["args"] == {"document_id": document.id}
+        and job["args"] == {"document_id": document.id, "household_id": 1}
     ]
     assert len(process_jobs) == 1
 

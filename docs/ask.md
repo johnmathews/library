@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
 **Status:** active. **Last updated:** 2026-11-07 (§1.4: each turn records its backend, token split and model calls, migration 0043; subscription turns are priced by the API rate card and shown as "API-equivalent"; the backend paragraph drops the ~43k preamble claim after the tool lockdown). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/cli.py` change: `library user add` now also adds the new user to household 1. Grepped this doc for `user add`, `household` and `membership`: it does not describe `library user add` or memberships, so no prose changed. The rest carries its earlier verifications forward.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/cli.py` change: the backfill, sweep and unlock commands queue their jobs through `defer_for_document`, which adds each document's household to the job's arguments. Grepped this doc for `defer`, `job` and `household`: it names no job arguments, so no prose changed. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose

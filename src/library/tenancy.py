@@ -31,22 +31,23 @@ that writes rows sets one. :data:`STRICT` turns that fallback into an error.
 """
 
 import logging
-from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
 from sqlalchemy import Connection, event, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session, SessionTransaction
 
-from library.db import get_sessionmaker, get_system_sessionmaker
+from library.db import get_sessionmaker, get_system_engine, get_system_sessionmaker
 
 #: The household the current request or job works in; ``None`` when there is none.
 current_household: ContextVar[int | None] = ContextVar("current_household", default=None)
 
 #: When true, writing a row with no ``household_id`` and no household set
 #: raises :class:`NoHouseholdError` instead of using household 1. Off while the
-#: worker, the CLI and MCP still write rows without a household; read on every
+#: CLI, MCP, the consume folder and the email poll still write rows without a
+#: household (the worker's document jobs run in theirs); read on every
 #: insert, so a test can switch it with ``monkeypatch.setattr``.
 STRICT: bool = False
 
@@ -100,6 +101,21 @@ async def apply_household(session: AsyncSession, household_id: int) -> None:
         await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
 
 
+@contextmanager
+def household_context(household_id: int | None) -> Iterator[None]:
+    """Work in ``household_id`` for the block, without opening a session.
+
+    Sets :data:`current_household` and restores it after, so every session
+    opened inside takes the household, through the ``after_begin`` listener,
+    and so does every row written there. A job wraps its whole body in this.
+    """
+    token = current_household.set(household_id)
+    try:
+        yield
+    finally:
+        current_household.reset(token)
+
+
 @asynccontextmanager
 async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
     """A session on the app role that works in ``household_id``.
@@ -107,12 +123,9 @@ async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
     :data:`current_household` is ``household_id`` inside the block, so rows
     written there take it as their ``household_id``, and is restored after.
     """
-    token = current_household.set(household_id)
-    try:
+    with household_context(household_id):
         async with get_sessionmaker()(info={"household_id": household_id}) as session:
             yield session
-    finally:
-        current_household.reset(token)
 
 
 @asynccontextmanager
@@ -123,12 +136,20 @@ async def system_session() -> AsyncIterator[AsyncSession]:
     :data:`current_household` is ``None`` inside the block, so a row written
     there must name its ``household_id``, and is restored after.
     """
-    token = current_household.set(None)
-    try:
+    with household_context(None):
         async with get_system_sessionmaker()(info={"system": True}) as session:
             yield session
-    finally:
-        current_household.reset(token)
+
+
+def system_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    """A factory of system sessions, for code that opens sessions of its own.
+
+    Each session is on the system role and marked ``session.info["system"]``,
+    as :func:`system_session`'s is. It does not clear
+    :data:`current_household`: call it where none is set, as a periodic task
+    is.
+    """
+    return async_sessionmaker(get_system_engine(), expire_on_commit=False, info={"system": True})
 
 
 def require_household() -> int:

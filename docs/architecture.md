@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: how a request's household is resolved and handed to the database; §1.3: new rows take the current household's id, and log lines name the household). Earlier the same day, §1.3: household-owned rows reference their parents by `(household_id, id)`, names are unique per household (migration 0047), and the households tables and the `household_id` column (migration 0046). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2 and the last two paragraphs of §1.3's households block. Read `tenancy.py`, `current_user` in `auth/deps.py`, the router assembly in `app.py` and the `household_id` columns in `models.py`; ran `tests/test_tenancy_context.py`, each test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`; §1.3: the worker's document jobs no longer fall back to household 1). Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2 and the last paragraph but one of §1.3's households block. Read `tenancy.py` and the task bodies in `jobs.py`; ran `tests/test_job_households.py` and `tests/test_tenancy_context.py`, and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -347,8 +347,10 @@ tokens and OAuth grants bound to it.
 A new row's `household_id` comes from the household the code is working in
 (§1.5.2), through a Python-side default on every `household_id` column, the
 link tables' included. Where no household is set, which is still the case
-for the worker, the CLI and MCP, it falls back to 1, as the database default
-does. `library.tenancy.STRICT` turns that fallback into an error; it is off
+for the CLI, MCP, the consume folder and the worker's periodic tasks (the
+email poll among them), it falls back to 1, as the database default does.
+The worker's document jobs run in their document's household.
+`library.tenancy.STRICT` turns that fallback into an error; it is off
 until every path that writes rows sets a household.
 
 Nothing filters by `household_id` yet. Each API request knows its household,
@@ -487,8 +489,18 @@ set would never reach the endpoint. A plain `Connection` used without a
 
 `household_session(h)` opens a session bound to one household, and
 `system_session()` opens one on the system role, marked so the listener
-leaves it alone. `require_household()` returns the current household or
-raises.
+leaves it alone. `household_context(h)` sets the context variable for a
+block of work without opening a session, and `system_sessionmaker()` is a
+factory of system sessions for code that opens its own.
+`require_household()` returns the current household or raises.
+
+**Jobs.** A job that works on one household's data carries `household_id`
+in its arguments and runs its whole body inside `household_context(h)`, so
+every session it opens gets the household as a request's do. A job queued
+before that argument existed reads its document's household first. The
+periodic tasks work across households on system sessions. Both are in
+[ingestion.md](ingestion.md), "Households in jobs", and
+[jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3.
 
 **Logs.** A filter on the root handlers adds `household=<id>` to every log
 line from the api and the worker, and `household=-` when there is none.

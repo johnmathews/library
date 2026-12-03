@@ -14,7 +14,7 @@ as a tool error.
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.jobs import embed_document
+from library.jobs import defer_for_document, embed_document
 from library.models import Document, DocumentComment, IngestionEvent
 from library.schemas import CommentIn
 
@@ -56,5 +56,7 @@ async def add_comment(
     )
     await session.commit()
     await session.refresh(comment)
-    await embed_document.defer_async(document_id=document_id)
+    await defer_for_document(
+        embed_document, document_id=document_id, household_id=document.household_id
+    )
     return comment

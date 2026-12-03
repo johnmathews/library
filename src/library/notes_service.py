@@ -19,7 +19,7 @@ from uuid import uuid4
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.jobs import process_document
+from library.jobs import defer_for_document, process_document
 from library.markdown.apply import document_markdown_text
 from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
 from library.storage import path_for
@@ -151,7 +151,9 @@ async def create_note(
     # Commit before deferring: the worker defers over its own connection.
     await session.commit()
     try:
-        await process_document.defer_async(document_id=document.id)
+        await defer_for_document(
+            process_document, document_id=document.id, household_id=document.household_id
+        )
     except Exception as exc:
         raise NoteNotQueued(document) from exc
     return document

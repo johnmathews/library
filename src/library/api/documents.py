@@ -22,7 +22,7 @@ from library.db import get_session
 from library.document_reads import list_item_fields, load_comments, load_pages
 from library.documents_service import DocumentEditError, edit_document
 from library.ingest import DeletedDuplicateError, UnsupportedMimeTypeError, ingest_file
-from library.jobs import extract_document
+from library.jobs import defer_for_document, extract_document
 from library.models import (
     Document,
     DocumentLanguage,
@@ -521,7 +521,9 @@ async def queue_extraction(
     events (GET detail) or GET /api/jobs.
     """
     document = await _get_document_or_404(session, document_id)
-    job_id = await extract_document.defer_async(document_id=document.id)
+    job_id = await defer_for_document(
+        extract_document, document_id=document.id, household_id=document.household_id
+    )
     return ExtractionQueuedResponse(queued=True, job_id=job_id)
 
 
