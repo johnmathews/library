@@ -1,7 +1,7 @@
 # Documentation
 
-**Status:** active. **Last updated:** 2026-12-02 (§3 links the new `adr/` directory and its first record).
-**Last verified:** 2026-12-02 — method: partial, scoped to the new §3 bullet; the link target exists and `uv run python scripts/check_docs.py` accepts the index. No other row changed.
+**Status:** active. **Last updated:** 2026-12-03 (§2 lists the new `testing.md`). Earlier, 2026-12-02: §3 links the new `adr/` directory and its first record.
+**Last verified:** 2026-12-03 — method: partial, scoped to the new `testing.md` row of §2; the link target exists and `uv run python scripts/check_docs.py` accepts the index. No other row changed.
 
 Reference documentation for Library — a self-hosted document archive (FastAPI
 backend + Vue 3 SPA, Postgres/pgvector, OCR ingestion, an MCP server, and an
@@ -40,6 +40,7 @@ Changing anything visual (a screen, a component, a colour, an icon)? Read
 | [`money-facts.md`](money-facts.md) | What an amount means (`amount_kind` and its sign, `reference`) and payment identity: the sign precondition, the rules and the veto that collapse one payment documented as two or more documents into a single count, the `payment_overrides` correction table, `library backfill-amounts`, the known limits, and the REST surface. |
 | [`charts.md`](charts.md) | The chart engine: the `spend_facts` relation and the canonical-document rule, spend lines and label inheritance, a rule as a SQL predicate, the two orthogonal axes and the invariant total, per-document-date conversion, the footer's eight categories, drill-through, the two producers of a rule (LLM drafting and the clause editor) and their two different enforcement mechanisms, and the `/api/spending` surface including the preview route. |
 | [`spending-view.md`](spending-view.md) | Using the spending charts: the board and the workspace, asking a question in plain language and its three outcomes, reading the footer's three blocks, drilling from a bar or a footer count to the documents behind it, how colour is assigned, editing a saved chart's clauses and split axis, and what the feature still does not do. The user-facing companion to `charts.md`. |
+| [`testing.md`](testing.md) | The backend suite's household rules (`STRICT` on, test-side household 1) and the household isolation harness: its own database and twin corpus, the route classes, the ledger that can only shrink, how its probes are proven red, and the `rls` and `bypass` passes. |
 | [`migration.md`](migration.md) | Migrating an existing archive from paperless-ngx. |
 | [`roadmap.md`](roadmap.md) | Deferred work and forward-looking notes. |
 

@@ -233,6 +233,19 @@ jobs:
       # failure reds the job.
       - name: Assert the real OCR engines actually ran
         run: uv run python scripts/check_engine_skips.py pytest-report.xml
+      # The household isolation suite runs twice (docs/testing.md §1.5). The
+      # rls pass, as library_app, ran inside the full suite above; the grep
+      # proves it was not deselected. The bypass pass connects as
+      # library_system, which bypasses row-level security, and is judged
+      # against tests/isolation/ledger_bypass.py, so the app's own filters are
+      # checked without RLS. Isolation tests only, one container, seeded once:
+      # about 15 s.
+      - name: Isolation suite, bypass pass
+        env:
+          LIBRARY_ISOLATION_PASS: bypass
+        run: |
+          grep -q 'classname="tests.isolation.test_ledger"' pytest-report.xml
+          uv run pytest tests/isolation -q -p no:cacheprovider
       # Self-arming: hashFiles is empty until the baselines exist in the fetched
       # corpus, so the step is inert without them and enforces the moment they
       # land. The Tier-1 golden tests SKIP for want of cassettes, and a skip is

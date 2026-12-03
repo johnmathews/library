@@ -32,6 +32,7 @@ from library.models import (
 )
 from library.models import Session as SessionModel
 from tests.conftest import AuthUser, _insert_user, create_user, fetch_all, login
+from tests.isolation.route_classes import ROUTE_CLASSES, RouteClass
 
 pytestmark = pytest.mark.integration
 
@@ -393,12 +394,19 @@ def test_uploads_record_uploader(
 
 
 def test_every_api_route_requires_auth(api_app: FastAPI, anon_client: TestClient) -> None:
-    """Every /api route except POST /api/auth/login must 401 anonymously.
+    """Every /api route outside the ``PUBLIC`` class must 401 anonymously.
 
     Iterates the live route table so routes added later are covered
-    automatically.
+    automatically; which routes are public comes from the isolation
+    harness's class map (``tests/isolation/route_classes.py``), so a route
+    without a class fails here too.
     """
-    checked = 0
+    expected = {
+        key
+        for key, route_class in ROUTE_CLASSES.items()
+        if key.split(" ", 1)[1].startswith("/api/") and route_class is not RouteClass.PUBLIC
+    }
+    checked: set[str] = set()
     for route in api_app.routes:
         if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
             continue
@@ -406,14 +414,16 @@ def test_every_api_route_requires_auth(api_app: FastAPI, anon_client: TestClient
             **dict.fromkeys(route.param_convertors, "1")  # any path params -> "1"
         )
         for method in route.methods - {"HEAD", "OPTIONS"}:
-            if method == "POST" and route.path == "/api/auth/login":
+            key = f"{method} {route.path}"
+            assert key in ROUTE_CLASSES, f"{key} has no class in tests/isolation/route_classes.py"
+            if ROUTE_CLASSES[key] is RouteClass.PUBLIC:
                 continue
             response = anon_client.request(method, path)
             assert response.status_code == 401, (
                 f"{method} {path} returned {response.status_code}, expected 401"
             )
-            checked += 1
-    assert checked >= 14  # documents (8) + jobs + logout + me + tokens(3) + settings(2)
+            checked.add(key)
+    assert checked == expected
 
 
 # --------------------------------------- service-layer session/token lifecycle

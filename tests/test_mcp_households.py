@@ -30,7 +30,9 @@ from tests.conftest import AuthUser, _fetch_all
 from tests.test_auth import _execute_sql
 from tests.test_mcp import MCP_URL, _asgi_client, error_text, payload
 
-pytestmark = pytest.mark.integration
+# Each entry point here must set its own household: the suite's test-side
+# household 1 (tests/conftest.py) must not stand in for one it forgot.
+pytestmark = [pytest.mark.integration, pytest.mark.no_test_household]
 
 type Connector = Callable[[str], AbstractAsyncContextManager[ClientSession]]
 

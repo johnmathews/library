@@ -38,8 +38,9 @@ from library.models import (
     Tag,
 )
 from library.storage import derived_dir, path_for, store
+from library.tenancy import household_context
 from library.thumbnails import THUMBNAIL_NAME
-from tests.conftest import AuthUser, fetch_all
+from tests.conftest import TEST_HOUSEHOLD_ID, AuthUser, fetch_all
 from tests.test_extraction_apply import make_metadata, make_outcome, patch_extract
 
 pytestmark = pytest.mark.integration
@@ -49,6 +50,7 @@ async def _seed_document(
     database_url: str,
     marker: str,
     *,
+    household_id: int = TEST_HOUSEHOLD_ID,
     kind_slug: str | None = None,
     sender_name: str | None = None,
     recipient_name: str | None = None,
@@ -57,69 +59,100 @@ async def _seed_document(
     matter_slugs: Iterable[str] = (),
     **fields: Any,
 ) -> int:
+    """Insert a document in ``household_id``, with taxonomy looked up or made there.
+
+    Every lookup filters by the household, and every row it creates, the
+    link rows included, is written in it (``household_context``), so the
+    helper never ties a document to another household's taxonomy.
+    """
     engine = create_async_engine(database_url, poolclass=NullPool)
     try:
-        async with AsyncSession(engine, expire_on_commit=False) as session:
-            document = Document(
-                sha256=fields.pop("sha256", hashlib.sha256(marker.encode()).hexdigest()),
-                mime_type=fields.pop("mime_type", "application/pdf"),
-                source=fields.pop("source", DocumentSource.UPLOAD),
-                status=fields.pop("status", DocumentStatus.INDEXED),
-                **fields,
-            )
-            if kind_slug is not None:
-                kind = (
-                    await session.execute(select(Kind).where(Kind.slug == kind_slug))
-                ).scalar_one()
-                document.kind_id = kind.id
-            if sender_name is not None:
-                sender = (
-                    await session.execute(select(Sender).where(Sender.name == sender_name))
-                ).scalar_one_or_none()
-                if sender is None:
-                    sender = Sender(name=sender_name)
-                    session.add(sender)
-                    await session.flush()
-                document.sender_id = sender.id
-            if recipient_name is not None:
-                recipient = (
-                    await session.execute(select(Recipient).where(Recipient.name == recipient_name))
-                ).scalar_one_or_none()
-                if recipient is None:
-                    recipient = Recipient(name=recipient_name)
-                    session.add(recipient)
-                    await session.flush()
-                document.recipient_id = recipient.id
-            for slug in tag_slugs:
-                tag = (
-                    await session.execute(select(Tag).where(Tag.slug == slug))
-                ).scalar_one_or_none()
-                if tag is None:
-                    tag = Tag(slug=slug, name=slug)
-                    session.add(tag)
-                    await session.flush()
-                document.tags.append(tag)
-            for slug in project_slugs:
-                project = (
-                    await session.execute(select(Project).where(Project.slug == slug))
-                ).scalar_one_or_none()
-                if project is None:
-                    project = Project(slug=slug, name=slug)
-                    session.add(project)
-                    await session.flush()
-                document.projects.append(project)
-            for slug in matter_slugs:
-                matter = (
-                    await session.execute(select(Matter).where(Matter.slug == slug))
-                ).scalar_one_or_none()
-                if matter is None:
-                    matter = Matter(slug=slug, name=slug)
-                    session.add(matter)
-                    await session.flush()
-                document.matters.append(matter)
-            session.add(document)
-            await session.commit()
-            return document.id
+        with household_context(household_id):
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                document = Document(
+                    household_id=household_id,
+                    sha256=fields.pop("sha256", hashlib.sha256(marker.encode()).hexdigest()),
+                    mime_type=fields.pop("mime_type", "application/pdf"),
+                    source=fields.pop("source", DocumentSource.UPLOAD),
+                    status=fields.pop("status", DocumentStatus.INDEXED),
+                    **fields,
+                )
+                if kind_slug is not None:
+                    kind = (
+                        await session.execute(
+                            select(Kind).where(
+                                Kind.household_id == household_id, Kind.slug == kind_slug
+                            )
+                        )
+                    ).scalar_one()
+                    document.kind_id = kind.id
+                if sender_name is not None:
+                    sender = (
+                        await session.execute(
+                            select(Sender).where(
+                                Sender.household_id == household_id, Sender.name == sender_name
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if sender is None:
+                        sender = Sender(household_id=household_id, name=sender_name)
+                        session.add(sender)
+                        await session.flush()
+                    document.sender_id = sender.id
+                if recipient_name is not None:
+                    recipient = (
+                        await session.execute(
+                            select(Recipient).where(
+                                Recipient.household_id == household_id,
+                                Recipient.name == recipient_name,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if recipient is None:
+                        recipient = Recipient(household_id=household_id, name=recipient_name)
+                        session.add(recipient)
+                        await session.flush()
+                    document.recipient_id = recipient.id
+                for slug in tag_slugs:
+                    tag = (
+                        await session.execute(
+                            select(Tag).where(Tag.household_id == household_id, Tag.slug == slug)
+                        )
+                    ).scalar_one_or_none()
+                    if tag is None:
+                        tag = Tag(household_id=household_id, slug=slug, name=slug)
+                        session.add(tag)
+                        await session.flush()
+                    document.tags.append(tag)
+                for slug in project_slugs:
+                    project = (
+                        await session.execute(
+                            select(Project).where(
+                                Project.household_id == household_id, Project.slug == slug
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if project is None:
+                        project = Project(household_id=household_id, slug=slug, name=slug)
+                        session.add(project)
+                        await session.flush()
+                    document.projects.append(project)
+                for slug in matter_slugs:
+                    matter = (
+                        await session.execute(
+                            select(Matter).where(
+                                Matter.household_id == household_id, Matter.slug == slug
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if matter is None:
+                        matter = Matter(household_id=household_id, slug=slug, name=slug)
+                        session.add(matter)
+                        await session.flush()
+                    document.matters.append(matter)
+                session.add(document)
+                await session.commit()
+                return document.id
     finally:
         await engine.dispose()
 

@@ -49,7 +49,9 @@ from tests.test_email_ingest import (
     make_raw_mail,
 )
 
-pytestmark = pytest.mark.integration
+# Each entry point here must set its own household: the suite's test-side
+# household 1 (tests/conftest.py) must not stand in for one it forgot.
+pytestmark = [pytest.mark.integration, pytest.mark.no_test_household]
 
 runner = CliRunner()
 

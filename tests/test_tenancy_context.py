@@ -54,6 +54,10 @@ from tests.conftest import AuthUser, _fetch_all, build_test_app, create_user, lo
 #: What the probes read: the setting row-level security will use.
 _SETTING = text("SELECT current_setting('app.household_id', true)")
 
+# These tests are about where a household comes from, so each starts with none:
+# the suite's test-side household 1 (tests/conftest.py) would answer for them.
+pytestmark = pytest.mark.no_test_household
+
 
 # ------------------------------------------------------------------- helpers
 
@@ -443,8 +447,10 @@ async def test_rows_written_in_a_household_session_land_in_that_household(
 
 
 async def test_without_a_household_rows_fall_back_to_household_one(
-    household_sessions: None, api_database_url: str
+    household_sessions: None, api_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The fallback is what STRICT, on for the rest of the suite, turns off.
+    monkeypatch.setattr(tenancy, "STRICT", False)
     marker = f"tenancy-fallback-{uuid.uuid4().hex[:8]}"
     async with get_sessionmaker()() as session:
         session.add(Tag(slug=marker, name=marker))

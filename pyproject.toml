@@ -189,6 +189,9 @@ markers = [
     "integration: tests that need Docker (ephemeral Postgres via testcontainers)",
     "slow_ocr: real OCR engine runs (tesseract/ocrmypdf binaries, the vendored RapidOCR ONNX weights)",
     "golden_extraction: characterisation of extraction over the real corpus, replayed from cassettes (no API key, no DB)",
+    "isolation: the household isolation harness in tests/isolation (its own database; docs/testing.md)",
+    "no_test_household: start the test with no household set, instead of the suite's household 1 (tests/conftest.py)",
+    "ledger_gate: red until the isolation ledger is empty; deselected unless pytest is given --ledger-gate (docs/testing.md)",
 ]
 filterwarnings = [
     # Starlette's TestClient warns that driving it via httpx is deprecated. The

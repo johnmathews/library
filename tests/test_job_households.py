@@ -45,7 +45,9 @@ from library.ocr.base import OcrResult
 from tests.conftest import PROJECT_ROOT, _fetch_all, fetch_all
 from tests.test_held_emails_api import _seed_held, seed_held
 
-pytestmark = pytest.mark.integration
+# Each entry point here must set its own household: the suite's test-side
+# household 1 (tests/conftest.py) must not stand in for one it forgot.
+pytestmark = [pytest.mark.integration, pytest.mark.no_test_household]
 
 #: The body every household-2 test document carries, and its fake OCR result.
 _BODY = "# Heading\n\nA paragraph about the boiler service contract."
@@ -166,7 +168,7 @@ def test_every_job_the_api_defers_carries_the_household(
     reprocess = api_client.post(f"/api/documents/{document_id}/extract")
     assert reprocess.status_code == 202, reprocess.text
 
-    held_id = seed_held(api_database_url, subject=f"held {tag}")
+    held_id = seed_held(api_database_url, subject=f"held {tag}", household_id=1)
     held = api_client.post(f"/api/held-emails/{held_id}/ingest")
     assert held.status_code == 202, held.text
 

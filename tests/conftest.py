@@ -21,6 +21,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+from starlette.types import ASGIApp, Receive, Scope, Send
 from testcontainers.postgres import PostgresContainer
 
 from library.app import create_app
@@ -187,6 +188,76 @@ def _facet_labelling_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> Ite
     yield
 
 
+#: The command-line switch that runs the ``ledger_gate`` tests (docs/testing.md).
+LEDGER_GATE_OPTION: str = "--ledger-gate"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        LEDGER_GATE_OPTION,
+        action="store_true",
+        default=False,
+        help="Run the ledger_gate tests: tests/isolation's test_ledger_is_empty, red until "
+        "the isolation ledger is empty (docs/testing.md).",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Deselect the ``ledger_gate`` tests unless ``--ledger-gate`` was given.
+
+    Deselected, not skipped: the summary line counts them ("1 deselected"),
+    and no skip reaches the JUnit report. ``test_ledger_is_empty`` is red by
+    design until every household route is isolated; the ratchet tests that
+    run every time already pin the ledger's exact size.
+    """
+    if config.getoption(LEDGER_GATE_OPTION):
+        return
+    gated = [item for item in items if item.get_closest_marker("ledger_gate")]
+    if gated:
+        config.hook.pytest_deselected(items=gated)
+        items[:] = [item for item in items if not item.get_closest_marker("ledger_gate")]
+
+
+#: The household test-side code works in, unless a test names another: the one
+#: every migrated row, every seeded kind and every ``create_user`` user is in.
+TEST_HOUSEHOLD_ID: int = 1
+
+
+@pytest.fixture(autouse=True)
+def _strict_tenancy_in_household_1(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Every test runs with ``tenancy.STRICT`` on, and test-side code in household 1.
+
+    ``STRICT`` turns a row written with no ``household_id`` and no household
+    set into ``NoHouseholdError`` instead of a silent fallback to household 1.
+    On for the whole suite, so any path that forgets its household fails in
+    whichever test reaches it.
+
+    Test-side code (seed helpers, a test's own sessions, a production
+    function a test calls directly) works in household 1 through the
+    ``current_household`` context variable, as the suite's fixtures and seed
+    data do. The app under test does not inherit it: ``build_test_app`` starts
+    every request with no household, as a deployment does, so ``STRICT`` judges
+    the request path on its own.
+
+    A test of an entry point that must set its own household (the CLI, the
+    consume folder, the email poll, a job) is marked
+    ``@pytest.mark.no_test_household``: it then starts with no household at
+    all, so this fixture cannot stand in for the household the entry point
+    forgot.
+    """
+    from library import tenancy
+
+    monkeypatch.setattr(tenancy, "STRICT", True)
+    household = None if request.node.get_closest_marker("no_test_household") else TEST_HOUSEHOLD_ID
+    token = tenancy.current_household.set(household)
+    try:
+        yield
+    finally:
+        tenancy.current_household.reset(token)
+
+
 @dataclass(frozen=True)
 class AuthUser:
     """Credentials of a user created directly in the test database."""
@@ -194,6 +265,8 @@ class AuthUser:
     id: int
     username: str
     password: str
+    #: The household the user was made a member of.
+    household_id: int = TEST_HOUSEHOLD_ID
 
 
 @pytest.fixture
@@ -400,13 +473,39 @@ def _truncate_api_database(
         cursor.execute(f"TRUNCATE TABLE {', '.join(targets)} CASCADE")
 
 
+class _NoInheritedHousehold:
+    """ASGI wrapper: each request and the lifespan start with no household.
+
+    TestClient and ``httpx.ASGITransport`` run the app in a copy of the
+    calling test's context, so without this the test's household (see
+    ``_strict_tenancy_in_household_1``) would reach every request and stand in
+    for a route that sets none. A deployment's request starts with none.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from library.tenancy import current_household
+
+        token = current_household.set(None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_household.reset(token)
+
+
 def build_test_app(database_url: str) -> FastAPI:
     """``create_app()`` with the session dependency on a per-request NullPool
     engine against ``database_url`` (created lazily inside the app's event
     loop: TestClient runs the app in its own loop, and asyncpg connections
     are loop-bound). Reads settings at call time — see ``_api_app_instance``.
+
+    Each request starts with no household, as in a deployment
+    (``_NoInheritedHousehold``).
     """
     application = create_app()
+    application.add_middleware(_NoInheritedHousehold)
 
     async def override_session() -> AsyncIterator[AsyncSession]:
         engine = create_async_engine(database_url, poolclass=NullPool)
@@ -543,6 +642,8 @@ async def _insert_user(
     *,
     is_active: bool = True,
     is_admin: bool = False,
+    household_id: int = TEST_HOUSEHOLD_ID,
+    role: HouseholdRole | None = None,
 ) -> int:
     engine = create_async_engine(database_url, poolclass=NullPool)
     try:
@@ -555,15 +656,12 @@ async def _insert_user(
             )
             session.add(user)
             await session.flush()
-            # Every user belongs to household 1, as migration 0046 and
-            # `library user add` arrange outside the suite.
-            session.add(
-                HouseholdMembership(
-                    household_id=1,
-                    user_id=user.id,
-                    role=HouseholdRole.OWNER if is_admin else HouseholdRole.MEMBER,
-                )
-            )
+            # Every user belongs to one household, household 1 unless the
+            # caller names another, as migration 0046 and `library user add`
+            # arrange outside the suite.
+            if role is None:
+                role = HouseholdRole.OWNER if is_admin else HouseholdRole.MEMBER
+            session.add(HouseholdMembership(household_id=household_id, user_id=user.id, role=role))
             await session.commit()
             return user.id
     finally:
@@ -577,13 +675,27 @@ def create_user(
     *,
     is_active: bool = True,
     is_admin: bool = False,
+    household_id: int = TEST_HOUSEHOLD_ID,
+    role: HouseholdRole | None = None,
 ) -> AuthUser:
-    """Insert a user (random unique username by default) from sync test code."""
+    """Insert a user (random unique username by default) from sync test code.
+
+    The user is a member of ``household_id``: an owner when ``is_admin``,
+    else a member, unless ``role`` says otherwise.
+    """
     name = username or f"user-{uuid.uuid4().hex[:12]}"
     user_id = asyncio.run(
-        _insert_user(database_url, name, password, is_active=is_active, is_admin=is_admin)
+        _insert_user(
+            database_url,
+            name,
+            password,
+            is_active=is_active,
+            is_admin=is_admin,
+            household_id=household_id,
+            role=role,
+        )
     )
-    return AuthUser(id=user_id, username=name, password=password)
+    return AuthUser(id=user_id, username=name, password=password, household_id=household_id)
 
 
 @pytest.fixture
