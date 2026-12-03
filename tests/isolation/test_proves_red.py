@@ -13,9 +13,10 @@ break. Instead:
   same run without the sabotage must pass.
 - The payment, job and catalog probes, which pass or fail on real mechanisms,
   are each shown the opposite state: a payment paired across households once
-  the composite sender key is gone, a job run for another household once its
-  check is stubbed out, and row-level security switched off on one table.
-  Database changes happen inside a transaction that is rolled back.
+  the money views lose their household predicates and the composite sender
+  key is gone, a job run for another household once its check is stubbed
+  out, and row-level security switched off on one table. Database changes
+  happen inside a transaction that is rolled back.
 - Row-level security alone isolates the routes in ``ledger_bypass.RLS_ONLY``
   in the ``rls`` pass, so their probes (by id, writes and lists) are seen
   leaking in the ``bypass`` pass, where nothing else isolates them
@@ -23,6 +24,7 @@ break. Instead:
   ``test_list_aggregate.py``).
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -141,32 +143,74 @@ def _open_owner_transaction(owner_url: str, statements: list[tuple[str, dict[str
     return connection
 
 
-def test_the_money_probe_sees_a_payment_paired_across_households(
-    twin_corpus: TwinCorpus, isolation_owner_url: str
-) -> None:
-    """B's payment due points at A's sender once the composite key is dropped."""
-    connection = _open_owner_transaction(
-        isolation_owner_url,
-        [
-            (
-                "ALTER TABLE documents DROP CONSTRAINT fk_documents_household_id_sender_id_senders",
-                {},
-            ),
-            (
-                "UPDATE documents SET sender_id = %(sender)s WHERE id = %(id)s",
-                {"sender": twin_corpus.a.sender_id, "id": twin_corpus.b.due_document_id},
-            ),
-        ],
-    )
+def _views_without_households() -> list[tuple[str, dict[str, Any]]]:
+    """The statements that put back the money views as they were before migration 0051.
+
+    Taken from that migration's own downgrade SQL. Those views pair and rank
+    across every household they can read, which for the owner is all of them.
+    """
+    path = PROJECT_ROOT / "migrations" / "versions" / "0051_money_views_household.py"
+    spec = importlib.util.spec_from_file_location("migration_0051", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    # psycopg reads `%` as a placeholder when parameters are passed, even empty ones.
+    return [
+        *((f"DROP VIEW {view}", {}) for view in migration.VIEWS_TOP_DOWN),
+        *((statement.replace("%", "%%"), {}) for statement in migration.VIEWS_0049),
+    ]
+
+
+def _pair_b_due_with_a(twin_corpus: TwinCorpus) -> list[tuple[str, dict[str, Any]]]:
+    """B's payment due points at A's sender, with the composite key out of the way."""
+    return [
+        ("ALTER TABLE documents DROP CONSTRAINT fk_documents_household_id_sender_id_senders", {}),
+        (
+            "UPDATE documents SET sender_id = %(sender)s WHERE id = %(id)s",
+            {"sender": twin_corpus.a.sender_id, "id": twin_corpus.b.due_document_id},
+        ),
+    ]
+
+
+def _money_observation(
+    twin_corpus: TwinCorpus, owner_url: str, statements: list[tuple[str, dict[str, Any]]]
+) -> Any:
+    connection = _open_owner_transaction(owner_url, statements)
     try:
-        sabotaged = money_pairing_observation(twin_corpus, connection_rows(connection))
+        return money_pairing_observation(twin_corpus, connection_rows(connection))
     finally:
         connection.rollback()
         connection.close()
 
+
+def test_the_money_probe_sees_a_payment_paired_across_households(
+    twin_corpus: TwinCorpus, isolation_owner_url: str
+) -> None:
+    """With the views' household predicates gone and the composite key dropped,
+    B's payment due points at A's sender and joins A's payment."""
+    sabotaged = _money_observation(
+        twin_corpus,
+        isolation_owner_url,
+        [*_views_without_households(), *_pair_b_due_with_a(twin_corpus)],
+    )
+
     assert sabotaged.control, sabotaged.detail
     assert sabotaged.leak, sabotaged.detail
     assert "payments spanning households []" not in sabotaged.detail
+
+
+def test_the_views_keep_payments_apart_without_the_composite_key(
+    twin_corpus: TwinCorpus, isolation_owner_url: str
+) -> None:
+    """The composite key dropped and B's payment due pointed at A's sender: the
+    views' own household predicates still keep the two payments apart."""
+    observation = _money_observation(
+        twin_corpus, isolation_owner_url, _pair_b_due_with_a(twin_corpus)
+    )
+
+    assert observation.control, observation.detail
+    assert "payments spanning households []" in observation.detail
+    assert "other households' documents seen {'a': [], 'b': []}" in observation.detail
 
 
 def test_the_job_probe_sees_a_job_that_skips_its_household_check(probe: ProbeContext) -> None:

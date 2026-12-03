@@ -9,6 +9,10 @@ Everything that can be refused by name is refused before the first row is
 written — the amount scale, the sum, and every facet label — because the
 trigger is a backstop, not an error message: it fires at COMMIT and arrives as
 a bare ``DBAPIError``, which is a 500 where the caller deserves a 400.
+
+Every read and delete here is the session's household's
+(:func:`~library.tenancy.household_of`): another household's document is "no
+document", and its facets are not this one's to label a line with.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.models import Document, Facet, FacetValue, LineLabel, SpendLine
+from library.tenancy import household_of
 
 #: Decimal places `spend_lines.amount` can hold. A line carrying more is
 #: rejected rather than quantized: rounding the owner's numbers without saying
@@ -107,7 +112,9 @@ async def replace_lines(
     the lines sum exactly to ``amount_total`` in whole cents."""
     row = (
         await session.execute(
-            select(Document.id, Document.amount_total).where(Document.id == document_id)
+            select(Document.id, Document.amount_total).where(
+                Document.id == document_id, Document.household_id == household_of(session)
+            )
         )
     ).one_or_none()
     if row is None:
@@ -150,7 +157,12 @@ async def replace_lines(
 
 async def clear_lines(session: AsyncSession, document_id: int) -> None:
     """Remove a document's whole allocation. `line_labels` cascades."""
-    await session.execute(delete(SpendLine).where(SpendLine.document_id == document_id))
+    await session.execute(
+        delete(SpendLine).where(
+            SpendLine.document_id == document_id,
+            SpendLine.household_id == household_of(session),
+        )
+    )
     await session.flush()
 
 
@@ -172,7 +184,11 @@ async def _resolve(session: AsyncSession, facet_key: str, value_key: str) -> tup
         await session.execute(
             select(FacetValue.facet_id, FacetValue.id)
             .join(Facet, Facet.id == FacetValue.facet_id)
-            .where(Facet.key == facet_key, FacetValue.key == value_key)
+            .where(
+                Facet.household_id == household_of(session),
+                Facet.key == facet_key,
+                FacetValue.key == value_key,
+            )
         )
     ).one_or_none()
     if row is None:

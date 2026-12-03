@@ -35,7 +35,9 @@ left because its probe passes in both passes. ``dedup.sha256`` and
 ``mcp.ingest_document`` left when dedup and storage became per household:
 ingest looks for a duplicate only in its own household, each household
 stores its files under its own root, and B's twin letter now has A's exact
-bytes, so the purge probe purges a file A shares.
+bytes, so the purge probe purges a file A shares. The chart-name collisions
+(``POST /api/spending`` and the rename in ``PATCH /api/spending/{chart_id}``)
+left when a chart's name became unique per household (migration 0051).
 ``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
 ledgered in the pass that judges the app's own filters alone.
 
@@ -78,14 +80,12 @@ _ENTRIES: dict[str, Mark] = {
     "PATCH /api/admin/recipients/{recipient_id}": RECIPE,
     "PATCH /api/admin/senders/{sender_id}": RECIPE,
     "PATCH /api/documents/{document_id}": RECIPE,
-    "PATCH /api/spending/{chart_id}": RECIPE,
     "POST /api/admin/recipients": RECIPE,
     "POST /api/admin/senders": RECIPE,
     "POST /api/facets": RECIPE,
     "POST /api/kinds": RECIPE,
     "POST /api/matters": RECIPE,
     "POST /api/projects": RECIPE,
-    "POST /api/spending": RECIPE,
     "email.routing": RECIPE,
     "matching.recipient": RECIPE,
     "matching.user": RECIPE,
@@ -225,7 +225,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 18
+LEDGER_BASELINE: int = 16
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

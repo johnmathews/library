@@ -125,6 +125,9 @@ _DOCUMENTS_SQL = "SELECT count(*) FROM payments WHERE payment_id = ANY(:payment_
 # from there and is false for a document that has none. Asked as EXISTS rather
 # than joined: a document split across spend lines has one row per line, all
 # carrying the same flag, and a join would list it once per line.
+#
+# `payments` holds only the session's household (migration 0051); the join
+# matches the household as well as the id, as the views' own joins do.
 _CELL_DOCUMENTS_SQL = """
 SELECT p.payment_id, d.id, d.title, d.document_date, d.amount_total,
        d.currency, d.amount_kind, d.reference,
@@ -133,7 +136,7 @@ SELECT p.payment_id, d.id, d.title, d.document_date, d.amount_total,
          WHERE sf.document_id = d.id AND sf.is_canonical
        ) AS is_canonical
 FROM payments p
-JOIN documents d ON d.id = p.document_id
+JOIN documents d ON d.household_id = p.household_id AND d.id = p.document_id
 WHERE p.payment_id = ANY(:payment_ids)
 ORDER BY p.payment_id, d.id
 """

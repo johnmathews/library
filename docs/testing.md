@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4, §1.5: the documents, notes and comments routes load their rows through `get_in_household` and left `RLS_ONLY`, and the `add_comment` tool with them; `RLS_ONLY` holds 77 and the bypass ledger 95; what the `bypass` pass proves; the guard test on `session.get`). Earlier the same day: the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B, the isolation sweeps of the MCP tools, the event stream, the worker and every router, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's proving-red paragraph and §1.5's `RLS_ONLY`, what-it-proves and `500` paragraphs. Read `ledger_bypass.py`, `recipes_documents.py`, `verdicts.py` and the cross-access and list modules; ran the `bypass` pass with the 19 routes out of `RLS_ONLY` before the change (19 red) and after (green, `mcp.add_comment` then red as no longer leaking, and out too); counted the ledgers and the surfaces in neither from the code; ran the `rls` pass and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.3: a chart's name left twin pending; §1.4: the chart-name collisions left `ledger.py`, which holds 16; the payment probe reads the views once per household and is proved red against the views without their household predicates; §1.5: the payments, spending, spend-lines and admin currency routes and the facet counts left `RLS_ONLY`, which holds 58, and the bypass ledger 74; what the `bypass` pass proves). Earlier the same day: the documents, notes and comments routes left `RLS_ONLY`; the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; the isolation sweeps, row-level security in the suite and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.3's twin-pending item, §1.4's ledger count, collision table and proving-red paragraph, and §1.5's `RLS_ONLY`, what-it-proves and `500` paragraphs. Read `ledger.py`, `ledger_bypass.py`, `corpus.py`, `recipes.py`, `recipes_money.py` and `test_proves_red.py`; ran the `bypass` pass with the 18 money and currency routes out of `RLS_ONLY` before the change (the corpus could not be built while chart names were unique; with the migration alone, 16 of them red, the chart-name collision red, and the facet counts red as no longer leaking) and after (green); counted the ledgers from the code; ran the `rls` pass and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -93,14 +93,15 @@ fixtures are package-scoped). The per-test truncation never touches it.
   probe as M can tell "M's own row" from "M's row in the household M is not
   working in".
 - **Twin pending.** Sender and recipient names, tag, kind, project and matter
-  slugs, facet keys and chart names are still unique across the whole
+  slugs and facet keys are still unique across the whole
   instance, so B cannot hold A's exact values yet. `TWIN_PENDING` in
   `corpus.py` lists each such field once; B gets A's value with a suffix
   until the entry is deleted, after the instance-wide uniques are dropped.
   File hashes, paperless ids and an open hold's Message-ID have left it:
   migration 0050 dropped their instance-wide uniques, so B's letter has A's
   exact bytes, and the paperless-id and held-mail probes use A's exact
-  values.
+  values. So has a chart's name: migration 0051 dropped its unique, and B's
+  chart has A's exact name.
 - **The app** (`isolation_world`) is `create_app()` bound to the isolation
   database as the pass's role (§1.5), without the built frontend.
 
@@ -145,10 +146,11 @@ comments, held-mail, Ask and saved-views routers, 51 of the taxonomy,
 projects, matters, facets, payments, spending, settings and admin routers,
 and 16 of the 17 MCP tools. The storage purge left too: its probe passes in
 both passes (below). File-hash dedup and the MCP `ingest_document` tool left
-once dedup and storage became per household. It holds 18, and every one has a
-probe (`RECIPES_PENDING` is 0).
+once dedup and storage became per household, and the two chart-name
+collisions once a chart's name became unique per household. It holds 16, and
+every one has a probe (`RECIPES_PENDING` is 0).
 
-All 18 still leak under row-level security:
+All 16 still leak under row-level security:
 
 - `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
   filter. Another household's jobs show (task, status, document id; the
@@ -166,8 +168,6 @@ All 18 still leak under row-level security:
   | `POST /api/projects` | `projects.slug` | `500` |
   | `POST /api/matters` | `matters.slug` | `500` |
   | `POST /api/facets` | `facets.key` | `409` |
-  | `POST /api/spending` | `charts.name` | `409` |
-  | `PATCH /api/spending/{chart_id}` (rename) | `charts.name` | `500` |
   | `POST /api/admin/senders`, `PATCH` (rename) | `senders.name` | `500` |
   | `POST /api/admin/recipients`, `PATCH` (rename) | `recipients.name` | `500` |
   | `PATCH /api/documents/{document_id}` (sender, recipient, tags) | `senders.name`, `recipients.name`, `tags.slug` | `500` |
@@ -330,8 +330,12 @@ hand-written query with no household predicate and over the same query
 scoped to A, and the probe must tell them apart. A
 pytest subprocess then runs the scoped case with
 `LIBRARY_TEST_SABOTAGE=documents`, which drops that predicate, and must fail.
-The payment probe must see a payment paired across households once the
-composite sender key is dropped (inside a rolled-back transaction); the job
+The payment probe reads the money views as the owner, once in each
+household. It must see a payment paired across households once the composite
+sender key is dropped and the views are put back as they were before
+migration 0051, with no household predicates (inside a rolled-back
+transaction), and must see none with the key dropped and the views as they
+are; the job
 probe must see a job run for another household once its household check is
 stubbed out (in the `rls` pass row-level security then hides B's document
 from the job, which fails instead of refusing, and that counts as a leak
@@ -359,19 +363,20 @@ ledger it is judged against:
 
 **Reading `RLS_ONLY`.** It is the list of routes that still lack an app
 filter of their own: each passes its probe in the `rls` pass and leaks in
-this one. It holds 77 surfaces, grouped by router in the file: the held-mail,
-Ask and saved-views routes, every taxonomy, projects, matters, facets,
-payments, spending, spend-lines and admin currency route `ledger.py` does
-not hold (a document's labels, payment and spend lines among them), and the
-recent email skips. It also holds 14 MCP tools: every tool but
-`create_note`, `ingest_document` and `add_comment` reads through a session
-with no household predicate of its own. The Ask and saved-views routes
-filter by user but not by household, so only M's probes see them leak.
-This ledger holds 95: the 18 of `ledger.py` and the 77.
+this one. It holds 58 surfaces, grouped by router in the file: the held-mail,
+Ask and saved-views routes, every taxonomy, projects, matters, facets and
+admin taxonomy route `ledger.py` does not hold (a document's labels among
+them) but the facet counts, and the recent email skips. It also holds 14 MCP
+tools: every tool but `create_note`, `ingest_document` and `add_comment`
+reads through a session with no household predicate of its own
+(`money_query`'s total is filtered by household, but its sender and list
+answers are not yet). The Ask and saved-views routes filter by user but not
+by household, so only M's probes see them leak. This ledger holds 74: the 16
+of `ledger.py` and the 58.
 
 **What this pass proves.** A surface in neither ledger is isolated by the
 app's own filters, with row-level security out of the way. Besides payment
-pairing, a job's household and the catalog check (§1.4), that covers 28
+pairing, a job's household and the catalog check (§1.4), that covers 49
 surfaces:
 
 - The 19 documents, notes and comments routes that read, write or list
@@ -389,12 +394,21 @@ surfaces:
 - `GET /api/settings/email-triage` and `GET /api/settings/llm-backends`
   read instance-wide configuration that holds no household's rows.
 - The storage purge: each household's files are under its own root.
+- The 17 payments, spending and spend-lines routes, the chart-name
+  collisions among them. The money views filter by household themselves
+  (migration 0051, [money-facts.md §4.4](money-facts.md)), and the routes
+  load charts and documents through `get_in_household` and filter their
+  lists and lookups by household ([architecture.md §1.5.2](architecture.md)).
+  A chart's name is unique per household, so B saves or renames to A's.
+- The three admin currency routes: the currencies list, the FX status list
+  and the rename count and rewrite only the household's documents.
+- `GET /api/facets/counts`, which counts over the money views.
 
 In this pass a write on another household's document by a route still in
 `RLS_ONLY` often fails with a `500` instead of succeeding: the composite
-household keys refuse the child row it writes (a label, a spend line, a
-payment override) in the caller's household. The probe counts that as a leak, since an unknown id gets a
-`404`.
+household keys refuse the child row it writes (a document label, say) in
+the caller's household. The probe counts that as a leak, since an unknown id
+gets a `404`.
 
 The api refuses to start as a `BYPASSRLS` role
 ([deployment.md §1.1.3](deployment.md)), so the isolation app of the `bypass`

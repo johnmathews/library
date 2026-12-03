@@ -13,9 +13,9 @@ up as a row with its marker, it moves a total. So beyond the shapes of
   with A's amount, date and reference, joined by a ``MERGE`` override, and a
   payment of another amount: whatever pairs or sums across households moves
   A's answer.
-- **Charts** are by id, like documents; a chart's name is unique across the
-  instance until the contract migration, so creating or renaming one is also
-  a collision probe.
+- **Charts** are by id, like documents. A chart's name is unique within its
+  household (migration 0051), and creating or renaming one under a name only
+  A holds is also a collision probe: B must get its ``2xx``.
 
 Spend lines and payment overrides are written on throwaway money documents,
 never on the corpus pair, whose pairing the ``money.pairing`` probe reads.

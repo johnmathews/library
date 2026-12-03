@@ -1,7 +1,7 @@
 # Admin role & admin views
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1: the admin routes also need a household; a user with none gets `403` before the admin check). Earlier the same day, §1.2.2: a user created with `POST /api/admin/users` joins household 1, as an owner when created as admin, else as a member. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the enforcement list in §1.1. Read `require_admin` and `current_household` in `auth/deps.py` and the router assembly in `app.py`; ran `tests/test_tenancy_context.py` and `tests/test_admin_api.py`. Earlier the same day: partial, scoped to the `POST /api/admin/users` row in §1.2.2 (`create_user` in `api/admin/users.py`, `tests/test_admin_api.py`). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.5, §1.2.6: the currency list, the rename and the FX status list count and rewrite only the household's documents). Earlier the same day, §1.1: the admin routes also need a household; and §1.2.2: a user created with `POST /api/admin/users` joins household 1. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the household sentences of §1.2.5 and §1.2.6. Read `currencies.py`, `fx_admin.py` and `api/admin/fx.py`; ran `tests/test_currency_admin.py`, `tests/test_fx_admin.py` and `tests/test_fx_api.py`, the currency isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to §1.1's enforcement list and §1.2.2's `POST /api/admin/users` row. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/admin/users.py, src/library/auth/deps.py
 
 The library is a multi-user "named family accounts over one shared library"
@@ -188,13 +188,16 @@ for a user under either of their names.
 
 Currency is a free-text `CHAR(3)` code carried by `documents`, not a reference
 table, so it can't just be CRUDed. The Metadata tab's **Currencies** card lists
-the distinct codes in use (`GET /api/admin/currencies`) and offers a
+the distinct codes the household uses (`GET /api/admin/currencies`) and offers a
 **normalise** action (`POST /api/admin/currencies/normalize`,
-`{from_code, to_code}`) that renames a code everywhere at once, in one
-transaction under a dedicated advisory lock:
+`{from_code, to_code}`) that renames a code across the household's documents at
+once, in one transaction under a dedicated advisory lock. Both work in the
+household the request works in: the counts are that household's documents, and
+a rename leaves every other household's documents on the old code. Who may call
+them is still today's admin bit (§1.1).
 
-- **Plain rewrite** — a single `UPDATE documents`. `counts.documents` reports the
-  rows changed.
+- **Plain rewrite** — a single `UPDATE documents` of the household's documents.
+  `counts.documents` reports the rows changed.
 - **`fx_rates` untouched** — FX rate rows are never merged across codes; if the
   target has no rate row the result flags `fx_rate_missing` so the admin knows FX
   conversion for it is unavailable until a rate is seeded.
@@ -212,7 +215,7 @@ so there is now nothing for a rename to collide in even in principle.
 
 Codes are validated as `^[A-Z]{3}$` (upper-cased first); a no-op rename (same
 code) is a `400`, and a malformed code a `422`. The admin UI still shows a
-confirm step before running — the rewrite spans every document and there is no
+confirm step before running — the rewrite spans every document of the household and there is no
 per-document undo — and then surfaces the row count and the FX warning. See
 docs/api.md §1.18.6 for the exact response shapes.
 
@@ -222,7 +225,8 @@ Cross-currency amounts convert through a stored USD rate (`fx_rates`, base = USD
 `rate_to_base` is the value of one unit in USD). A **single** row per currency is
 enough — `library.fx` falls back to the nearest-date rate for any document. The
 Currencies card's **FX rates** subsection (`GET /api/admin/fx-rates`) lists every
-in-use code with its status: **base** (USD, always 1.0, never seeded), a seeded
+code the household uses, with its count of the household's documents and its
+status (the rates themselves are instance-wide reference data): **base** (USD, always 1.0, never seeded), a seeded
 **rate + as-of date** (with a *Refresh*), or **No rate** with two ways to seed
 one (`POST /api/admin/fx-rates`, upsert on `(currency, as_of)`, today by default):
 

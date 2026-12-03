@@ -91,7 +91,8 @@ from library.thumbnails import THUMBNAIL_NAME
 #: Fields B cannot share with A until the contract migration drops the
 #: instance-wide unique behind each. One place, so the contract migration
 #: completes the corpus by emptying it. A document's ``sha256`` and
-#: ``paperless_id`` and an open hold's Message-ID left it with migration 0050.
+#: ``paperless_id`` and an open hold's Message-ID left it with migration 0050,
+#: and a chart's name with migration 0051.
 TWIN_PENDING: dict[str, str] = {
     "sender.name": "senders.name is unique across households until the contract migration",
     "recipient.name": "recipients.name is unique across households until the contract migration",
@@ -100,7 +101,6 @@ TWIN_PENDING: dict[str, str] = {
     "project.slug": "projects.slug is unique across households until the contract migration",
     "matter.slug": "matters.slug is unique across households until the contract migration",
     "facet.key": "facets.key is unique across households until the contract migration",
-    "chart.name": "charts.name is unique across households until the contract migration",
 }
 
 #: Appended to A's value to make B's, for a field in :data:`TWIN_PENDING`.

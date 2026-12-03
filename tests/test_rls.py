@@ -297,11 +297,22 @@ def test_the_system_role_sees_every_household_with_no_household_set(
     assert _rows(
         system_database_url, "SELECT id FROM documents WHERE id = ANY(:ids) ORDER BY id", ids=ids
     ) == [(i,) for i in ids]
-    assert _rows(
-        system_database_url,
-        "SELECT document_id FROM spend_facts WHERE document_id = ANY(:ids) ORDER BY 1",
-        ids=ids,
-    ) == [(i,) for i in ids]
+
+
+def test_the_system_role_reads_the_money_views_one_household_at_a_time(
+    system_database_url: str, two_households: tuple[HouseholdRows, HouseholdRows]
+) -> None:
+    """The money views filter by household themselves (docs/money-facts.md §4.4),
+    so on the system role, which no policy binds, they read nothing without a
+    household and only that household's rows with one."""
+    ids = sorted(rows.document_id for rows in two_households)
+    for view in sorted(MONEY_VIEWS - {"payment_edges"}):
+        sql = f"SELECT document_id FROM {view} WHERE document_id = ANY(:ids)"
+        assert _rows(system_database_url, sql, ids=ids) == [], view
+        for rows in two_households:
+            assert _rows(system_database_url, sql, household=rows.household_id, ids=ids) == [
+                (rows.document_id,)
+            ], view
 
 
 def test_a_pooled_connection_after_a_commit_sees_nothing_and_does_not_fail(

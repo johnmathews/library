@@ -724,52 +724,68 @@ def money_pairing_observation(corpus: TwinCorpus, rows: Rows) -> Observation:
     """Each household's twin money pair is one payment, of that household only.
 
     A and B hold the same amount, date and reference on a payment due and a
-    payment made. The payment views pair by sender, so the pairs could only
-    cross households through a shared sender row, which the composite
-    household keys refuse. Read as the owner, which sees every household.
-    The leak is a payment spanning households, or a pair left with no
-    canonical document (dropped from its household's totals).
+    payment made. The payment views pair by sender, and since migration 0051
+    by household as well: they read only the household the session works in
+    and match ``household_id`` on every join. So the probe reads them once
+    in A and once in B, on one connection as the owner, whom row-level
+    security does not bind (``rows`` runs inside one transaction, so the
+    household it sets holds until the next).
+
+    The leak is a payment spanning households, another household's document
+    seen at all, or a pair left with no canonical document (dropped from its
+    household's totals).
     """
     pairs = {
         "a": (corpus.a.due_document_id, corpus.a.made_document_id),
         "b": (corpus.b.due_document_id, corpus.b.made_document_id),
     }
+    households = {"a": corpus.a.household_id, "b": corpus.b.household_id}
     ids = [doc for pair in pairs.values() for doc in pair]
-    payment_of: dict[int, int] = dict(
-        rows(
-            "SELECT document_id, payment_id FROM payments WHERE document_id = ANY(%(ids)s)",
+    paired: dict[str, bool] = {}
+    canonical_count: dict[str, int] = {}
+    foreign: dict[str, list[int]] = {}
+    crossing: list[tuple[Any, ...]] = []
+    for letter, household_id in households.items():
+        rows("SELECT set_config('app.household_id', %(h)s, true)", {"h": str(household_id)})
+        payment_of: dict[int, int] = dict(
+            rows(
+                "SELECT document_id, payment_id FROM payments WHERE document_id = ANY(%(ids)s)",
+                {"ids": ids},
+            )
+        )
+        spans = rows(
+            "SELECT p.payment_id, "
+            "array_agg(DISTINCT d.household_id ORDER BY d.household_id) "
+            "FROM payments p JOIN documents d ON d.id = p.document_id "
+            "WHERE p.payment_id IN "
+            "(SELECT payment_id FROM payments WHERE document_id = ANY(%(ids)s)) "
+            "GROUP BY p.payment_id",
             {"ids": ids},
         )
-    )
-    spans = rows(
-        "SELECT p.payment_id, array_agg(DISTINCT d.household_id ORDER BY d.household_id) "
-        "FROM payments p JOIN documents d ON d.id = p.document_id "
-        "WHERE p.payment_id IN (SELECT payment_id FROM payments WHERE document_id = ANY(%(ids)s)) "
-        "GROUP BY p.payment_id",
-        {"ids": ids},
-    )
-    canonical: dict[int, bool] = dict(
-        rows(
-            "SELECT document_id, is_canonical FROM spend_facts "
-            "WHERE line_id IS NULL AND document_id = ANY(%(ids)s)",
-            {"ids": ids},
+        canonical: dict[int, bool] = dict(
+            rows(
+                "SELECT document_id, is_canonical FROM spend_facts "
+                "WHERE line_id IS NULL AND document_id = ANY(%(ids)s)",
+                {"ids": ids},
+            )
         )
-    )
-    paired = {
-        letter: payment_of.get(due) is not None and payment_of.get(due) == payment_of.get(made)
-        for letter, (due, made) in pairs.items()
-    }
-    canonical_count = {
-        letter: sum(1 for doc in pair if canonical.get(doc) is True)
-        for letter, pair in pairs.items()
-    }
-    crossing = [row for row in spans if len(row[1]) > 1]
+        due, made = pairs[letter]
+        paired[letter] = payment_of.get(due) is not None and payment_of.get(due) == payment_of.get(
+            made
+        )
+        canonical_count[letter] = sum(1 for doc in pairs[letter] if canonical.get(doc) is True)
+        foreign[letter] = sorted(doc for doc in payment_of if doc not in pairs[letter])
+        crossing += [row for row in spans if len(row[1]) > 1]
     control = paired["a"]
     leak = (
-        bool(crossing) or not paired["b"] or any(count != 1 for count in canonical_count.values())
+        bool(crossing)
+        or any(foreign.values())
+        or not paired["b"]
+        or any(count != 1 for count in canonical_count.values())
     )
     detail = (
         f"paired {paired}; canonical per pair {canonical_count}; "
+        f"other households' documents seen {foreign}; "
         f"payments spanning households {crossing}"
     )
     return Observation(control=control, leak=leak, detail=detail)
@@ -777,8 +793,9 @@ def money_pairing_observation(corpus: TwinCorpus, rows: Rows) -> Observation:
 
 @recipe("money.pairing", RecipeKind.PIPELINE)
 def money_pairing(ctx: ProbeContext) -> Observation:
-    """The payment views, read as the owner, which sees every household."""
-    return money_pairing_observation(ctx.world.corpus, ctx.world.owner_rows)
+    """The payment views read as the owner, once in each household."""
+    with psycopg.connect(procrastinate_conninfo(ctx.world.owner_url)) as connection:
+        return money_pairing_observation(ctx.world.corpus, connection_rows(connection))
 
 
 # ------------------------------------------------------------------- worker

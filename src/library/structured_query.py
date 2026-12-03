@@ -50,6 +50,7 @@ from library.models import (
     spend_facts,
 )
 from library.search import DocumentFilters, filter_conditions
+from library.tenancy import household_of
 
 # How many contributing document ids to attach to each aggregated row.
 MAX_CITED_IDS: int = 25
@@ -706,10 +707,19 @@ async def sum_amount(
     document_filters = replace(filters, facets={})
     facet_rows, facts, facet_match = _facet_match(filters.facets)
 
+    # The household's documents only. `spend_facts` already answers for the
+    # session's household (migration 0051); this is the documents' own filter,
+    # on the candidates, the counted rows and the coverage alike.
+    in_household = Document.household_id == household_of(session)
+
     # Payment identity (see `_payment_choices`): ranked over every filter but
     # the date window, among the documents that passed every gate above.
     choices = _payment_choices(
-        [*filter_conditions(replace(document_filters, date_from=None, date_to=None)), include],
+        [
+            in_household,
+            *filter_conditions(replace(document_filters, date_from=None, date_to=None)),
+            include,
+        ],
         key_id,
         facts,
     )
@@ -718,6 +728,7 @@ async def sum_amount(
         return Document.id.in_(select(choices.c.document_id).where(condition))
 
     conditions = [
+        in_household,
         *filter_conditions(document_filters),
         *facet_rows,
         member(choices.c.is_chosen),
@@ -810,7 +821,7 @@ async def sum_amount(
         filters=document_filters,
         include_condition=include,
         exclusions=exclusions,
-        match_conditions=facet_match,
+        match_conditions=[in_household, *facet_match],
     )
     return Aggregated(rows=groups, coverage=coverage)
 

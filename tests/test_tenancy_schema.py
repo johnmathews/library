@@ -11,6 +11,7 @@ tested here, so the tests that need the new constraint alone drop the old one
 inside the rolled-back transaction. Nothing outlives the test. Migration 0050
 already dropped the three on the dedup keys (``DROPPED_BY_0050``): a
 document's ``sha256`` and ``paperless_id``, and an open hold's Message-ID.
+Migration 0051 dropped a chart's name (``DROPPED_BY_0051``).
 """
 
 import asyncio
@@ -111,6 +112,12 @@ PER_HOUSEHOLD_UNIQUES: dict[str, tuple[str, str, str]] = {
 DROPPED_BY_0050: frozenset[str] = frozenset(
     {"uq_documents_sha256", "uq_documents_paperless_id", "ix_held_emails_message_id_held"}
 )
+
+#: The instance-wide unique migration 0051 dropped: a chart's name.
+DROPPED_BY_0051: frozenset[str] = frozenset({"uq_charts_name"})
+
+#: Every instance-wide unique of ``PER_HOUSEHOLD_UNIQUES`` gone at head.
+DROPPED_AT_HEAD: frozenset[str] = DROPPED_BY_0050 | DROPPED_BY_0051
 
 #: Every relationship between two household-owned tables, by ``Class.attr``.
 #: A new one has to be added here, and so has to be pinned like the rest.
@@ -383,11 +390,11 @@ async def test_two_households_can_share_a_name_but_one_household_cannot_repeat_i
 ) -> None:
     """Where the old instance-wide unique still exists it would refuse the
     second household's row by itself, so it is dropped inside this rolled-back
-    transaction, and what is left is the per-household one alone. Migration
-    0050 already dropped the three on the dedup keys."""
+    transaction, and what is left is the per-household one alone. Migrations
+    0050 and 0051 already dropped four of them."""
     table, old, _ = PER_HOUSEHOLD_UNIQUES[name]
     insert, value, allowed_twice = _UNIQUE_CASES[name]
-    if old in DROPPED_BY_0050:
+    if old in DROPPED_AT_HEAD:
         pass
     elif old.startswith("ix_"):
         await conn.execute(text(f"DROP INDEX {old}"))
@@ -444,17 +451,17 @@ def test_each_per_household_unique_mirrors_the_instance_wide_one(
         assert constraints.get(name) == constraints.get(old), name
 
 
-def test_0050_dropped_the_dedup_uniques_and_kept_their_replacements(
+def test_head_dropped_the_replaced_uniques_and_kept_their_replacements(
     tenancy_url: str, tenancy_url_at_0049: str
 ) -> None:
-    """At head the three instance-wide uniques on the dedup keys are gone, every
-    other one is still there, and every per-household unique is exactly what it
-    was at 0049."""
+    """At head the three instance-wide uniques on the dedup keys (0050) and the
+    chart name's (0051) are gone, every other one is still there, and every
+    per-household unique is exactly what it was at 0049."""
     head_definitions = _index_definitions(tenancy_url)
     before = _index_definitions(tenancy_url_at_0049)
     for name, (_, old, _) in PER_HOUSEHOLD_UNIQUES.items():
         assert head_definitions.get(name) == before[name], name
-        if old in DROPPED_BY_0050:
+        if old in DROPPED_AT_HEAD:
             assert old not in head_definitions, old
         else:
             assert head_definitions.get(old) == before[old], old
@@ -879,12 +886,12 @@ def _dropped_present(url: str) -> set[str]:
 def test_0050_downgrade_recreates_the_instance_wide_uniques_when_nothing_is_shared(
     admin_database_url: str, tenancy_url_at_0049: str
 ) -> None:
-    """head -> 0049 -> head, twice, on two households with distinct values: the
+    """0050 -> 0049 -> 0050, twice, on two households with distinct values: the
     downgrade puts the three uniques back exactly as 0049 had them, the upgrade
     drops them, and every row stays."""
     url = create_database(admin_database_url, "library_tenancy_0050_cycle")
     config = alembic_config(url)
-    command.upgrade(config, "head")
+    command.upgrade(config, "0050")
     asyncio.run(_execute(url, list(_DISTINCT_DEDUP_ROWS)))
     state = _dedup_state(url)
     assert _dropped_present(url) == set()
@@ -905,7 +912,7 @@ def test_0050_downgrade_recreates_the_instance_wide_uniques_when_nothing_is_shar
         }
         assert _dedup_state(url) == state
 
-        command.upgrade(config, "head")
+        command.upgrade(config, "0050")
         assert _dropped_present(url) == set()
         assert _dedup_state(url) == state
 
@@ -937,7 +944,7 @@ def test_0050_downgrade_fails_once_two_households_share_a_value(
     paperless id or open Message-ID: the downgrade fails and changes nothing."""
     url = create_database(admin_database_url, "library_tenancy_0050_shared")
     config = alembic_config(url)
-    command.upgrade(config, "head")
+    command.upgrade(config, "0050")
     asyncio.run(_execute(url, [*_DISTINCT_DEDUP_ROWS, shared]))
     state = _dedup_state(url)
 

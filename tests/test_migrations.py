@@ -6,6 +6,7 @@ import re
 import pytest
 from alembic import command
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from library import models
@@ -757,6 +758,120 @@ def test_0042_adds_twin_rank_and_its_downgrade_restores_the_exact_0041_view(
     assert fetch_all(roundtrip, _SPEND_FACTS_VIEWDEF) == viewdef_0042
 
 
+#: The three money views, as Postgres stores them: each one's columns, deparsed
+#: definition and options (``security_invoker``).
+_MONEY_VIEWS: tuple[str, ...] = ("payment_edges", "payments", "spend_facts")
+_VIEW_STATE = """
+SELECT c.relname, c.reloptions, pg_get_viewdef(c.oid, true),
+       ARRAY(SELECT a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+             FROM pg_attribute a
+             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+             ORDER BY a.attnum)
+FROM pg_class c
+WHERE c.relnamespace = CAST('public' AS regnamespace) AND c.relkind = 'v'
+ORDER BY c.relname
+"""
+#: The chart-name uniques: the instance-wide one 0051 drops and its replacement.
+_CHART_NAME_UNIQUES = """
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid = CAST('charts' AS regclass) AND contype = 'u'
+ORDER BY conname
+"""
+
+
+def _money_state(url: str) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    return fetch_all(url, _VIEW_STATE), fetch_all(url, _CHART_NAME_UNIQUES)
+
+
+def test_0051_round_trip_restores_the_0050_views_and_chart_name_unique(
+    admin_database_url: str,
+) -> None:
+    """0051 -> 0050 -> 0051, twice. The downgrade must give back exactly what a
+    database migrated straight to 0050 has: the three views' columns, bodies
+    and ``security_invoker``, and ``uq_charts_name``. The upgrade must give
+    back exactly what the first upgrade made: each view with ``household_id``
+    last and still ``security_invoker``, and no instance-wide chart-name
+    unique beside the per-household one."""
+    original = create_database(admin_database_url, "library_money_views_at_0050")
+    command.upgrade(alembic_config(original), "0050")
+    at_0050 = _money_state(original)
+    views_0050, uniques_0050 = at_0050
+    assert [row[0] for row in views_0050] == sorted(_MONEY_VIEWS)
+    assert all(row[1] == ["security_invoker=true"] for row in views_0050), views_0050
+    assert [row[0] for row in uniques_0050] == ["uq_charts_household_id_name", "uq_charts_name"]
+
+    roundtrip = create_database(admin_database_url, "library_money_views_roundtrip")
+    config = alembic_config(roundtrip)
+    command.upgrade(config, "0051")
+    at_0051 = _money_state(roundtrip)
+    views_0051, uniques_0051 = at_0051
+    assert [row[0] for row in views_0051] == sorted(_MONEY_VIEWS)
+    for name, options, definition, columns in views_0051:
+        assert options == ["security_invoker=true"], name
+        assert list(columns)[-1] == "household_id bigint", (name, columns)
+        assert "app_household_id()" in str(definition), name
+    # Every 0050 column keeps its name, type and place.
+    for before, after in zip(views_0050, views_0051, strict=True):
+        assert list(after[3])[:-1] == list(before[3]), before[0]
+    assert [row[0] for row in uniques_0051] == ["uq_charts_household_id_name"]
+
+    for _ in range(2):
+        command.downgrade(config, "0050")
+        assert _money_state(roundtrip) == at_0050
+        command.upgrade(config, "0051")
+        assert _money_state(roundtrip) == at_0051
+
+
+def test_0051_refuses_to_drop_the_chart_name_unique_without_its_replacement(
+    admin_database_url: str,
+) -> None:
+    """With no per-household unique beside it, dropping ``uq_charts_name`` would
+    leave a chart's name unique nowhere: the upgrade refuses and changes nothing."""
+    url = create_database(admin_database_url, "library_money_views_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0050")
+    asyncio.run(_execute(url, ["ALTER TABLE charts DROP CONSTRAINT uq_charts_household_id_name"]))
+
+    with pytest.raises(RuntimeError, match="uq_charts_household_id_name"):
+        command.upgrade(config, "0051")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0050",)]
+    assert [row[0] for row in fetch_all(url, _CHART_NAME_UNIQUES)] == ["uq_charts_name"]
+
+
+def test_0051_downgrade_fails_once_two_households_share_a_chart_name(
+    admin_database_url: str,
+) -> None:
+    """The way back is closed once two households each save a chart of the same
+    name: the downgrade cannot recreate ``uq_charts_name`` and changes nothing."""
+    url = create_database(admin_database_url, "library_money_views_shared")
+    config = alembic_config(url)
+    command.upgrade(config, "0051")
+    chart = (
+        "INSERT INTO charts (household_id, name, question_text, rule, display_currency) "
+        "VALUES ({h}, 'Groceries', 'q', CAST('{{}}' AS jsonb), 'EUR')"
+    )
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'second')",
+                chart.format(h=1),
+                chart.format(h=2),
+            ],
+        )
+    )
+
+    with pytest.raises(IntegrityError, match="uq_charts_name"):
+        command.downgrade(config, "0050")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0051",)]
+    assert fetch_all(url, "SELECT household_id, name FROM charts ORDER BY household_id") == [
+        (1, "Groceries"),
+        (2, "Groceries"),
+    ]
+
+
 # The release that added the subscription backend (#76) merged at this instant;
 # every earlier turn can only have been answered by the Messages API.
 _SETTING_SAVED = "2026-08-20 17:08:02+00"
@@ -1201,7 +1316,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
     Every entry has a ``household_id`` that is ``NOT NULL`` and references
     ``households``; every table with a ``household_id`` column is an entry,
     apart from the three that tie a user or a credential to a household rather
-    than hold a household's data.
+    than hold a household's data. Tables only: the money views carry a
+    ``household_id`` column too (migration 0051), read from their tables.
     """
     rows = fetch_all(
         migrated_database_url,
@@ -1214,7 +1330,10 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
                    AND k.conkey = ARRAY[CAST(c.ordinal_position AS smallint)]
                )
         FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
         WHERE c.table_schema = 'public' AND c.column_name = 'household_id'
+          AND t.table_type = 'BASE TABLE'
         """,
     )
     by_table = {str(table): tuple(rest) for table, *rest in rows}

@@ -56,10 +56,10 @@ RLS_ONLY: frozenset[str] = frozenset(
         "GET /api/matters/{slug}",
         "PATCH /api/matters/{slug}",
         "DELETE /api/matters/{slug}",
-        # facets: found by key, documents and suggestions by id; the counts
-        # read the money views with no household filter.
+        # facets: found by key, documents and suggestions by id; the label
+        # counts read every household's labels. GET /api/facets/counts left:
+        # it reads the money views, which filter by household (0051).
         "GET /api/facets",
-        "GET /api/facets/counts",
         "GET /api/facets/label-counts",
         "POST /api/facets/{facet_key}/values",
         "PATCH /api/facets/{facet_key}/values/{value_key}",
@@ -71,35 +71,14 @@ RLS_ONLY: frozenset[str] = frozenset(
         "GET /api/facet-suggestions",
         "POST /api/facet-suggestions/{suggestion_id}/accept",
         "POST /api/facet-suggestions/{suggestion_id}/dismiss",
-        # payments and spending: the money views and charts carry no
-        # household filter, documents and charts are loaded with session.get.
-        "GET /api/documents/{document_id}/payment",
-        "POST /api/payments/merge",
-        "POST /api/payments/split",
-        "GET /api/payments/duplicates",
-        "GET /api/spending",
-        "GET /api/spending/{chart_id}",
-        "GET /api/spending/{chart_id}/data",
-        "GET /api/spending/{chart_id}/cell",
-        "GET /api/spending/{chart_id}/footer/{bucket}",
-        "POST /api/spending/preview",
-        "POST /api/spending/draft",
-        "DELETE /api/spending/{chart_id}",
-        "GET /api/documents/{document_id}/spend-lines",
-        "PUT /api/documents/{document_id}/spend-lines",
-        "DELETE /api/documents/{document_id}/spend-lines",
         # settings: the recent skips select every trace.
         "GET /api/settings/email-triage/recent-skips",
         # admin: kinds by slug, senders and recipients by id (a reassignment
-        # target too), and the currency routes count and rewrite every
-        # household's documents.
+        # target too).
         "PATCH /api/admin/kinds/{slug}",
         "DELETE /api/admin/kinds/{slug}",
         "DELETE /api/admin/senders/{sender_id}",
         "DELETE /api/admin/recipients/{recipient_id}",
-        "GET /api/admin/currencies",
-        "GET /api/admin/fx-rates",
-        "POST /api/admin/currencies/normalize",
         # MCP: every tool session reads with no household predicate of its own;
         # the documents by id with session.get, the lists, searches, statistics,
         # library context and money_query over every row the role can see.
@@ -130,7 +109,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 95
+LEDGER_BASELINE: int = 74
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

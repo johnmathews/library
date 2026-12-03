@@ -8,9 +8,12 @@ rows through ``tenancy.get_in_household`` instead (docs/architecture.md
 ``.get_one(...)`` whose first argument is a model in ``TENANT_TABLES``.
 
 The list is explicit, not all of ``src/``: the search, Ask, saved-view, MCP,
-held-mail, job, taxonomy, money and admin modules still use ``session.get``
+held-mail, job, taxonomy and admin taxonomy modules still use ``session.get``
 until their own app filters land. Each of those changes adds its modules
-here.
+here. The documents, notes and comments modules were first; the money
+modules (payments, charts, spend lines, currencies and the money total)
+followed. ``money/backfill.py`` is not guarded: the amount backfill is an
+operator command that works across every household on the system role.
 """
 
 import ast
@@ -34,6 +37,16 @@ GUARDED: tuple[str, ...] = (
     "src/library/comments_service.py",
     "src/library/document_reads.py",
     "src/library/tenancy.py",
+    "src/library/api/payments.py",
+    "src/library/api/spending.py",
+    "src/library/api/admin/fx.py",
+    "src/library/money/payments.py",
+    "src/library/charts/query.py",
+    "src/library/charts/footer.py",
+    "src/library/spend_lines.py",
+    "src/library/currencies.py",
+    "src/library/fx_admin.py",
+    "src/library/structured_query.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

@@ -3,6 +3,10 @@
 Currency is a free-text ``CHAR(3)`` code carried by ``documents``. Renaming a
 code is a single ``UPDATE documents`` from ``from_code`` to ``to_code``.
 
+Both the list and the rename are one household's, the household the session
+works in (:func:`~library.tenancy.household_of`): another household's
+documents are neither counted nor renamed.
+
 ``fx_rates`` (reference data mapping a currency to its USD rate) is never
 mutated by a rename — two currencies must not share rate rows. If ``to_code``
 has no ``fx_rates`` row, a warning is returned so the admin knows FX
@@ -15,6 +19,8 @@ from typing import Any, Literal, cast
 
 from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from library.tenancy import household_of
 
 _CODE_RE = re.compile(r"[A-Z]{3}")
 
@@ -56,14 +62,15 @@ class NormalizeResult:
 
 
 async def list_currencies_in_use(session: AsyncSession) -> list[CurrencyCount]:
-    """Distinct currency codes on non-deleted documents, with counts, by code."""
+    """The household's currency codes on non-deleted documents, with counts, by code."""
     rows = (
         await session.execute(
             text(
                 "SELECT currency, COUNT(*) AS n FROM documents "
-                "WHERE deleted_at IS NULL AND currency IS NOT NULL "
+                "WHERE household_id = :h AND deleted_at IS NULL AND currency IS NOT NULL "
                 "GROUP BY currency ORDER BY currency"
-            )
+            ),
+            {"h": household_of(session)},
         )
     ).all()
     return [CurrencyCount(code=code, document_count=count) for code, count in rows]
@@ -72,7 +79,7 @@ async def list_currencies_in_use(session: AsyncSession) -> list[CurrencyCount]:
 async def normalize_currency(
     session: AsyncSession, from_code_raw: str, to_code_raw: str
 ) -> NormalizeResult:
-    """Rename currency ``from_code`` -> ``to_code`` across the whole store.
+    """Rename currency ``from_code`` -> ``to_code`` on the household's documents.
 
     Validates both codes, refuses a no-op, then rewrites ``documents`` and
     leaves ``fx_rates`` untouched (flagging a missing target rate). Commits and
@@ -87,7 +94,11 @@ async def normalize_currency(
     if from_code == to_code:
         return NormalizeResult(status="same_code", from_code=from_code, to_code=to_code)
 
-    params = {"from_code": from_code, "to_code": to_code}
+    params: dict[str, object] = {
+        "from_code": from_code,
+        "to_code": to_code,
+        "h": household_of(session),
+    }
     counts: dict[str, int] = {}
 
     async def _run(sql: str) -> int:
@@ -98,7 +109,7 @@ async def normalize_currency(
         return result.rowcount
 
     counts["documents"] = await _run(
-        "UPDATE documents SET currency = :to_code WHERE currency = :from_code"
+        "UPDATE documents SET currency = :to_code WHERE household_id = :h AND currency = :from_code"
     )
 
     fx_row = (

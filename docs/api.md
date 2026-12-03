@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (Restore and Permanent delete: the stored files are the document's household's, and a permanent delete removes only that household's copy). Earlier the same day, §1.9.5: the household a request works in, the `X-Library-Household` header, and the `403` and `409` a user without a household gets. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
-**Last verified:** 2026-12-03 — method: partial, scoped to the Restore and Permanent delete paragraphs. Read `purge_document` and the file routes in `api/documents.py`; ran `tests/test_documents_api.py` and the `storage.purge` isolation probe in both passes, seen red with the route removing every household's copy. Earlier the same day: partial, scoped to §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.18.6: the currency routes count and rename only the household's documents; §1.24: the payment routes answer `404` for another household's document, and the duplicates are the household's). Earlier the same day: Restore and Permanent delete remove only the household's stored copy; §1.9.5: the household a request works in. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.18.6 and §1.24's table. Read `currencies.py` and `api/payments.py`; ran `tests/test_api_payments.py`, `tests/test_payment_identity.py` and `tests/test_currency_admin.py`, the payment and currency isolation probes in both passes (red in the `bypass` pass before the change) and the full backend suite. Earlier the same day: partial, scoped to the Restore and Permanent delete paragraphs and to §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1542,12 +1542,15 @@ edits (e.g. two merges into the same target) can't interleave.
 ### 1.18.6 Currencies — `GET /api/admin/currencies`, `POST /api/admin/currencies/normalize`
 
 Currency is free-text (no reference table) rather than a reference row, so
-normalising a code is a whole-store rewrite, not a table CRUD.
+normalising a code is a rewrite of the household's documents, not a table CRUD.
+Both routes work in the household the request works in; another household's
+documents are neither counted nor renamed.
 
 - **`GET /api/admin/currencies`** → `[{code, document_count}, …]`: the distinct
-  currency codes on non-deleted documents, with counts, ordered by code.
+  currency codes on the household's non-deleted documents, with counts, ordered
+  by code.
 - **`POST /api/admin/currencies/normalize`** `{from_code, to_code}` → rename
-  `from_code` to `to_code` everywhere. Both codes are trimmed and upper-cased
+  `from_code` to `to_code` on every document of the household. Both codes are trimmed and upper-cased
   before comparison and must match `^[A-Z]{3}$`; the response echoes the
   normalised (upper-case) codes. On success (**`200`**):
 
@@ -1556,7 +1559,7 @@ normalising a code is a whole-store rewrite, not a table CRUD.
   ```
 
   What it touches (in one transaction, under a dedicated advisory lock): a single
-  `UPDATE documents`. `fx_rates` is **never** mutated; `fx_rate_missing` is `true`
+  `UPDATE documents` of the household's documents. `fx_rates` is **never** mutated; `fx_rate_missing` is `true`
   when `to_code` has no rate row (FX conversion for it is unavailable until one is
   seeded).
 
@@ -1942,10 +1945,10 @@ OVERRIDE).
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/documents/{id}/payment` | `{payment_id, documents: [{id, title, document_date, amount_kind, reference}, ...]}`, sorted by document id. `404` unknown or soft-deleted document. |
-| POST | `/api/payments/merge` | Body `{doc_a, doc_b}`. Records a human override that these two documents are one payment, regardless of what the automatic rules would otherwise decide. Returns the resulting payment (as GET, anchored on `doc_a`). `422` if `doc_a == doc_b`; `404` if either id is unknown or soft-deleted (`_require_both_exist`, so a typo'd id is a 404 rather than a foreign-key 500). |
+| GET | `/api/documents/{id}/payment` | `{payment_id, documents: [{id, title, document_date, amount_kind, reference}, ...]}`, sorted by document id. `404` unknown or soft-deleted document, or one of another household. |
+| POST | `/api/payments/merge` | Body `{doc_a, doc_b}`. Records a human override that these two documents are one payment, regardless of what the automatic rules would otherwise decide. Returns the resulting payment (as GET, anchored on `doc_a`). `422` if `doc_a == doc_b`; `404` if either id is unknown, soft-deleted or another household's (`_require_both_exist`, so a typo'd id is a 404 rather than a foreign-key 500, and another household's document reads exactly like an unknown one). |
 | POST | `/api/payments/split` | Body `{doc_a, doc_b}`. Records a human override that these two documents are **not** one payment, even if an automatic rule would otherwise merge them. Same response shape, and the same `422` and `404` as merge. |
-| GET | `/api/payments/duplicates` | The review surface: every payment with more than one document, `{"groups": [{payment_id, document_ids, count}, ...]}`, largest group first, capped at 100 with no pagination. |
+| GET | `/api/payments/duplicates` | The review surface: every payment of the household with more than one document, `{"groups": [{payment_id, document_ids, count}, ...]}`, largest group first, capped at 100 with no pagination. |
 
 `merge` and `split` both write through `add_override`, the one place that
 orders the pair (`doc_a < doc_b` is a database check constraint). Repeating an

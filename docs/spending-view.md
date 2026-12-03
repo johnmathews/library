@@ -1,7 +1,7 @@
 # The spending view
 
 **Status:** active. **Last updated:** 2026-11-22 (§4: empty periods stay on the axis with a stub; y ticks as money; band order and the whole-bar tooltip; the chart's text sizes; §7: the stub's colour). Earlier entries are in this file's history.
-**Last verified:** 2026-11-22 — method: partial, scoped to the chart paragraphs of §4 and to §7. Read `SpendingChart.vue`, `spending/periods.ts`, `spending/palette.ts` (band order) and `spending/money.ts` (`formatTick`) and their specs in the working tree. Other sections were not re-checked.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `api/spending.py` change: the chart, spend-lines and footer routes now load and list only the caller's household's rows, and a rename onto a name the household uses is a 409 again rather than a 500. No response shape changed, so nothing in this file did. Ran `tests/test_api_spending.py`. Earlier, 2026-11-22: partial, scoped to the chart paragraphs of §4 and to §7. Other sections were not re-checked.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and

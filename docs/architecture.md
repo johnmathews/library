@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: `get_in_household` loads a household's row by id; the documents, notes and comments routers and their services use it in place of `session.get` and filter their lists by household, so they isolate on their own, and a guard test keeps them that way). Earlier the same day, new §1.3.2: files are stored under one root per household, and dedup by file hash, paperless id and held Message-ID looks only in the household; and new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2. Read `tenancy.py` and the documents, notes and comments routers and services; ran `tests/test_get_in_household.py`, `tests/test_household_loads_guard.py` (seen red with one `session.get` put back), both isolation passes and the full backend suite; counted the statements of the document detail, comments, list and trash routes before and after (unchanged). The covered `auth/deps.py` is unchanged. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the money routers and modules load and list only the household's rows too, and `household_of(session)` gives the household for a query's own condition; §1.5.3: the money views filter by household themselves and return no rows without one). Earlier the same day, §1.5.2: `get_in_household` loads a household's row by id, and the documents, notes and comments routers use it; new §1.3.2: files are stored under one root per household; new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's money paragraph and §1.5.3's views paragraph. Read `tenancy.py` (`household_of`, `get_in_household`), migration 0051 and the money routers and modules; ran `tests/test_household_loads_guard.py` (red with `api/spending.py` added, before the code), `tests/test_get_in_household.py`, `tests/test_rls.py`, both isolation passes and the full backend suite. Earlier the same day: partial, scoped to §1.5.2's documents paragraph. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -558,6 +558,13 @@ The documents, notes and comments routers and the services behind them
 load household rows only this way, and their lists (the document list, the
 trash, a note's versions, a document's comments) carry an explicit
 `household_id` condition or go through a document already loaded this way.
+So do the money routers: payments and spending (charts and spend lines), the
+admin currency routes, and the modules behind them (`money/payments`,
+`spend_lines`, `currencies`, `structured_query`'s money total). Their reads of
+the money views need no condition of their own, since the views filter by
+household themselves (§1.5.3). Code that needs the household itself, for a
+list or an aggregate, reads it with `household_of(session)`, which follows the
+same rule as `get_in_household` and raises `NoHouseholdError` with none.
 `tests/test_household_loads_guard.py` fails on any `session.get` on a
 household table in those modules; its list of modules grows as the other
 routers get filters of their own. Until then those routers rely on
@@ -639,8 +646,12 @@ Foreign-key checks are not filtered.
 **The views.** `payment_edges`, `payments` and `spend_facts` are
 `security_invoker`. A view otherwise reads its tables with its owner's rights.
 The owner is the superuser `library`, so the views would return every
-household's rows to the app role. Their bodies still pair and rank across the
-whole table, which row-level security now limits to the session's household.
+household's rows to the app role. Their bodies also filter every table they
+read on `household_id = app_household_id()` and match `household_id` on every
+join, and each ends with a `household_id` column (migration 0051,
+[money-facts.md §4.4](money-facts.md)). So they answer for the session's
+household on any role, the system role included, and with no household they
+return no rows on any role.
 
 **With no household.** `app_household_id()` is `NULL`, which no row's
 `household_id` equals. A session on `library_app` with no household sees no

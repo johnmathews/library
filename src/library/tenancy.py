@@ -165,6 +165,19 @@ def require_household() -> int:
     return household_id
 
 
+def household_of(session: AsyncSession | Session) -> int:
+    """The household ``session`` works in, for an app query's own household predicate.
+
+    The session's own (``session.info["household_id"]``, set by
+    :func:`apply_household`), else :data:`current_household`: the household
+    the ``after_begin`` listener hands Postgres, so an app filter and
+    row-level security agree. With neither it raises
+    :class:`NoHouseholdError` rather than let a query run unfiltered.
+    """
+    household_id: int | None = session.info.get("household_id")
+    return household_id if household_id is not None else require_household()
+
+
 async def get_in_household[T](
     session: AsyncSession,
     model: type[T],
@@ -200,9 +213,7 @@ async def get_in_household[T](
         raise TypeError(f"{model.__name__} has no household_id column")
     if len(mapper.primary_key) != 1:
         raise TypeError(f"{model.__name__} has a composite primary key; load it with a query")
-    household_id: int | None = session.info.get("household_id")
-    if household_id is None:
-        household_id = require_household()
+    household_id = household_of(session)
     statement = (
         select(model)
         .where(mapper.primary_key[0] == ident, household_column == household_id)

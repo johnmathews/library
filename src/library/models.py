@@ -168,12 +168,13 @@ AMOUNT_SIGN: Mapping[AmountKind, int] = MappingProxyType(
 SUMMABLE_AMOUNT_KINDS: frozenset[AmountKind] = frozenset(AMOUNT_SIGN)
 
 
-#: The ``spend_facts`` view (migration 0035, recreated by 0041 and 0042) as a composable selectable.
+#: The ``spend_facts`` view (migration 0035, recreated by 0041, 0042 and 0051) as a
+#: composable selectable.
 #:
 #: A lightweight ``table()`` rather than a ``Table`` on ``Base.metadata``,
 #: deliberately: this is a **view**, and putting it in the metadata would offer
 #: it to ``create_all``/``drop_all`` and to Alembic's autogenerate as though it
-#: were a table the ORM owns. The latest migration that creates it (0042) is the
+#: were a table the ORM owns. The latest migration that creates it (0051) is the
 #: one definition of its shape.
 #:
 #: The view's other readers — ``library.charts.query``, ``library.charts.footer``
@@ -1693,7 +1694,8 @@ class Chart(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(120), unique=True)
+    # Unique within the household (`__table_args__`), not across the instance (0051).
+    name: Mapped[str] = mapped_column(String(120))
     question_text: Mapped[str] = mapped_column(Text)
     rule: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     default_grain: Mapped[Grain] = mapped_column(
