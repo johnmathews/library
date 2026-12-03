@@ -14,6 +14,11 @@ items. See docs/ingestion.md, "Consume folder".
 The watcher runs as an asyncio task inside the worker process (see
 ``library.worker``); per-file errors are caught and logged so a bad file
 can never take the Procrastinate worker down with it.
+
+Every file is ingested in one household, ``LIBRARY_CONSUME_HOUSEHOLD_ID``
+(default 1): the session that writes it is bound to that household and the
+jobs it queues carry it. A household that does not exist stops the watcher
+before it touches any file (:class:`ConsumeHouseholdError`).
 """
 
 import asyncio
@@ -32,8 +37,9 @@ from watchfiles import Change, awatch
 
 from library.config import Settings
 from library.docx import DOCX_MIME
-from library.ingest import IngestError, ingest_file, resolve_owner_id
-from library.models import DocumentSource
+from library.ingest import IngestError, IngestResult, ingest_file, resolve_owner_id
+from library.models import DocumentSource, Household
+from library.tenancy import household_context
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +88,10 @@ DEFAULT_STABILITY_TIMEOUT_S: float = 300.0
 _RELEVANT_CHANGES: frozenset[Change] = frozenset({Change.added, Change.modified})
 
 
+class ConsumeHouseholdError(RuntimeError):
+    """The household the consume folder files into does not exist."""
+
+
 class ConsumeWatcher:
     """Watch one directory tree and ingest every stable candidate file."""
 
@@ -99,8 +109,10 @@ class ConsumeWatcher:
         on_success: Literal["archive", "delete"] = "archive",
         max_bytes: int = 100 * 1024 * 1024,
         default_owner_username: str | None = None,
+        household_id: int = 1,
     ) -> None:
         self._root = root
+        self._household_id = household_id
         self._session_factory = session_factory
         self._consumed_dir = consumed_dir
         self._failed_dir = failed_dir
@@ -136,10 +148,16 @@ class ConsumeWatcher:
             on_success=settings.consume_on_success,
             max_bytes=settings.max_upload_bytes,
             default_owner_username=settings.import_default_owner,
+            household_id=settings.consume_household_id,
         )
 
     async def run(self, stop_event: asyncio.Event | None = None) -> None:
-        """Sweep pre-existing files, then watch until ``stop_event`` is set."""
+        """Sweep pre-existing files, then watch until ``stop_event`` is set.
+
+        Raises :class:`ConsumeHouseholdError`, before touching any file, when
+        the household it files into does not exist.
+        """
+        await self._require_household()
         self._root.mkdir(parents=True, exist_ok=True)
         # Create the archive targets up front so an unwritable location
         # fails loudly once at startup instead of per ingested file.
@@ -167,6 +185,16 @@ class ConsumeWatcher:
             # process_path never raises, so a plain gather drains cleanly.
             await asyncio.gather(*self._tasks)
         logger.info("consume: watcher for %s stopped", self._root)
+
+    async def _require_household(self) -> None:
+        async with self._session_factory() as session:
+            exists = await session.get(Household, self._household_id) is not None
+        if not exists:
+            raise ConsumeHouseholdError(
+                "the consume folder is not watched: LIBRARY_CONSUME_HOUSEHOLD_ID is "
+                f"{self._household_id}, and there is no household {self._household_id}. "
+                "Set it to the id of an existing household and restart the worker."
+            )
 
     def _migrate_legacy_dirs(self) -> None:
         """One-time startup migration of legacy in-consume archive trees.
@@ -276,15 +304,11 @@ class ConsumeWatcher:
             )
             return
         try:
-            async with self._session_factory() as session:
-                owner_id = await resolve_owner_id(session, self._default_owner_username)
-                result = await ingest_file(
-                    session,
-                    content=content,
-                    filename=path.name,
-                    source=DocumentSource.CONSUME,
-                    uploader_id=owner_id,
-                )
+            with household_context(self._household_id):
+                async with self._session_factory(
+                    info={"household_id": self._household_id}
+                ) as session:
+                    result = await self._ingest(session, path.name, content)
         except IngestError as exc:
             # Content-level rejection (unsupported MIME, soft-deleted
             # duplicate): retrying cannot help, so park it in failed/.
@@ -299,6 +323,16 @@ class ConsumeWatcher:
             path,
             result.document.id,
             result.duplicate,
+        )
+
+    async def _ingest(self, session: AsyncSession, filename: str, content: bytes) -> IngestResult:
+        owner_id = await resolve_owner_id(session, self._default_owner_username)
+        return await ingest_file(
+            session,
+            content=content,
+            filename=filename,
+            source=DocumentSource.CONSUME,
+            uploader_id=owner_id,
         )
 
     async def _wait_until_stable(self, path: Path) -> bool:

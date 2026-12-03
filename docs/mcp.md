@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4: MCP tool calls run without a household, unlike REST requests). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, a covered-files check. Three covered files changed: `comments_service.py`, `documents_service.py` and `notes_service.py` queue their re-embed and pipeline jobs through `defer_for_document` with the document's household. Searched this doc for `queue`, `job` and `household`: what each tool queues is unchanged, so no prose changed. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.4: each tool call runs in one household, the token's or the user's only one, and fails with a tool error when there is none to use). Earlier, 2026-12-02, §1.4: `/mcp/authorize`, GET as well as POST, and `/mcp/revoke` are rate-limited; the client-IP header counts only from a peer in `LIBRARY_TRUSTED_PROXY_CIDRS`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.4's "Household" and "Auth mechanism" bullets. Read `HouseholdContext`, `_household_for_call`, `_session` and `LibraryTokenVerifier` in `mcp_server.py`; ran `tests/test_mcp_households.py`, each test seen red first, and the full backend suite. The covered `config.py` also gained `consume_household_id` and `email_household_id`, which this doc does not describe. The rest carries its earlier verifications forward.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -559,11 +559,38 @@ the returned content, and for a file over 2 MB.
   REST API; with OAuth on, a `MultiAuth` tries the OAuth provider's
   `libmcp_at_…` tokens first, then that verifier. Either way the user's id
   rides in the token's claims (with `auth: "oauth"` or `"api_token"`),
-  and tools attribute their writes to it. Unlike a REST request
-  ([architecture.md §1.5.2](architecture.md)), a tool call does not run in a
-  household yet, and a static token's `household_id` is not read here. OAuth access tokens are bound to
+  and tools attribute their writes to it. A static token's claims also
+  carry its `household_id` (next bullet). OAuth access tokens are bound to
   the resource `https://<host>/mcp`; one minted for another resource is
   refused.
+- **Household.** Every tool call runs in one household, as a REST request
+  does ([architecture.md §1.5.2](architecture.md)): the notes, documents,
+  comments and edits it writes land in that household, and every
+  transaction hands it to Postgres. A middleware next to the metrics one
+  picks it once per call, before the tool runs:
+  - a static token bound to a household (`api_tokens.household_id`) uses
+    that household, as long as the user is still a member of it. Tokens
+    that existed when households were added are bound to household 1;
+  - any other token, OAuth ones included, uses the user's only household.
+
+  When there is none to use, the call fails with a tool error, runs
+  nothing and writes nothing. The model reads one of these:
+  - no household: `Library could not run this tool: your account is not a
+    member of any household, so there is no library to work in. Ask
+    whoever runs this Library to add you to a household.`
+  - several households and a token bound to none: `Library could not run
+    this tool: your account belongs to several households and this
+    connection is not tied to one of them, so Library cannot tell which
+    household to work in. A connection cannot choose a household yet; ask
+    whoever runs this Library for help.`
+  - a token bound to a household the user has left: `Library could not
+    run this tool: this connection was set up for a household your account
+    is no longer a member of. Create a new API token and connect with it.`
+
+  Every user is in exactly one household today, so none of the three
+  happens yet. A token whose claims name no user is refused at the same
+  point, with `No Library user is connected to this session; reconnect the
+  app.`
 - **Consent:** only a signed-in browser session can approve or deny a
   client (`POST /api/oauth/requests/{id}/approve|deny` refuses bearer
   tokens with `403` and needs the CSRF header), so a static token cannot

@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 (new "Households in jobs": each document job carries its household and runs in it, a job queued without one reads its document's, a mismatch fails closed; the upload steps and the re-extraction example queue through `defer_for_document`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to "Households in jobs", step 9 of the upload request, the ingestion service's steps and the re-extraction example. Read the task signatures, `defer_for_document` and `_in_household_of` in `jobs.py` and every caller of `defer_for_document`; ran `tests/test_job_households.py`, each test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (the consume folder files into `LIBRARY_CONSUME_HOUSEHOLD_ID`'s household and the email poll into `LIBRARY_EMAIL_HOUSEHOLD_ID`'s, both default 1; "Households in jobs" says so). Earlier the same day, new "Households in jobs": each document job carries its household and runs in it. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the "Household" bullets of "Consume folder" and "Email-in", the last paragraph of "Households in jobs" and the two new rows of "Configuration". Read `ConsumeWatcher` in `consume.py`, `poll_mailbox_async` in `email_ingest.py` and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, each test seen red first, `tests/test_consume.py`, `tests/test_email_ingest.py` and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -298,7 +298,10 @@ arguments: the document jobs (`process_document`, `generate_thumbnail`,
   with `document N not found`.
 
 The periodic tasks work across households and do not take one; see
-[jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3.
+[jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3. The email
+poll is one of them, but each message it files is ingested in one household
+(see "Email-in"), so the jobs it queues carry that household, as the consume
+folder's do.
 
 ### `process_document(document_id)` — pipeline
 
@@ -1494,6 +1497,16 @@ Details and decisions:
 - **Per-file isolation.** All per-file exceptions are caught and logged
   inside the watcher loop; nothing a dropped file does can take down
   the Procrastinate worker sharing the process.
+- **Household.** Every file is ingested in the household
+  `LIBRARY_CONSUME_HOUSEHOLD_ID` names (default 1): its document, events and
+  jobs belong to that household, and the session that writes them hands it
+  to Postgres. One folder files into one household. Before it sweeps or
+  watches anything, the watcher checks that the household exists. When it
+  does not, the watcher stops with `the consume folder is not watched:
+  LIBRARY_CONSUME_HOUSEHOLD_ID is N, and there is no household N. Set it to
+  the id of an existing household and restart the worker.`, logged by the
+  worker, which carries on processing jobs. Files dropped meanwhile wait in
+  the folder for the next start.
 
 ### Archive layout
 
@@ -1658,6 +1671,16 @@ Details and decisions:
   `received`/`duplicate_upload` event carries `email_from`,
   `email_subject`, and `email_message_id` alongside the standard keys
   (via `ingest_file`'s `extra_event_detail` parameter).
+- **Household.** Every message is filed in the household
+  `LIBRARY_EMAIL_HOUSEHOLD_ID` names (default 1): its documents, events,
+  held row and skip trace belong to that household, and so do the jobs it
+  queues. The poll itself runs on system sessions, like the other periodic
+  tasks; each message's writes run inside that household. One mailbox files
+  into one household. Before it connects, the poll checks that the household
+  exists. When it does not, it logs `email poll skipped:
+  LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N. Set it to the
+  id of an existing household.` at error level and leaves the mailbox
+  untouched, so nothing is moved until the setting is fixed.
 - **Sender → owner attribution.** Before ingesting, the poller resolves
   the sender address to a user (`resolve_sender_owner`): the document is
   owned by (`uploader_id`) the user whose
@@ -2254,6 +2277,7 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_CONSUME_POLL_INTERVAL_S` | `2.0` | Poll cadence when force-polling |
 | `LIBRARY_CONSUME_STABILITY_S` | `3.0` | A file's size+mtime must be unchanged this long before ingest |
 | `LIBRARY_CONSUME_ON_SUCCESS` | `archive` | `archive` → move to `{LIBRARY_CONSUMED_DIR}/YYYY/MM/`; `delete` → unlink |
+| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | Household every consumed file is filed in; the watcher refuses to start when no household has this id |
 | `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns consume-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Unset = unowned |
 | `LIBRARY_EMAIL_HOST` | unset | IMAP host; unset disables the email poller |
 | `LIBRARY_EMAIL_PORT` | `993` | IMAP TLS port |
@@ -2264,6 +2288,7 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_EMAIL_PROCESSED_FOLDER` | `Library/Processed` | Where handled messages are moved (created if missing) |
 | `LIBRARY_EMAIL_POLL_MINUTES` | `10` | Poll cadence (cron step; clamped to 1–59) |
 | `LIBRARY_EMAIL_ALLOWED_SENDERS` | empty | Comma-separated sender allowlist; empty accepts anyone |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | Household every polled message is filed in; the poll skips, leaving the mailbox untouched, when no household has this id |
 | `LIBRARY_EMAIL_DEFAULT_OWNER` | unset | Username owning email documents whose sender matches no user's forwarding addresses; unset leaves them unowned |
 | `LIBRARY_EMAIL_FILTER_NOISE_ENABLED` | `true` | Deterministic noise gate for email attachments (signature logos, tiny images, decoration images, calendar/vCard/PKCS7/TNEF parts) — also gates the `llm_noise_corroborated` skip; `false` ingests every attachment as before |
 | `LIBRARY_EMAIL_FILTER_TINY_IMAGE_MAX_BYTES` | `4096` | Byte-size fallback for the tiny-image filter, used only when an image cannot be decoded |

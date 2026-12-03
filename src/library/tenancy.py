@@ -26,8 +26,8 @@ dependency returns (``tests/test_tenancy_context.py``).
 Every ``household_id`` column takes :func:`household_id_default` as its
 Python-side default, the Core link tables included, because the ORM writes a
 link row with its two references and nothing else. With no household set it
-falls back to household 1, as the database default does, until every path
-that writes rows sets one. :data:`STRICT` turns that fallback into an error.
+falls back to household 1, as the database default does. Every path that
+writes rows sets one; :data:`STRICT` turns the fallback into an error.
 """
 
 import logging
@@ -45,10 +45,11 @@ from library.db import get_sessionmaker, get_system_engine, get_system_sessionma
 current_household: ContextVar[int | None] = ContextVar("current_household", default=None)
 
 #: When true, writing a row with no ``household_id`` and no household set
-#: raises :class:`NoHouseholdError` instead of using household 1. Off while the
-#: CLI, MCP, the consume folder and the email poll still write rows without a
-#: household (the worker's document jobs run in theirs); read on every
-#: insert, so a test can switch it with ``monkeypatch.setattr``.
+#: raises :class:`NoHouseholdError` instead of using household 1. Every path
+#: that writes rows sets a household (requests, jobs, the CLI, MCP tool calls,
+#: the consume folder, the email poll); it stays off by default, and the tests
+#: of each of those paths turn it on to prove it. Read on every insert, so a
+#: test can switch it with ``monkeypatch.setattr``.
 STRICT: bool = False
 
 #: The household rows land in when none is set and :data:`STRICT` is off: the

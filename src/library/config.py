@@ -253,6 +253,9 @@ class Settings(BaseSettings):
     # otherwise land outside the persistent volume.
     consumed_dir: Path | None = None
     failed_dir: Path | None = None
+    # The household every consumed file is filed in. One folder, one
+    # household; the watcher refuses to start when no household has this id.
+    consume_household_id: int = Field(default=1, ge=1)
     # Username that owns documents ingested via the consume folder and the
     # paperless importer — neither channel has an inherent uploader, so these
     # documents cannot fall back to an owner-as-recipient without this. Unset =
@@ -275,6 +278,12 @@ class Settings(BaseSettings):
     # Username that owns email-ingested documents whose sender matches no user's
     # forwarding addresses. Unset = such documents stay unowned (and notify no one).
     email_default_owner: str | None = None
+    # The household every polled message is filed in, until mail is routed to
+    # a household by its address. A separate setting from the consume folder's:
+    # the two channels may belong to different households, and routing by
+    # address retires this one alone. The poll is skipped, leaving the mailbox
+    # untouched, when no household has this id.
+    email_household_id: int = Field(default=1, ge=1)
     # Deterministic noise gate for forwarded-email attachments (see
     # docs/ingestion.md, "Email item selection"). Filters inline signature
     # logos, tracking pixels / icons, and non-document parts (calendar, vCard,

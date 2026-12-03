@@ -1149,6 +1149,51 @@ def test_0046_membership_roles_are_the_four_roles(migrated_database_url: str) ->
     assert set(re.findall(r"'(\w+)'", str(definition))) == {"owner", "admin", "member", "viewer"}
 
 
+def test_0048_gives_every_user_without_a_household_a_membership_once(
+    admin_database_url: str,
+) -> None:
+    """Users created since 0046 with no membership join household 1, by admin bit.
+
+    A user who already has a membership, in any household, is left alone, and
+    running the migration a second time changes nothing.
+    """
+    url = create_database(admin_database_url, "library_membership_rebackfill")
+    config = alembic_config(url)
+    command.upgrade(config, "0047")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO users (id, username, password_hash, display_name, is_admin, "
+                "is_active) VALUES "
+                "(511, 'late-admin', 'x', '', true, true), "
+                "(512, 'late-member', 'x', '', false, true), "
+                "(513, 'late-disabled', 'x', '', false, false), "
+                "(514, 'already-elsewhere', 'x', '', true, true)",
+                "INSERT INTO households (name) VALUES ('Second')",
+                "INSERT INTO household_memberships (household_id, user_id, role) "
+                "VALUES (2, 514, 'viewer')",
+            ],
+        )
+    )
+    memberships = "SELECT household_id, user_id, role FROM household_memberships ORDER BY user_id"
+    expected = [
+        (1, 511, "owner"),
+        (1, 512, "member"),
+        (1, 513, "member"),
+        (2, 514, "viewer"),
+    ]
+
+    command.upgrade(config, "0048")
+    assert fetch_all(url, memberships) == expected
+
+    # The downgrade keeps the memberships, so the next upgrade is a second run.
+    command.downgrade(config, "0047")
+    assert fetch_all(url, memberships) == expected
+    command.upgrade(config, "0048")
+    assert fetch_all(url, memberships) == expected
+
+
 def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
     """``TENANT_TABLES`` is the set row-level security will cover, so it must
     equal the database's, both ways.

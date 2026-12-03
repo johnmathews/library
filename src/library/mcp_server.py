@@ -38,6 +38,18 @@ connections are bound to an event loop; ``create_app``'s lifespan disposes
 the engine on the way out (``db.dispose_engine``), so each app run (and
 each test client's loop) starts with a fresh pool.
 
+Households
+----------
+Every tool call runs in one household. ``HouseholdContext``, a middleware
+inside ``ToolCallMetrics``, picks it once per call (``_household_for_call``)
+and runs the call inside ``household_context``; ``_session()`` binds each
+tool session to it and refuses to open one without it. A static token bound
+to a household uses that household while the user is still a member of it;
+any other token, OAuth ones included, uses the user's only household. With
+none to use the call is a ``ToolError`` saying what failed and why, and the
+tool never runs. ``_bound_household`` is the one place that reads a token's
+binding, and the seam where OAuth tokens' own binding is to be read.
+
 Errors
 ------
 ``ToolError`` messages are written for the model and reach it verbatim.
@@ -105,7 +117,7 @@ import library
 from library import comments_service, matters, notes_service, projects, taxonomy, telemetry
 from library.ask.context import load_archive_context, render_archive_context
 from library.auth.oauth_provider import LibraryOAuthProvider
-from library.auth.service import validate_api_token
+from library.auth.service import validate_api_token_record
 from library.config import Settings, get_settings
 from library.db import get_sessionmaker
 from library.document_reads import (
@@ -133,6 +145,7 @@ from library.models import (
     DocumentLanguage,
     DocumentSource,
     DocumentStatus,
+    HouseholdMembership,
     IngestionEvent,
     Kind,
     ReviewStatus,
@@ -171,6 +184,7 @@ from library.structured_query import (
     SenderGroup,
     query_documents,
 )
+from library.tenancy import household_context, require_household
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +296,18 @@ user.
 
 
 def _session() -> AsyncSession:
-    """One database session from the shared pool (see module docstring)."""
+    """One database session from the shared pool, in the tool call's household.
+
+    Raises :class:`~library.tenancy.NoHouseholdError` outside a tool call:
+    ``HouseholdContext`` sets the household, and a tool session must never
+    write rows without one.
+    """
+    household_id = require_household()
+    return get_sessionmaker()(info={"household_id": household_id})
+
+
+def _auth_session() -> AsyncSession:
+    """A session for the credential checks, which run before there is a household."""
     return get_sessionmaker()()
 
 
@@ -290,10 +315,11 @@ class LibraryTokenVerifier(TokenVerifier):
     """Validates Library API bearer tokens (``library_…``) against the database."""
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        async with _session() as session:
-            user = await validate_api_token(session, token)
-        if user is None:
+        async with _auth_session() as session:
+            record = await validate_api_token_record(session, token)
+        if record is None:
             return None
+        user = record.user
         return AccessToken(
             token=token,
             client_id=f"library-user-{user.id}",
@@ -301,7 +327,13 @@ class LibraryTokenVerifier(TokenVerifier):
             # there is. Nothing requires a scope (``required_scopes`` stays
             # empty), so this describes the token and never gates it.
             scopes=[OAUTH_SCOPE],
-            claims={"user_id": user.id, "username": user.username, "auth": "api_token"},
+            claims={
+                "user_id": user.id,
+                "username": user.username,
+                "auth": "api_token",
+                # The household the token was issued for, or None.
+                "household_id": record.household_id,
+            },
         )
 
 
@@ -622,6 +654,100 @@ class ToolCallMetrics(Middleware):
 
 
 mcp.add_middleware(ToolCallMetrics())
+
+
+# --------------------------------------------------------------- household
+
+#: The tool error for a call whose token names no user.
+NO_USER_ERROR: str = "No Library user is connected to this session; reconnect the app."
+
+#: The tool errors for a call with no household to work in. Written for the
+#: model, which reads them verbatim: what failed, why, and what to do.
+NO_HOUSEHOLD_ERROR: str = (
+    "Library could not run this tool: your account is not a member of any household, "
+    "so there is no library to work in. Ask whoever runs this Library to add you to a "
+    "household."
+)
+SEVERAL_HOUSEHOLDS_ERROR: str = (
+    "Library could not run this tool: your account belongs to several households and "
+    "this connection is not tied to one of them, so Library cannot tell which household "
+    "to work in. A connection cannot choose a household yet; ask whoever runs this "
+    "Library for help."
+)
+LEFT_HOUSEHOLD_ERROR: str = (
+    "Library could not run this tool: this connection was set up for a household your "
+    "account is no longer a member of. Create a new API token and connect with it."
+)
+
+
+def _bound_household(claims: dict[str, Any]) -> int | None:
+    """The household the caller's token is bound to, or None.
+
+    A static token carries ``api_tokens.household_id`` in its claims
+    (``LibraryTokenVerifier``). OAuth access tokens carry none yet, so they
+    fall through to the user's only household; binding them at consent is
+    read here once their claims carry it.
+    """
+    household_id = claims.get("household_id")
+    return household_id if isinstance(household_id, int) else None
+
+
+async def _household_for_call() -> int:
+    """The household this tool call works in; a ``ToolError`` when there is none.
+
+    The same rules as a REST request with a token
+    (``library.auth.deps.current_household``): a bound token's household while
+    the user is still a member of it, else the user's only household.
+    """
+    token = get_access_token()
+    claims: dict[str, Any] = getattr(token, "claims", None) or {}
+    user_id = _current_user_id()
+    if user_id is None:
+        raise ToolError(NO_USER_ERROR)
+    async with _auth_session() as session:
+        members = set(
+            (
+                await session.execute(
+                    select(HouseholdMembership.household_id).where(
+                        HouseholdMembership.user_id == user_id
+                    )
+                )
+            ).scalars()
+        )
+    bound = _bound_household(claims)
+    if bound is not None:
+        if bound not in members:
+            raise ToolError(LEFT_HOUSEHOLD_ERROR)
+        return bound
+    if len(members) == 1:
+        (household_id,) = members
+        return household_id
+    if not members:
+        raise ToolError(NO_HOUSEHOLD_ERROR)
+    raise ToolError(SEVERAL_HOUSEHOLDS_ERROR)
+
+
+class HouseholdContext(Middleware):
+    """Runs every ``tools/call`` in the caller's household.
+
+    Inside ``ToolCallMetrics``, so a call refused here is still counted and
+    logged, as a ``tool_error``. The household is picked once per call and set
+    with ``household_context``, so every session the tool opens is bound to it
+    (``_session``), every row it writes takes it, and every job it queues
+    carries it. A call with no household to use is refused before the tool runs.
+    """
+
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        household_id = await _household_for_call()
+        with household_context(household_id):
+            return await call_next(context)
+
+
+mcp.add_middleware(HouseholdContext())
 
 
 async def _get_document(
@@ -1205,7 +1331,7 @@ async def get_library_context() -> LibraryContext:
     async with _session() as session:
         user = await session.get(User, user_id) if user_id is not None else None
         if user is None:
-            raise ToolError("No Library user is connected to this session; reconnect the app.")
+            raise ToolError(NO_USER_ERROR)
         context = render_archive_context(await load_archive_context(session, user))
     return LibraryContext(context=context)
 

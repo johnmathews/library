@@ -78,7 +78,7 @@ import io
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import AbstractContextManager, AsyncExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -106,6 +106,7 @@ from library.models import (
     EmailSelectionTrace,
     HeldEmail,
     HeldEmailStatus,
+    Household,
     IngestionEvent,
     User,
 )
@@ -113,6 +114,7 @@ from library.notifications import (
     dispatch_attachments_dropped_notification,
     dispatch_email_held_notification,
 )
+from library.tenancy import household_context
 
 logger = logging.getLogger(__name__)
 
@@ -1832,6 +1834,16 @@ async def _label_email_on_loop(
         )
 
 
+async def _in_household[T](household_id: int, work: Coroutine[Any, Any, T]) -> T:
+    """Await ``work`` in ``household_id``: the rows it writes and the jobs it queues take it.
+
+    The poll's sessions are system sessions, which set no household, so this
+    context is what files a message's rows in its household.
+    """
+    with household_context(household_id):
+        return await work
+
+
 async def poll_mailbox_async(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
@@ -1845,14 +1857,35 @@ async def poll_mailbox_async(
     onto the calling loop (``run_coroutine_threadsafe``) so the database
     session and job-queue connector stay on their home loop. The sender is
     resolved to an owning user there too (``resolve_sender_owner``).
+
+    Each message's work on the loop (its documents, events, held row, skip
+    trace, notifications and label pass) runs in the household
+    ``settings.email_household_id`` names. When no household has that id the
+    poll logs why and returns an empty summary without connecting, so no
+    message is moved.
     """
+    household_id = settings.email_household_id
+    async with session_factory() as session:
+        household_exists = await session.get(Household, household_id) is not None
+    if not household_exists:
+        logger.error(
+            "email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is %s, and there is no household %s. "
+            "Set it to the id of an existing household.",
+            household_id,
+            household_id,
+        )
+        return EmailPollSummary()
+
     loop = asyncio.get_running_loop()
     default_owner = settings.email_default_owner
     url_base = settings.public_base_url
 
     def ingest_on_loop(candidate: IngestCandidate) -> IngestResult:
         future = asyncio.run_coroutine_threadsafe(
-            _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+            _in_household(
+                household_id,
+                _ingest_candidate(session_factory, candidate, default_owner_username=default_owner),
+            ),
             loop,
         )
         try:
@@ -1868,13 +1901,16 @@ async def poll_mailbox_async(
         sender: str | None, subject: str | None, skipped: list[SkippedAttachment]
     ) -> None:
         future = asyncio.run_coroutine_threadsafe(
-            _notify_dropped(
-                session_factory,
-                sender,
-                subject,
-                skipped,
-                default_owner_username=default_owner,
-                document_url_base=url_base,
+            _in_household(
+                household_id,
+                _notify_dropped(
+                    session_factory,
+                    sender,
+                    subject,
+                    skipped,
+                    default_owner_username=default_owner,
+                    document_url_base=url_base,
+                ),
             ),
             loop,
         )
@@ -1895,8 +1931,11 @@ async def poll_mailbox_async(
         anchor_id: int | None,
     ) -> None:
         future = asyncio.run_coroutine_threadsafe(
-            _persist_selection_trace(
-                session_factory, document_ids, detail, label_detail, anchor_id
+            _in_household(
+                household_id,
+                _persist_selection_trace(
+                    session_factory, document_ids, detail, label_detail, anchor_id
+                ),
             ),
             loop,
         )
@@ -1912,7 +1951,7 @@ async def poll_mailbox_async(
 
     def persist_skip_trace_on_loop(record: SkipTraceRecord) -> None:
         future = asyncio.run_coroutine_threadsafe(
-            _persist_skip_trace(session_factory, record),
+            _in_household(household_id, _persist_skip_trace(session_factory, record)),
             loop,
         )
         try:
@@ -1930,12 +1969,15 @@ async def poll_mailbox_async(
         # so the per-message handler leaves the mail in place — a hold must
         # never move a message without its durable row.
         future = asyncio.run_coroutine_threadsafe(
-            _persist_held_email(
-                session_factory,
-                record,
-                imap_folder=settings.email_held_folder,
-                default_owner_username=default_owner,
-                held_url_base=url_base,
+            _in_household(
+                household_id,
+                _persist_held_email(
+                    session_factory,
+                    record,
+                    imap_folder=settings.email_held_folder,
+                    default_owner_username=default_owner,
+                    held_url_base=url_base,
+                ),
             ),
             loop,
         )
@@ -1958,7 +2000,10 @@ async def poll_mailbox_async(
 
             def label_on_loop(request: LabelRequest) -> LabelOutcome:
                 future = asyncio.run_coroutine_threadsafe(
-                    _label_email_on_loop(session_factory, client, settings, request),
+                    _in_household(
+                        household_id,
+                        _label_email_on_loop(session_factory, client, settings, request),
+                    ),
                     loop,
                 )
                 try:

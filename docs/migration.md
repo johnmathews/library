@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
-**Status:** active. **Last updated:** 2026-11-06 (§1.3.3: the import analyses the money tables when it has written documents). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/importer/` and `src/library/cli.py` changes: the import and the CLI's backfill, sweep and unlock commands queue their jobs through `defer_for_document`, which adds each document's household to the job's arguments. Grepped this doc for `defer`, `job` and `household`: it names no job arguments, so no prose changed. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2: `--household` names the household the import files into, default 1). Earlier, 2026-11-06, §1.3.3: the import analyses the money tables when it has written documents. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's flags paragraph and the covered `src/library/cli.py` change: `import paperless` runs on the app role in the household `--household` names, and every other command is now either an operator command on the system role or a household command (none of the others is in this doc). Read `import_paperless` and `_run_household` in `cli.py`; ran `tests/test_entry_point_households.py` and `tests/test_cli.py`. The rest carries its earlier verifications forward.
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running
@@ -80,8 +80,11 @@ $ library import paperless --url http://paperless.lan:8000 --token <token>
 
 Other flags: `--no-extract` skips queueing Claude extraction for the
 imported documents (you can re-run extraction later per document);
-`--limit N` only considers the first N documents. The command exits
-non-zero if any document failed, with the per-document reasons listed.
+`--limit N` only considers the first N documents; `--household <id>` files
+the import into that household, default 1, the only household until more
+can be created, and stops before reading paperless when no household has
+that id. The command exits non-zero if any document failed, with the
+per-document reasons listed.
 
 ## 1.3 What is transferred, exactly
 

@@ -1080,8 +1080,9 @@ async def poll_email_inbox(timestamp: int) -> None:
     # this module for process_document — a top-level import would cycle.
     from library.email_ingest import poll_mailbox_async
 
-    # Mail is not routed to a household yet: the poll works on system sessions,
-    # and a document it files with no household falls back to household 1.
+    # Mail is not routed to a household by its address yet: the poll works on
+    # system sessions and files every message in LIBRARY_EMAIL_HOUSEHOLD_ID's
+    # household, which poll_mailbox_async sets around each message's writes.
     summary = await poll_mailbox_async(settings, system_sessionmaker())
     logger.info("email poll (scheduled for %s): %s", timestamp, summary)
 

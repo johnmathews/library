@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`; §1.3: the worker's document jobs no longer fall back to household 1). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2 and the last paragraph but one of §1.3's households block. Read `tenancy.py` and the task bodies in `jobs.py`; ran `tests/test_job_households.py` and `tests/test_tenancy_context.py`, and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household; §1.3: every path that writes rows now sets one). Earlier the same day, §1.5.2: jobs run in their document's household, `household_context` and `system_sessionmaker`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.2's "Other entry points" and resolving bullets, and the last paragraph but one of §1.3's households block. Read `_run_system`, `_run_household` and `_run_rolled_back` in `cli.py`, `HouseholdContext` in `mcp_server.py`, `ConsumeWatcher` and `poll_mailbox_async`; ran `tests/test_entry_point_households.py`, `tests/test_mcp_households.py` and `tests/test_migrations.py`, each new test seen red first, and the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -346,12 +346,12 @@ tokens and OAuth grants bound to it.
 
 A new row's `household_id` comes from the household the code is working in
 (§1.5.2), through a Python-side default on every `household_id` column, the
-link tables' included. Where no household is set, which is still the case
-for the CLI, MCP, the consume folder and the worker's periodic tasks (the
-email poll among them), it falls back to 1, as the database default does.
-The worker's document jobs run in their document's household.
-`library.tenancy.STRICT` turns that fallback into an error; it is off
-until every path that writes rows sets a household.
+link tables' included. Every path that writes rows sets one: requests, the
+worker's jobs, the CLI, MCP tool calls, the consume folder and the email
+poll. A row written where none is set anyway falls back to 1, as the
+database default does. `library.tenancy.STRICT` turns that fallback into an
+error. It is off by default; tests turn it on to show that each of those
+paths sets a household.
 
 Nothing filters by `household_id` yet. Each API request knows its household,
 but no query uses it, so the live behaviour is still the one §1.5.1
@@ -454,7 +454,8 @@ can still sign out. It picks the household like this:
   refused rather than moved to another one. A token with no household uses
   the user's only household.
 - **OAuth access tokens** reach only `/mcp`, which this dependency does not
-  cover. MCP still runs without a household.
+  cover. An MCP tool call picks its household in a middleware of its own,
+  by the same rules for a static token ([mcp.md §1.4](mcp.md)).
 
 A user with no household gets `403`. A user in several households whose
 session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
@@ -501,6 +502,34 @@ before that argument existed reads its document's household first. The
 periodic tasks work across households on system sessions. Both are in
 [ingestion.md](ingestion.md), "Households in jobs", and
 [jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3.
+
+**Other entry points.**
+
+- **CLI.** Each command is one of two kinds. A command that spans every
+  household runs on a system session: an engine on the system role
+  (`LIBRARY_SYSTEM_DATABASE_URL`) built for that one command and disposed
+  at its end, never the process-wide one, because each command runs in an
+  event loop of its own. These are `user add`, `set-admin`, `passwd`,
+  `disable` and `list`, the whole-corpus backfills (`backfill`,
+  `backfill-embeddings`, `backfill-markdown`, `backfill-summaries`,
+  `backfill-validation`, `backfill-amounts`, `sweep-matters`), the sweeps
+  (`sweep-junk`, `sweep-encrypted`) and `eval-extractions`. A backfill
+  queues each document's job with that document's household, and a row such
+  a command writes names its household: the event a sweep records takes its
+  document's, and `user add` puts the new member and their recipient in
+  household 1. A command that acts on one household's data runs on the app
+  role in the household `--household` names, default 1: `import paperless`,
+  `label-archive`, `recipients`, `eval-disclosure` and `eval-recall`. An id
+  that is not a household stops it before it does anything. The two eval
+  commands roll everything back, and their savepoints get the household
+  too, through the `after_begin` listener.
+- **MCP.** A middleware next to the metrics one picks each tool call's
+  household and runs the call inside `household_context(h)`; every session a
+  tool opens is bound to it ([mcp.md §1.4](mcp.md)).
+- **Consume folder and email.** The consume folder files into the household
+  `LIBRARY_CONSUME_HOUSEHOLD_ID` names, and the email poll into
+  `LIBRARY_EMAIL_HOUSEHOLD_ID`'s; both default to 1
+  ([ingestion.md](ingestion.md), "Consume folder" and "Email-in").
 
 **Logs.** A filter on the root handlers adds `household=<id>` to every log
 line from the api and the worker, and `household=-` when there is none.

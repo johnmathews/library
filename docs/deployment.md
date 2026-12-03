@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the `library_system` row of §1.1.1. Read `system_session` and `system_sessionmaker` in `tenancy.py` and their callers in `jobs.py`; ran `tests/test_job_households.py`, whose periodic-task tests read `current_user` of each session. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`; new §1.1.2: `LIBRARY_CONSUME_HOUSEHOLD_ID` and `LIBRARY_EMAIL_HOUSEHOLD_ID`; a troubleshooting entry for a consume folder that is not watched). Earlier the same day, §1.1.1: the worker's periodic tasks and each household job's household lookup connect as `library_system`. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the two role rows of §1.1.1, §1.1.2 and the consume-household troubleshooting entry. Read `_run_system` and `_run_household` in `cli.py`, the household checks in `consume.py` and `email_ingest.py`, and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, whose CLI tests read `current_user` of each session, each test seen red first. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -51,8 +51,8 @@ the cluster:
 | Role | Used by | What it may do |
 |------|---------|----------------|
 | `library` | `migrate`, `db-roles`, backups | Owns every table and runs migrations. It is the image's `POSTGRES_USER`, so it is the cluster's bootstrap superuser, and that cannot be reassigned |
-| `library_app` | `api`, `worker` (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
-| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. Unset, it is `LIBRARY_DATABASE_URL` |
+| `library_app` | `api`, `worker`, the CLI's household commands (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
+| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
 
 Row-level security never applies to a superuser or a `BYPASSRLS` role, so
 any per-household policy needs the api and worker on `library_app`.
@@ -107,6 +107,27 @@ sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
 URL as that one role, exactly as before. The live instance runs this way
 until its templates change (§1.7.2 point 6). `/healthz` reports which kind
 of role the api connected as (§1.4.1).
+
+### 1.1.2 Which household the folder and the mailbox file into
+
+The consume folder and the email mailbox each file into one household:
+
+| Variable | Default | Read by |
+|----------|---------|---------|
+| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker` |
+
+Household 1 is the only household until more can be created, so a
+deployment leaves both unset. Two settings rather than one because the two
+channels are independent: the folder and the mailbox may belong to
+different households, and the mailbox will route by address later, which
+retires its setting alone. An id that is not a household stops the
+channel and says so in the worker log (§1.8, and
+[ingestion.md](ingestion.md), "Consume folder" and "Email-in").
+
+The CLI's household commands (`import paperless`, `label-archive`,
+`recipients`, `eval-disclosure`, `eval-recall`) take `--household <id>`
+instead, also default 1.
 
 ## 1.2 Fresh-machine walkthrough (Proxmox LXC)
 
@@ -701,6 +722,13 @@ weekly version PRs.
 - **Consume folder ignores files on a NAS mount** — inotify does not
   cross NFS/SMB: set `LIBRARY_CONSUME_FORCE_POLLING=true`
   ([ingestion.md](ingestion.md), "Syncthing / NAS notes").
+- **Consume folder not watched, or the email poll skipped** — the worker log
+  says `the consume folder is not watched: LIBRARY_CONSUME_HOUSEHOLD_ID is
+  N, and there is no household N`, or, at every poll, `email poll skipped:
+  LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N`. Set the
+  variable to an existing household's id, or unset it for household 1, and
+  restart the worker (§1.1.2). Files and messages wait where they are until
+  then.
 - **Healthcheck failing on `worker`** — almost always the database
   connection (the check is exactly "import + connect"): check `db`
   health and `LIBRARY_DATABASE_URL` in `.env`.
