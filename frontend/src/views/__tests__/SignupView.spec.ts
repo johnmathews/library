@@ -14,8 +14,10 @@ function jsonResponse(body: unknown, status = 200): Response {
 const Stub = { template: '<div />' }
 const CONFIG = {
   terms_version: '2026-12-01',
-  terms_url: '/terms',
-  privacy_url: '/privacy',
+  // The server names its API routes (docs/api.md §1.9); the form links to the
+  // app's own pages, which render them.
+  terms_url: '/api/legal/terms',
+  privacy_url: '/api/legal/privacy',
   password_min_length: 15,
   password_max_length: 64,
 }

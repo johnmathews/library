@@ -20,7 +20,7 @@ import { AppButton, AppErrorSummary, AppInput, type ErrorSummaryItem } from '@/c
 import AccountCard from '@/components/account/AccountCard.vue'
 import ResendLinkForm from '@/components/account/ResendLinkForm.vue'
 import { refusal } from '@/components/account/refusal'
-import { getSignupConfig, PASSWORD_HINT, SIGNUP_CHALLENGE_URL, signUp, type SignupConfig } from '@/api/account'
+import { getSignupConfig, LEGAL_PAGES, PASSWORD_HINT, SIGNUP_CHALLENGE_URL, signUp, type SignupConfig } from '@/api/account'
 import { ApiError } from '@/api/client'
 
 /** The widget's own words, in the brand's voice. */
@@ -209,9 +209,9 @@ async function onSubmit(): Promise<void> {
             />
             <span>
               I agree to the
-              <RouterLink :to="config!.terms_url" target="_blank" class="font-medium text-brand hover:underline" data-testid="signup-terms-link">terms</RouterLink>
+              <RouterLink :to="LEGAL_PAGES.terms" target="_blank" class="font-medium text-brand hover:underline" data-testid="signup-terms-link">terms</RouterLink>
               and the
-              <RouterLink :to="config!.privacy_url" target="_blank" class="font-medium text-brand hover:underline" data-testid="signup-privacy-link">privacy notice</RouterLink>
+              <RouterLink :to="LEGAL_PAGES.privacy" target="_blank" class="font-medium text-brand hover:underline" data-testid="signup-privacy-link">privacy notice</RouterLink>
             </span>
           </label>
         </div>

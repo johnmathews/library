@@ -12,6 +12,7 @@ import { ApiError, apiFetch } from './client'
 /** What the signup form needs to know; null while signup is turned off. */
 export interface SignupConfig {
   terms_version: string
+  /** The API route of the text (`/api/legal/terms`), not a page: link to `LEGAL_PAGES`. */
   terms_url: string
   privacy_url: string
   password_min_length: number
@@ -35,6 +36,9 @@ export interface LegalText {
 
 /** What the server takes as a password (docs/api.md §1.9), for form hints. */
 export const PASSWORD_HINT = '15 to 64 characters. A few unrelated words work well.'
+
+/** The app's own pages that show the terms and the privacy notice (LegalView). */
+export const LEGAL_PAGES = { terms: '/terms', privacy: '/privacy' } as const
 
 /** The proof-of-work challenge, given as is to the ALTCHA widget's `challengeurl`. */
 export const SIGNUP_CHALLENGE_URL = '/api/auth/signup/challenge'
@@ -90,6 +94,10 @@ export function deleteAccount(password: string): Promise<void> {
   return apiFetch<void>('/api/auth/me', { method: 'DELETE', body: { password } })
 }
 
+/**
+ * The operator's text and its version. `404` until the operator has
+ * published it. `markdown` is shown with raw HTML off.
+ */
 export function getLegal(kind: 'terms' | 'privacy'): Promise<LegalText> {
   return apiFetch<LegalText>(`/api/legal/${kind}`)
 }

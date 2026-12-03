@@ -44,7 +44,30 @@ describe('LegalView', () => {
   it('keeps markup the text should not carry out of the page', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ version: '1', markdown: 'Hi <img src=x onerror="alert(1)">' }))
     const w = await open('terms')
-    expect(w.find('[data-testid="legal-text"]').html()).not.toContain('onerror')
+    // Shown as written: text, never an element with a handler.
+    expect(w.find('[data-testid="legal-text"] img').exists()).toBe(false)
+    expect(w.find('[data-testid="legal-text"] [onerror]').exists()).toBe(false)
+    expect(w.get('[data-testid="legal-text"]').text()).toContain('<img src=x onerror="alert(1)">')
+  })
+
+  it('shows raw HTML in the text as written, not as markup', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ version: '1', markdown: 'Read <b>this</b> first.\n\n<div class="x">A block</div>\n\n**Bold** stays.' }),
+    )
+    const w = await open('terms')
+    const text = w.get('[data-testid="legal-text"]')
+    expect(text.find('b').exists()).toBe(false)
+    expect(text.find('div.x').exists()).toBe(false)
+    expect(text.text()).toContain('Read <b>this</b> first.')
+    expect(text.text()).toContain('<div class="x">A block</div>')
+    expect(text.get('strong').text()).toBe('Bold')
+  })
+
+  it('says the text is not published yet, with nothing to retry, while the server has none', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'Not Found' }, 404))
+    const w = await open('terms')
+    expect(w.get('[data-testid="legal-unpublished"]').text()).toBe('The terms are not published yet.')
+    expect(w.find('[data-testid="legal-retry"]').exists()).toBe(false)
   })
 
   it('says the text did not load, and offers to try again', async () => {

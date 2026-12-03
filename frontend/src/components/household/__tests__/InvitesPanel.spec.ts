@@ -244,6 +244,26 @@ describe('InvitesPanel', () => {
     expect(w.find('[data-testid="invite-created"]').exists()).toBe(false)
   })
 
+  it('passes on the server’s wait when the household or the address has had too many invites', async () => {
+    // docs/api.md §1.26.3: 20 a day per household, 3 a day per address, with Retry-After.
+    const detail = 'This household has sent 20 invites today. Try again tomorrow.'
+    onWrite = () =>
+      new Response(JSON.stringify({ detail }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '3600' },
+      })
+    const w = await mountPanel()
+
+    await invite(w, 'jo@example.com')
+
+    const error = w.get('[data-testid="invite-error"]')
+    expect(error.text()).toBe(detail)
+    expect(error.attributes('role')).toBe('alert')
+    expect(w.find('[data-testid="invite-created"]').exists()).toBe(false)
+    // The address stays, to send once the wait is over.
+    expect((w.get('#invite-email').element as HTMLInputElement).value).toBe('jo@example.com')
+  })
+
   it('says the link was not made when the service fails', async () => {
     onWrite = () => jsonResponse({ detail: 'boom' }, 500)
     const w = await mountPanel()
