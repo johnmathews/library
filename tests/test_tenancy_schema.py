@@ -1,15 +1,16 @@
-"""Composite household keys and per-household uniques (migration 0047).
+"""Composite household keys and per-household uniques (migrations 0047 and 0050).
 
 A household-owned row references its parent by ``(household_id, id)``, so the
 database refuses a row that points into another household, and names are
-unique per household. Row-level security is not on yet, so these tests make a
-second household directly, as the owner, inside a transaction that is rolled
-back.
+unique per household. These tests make a second household directly, as the
+owner, inside a transaction that is rolled back.
 
-The old single-column foreign keys and the old instance-wide uniques are still
-in the database until the contract step. They mask some of what is tested
-here, so the tests that need the new constraint alone drop the old one inside
-the rolled-back transaction. Nothing outlives the test.
+The old single-column foreign keys and most of the old instance-wide uniques
+are still in the database until the contract step. They mask some of what is
+tested here, so the tests that need the new constraint alone drop the old one
+inside the rolled-back transaction. Nothing outlives the test. Migration 0050
+already dropped the three on the dedup keys (``DROPPED_BY_0050``): a
+document's ``sha256`` and ``paperless_id``, and an open hold's Message-ID.
 """
 
 import asyncio
@@ -105,6 +106,12 @@ PER_HOUSEHOLD_UNIQUES: dict[str, tuple[str, str, str]] = {
     ),
 }
 
+#: The instance-wide uniques migration 0050 dropped, each beside its
+#: per-household replacement in ``PER_HOUSEHOLD_UNIQUES``.
+DROPPED_BY_0050: frozenset[str] = frozenset(
+    {"uq_documents_sha256", "uq_documents_paperless_id", "ix_held_emails_message_id_held"}
+)
+
 #: Every relationship between two household-owned tables, by ``Class.attr``.
 #: A new one has to be added here, and so has to be pinned like the rest.
 PINNED_RELATIONSHIPS: frozenset[str] = frozenset(
@@ -143,6 +150,14 @@ def tenancy_url(admin_database_url: str) -> str:
     """
     url = create_database(admin_database_url, "library_tenancy")
     migrate_to_head(url)
+    return url
+
+
+@pytest.fixture(scope="module")
+def tenancy_url_at_0049(admin_database_url: str) -> str:
+    """A database migrated to 0049, before migration 0050 dropped the dedup uniques."""
+    url = create_database(admin_database_url, "library_tenancy_0049")
+    command.upgrade(alembic_config(url), "0049")
     return url
 
 
@@ -366,12 +381,15 @@ def test_every_per_household_unique_has_a_case() -> None:
 async def test_two_households_can_share_a_name_but_one_household_cannot_repeat_it(
     conn: AsyncConnection, name: str
 ) -> None:
-    """The old instance-wide unique still exists, and would refuse the second
-    household's row by itself. It is dropped inside this rolled-back
-    transaction, so what is left is the per-household one alone."""
+    """Where the old instance-wide unique still exists it would refuse the
+    second household's row by itself, so it is dropped inside this rolled-back
+    transaction, and what is left is the per-household one alone. Migration
+    0050 already dropped the three on the dedup keys."""
     table, old, _ = PER_HOUSEHOLD_UNIQUES[name]
     insert, value, allowed_twice = _UNIQUE_CASES[name]
-    if old.startswith("ix_"):
+    if old in DROPPED_BY_0050:
+        pass
+    elif old.startswith("ix_"):
         await conn.execute(text(f"DROP INDEX {old}"))
     else:
         await conn.execute(text(f"ALTER TABLE {table} DROP CONSTRAINT {old}"))
@@ -388,23 +406,34 @@ async def test_two_households_can_share_a_name_but_one_household_cannot_repeat_i
             await conn.execute(text(insert), {"h": 1, "v": value})
 
 
-def test_each_per_household_unique_mirrors_the_instance_wide_one(tenancy_url: str) -> None:
-    """Same columns, predicate and kind (constraint or bare index), with
-    ``household_id`` leading. The old one is still there beside it."""
-    definitions = dict(
-        fetch_all(
-            tenancy_url,
-            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'",
+def _index_definitions(url: str) -> dict[str, str]:
+    return {
+        str(name): str(definition)
+        for name, definition in fetch_all(
+            url, "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
         )
-    )
-    constraints = {
+    }
+
+
+def _constraint_kinds(url: str) -> dict[str, str]:
+    return {
         str(name): str(kind)
         for name, kind in fetch_all(
-            tenancy_url,
+            url,
             "SELECT conname, CAST(contype AS text) FROM pg_constraint "
             "WHERE connamespace = CAST('public' AS regnamespace)",
         )
     }
+
+
+def test_each_per_household_unique_mirrors_the_instance_wide_one(
+    tenancy_url_at_0049: str,
+) -> None:
+    """Same columns, predicate and kind (constraint or bare index), with
+    ``household_id`` leading. Read at 0049, where every old one is still there
+    beside its replacement."""
+    definitions = _index_definitions(tenancy_url_at_0049)
+    constraints = _constraint_kinds(tenancy_url_at_0049)
     for name, (_, old, column) in PER_HOUSEHOLD_UNIQUES.items():
         mirrored = (
             str(definitions[old])
@@ -413,6 +442,22 @@ def test_each_per_household_unique_mirrors_the_instance_wide_one(tenancy_url: st
         )
         assert definitions.get(name) == mirrored, name
         assert constraints.get(name) == constraints.get(old), name
+
+
+def test_0050_dropped_the_dedup_uniques_and_kept_their_replacements(
+    tenancy_url: str, tenancy_url_at_0049: str
+) -> None:
+    """At head the three instance-wide uniques on the dedup keys are gone, every
+    other one is still there, and every per-household unique is exactly what it
+    was at 0049."""
+    head_definitions = _index_definitions(tenancy_url)
+    before = _index_definitions(tenancy_url_at_0049)
+    for name, (_, old, _) in PER_HOUSEHOLD_UNIQUES.items():
+        assert head_definitions.get(name) == before[name], name
+        if old in DROPPED_BY_0050:
+            assert old not in head_definitions, old
+        else:
+            assert head_definitions.get(old) == before[old], old
 
 
 # --- Every reference has a composite key with the same ON DELETE -------------
@@ -802,3 +847,124 @@ def test_0047_refuses_a_database_that_already_crosses_households(
         command.upgrade(config, "0047")
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0046",)]
     assert _new_constraints(url) == set()
+
+
+# --- Migration 0050: the dedup keys become per household alone ----------------
+
+#: Two households holding different files, paperless ids and open Message-IDs.
+_DISTINCT_DEDUP_ROWS: tuple[str, ...] = (
+    "INSERT INTO households (id, name) VALUES (2, 'second')",
+    "INSERT INTO documents (household_id, sha256, mime_type, source, paperless_id) VALUES "
+    "(1, 'sha-one', 'application/pdf', 'upload', 11), "
+    "(2, 'sha-two', 'application/pdf', 'upload', 22)",
+    "INSERT INTO held_emails (household_id, message_id, verdict, imap_folder) VALUES "
+    "(1, '<one@example.invalid>', 'llm_hold', 'INBOX'), "
+    "(2, '<two@example.invalid>', 'llm_hold', 'INBOX')",
+)
+
+_DEDUP_ROWS = (
+    "SELECT household_id, sha256, paperless_id FROM documents ORDER BY id",
+    "SELECT household_id, message_id FROM held_emails ORDER BY id",
+)
+
+
+def _dedup_state(url: str) -> tuple[list[tuple[Any, ...]], ...]:
+    return tuple(fetch_all(url, query) for query in _DEDUP_ROWS)
+
+
+def _dropped_present(url: str) -> set[str]:
+    return set(_index_definitions(url)) & DROPPED_BY_0050
+
+
+def test_0050_downgrade_recreates_the_instance_wide_uniques_when_nothing_is_shared(
+    admin_database_url: str, tenancy_url_at_0049: str
+) -> None:
+    """head -> 0049 -> head, twice, on two households with distinct values: the
+    downgrade puts the three uniques back exactly as 0049 had them, the upgrade
+    drops them, and every row stays."""
+    url = create_database(admin_database_url, "library_tenancy_0050_cycle")
+    config = alembic_config(url)
+    command.upgrade(config, "head")
+    asyncio.run(_execute(url, list(_DISTINCT_DEDUP_ROWS)))
+    state = _dedup_state(url)
+    assert _dropped_present(url) == set()
+    as_at_0049 = {
+        name: definition
+        for name, definition in _index_definitions(tenancy_url_at_0049).items()
+        if name in DROPPED_BY_0050
+    }
+    kinds_at_0049 = _constraint_kinds(tenancy_url_at_0049)
+
+    for _ in range(2):
+        command.downgrade(config, "0049")
+        definitions = _index_definitions(url)
+        assert {name: definitions[name] for name in DROPPED_BY_0050} == as_at_0049
+        kinds = _constraint_kinds(url)
+        assert {name: kinds.get(name) for name in DROPPED_BY_0050} == {
+            name: kinds_at_0049.get(name) for name in DROPPED_BY_0050
+        }
+        assert _dedup_state(url) == state
+
+        command.upgrade(config, "head")
+        assert _dropped_present(url) == set()
+        assert _dedup_state(url) == state
+
+
+@pytest.mark.parametrize(
+    ("shared", "unique"),
+    [
+        (
+            "INSERT INTO documents (household_id, sha256, mime_type, source) "
+            "VALUES (2, 'sha-one', 'application/pdf', 'upload')",
+            "uq_documents_sha256",
+        ),
+        (
+            "INSERT INTO documents (household_id, sha256, mime_type, source, paperless_id) "
+            "VALUES (2, 'sha-three', 'application/pdf', 'upload', 11)",
+            "uq_documents_paperless_id",
+        ),
+        (
+            "INSERT INTO held_emails (household_id, message_id, verdict, imap_folder) "
+            "VALUES (2, '<one@example.invalid>', 'llm_hold', 'INBOX')",
+            "ix_held_emails_message_id_held",
+        ),
+    ],
+)
+def test_0050_downgrade_fails_once_two_households_share_a_value(
+    admin_database_url: str, shared: str, unique: str
+) -> None:
+    """The way back is closed once a second household holds the same file,
+    paperless id or open Message-ID: the downgrade fails and changes nothing."""
+    url = create_database(admin_database_url, "library_tenancy_0050_shared")
+    config = alembic_config(url)
+    command.upgrade(config, "head")
+    asyncio.run(_execute(url, [*_DISTINCT_DEDUP_ROWS, shared]))
+    state = _dedup_state(url)
+
+    with pytest.raises(IntegrityError, match=unique):
+        command.downgrade(config, "0049")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0050",)]
+    assert _dropped_present(url) == set()
+    assert _dedup_state(url) == state
+
+
+def test_0050_refuses_to_drop_a_unique_whose_replacement_is_missing(
+    admin_database_url: str,
+) -> None:
+    """Dropping an instance-wide unique with no per-household one beside it would
+    leave the key unique nowhere, so the upgrade refuses and changes nothing."""
+    url = create_database(admin_database_url, "library_tenancy_0050_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0049")
+    asyncio.run(
+        _execute(
+            url, ["ALTER TABLE documents DROP CONSTRAINT uq_documents_household_id_paperless_id"]
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="uq_documents_household_id_paperless_id"):
+        command.upgrade(config, "0050")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0049",)]
+    assert _dropped_present(url) == DROPPED_BY_0050

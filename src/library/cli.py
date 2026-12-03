@@ -87,7 +87,14 @@ from library.models import (
 )
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.search import DocumentFilters, semantic_search
-from library.storage import path_for, remove, store
+from library.storage import (
+    CrossDeviceError,
+    adopt_legacy,
+    count_legacy,
+    path_for,
+    remove,
+    store,
+)
 from library.tenancy import household_context
 
 app: typer.Typer = typer.Typer(
@@ -99,6 +106,10 @@ import_app: typer.Typer = typer.Typer(
     no_args_is_help=True, help="Import documents from external systems."
 )
 app.add_typer(import_app, name="import")
+storage_app: typer.Typer = typer.Typer(
+    no_args_is_help=True, help="Manage the file store under LIBRARY_DATA_DIR."
+)
+app.add_typer(storage_app, name="storage")
 
 
 #: The household a household command works in when ``--household`` is not
@@ -1057,7 +1068,9 @@ def sweep_encrypted(
             candidates: list[tuple[Document, str]] = []
             for document in documents:
                 try:
-                    content = path_for(document.sha256).read_bytes()
+                    content = path_for(
+                        document.sha256, household_id=document.household_id
+                    ).read_bytes()
                 except FileNotFoundError:
                     candidates.append((document, "missing-file"))
                     continue
@@ -1114,7 +1127,7 @@ def sweep_encrypted(
                 refused.append(document_id)
                 continue
             try:
-                content = path_for(document.sha256).read_bytes()
+                content = path_for(document.sha256, household_id=document.household_id).read_bytes()
             except FileNotFoundError:
                 refused.append(document_id)
                 continue
@@ -1136,25 +1149,29 @@ def sweep_encrypted(
 
         unlocked_ids: list[int] = []
         collisions: list[tuple[int, int]] = []
-        removed_shas: list[str] = []
+        removed: list[tuple[str, int]] = []
         for document_id in target_ids:
             document = documents[document_id]
             new_content = decrypted[document_id]
             new_sha = hashlib.sha256(new_content).hexdigest()
             old_sha = document.sha256
-            # sha256 is globally unique: if the decrypted content already exists
-            # (as any document, including soft-deleted), skip rather than raise.
+            # sha256 is unique within a household: if the decrypted content
+            # already exists there (as any document, including soft-deleted),
+            # skip rather than raise. Another household's copy is no collision.
             existing_id = (
                 await session.execute(
                     select(Document.id).where(
-                        Document.sha256 == new_sha, Document.id != document.id
+                        Document.household_id == document.household_id,
+                        Document.sha256 == new_sha,
+                        Document.id != document.id,
                     )
                 )
             ).scalar_one_or_none()
             if existing_id is not None:
                 collisions.append((document_id, existing_id))
                 continue
-            store(new_content)  # write the decrypted original before pointing the row at it
+            # Write the decrypted original before pointing the row at it.
+            store(new_content, household_id=document.household_id)
             document.sha256 = new_sha
             document.status = DocumentStatus.RECEIVED
             document.ocr_text = None
@@ -1169,14 +1186,14 @@ def sweep_encrypted(
                     detail={"old_sha256": old_sha, "new_sha256": new_sha, "pdf_unlocked": True},
                 )
             )
-            removed_shas.append(old_sha)
+            removed.append((old_sha, document.household_id))
             unlocked_ids.append(document_id)
         await session.commit()
         # Post-commit (the row already points at the new file): drop the old
         # encrypted originals and re-queue the pipeline. A crash here only
         # orphans a harmless old file — never a row pointing at a missing file.
-        for old_sha in removed_shas:
-            remove(old_sha)
+        for old_sha, household_id in removed:
+            remove(old_sha, household_id=household_id)
         if unlocked_ids:
             async with job_app.open_async():
                 for document_id in unlocked_ids:
@@ -1193,6 +1210,72 @@ def sweep_encrypted(
     for document_id in unlocked_ids:
         typer.echo(f"unlocked {document_id} (re-queued for processing)")
     typer.echo(f"unlocked {len(unlocked_ids)} document(s), skipped {len(collisions)} collision(s)")
+
+
+@storage_app.command("adopt-legacy")
+def storage_adopt_legacy(
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Only count the files still to move; exit 1 while any remain. Moves nothing.",
+    ),
+    reverse: bool = typer.Option(
+        False,
+        "--reverse",
+        help="Move household 1's files back into the legacy layout, for a rollback "
+        "to an image that reads only that.",
+    ),
+) -> None:
+    """Move the legacy layout's files into household 1's storage root.
+
+    Files stored before households had their own roots sit under
+    ``LIBRARY_DATA_DIR/originals`` and ``LIBRARY_DATA_DIR/derived``; all of them
+    are household 1's. Each is renamed to the same path under
+    ``households/1/``: a rename, never a copy, so the data directory and
+    ``households/`` must be one filesystem, and the command refuses before
+    moving anything when they are not. It never replaces a file: one already
+    at the destination with the same bytes is kept and the legacy copy
+    removed; one with other bytes is reported as a conflict and both stay
+    (exit 1). Safe to interrupt and run again.
+
+    Opens no database connection: it reads only ``LIBRARY_DATA_DIR``, so it
+    runs with the database down. ``--reverse`` moves household 1's files back
+    and leaves any other household's where they are.
+    """
+    settings = get_settings()
+    data_dir = settings.data_dir
+    if check:
+        remaining = count_legacy(data_dir=data_dir, reverse=reverse)
+        if reverse:
+            typer.echo(f"{remaining} file(s) of household 1 remain under households/1")
+        elif remaining:
+            typer.echo(f"{remaining} legacy file(s) remain under originals/ and derived/")
+        else:
+            typer.echo("no legacy files remain")
+        raise typer.Exit(code=1 if remaining else 0)
+
+    try:
+        report = adopt_legacy(data_dir=data_dir, reverse=reverse)
+    except CrossDeviceError as error:
+        typer.echo(f"error: {error}")
+        typer.echo("nothing was moved")
+        raise typer.Exit(code=1) from None
+
+    for conflict in report.conflicts:
+        typer.echo(f"conflict: {conflict.source} differs from {conflict.destination}; both kept")
+    typer.echo(
+        f"moved {report.moved}, {report.already_there} already in place (legacy copy "
+        f"removed), {len(report.conflicts)} conflict(s), {report.remaining} file(s) remain"
+    )
+    if report.other_households:
+        typer.echo(f"{report.other_households} file(s) of other households stay under households/")
+    if report.conflicts:
+        typer.echo(
+            "a conflict means the app wrote that path since the upgrade, so the file under "
+            "households/1/ is the current one: delete the legacy file under originals/ or "
+            "derived/, then run the command again"
+        )
+        raise typer.Exit(code=1)
 
 
 @app.command("eval-extractions")

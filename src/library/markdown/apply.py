@@ -23,7 +23,7 @@ from library.markdown.generator import (
 )
 from library.markdown.renderer import render_page_images
 from library.models import Document, DocumentPage, IngestionEvent
-from library.storage import derived_dir, path_for
+from library.storage import derived_path, path_for
 
 logger = logging.getLogger(__name__)
 
@@ -174,8 +174,10 @@ async def apply_markdown(
     try:
         images = render_page_images(
             document.mime_type,
-            path_for(document.sha256),
-            derived_dir(document.sha256),
+            path_for(document.sha256, household_id=document.household_id),
+            # Read only (a TIFF's searchable PDF, a HEIC's JPEG): the directory
+            # that has them, the legacy one for an unmoved household-1 document.
+            derived_path(document.sha256, household_id=document.household_id),
             max_pages=settings.markdown_max_pages,
             long_side_px=settings.markdown_image_long_side_px,
         )

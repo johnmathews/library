@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library.jobs import defer_for_document, process_document
 from library.markdown.apply import document_markdown_text
 from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
-from library.storage import path_for
+from library.storage import original_path
 
 
 def _salted_sha256(body_bytes: bytes) -> str:
@@ -35,8 +35,8 @@ def _salted_sha256(body_bytes: bytes) -> str:
     return hashlib.sha256(body_bytes + uuid4().hex.encode()).hexdigest()
 
 
-def _write_body(sha256: str, body_bytes: bytes) -> None:
-    """Write a note's body to its content-addressed original path.
+def _write_body(sha256: str, household_id: int, body_bytes: bytes) -> None:
+    """Write a note's body to its content-addressed original path, in its household's root.
 
     Bypasses ``storage.store`` deliberately: ``store`` re-hashes the content and
     would file it under a different name, breaking the fixed salted-sha identity.
@@ -46,7 +46,7 @@ def _write_body(sha256: str, body_bytes: bytes) -> None:
     ``storage.store``: an edit/restore overwrites the note's only file in place,
     so a crash mid-write must never truncate or corrupt the existing content.
     """
-    path = path_for(sha256)
+    path = original_path(sha256, household_id=household_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{sha256}.")
     try:
@@ -71,7 +71,7 @@ async def apply_body(session: AsyncSession, document: Document, body_markdown: s
     fixed; the file is overwritten atomically.
     """
     body_bytes = body_markdown.encode("utf-8")
-    _write_body(document.sha256, body_bytes)
+    _write_body(document.sha256, document.household_id, body_bytes)
     document.ocr_text = body_markdown
     await session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
     body = body_markdown.strip()

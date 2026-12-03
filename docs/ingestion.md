@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 (the consume folder files into `LIBRARY_CONSUME_HOUSEHOLD_ID`'s household and the email poll into `LIBRARY_EMAIL_HOUSEHOLD_ID`'s, both default 1; "Households in jobs" says so). Earlier the same day, new "Households in jobs": each document job carries its household and runs in it. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the "Household" bullets of "Consume folder" and "Email-in", the last paragraph of "Households in jobs" and the two new rows of "Configuration". Read `ConsumeWatcher` in `consume.py`, `poll_mailbox_async` in `email_ingest.py` and the two settings in `config.py`; ran `tests/test_entry_point_households.py`, each test seen red first, `tests/test_consume.py`, `tests/test_email_ingest.py` and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to the sections named above. Read `storage.py`, `ingest_file` in `ingest.py` and `_persist_held_email` in `email_ingest.py`; ran `tests/test_storage.py`, `tests/test_ingest_api.py`, `tests/test_email_ingest.py` (the race-fallback test seen red with either dedup lookup unfiltered) and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -26,9 +26,9 @@ The request handler runs these steps in order:
 2. **MIME detection** — sniff content, fall back to the client-declared type; `415` if unsupported.
 3. **PDF unlock** — if the content is an encrypted PDF, try to decrypt it (see [PDF unlock](#pdf-unlock-librarypdf_unlock)); a success replaces `content` with the decrypted bytes before hashing.
 4. **Hash** — compute `sha256(content)`.
-5. **Duplicate check** — a non-deleted document with the same `sha256`? If so, log a `duplicate_upload` event and return `200 {duplicate: true}`.
-6. **Store original** — atomic, idempotent write to `/data/originals/ab/cd/<sha256>`.
-7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/derived/ab/cd/<sha256>/converted.jpg`.
+5. **Duplicate check** — a non-deleted document **in the same household** with the same `sha256`? If so, log a `duplicate_upload` event and return `200 {duplicate: true}`. Another household's document with the same bytes is not a duplicate: it is never looked at.
+6. **Store original** — atomic, idempotent write to the household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
+7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/households/<h>/derived/ab/cd/<sha256>/converted.jpg`.
 8. **Insert row** — `documents` row with `status=received` + a `received` ingestion event (whose detail records `pdf_unlocked`).
 9. **Commit & defer** — commit, then defer `process_document(document_id, household_id)`: the job carries the document's household (see [Households in jobs](#households-in-jobs)).
 10. **Respond** — `201 {id, sha256, status, duplicate: false}`.
@@ -51,12 +51,17 @@ event with the error detail.
 
 ## Content-addressed storage (`library.storage`)
 
-Originals are stored by SHA-256 digest, fanned out over two directory
-levels to keep directories small:
+Originals are stored by SHA-256 digest under the root of the household the
+document belongs to, fanned out over two directory levels to keep directories
+small:
 
 ```
-{LIBRARY_DATA_DIR}/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
+{LIBRARY_DATA_DIR}/households/<h>/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
 ```
+
+The same bytes in two households are two files, one under each root, so
+removing one household's copy never touches the other's
+([architecture.md §1.3.2](architecture.md)).
 
 - **No file extension.** The MIME type and the original filename live in
   the `documents` row (`mime_type`, `original_filename`); the file on
@@ -67,22 +72,39 @@ levels to keep directories small:
 - **Idempotent.** `store()` returns `created=False` when the hash
   already exists on disk and does not rewrite the file.
 
-API (all functions accept an optional `data_dir` override; the default
-comes from settings):
+API. Every function takes a required keyword `household_id`: the household
+of the document the caller works on (at ingest, the household the new row is
+written in). Each also accepts an optional `data_dir` override; the default
+comes from settings.
 
 | Function | Behaviour |
 | --- | --- |
-| `store(content) -> StoreResult(sha256, path, created)` | Hash and persist bytes; no-op if already stored. |
-| `path_for(sha256) -> Path` | Path of an original (validates the digest format; does not touch disk). |
-| `open_original(sha256) -> BinaryIO` | Open an original for reading; `FileNotFoundError` if absent. |
-| `derived_dir(sha256) -> Path` | Create (if needed) and return the derived-artifacts directory. |
+| `store(content, *, household_id) -> StoreResult(sha256, path, created)` | Hash and persist bytes under the household's root; no-op if already stored there. |
+| `original_path(sha256, *, household_id) -> Path` | Where the original is written (validates the digest format; does not touch disk). |
+| `path_for(sha256, *, household_id) -> Path` | Where to read the original: `original_path`, or for household 1 the legacy path when only that has the file. |
+| `open_original(sha256, *, household_id) -> BinaryIO` | Open an original for reading (with the same fallback); `FileNotFoundError` if absent. |
+| `derived_dir(sha256, *, household_id) -> Path` | Create (if needed) and return the derived-artifacts directory, at the new path: the pipeline writes there. |
+| `derived_path(sha256, *, household_id) -> Path` | The derived directory to read from, without creating it: the new one, or for household 1 the legacy one when only that exists. |
+| `derived_file(sha256, name, *, household_id) -> Path` | One derived artifact to read: the new path, or for household 1 the legacy one when only that has the file. |
+| `remove(sha256, *, household_id) -> None` | Delete the original and every derived artifact; for household 1 the legacy copies too. Idempotent. |
 
-Derived artifacts (conversions, future `searchable.pdf`, `thumb.webp`,
-…) live next to — never inside — the originals tree:
+Derived artifacts (conversions, `searchable.pdf`, `thumb.webp`, …) live next
+to — never inside — the originals tree:
 
 ```
-{LIBRARY_DATA_DIR}/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
+{LIBRARY_DATA_DIR}/households/<h>/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
 ```
+
+**The legacy layout.** A store from before the per-household roots holds
+household 1's files at `{LIBRARY_DATA_DIR}/originals/...` and
+`{LIBRARY_DATA_DIR}/derived/...`. Reads for household 1 fall back there, file
+by file, until `library storage adopt-legacy` has moved them
+([deployment.md §1.7.4](deployment.md)). Writes never go there. While a
+legacy file is still in place, reprocessing that document writes its new
+artifacts at the new path, and a step that reads an artifact from the
+directory the pipeline writes to (OCR of a HEIC original reads
+`converted.jpg` there) can miss the legacy copy and fail the document. Move
+the files first, then reprocess, or retry it after the move.
 
 ## MIME detection and the allowed set
 
@@ -226,16 +248,19 @@ append a `received` ingestion event → **commit** → defer
 
 Decisions:
 
-- **Dedup:** an existing, non-deleted document with the same sha256 is
-  returned with `duplicate=True`; a `duplicate_upload` ingestion event
+- **Dedup:** an existing, non-deleted document with the same sha256, in the
+  household the file is being filed into, is returned with `duplicate=True`
+  (only that household is searched, both before the insert and in the
+  fallback when two ingests race); a `duplicate_upload` ingestion event
   is recorded against it (with the attempted filename/source), and no
   file or row is written. **Notes are exempt** — they are authored, not
   uploaded, through the `/api/notes` router rather than `ingest_file`, and
   their `sha256` is a salted digest so identical/edited-back-to-identical
   bodies coexist (see "Notes" below).
-- **Soft-deleted collision:** if the only match is soft-deleted, ingest
-  raises `DeletedDuplicateError` (HTTP **409**) — `sha256` is unique in
-  the schema, so re-inserting is impossible; restoring or purging the
+- **Soft-deleted collision:** if the only match in the household is
+  soft-deleted, ingest raises `DeletedDuplicateError` (HTTP **409**) —
+  `sha256` is unique per household in the schema, so re-inserting is
+  impossible; restoring or purging the
   deleted document is a deliberate user action, not an upload side
   effect.
 - **Commit before defer:** the job is deferred only after the document
@@ -1884,7 +1909,10 @@ the rollback lever and restores the pre-hold behaviour exactly.
   `held_emails` row is committed *first* (raising on failure, so the message
   stays in the inbox for the next idempotent poll), then the message is moved
   to the Held folder. A failed move retries against the existing row (one open
-  row per Message-ID, enforced by a partial unique index). IMAP UIDs are
+  row per Message-ID in a household, enforced by a partial unique index). The
+  "already held?" check looks only in the household the message is filed
+  into: the same message held by another household is not a reason to skip
+  it. IMAP UIDs are
   folder-scoped and change on move, so the stored `imap_uid` is only a hint —
   resolution re-fetches by `Message-ID` header search.
 - ***Held* is not `needs_review`.** They answer different doubts:

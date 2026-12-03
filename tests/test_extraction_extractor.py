@@ -68,6 +68,7 @@ def make_document(
     page_count: int | None = None,
 ) -> Document:
     return Document(
+        household_id=1,
         sha256=sha256,
         mime_type=mime_type,
         source=DocumentSource.UPLOAD,
@@ -206,7 +207,7 @@ async def test_short_text_sent_whole(settings: Settings) -> None:
 
 async def test_empty_ocr_text_sends_pdf_document_block(settings: Settings, data_dir: Path) -> None:
     raw = b"%PDF-1.4 tiny fixture"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -225,7 +226,7 @@ async def test_low_confidence_escalation_switches_to_vision(
 ) -> None:
     """Thin-OCR miss: primary runs on text, low confidence escalates with the FILE."""
     raw = b"%PDF-1.4 full invoice body the OCR never captured"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(
         make_response(make_metadata(confidence="low")),  # haiku on thin OCR text
         make_response(make_metadata(confidence="high")),  # sonnet on the file
@@ -276,7 +277,7 @@ async def test_high_confidence_never_escalates_to_vision(
 ) -> None:
     """A confident first pass must not trigger a (costly) vision retry."""
     raw = b"%PDF-1.4 body"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(make_response(make_metadata(confidence="high")))
 
     outcome = await extract(
@@ -302,7 +303,7 @@ async def test_thin_scanned_doc_sends_file_on_primary_call(
     """Doc-150 shape: OCR ran (confidence set), 460 chars on 1 page — below the
     800 chars/page density threshold, so the PRIMARY call goes vision."""
     raw = b"%PDF-1.4 scanned till receipt"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -325,7 +326,7 @@ async def test_born_digital_doc_with_thin_text_stays_text(
 ) -> None:
     """Same char count, but ocr_confidence is NULL (born-digital text layer):
     the density trigger must not fire — short receipts extract fine on text."""
-    stored = storage.store(b"%PDF-1.4 born digital receipt")
+    stored = storage.store(b"%PDF-1.4 born digital receipt", household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -342,7 +343,7 @@ async def test_born_digital_doc_with_thin_text_stays_text(
 
 async def test_dense_scanned_doc_stays_text(settings: Settings, data_dir: Path) -> None:
     """A well-OCR'd scan (3,000 chars/page) is above the threshold: no vision spend."""
-    stored = storage.store(b"%PDF-1.4 scanned letter")
+    stored = storage.store(b"%PDF-1.4 scanned letter", household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -360,7 +361,7 @@ async def test_dense_scanned_doc_stays_text(settings: Settings, data_dir: Path) 
 async def test_density_uses_per_page_average(settings: Settings, data_dir: Path) -> None:
     """2,000 chars over 4 pages is 500/page — below 800, so the trigger fires."""
     raw = b"%PDF-1.4 multi page scan"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -375,7 +376,7 @@ async def test_density_uses_per_page_average(settings: Settings, data_dir: Path)
 
 async def test_missing_page_count_treated_as_one_page(settings: Settings, data_dir: Path) -> None:
     """page_count NULL (legacy rows) counts as 1 page, not a division crash."""
-    stored = storage.store(b"%PDF-1.4 legacy row")
+    stored = storage.store(b"%PDF-1.4 legacy row", household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -426,7 +427,7 @@ async def test_thin_doc_with_missing_artifact_falls_back_to_text(
 async def test_density_threshold_zero_disables_trigger(data_dir: Path) -> None:
     """extraction_vision_min_chars_per_page=0 is the no-deploy kill switch."""
     settings = Settings(anthropic_api_key="test-key", extraction_vision_min_chars_per_page=0)
-    stored = storage.store(b"%PDF-1.4 scanned till receipt")
+    stored = storage.store(b"%PDF-1.4 scanned till receipt", household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -445,7 +446,7 @@ async def test_thin_vision_primary_still_escalates_once_on_low_confidence(
     """Density trigger sends vision on the primary AND the model self-reports
     low confidence: escalate exactly once, reusing the same vision content."""
     raw = b"%PDF-1.4 scanned till receipt"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(
         make_response(make_metadata(confidence="low")),
         make_response(make_metadata(confidence="high")),
@@ -474,7 +475,7 @@ async def test_empty_ocr_text_sends_image_block_for_jpeg(
     settings: Settings, data_dir: Path
 ) -> None:
     raw = b"\xff\xd8\xff fake jpeg"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     client = make_client(make_response(make_metadata()))
 
     outcome = await extract(
@@ -492,9 +493,9 @@ async def test_empty_ocr_text_sends_image_block_for_jpeg(
 
 async def test_heic_uses_derived_jpeg_conversion(settings: Settings, data_dir: Path) -> None:
     raw = b"heic original bytes"
-    stored = storage.store(raw)
+    stored = storage.store(raw, household_id=1)
     converted = b"\xff\xd8\xff converted jpeg"
-    (storage.derived_dir(stored.sha256) / "converted.jpg").write_bytes(converted)
+    (storage.derived_dir(stored.sha256, household_id=1) / "converted.jpg").write_bytes(converted)
     client = make_client(make_response(make_metadata()))
 
     await extract(
@@ -510,7 +511,7 @@ async def test_heic_uses_derived_jpeg_conversion(settings: Settings, data_dir: P
 
 
 async def test_oversized_file_is_skipped_gracefully(settings: Settings, data_dir: Path) -> None:
-    stored = storage.store(b"x" * (5 * 1024 * 1024 + 1))
+    stored = storage.store(b"x" * (5 * 1024 * 1024 + 1), household_id=1)
     client = make_client()
 
     with pytest.raises(ExtractionSkipped) as excinfo:

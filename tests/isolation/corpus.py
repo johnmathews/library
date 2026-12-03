@@ -4,10 +4,11 @@
   the founder's recipient) and one decoy document, and no actor belongs to it.
   A row that lands there by default, or a read that reaches it, is a leak.
 - **Household A** and **household B** each hold the same corpus, row for row:
-  the same sender, recipient, tag and kind names, the same file bytes, the
-  same money pair (amount, date and reference), and their own marker token in
-  every title, OCR text, comment and note. A probe that confuses the two
-  households sees the other's marker.
+  the same sender, recipient, tag and kind names, the same file bytes (stored
+  once under each household's root), the same paperless id on the letter, the
+  same Message-ID on the held email, the same money pair (amount, date and
+  reference), and their own marker token in every title, OCR text, comment and
+  note. A probe that confuses the two households sees the other's marker.
 - **Actors.** ``a`` is an owner of A, ``b`` an owner of B, and ``m`` a member of
   both whose token is bound to A. None is an operator. Each signs in with an
   API token, so requests carry no cookie and need no CSRF header.
@@ -89,7 +90,8 @@ from library.thumbnails import THUMBNAIL_NAME
 
 #: Fields B cannot share with A until the contract migration drops the
 #: instance-wide unique behind each. One place, so the contract migration
-#: completes the corpus by emptying it.
+#: completes the corpus by emptying it. A document's ``sha256`` and
+#: ``paperless_id`` and an open hold's Message-ID left it with migration 0050.
 TWIN_PENDING: dict[str, str] = {
     "sender.name": "senders.name is unique across households until the contract migration",
     "recipient.name": "recipients.name is unique across households until the contract migration",
@@ -99,13 +101,6 @@ TWIN_PENDING: dict[str, str] = {
     "matter.slug": "matters.slug is unique across households until the contract migration",
     "facet.key": "facets.key is unique across households until the contract migration",
     "chart.name": "charts.name is unique across households until the contract migration",
-    "document.sha256": "documents.sha256 is unique across households until the contract "
-    "migration, so B's file bytes cannot equal A's",
-    "document.paperless_id": "documents.paperless_id is unique across households until the "
-    "contract migration; no corpus row holds one, test_collisions.py probes it",
-    "held_email.message_id": "an open hold's Message-ID is unique across households, and the "
-    "email poll's duplicate check reads every household's holds; the corpus's held emails "
-    "carry their own Message-IDs, test_pipeline_isolation.py probes it",
 }
 
 #: Appended to A's value to make B's, for a field in :data:`TWIN_PENDING`.
@@ -131,15 +126,21 @@ SENDER_NAME: str = "Twin Energy Co"
 #: Value keys are unique per facet, not across the instance, so B's is A's.
 FACET_VALUE_KEY: str = "twin-value"
 
-#: The letter's body. B's bytes equal A's once ``document.sha256`` leaves TWIN_PENDING.
+#: The letter's body: the same bytes in A and B, so the same ``sha256``.
 LETTER_BODY: bytes = b"Twin letter about the boiler service contract.\n"
+
+#: The paperless id both households' letters were imported under.
+LETTER_PAPERLESS_ID: int = 4242
+
+#: The Message-ID of the email both households hold for review.
+HELD_MESSAGE_ID: str = "<held-twin@isolation.invalid>"
 
 #: When every soft-deleted twin was deleted: fixed, so the trash list reads the same each run.
 DELETED_AT: datetime = datetime(2026, 2, 5, tzinfo=UTC)
 
 
 def held_message_id(marker: str, label: str = "held") -> str:
-    """A synthetic Message-ID; open holds are unique by it across the instance."""
+    """A synthetic Message-ID, unique to ``marker`` and ``label``."""
     return f"<{label}-{marker}@isolation.invalid>"
 
 
@@ -148,13 +149,6 @@ def twin_value(field: str, value: str, letter: str) -> str:
     if letter == "b" and field in TWIN_PENDING:
         return value + TWIN_PENDING_SUFFIX
     return value
-
-
-def twin_bytes(content: bytes, letter: str) -> bytes:
-    """A file's bytes in household ``letter``: B's equal A's once no longer pending."""
-    if letter == "b" and "document.sha256" in TWIN_PENDING:
-        return content + TWIN_PENDING_SUFFIX.encode() + b"\n"
-    return content
 
 
 @dataclass(frozen=True)
@@ -304,12 +298,14 @@ async def _actor(
     return Actor(user.id, user.username, raw, token_household_id)
 
 
-def _write_derived(sha256: str, marker: str, data_dir: Path) -> None:
+def _write_derived(sha256: str, marker: str, household_id: int, data_dir: Path) -> None:
     """A searchable PDF and a thumbnail for the letter, each carrying the marker.
 
-    Neither is a real PDF or WebP: the routes serve the bytes as stored.
+    Neither is a real PDF or WebP: the routes serve the bytes as stored. A and B
+    share the letter's ``sha256``, and each household's files are under its own
+    root, so each has its own marker.
     """
-    directory = derived_dir(sha256, data_dir=data_dir)
+    directory = derived_dir(sha256, household_id=household_id, data_dir=data_dir)
     (directory / SEARCHABLE_PDF_NAME).write_bytes(f"%PDF-1.4 twin searchable {marker}\n".encode())
     (directory / THUMBNAIL_NAME).write_bytes(f"RIFF twin thumbnail {marker}\n".encode())
 
@@ -345,8 +341,8 @@ async def _household_corpus(
         session.add_all([sender, recipient, kind, tag])
         await session.flush()
 
-        content = twin_bytes(LETTER_BODY, letter)
-        stored = store(content, data_dir=data_dir)
+        content = LETTER_BODY
+        stored = store(content, household_id=household_id, data_dir=data_dir)
         letter_document = Document(
             household_id=household_id,
             sha256=stored.sha256,
@@ -360,6 +356,7 @@ async def _household_corpus(
             recipient_id=recipient.id,
             kind_id=kind.id,
             uploader_id=author.user_id,
+            paperless_id=LETTER_PAPERLESS_ID,
             tags=[tag],
         )
         note_body = f"Twin note body {marker}"
@@ -431,11 +428,11 @@ async def _household_corpus(
         )
         session.add_all([letter_document, note, *money, deleted, facet_value])
         await session.flush()
-        _write_derived(stored.sha256, marker, data_dir)
+        _write_derived(stored.sha256, marker, household_id, data_dir)
         page_text = f"Twin page {marker}"
         held = HeldEmail(
             household_id=household_id,
-            message_id=held_message_id(marker),
+            message_id=HELD_MESSAGE_ID,
             sender=f"sender-{marker}@isolation.invalid",
             subject=f"Held twin {marker}",
             received_at=datetime(2026, 2, 6, tzinfo=UTC),

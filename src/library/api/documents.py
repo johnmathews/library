@@ -56,7 +56,7 @@ from library.search import (
     build_document_query,
 )
 from library.spend_lines import AllocationError
-from library.storage import derived_path, path_for
+from library.storage import derived_file, path_for
 from library.storage import remove as remove_stored_files
 from library.thumbnails import THUMBNAIL_NAME
 
@@ -493,13 +493,14 @@ async def purge_document(
     identical ordering to ``purge_deleted_documents`` in jobs.py.
     """
     document = await _get_deleted_document_or_404(session, document_id)
-    sha256 = document.sha256
+    sha256, household_id = document.sha256, document.household_id
     # Core bulk delete (not session.delete) so children cascade at the DB level,
     # exactly like the purge job — and so it never triggers an ORM lazy-load of a
     # lazy="raise" relationship (e.g. comments) on the way out.
     await session.execute(delete(Document).where(Document.id == document.id))
     await session.commit()
-    remove_stored_files(sha256)
+    # Only this household's copy: another household with the same bytes keeps its own.
+    remove_stored_files(sha256, household_id=household_id)
 
 
 @router.post(
@@ -566,7 +567,7 @@ async def download_original(
     soft-deleted document's file so the read-only trash view can preview it.
     """
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = path_for(document.sha256)
+    path = path_for(document.sha256, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="original file missing from storage"
@@ -598,7 +599,7 @@ async def download_searchable_pdf(
     ``include_deleted=true`` serves it for a soft-deleted document (trash view).
     """
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = derived_path(document.sha256) / SEARCHABLE_PDF_NAME
+    path = derived_file(document.sha256, SEARCHABLE_PDF_NAME, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="no searchable PDF for this document"
@@ -632,7 +633,7 @@ async def get_thumbnail(
     ``include_deleted=true`` serves a soft-deleted document's thumbnail so the
     read-only trash view can show its poster image."""
     document = await _get_document_or_404(session, document_id, include_deleted=include_deleted)
-    path = derived_path(document.sha256) / THUMBNAIL_NAME
+    path = derived_file(document.sha256, THUMBNAIL_NAME, household_id=document.household_id)
     if not path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="no thumbnail for this document"

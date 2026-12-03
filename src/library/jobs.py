@@ -321,8 +321,8 @@ async def run_ocr(session: AsyncSession, document: Document) -> None:
     ``ocr_failed`` event is committed and the error re-raised (the pipeline's
     generic failure handling then marks the document failed).
     """
-    original_path = path_for(document.sha256)
-    derived = derived_dir(document.sha256)
+    original_path = path_for(document.sha256, household_id=document.household_id)
+    derived = derived_dir(document.sha256, household_id=document.household_id)
     try:
         result = await asyncio.to_thread(ocr_router.run_ocr, document, original_path, derived)
     except Exception as exc:
@@ -775,8 +775,8 @@ async def run_generate_thumbnail(
         target = await asyncio.to_thread(
             thumbnails.render_thumbnail,
             document.mime_type,
-            path_for(document.sha256),
-            derived_dir(document.sha256),
+            path_for(document.sha256, household_id=document.household_id),
+            derived_dir(document.sha256, household_id=document.household_id),
         )
         if target is None:
             event = "thumbnail_skipped"
@@ -1036,7 +1036,7 @@ async def purge_deleted_documents(timestamp: int) -> None:
     async with system_session() as session:
         expired = (
             await session.execute(
-                select(Document.id, Document.sha256).where(
+                select(Document.id, Document.household_id, Document.sha256).where(
                     Document.deleted_at.is_not(None), Document.deleted_at < cutoff
                 )
             )
@@ -1045,10 +1045,12 @@ async def purge_deleted_documents(timestamp: int) -> None:
             return
         await session.execute(delete(Document).where(Document.id.in_([row.id for row in expired])))
         await session.commit()
-    # Files are content-addressed and sha256 is unique per document, so each
-    # digest belongs to exactly the row we just deleted — unlink is unconditional.
+    # Each household stores its files under its own root, and sha256 is
+    # unique within a household, so the files under the row's household and
+    # digest belong to exactly the row just deleted: unlink is unconditional.
+    # Another household with the same bytes has its own copy, untouched.
     for row in expired:
-        remove_stored_files(row.sha256)
+        remove_stored_files(row.sha256, household_id=row.household_id)
     logger.info(
         "purge_deleted_documents (scheduled for %s): hard-deleted %s expired document(s)",
         timestamp,

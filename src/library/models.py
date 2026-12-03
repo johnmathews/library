@@ -382,7 +382,12 @@ def _household_key(table: str, column: str, referred: str, ondelete: str) -> For
 
 
 def _household_unique(table: str, column: str) -> UniqueConstraint:
-    """``UNIQUE (household_id, <column>)``, beside the instance-wide unique (migration 0047)."""
+    """``UNIQUE (household_id, <column>)`` (migration 0047).
+
+    Beside the instance-wide unique on ``<column>`` until a later migration
+    drops that: 0050 for ``documents.sha256`` and ``documents.paperless_id``,
+    the contract migration for the rest.
+    """
     return UniqueConstraint("household_id", column, name=f"uq_{table}_household_id_{column}")
 
 
@@ -1018,7 +1023,9 @@ class Document(Base):
     household_id: Mapped[int] = _household_id()
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    # Unique per household (``__table_args__``): two households may hold the
+    # same file, each under its own storage root (migration 0050).
+    sha256: Mapped[str] = mapped_column(String(64))
     mime_type: Mapped[str] = mapped_column(String(255))
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(
@@ -1105,7 +1112,8 @@ class Document(Base):
     )
     original_filename: Mapped[str | None] = mapped_column(String(1024))
     page_count: Mapped[int | None] = mapped_column(Integer)
-    paperless_id: Mapped[int | None] = mapped_column(Integer, unique=True)
+    # Unique per household (``__table_args__``, migration 0050).
+    paperless_id: Mapped[int | None] = mapped_column(Integer)
 
     uploader_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     # Composite keys with the household (``__table_args__``).
@@ -1501,8 +1509,9 @@ class HeldEmail(Base):
     ``resolved_by_id``/``resolved_at`` and, on ingest, the created
     ``document_ids``; ``last_error`` keeps the most recent failed-resolution
     error. The partial unique index permits only one *open* (``held``) row per
-    ``message_id``, so re-polling an unresolved message is idempotent while
-    resolved rows keep their history.
+    ``message_id`` in a household, so re-polling an unresolved message is
+    idempotent while resolved rows keep their history, and two households can
+    each hold the same message.
     """
 
     __tablename__ = "held_emails"
@@ -1545,16 +1554,10 @@ class HeldEmail(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
-        # Poll idempotency: at most one open (held) row per message_id; resolved
-        # rows and messages without a Message-ID are exempt.
-        Index(
-            "ix_held_emails_message_id_held",
-            "message_id",
-            unique=True,
-            postgresql_where=text("status = 'held' AND message_id IS NOT NULL"),
-        ),
-        # The same, per household (migration 0047). The one above goes with
-        # the contract migration.
+        # Poll idempotency: at most one open (held) row per message_id in a
+        # household; resolved rows and messages without a Message-ID are
+        # exempt. Migration 0047 added it; 0050 dropped the instance-wide one
+        # it replaces.
         Index(
             "ix_held_emails_household_id_message_id_held",
             "household_id",

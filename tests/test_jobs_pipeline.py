@@ -571,7 +571,9 @@ async def _seed_deleted_document(
     content = marker.encode()
     sha = hashlib.sha256(content).hexdigest()
     if store_file:
-        store(content)  # writes under get_settings().data_dir (tmp via data_dir fixture)
+        store(
+            content, household_id=1
+        )  # writes under get_settings().data_dir (tmp via data_dir fixture)
     async with session_factory() as session:
         document = Document(
             sha256=sha,
@@ -606,7 +608,7 @@ async def test_purge_hard_deletes_expired_and_keeps_recent(
         session_factory, "purge-recent", deleted_at=now - timedelta(days=5)
     )
     live_id, live_sha = await _seed_deleted_document(session_factory, "purge-live", deleted_at=None)
-    assert path_for(expired_sha).is_file()
+    assert path_for(expired_sha, household_id=1).is_file()
 
     await purge_deleted_documents(timestamp=0)
 
@@ -614,9 +616,9 @@ async def test_purge_hard_deletes_expired_and_keeps_recent(
         assert await session.get(Document, expired_id) is None  # hard-deleted
         assert await session.get(Document, recent_id) is not None  # inside window
         assert await session.get(Document, live_id) is not None  # not deleted
-    assert not path_for(expired_sha).exists()  # original unlinked
-    assert path_for(recent_sha).is_file()  # survivor's file untouched
-    assert path_for(live_sha).is_file()
+    assert not path_for(expired_sha, household_id=1).exists()  # original unlinked
+    assert path_for(recent_sha, household_id=1).is_file()  # survivor's file untouched
+    assert path_for(live_sha, household_id=1).is_file()
 
 
 async def test_purge_is_noop_when_disabled(
@@ -636,7 +638,7 @@ async def test_purge_is_noop_when_disabled(
         await purge_deleted_documents(timestamp=0)
         async with session_factory() as session:
             assert await session.get(Document, expired_id) is not None
-        assert path_for(expired_sha).is_file()
+        assert path_for(expired_sha, household_id=1).is_file()
     finally:
         get_settings.cache_clear()
 

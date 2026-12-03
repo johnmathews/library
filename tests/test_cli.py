@@ -1108,7 +1108,7 @@ def _seed_stored_pdf(
 
     document_id = asyncio.run(_insert())
     if store_file:
-        store(content)  # writes under get_settings().data_dir (the temp dir)
+        store(content, household_id=1)  # writes under get_settings().data_dir (the temp dir)
     return document_id
 
 
@@ -1162,9 +1162,9 @@ def test_sweep_encrypted_apply_unlocks_in_place(cli_data_dir: str, tmp_path) -> 
     assert (status, ocr_text) == ("received", None)
 
     # The stored original reopens without a password; the old file is gone.
-    with pikepdf.open(io.BytesIO(path_for(new_sha).read_bytes())):
+    with pikepdf.open(io.BytesIO(path_for(new_sha, household_id=1).read_bytes())):
         pass
-    assert not path_for(old_sha).exists()
+    assert not path_for(old_sha, household_id=1).exists()
 
     # Provenance event records the exact old→new transition, and a
     # process_document job was re-queued.
@@ -1235,6 +1235,51 @@ def test_sweep_encrypted_apply_skips_collision(
     # The locked document is untouched (still the encrypted sha).
     rows = fetch_all(cli_data_dir, "SELECT sha256 FROM documents WHERE id = :id", id=document_id)
     assert rows == [(old_sha,)]
+
+
+def test_sweep_encrypted_apply_ignores_another_households_copy(
+    cli_data_dir: str, tmp_path, monkeypatch: pytest.MonkeyPatch, second_household: int
+) -> None:
+    """Another household already holds the decrypted bytes: no collision here.
+
+    The CLI runs on the owner's connection, so row-level security hides
+    nothing: only the collision check's household filter keeps the other
+    household's document out. The unlock goes ahead, and the other
+    household's file, under its own root, is untouched.
+    """
+    plain = _make_pdf(tmp_path, "Elders")
+    encrypted = encrypt_pdf(plain, user_password=CLI_FIXTURE_PDF_PASSWORD)
+    decrypted = b"%PDF-1.7 fake-decrypted-elsewhere\n"
+    decrypted_sha = hashlib.sha256(decrypted).hexdigest()
+    monkeypatch.setattr(cli_module, "unlock_pdf", lambda content, passwords: decrypted)
+    document_id = _seed_stored_pdf(cli_data_dir, encrypted, filename="known.pdf")
+    theirs_id = _seed_stored_pdf(
+        cli_data_dir,
+        b"placeholder elsewhere",
+        filename="theirs.pdf",
+        status=DocumentStatus.INDEXED,
+        store_file=False,
+    )
+    execute_sql(
+        cli_data_dir,
+        "UPDATE documents SET sha256 = :sha, household_id = :household WHERE id = :id",
+        sha=decrypted_sha,
+        household=second_household,
+        id=theirs_id,
+    )
+    store(decrypted, household_id=second_household)
+
+    connector = InMemoryConnector()
+    with job_app.replace_connector(connector):
+        result = runner.invoke(app, ["sweep-encrypted", "--apply", "--ids", str(document_id)])
+
+    assert result.exit_code == 0, result.output
+    assert f"unlocked {document_id}" in result.output
+    assert "skipped" not in result.output.replace("skipped 0", "")
+    rows = fetch_all(cli_data_dir, "SELECT sha256 FROM documents WHERE id = :id", id=document_id)
+    assert rows == [(decrypted_sha,)]
+    assert path_for(decrypted_sha, household_id=1).read_bytes() == decrypted
+    assert path_for(decrypted_sha, household_id=second_household).read_bytes() == decrypted
 
 
 # CSI sequences (colour/style) and OSC sequences (hyperlinks), which is

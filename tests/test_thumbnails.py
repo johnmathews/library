@@ -115,7 +115,7 @@ async def make_document(
 ) -> int:
     """A document row whose original bytes really exist content-addressed."""
     sha = hashlib.sha256(content).hexdigest()
-    path = data_dir / "originals" / sha[0:2] / sha[2:4] / sha
+    path = data_dir / "households" / "1" / "originals" / sha[0:2] / sha[2:4] / sha
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     async with session_factory() as session:
@@ -166,7 +166,7 @@ async def test_task_generates_real_webp_for_pdf(
     await run_generate_thumbnail(session_factory, document_id)
 
     sha = hashlib.sha256(pdf_bytes).hexdigest()
-    thumb = data_dir / "derived" / sha[0:2] / sha[2:4] / sha / THUMBNAIL_NAME
+    thumb = data_dir / "households" / "1" / "derived" / sha[0:2] / sha[2:4] / sha / THUMBNAIL_NAME
     image = Image.open(thumb)
     assert image.format == "WEBP"
     assert abs(image.width - THUMBNAIL_WIDTH) <= 1

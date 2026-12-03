@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.1.3: the api and the worker refuse to start on the wrong database roles, with the server step that must come first and the development-only `LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`; §1.1.1: both URLs are required; §1.4.1: what `db_role` reads; §1.7.2: the roles before the row-level security image; a troubleshooting entry for "Library cannot start"). Earlier the same day, §1.1.1: the CLI's operator commands connect as `library_system` and its household commands as `library_app`. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.1.1's "Both URLs" paragraph, §1.1.3, §1.4.1's `db_role`, §1.7.2 and the "Library cannot start" entry. Read `check_database_roles` in `db.py`, the api lifespan and `worker.main`; ran `tests/test_rls.py` and `tests/test_healthz.py`; brought up a fresh `docker compose` stack, read `/healthz` (`db_role` false/false), uploaded a document that the worker indexed, and saw the api and the worker each refuse to start with the message quoted, on an owner app URL and on an unset system URL. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.7.2 point 7, §1.7.4 and the volume and backup lines. Read `adopt_legacy` in `storage.py` and the command in `cli.py`; ran `tests/test_storage.py` and `tests/test_cli_storage.py` (each pin seen red with its rule taken out) and `tests/test_tenancy_schema.py` for the 0050 downgrade; brought up a fresh `docker compose` stack and saw an upload land under `/data/households/1/` and serve. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -35,7 +35,8 @@ restart policies, healthchecks and memory limits are already in it):
 
 One image serves api and worker; the frontend is compiled into it (see
 1.3). Three named volumes hold all state: `pgdata` (Postgres),
-`library_data` (`/data`: content-addressed originals + derived artifacts),
+`library_data` (`/data`: each household's content-addressed originals and
+derived artifacts, under `/data/households/<h>/`),
 and `embedder_cache` (the downloaded bge-m3 model). Memory limits in the
 compose file (api 512m, worker 2g for OCR peaks, db 1g, embedder 6g for
 bge-m3 — a large batch OOM-kills it below that) total ~9.5 GB: **size the
@@ -553,8 +554,9 @@ The dump carries the grants to `library_app` and `library_system`
 missing. Bringing the stack up first, as above, runs `db-roles`, which
 creates both roles before the restore.
 
-Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only
-`originals/` and the database are irreplaceable.
+Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
+originals (`households/<h>/originals/`, and the legacy `originals/` until it
+is adopted, §1.7.4) and the database are irreplaceable.
 
 ## 1.7 Upgrades
 
@@ -713,6 +715,23 @@ image; proxmox-setup owns how it is run. Concrete details:
    image without row-level security. On one with it, roll the image back
    first: stop WUD, run the migration's downgrade as the owner, and deploy
    the previous image.
+7. **After the per-household storage image deploys** (the one with
+   migration `0050`), move the file store into household 1's root, on the
+   host, as §1.7.4 describes:
+
+   ```console
+   ssh library
+   docker exec library-webserver library storage adopt-legacy --check   # counts the legacy files, exits 1
+   docker exec library-webserver library storage adopt-legacy           # moves them
+   docker exec library-webserver library storage adopt-legacy --check   # exits 0: none left
+   ```
+
+   `/data` is the `data/` directory of the TrueNAS NFS dataset, and
+   `/data/households/` is created inside it, so the move is a rename within
+   one NFS mount: no file is copied. If `households/` were ever mounted from
+   somewhere else, the command refuses before moving anything (§1.7.4).
+   Until it has run, the app reads household 1's files from the old paths,
+   so nothing is missing in the meantime.
 
 ### 1.7.3 Dependency security updates
 
@@ -735,6 +754,62 @@ weekly version PRs.
    dismissed with a reason, not left open. Two current exceptions: mcp is
    held on 1.28.1 ([MCP §1.2](mcp.md)), and the dev-only minimatch alert is
    dismissed until eslint accepts minimatch 11.
+
+### 1.7.4 Moving the file store into household 1's root
+
+Files are stored per household, under `/data/households/<h>/`
+([architecture.md §1.3.2](architecture.md)). A store from before that keeps
+its files at `/data/originals/` and `/data/derived/`, and they are all
+household 1's. The app reads them there as a fallback, so an upgrade needs
+no downtime, but the fallback goes in a later release. Move them once, after
+the upgrade:
+
+```console
+docker compose exec api library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
+docker compose exec api library storage adopt-legacy           # move them into /data/households/1/
+docker compose exec api library storage adopt-legacy --check   # exit 0
+```
+
+- **It renames, it never copies.** Each file moves to the same relative path
+  under `/data/households/1/` (`originals/ab/cd/<sha>` becomes
+  `households/1/originals/ab/cd/<sha>`). That needs the source and the
+  destination on one filesystem: the command compares the two directories'
+  devices first and refuses, changing nothing, when they differ. Mount
+  `/data` as one volume, with `households/` inside it.
+- **It is safe to stop and run again.** Each file is moved on its own, by a
+  hard link at the new path and then removing the old name, so an
+  interruption leaves every file at one path or both, never neither. A
+  second run finishes the work; a run with nothing left to move does
+  nothing.
+- **It never replaces a file.** When the destination already has a file,
+  the two are compared by SHA-256. The same bytes: the legacy copy is
+  removed. Different bytes: the command reports a conflict, leaves both
+  files, carries on with the rest and exits 1, and `--check` keeps failing.
+  A conflict means the app wrote that path after the upgrade (a note edited,
+  a thumbnail regenerated), so the file at the new path is the current one.
+  Look at both, delete the legacy file, and run the command again.
+- **It needs no database.** It moves files and reads only `LIBRARY_DATA_DIR`,
+  so it runs with the database down too. Every legacy file is household 1's,
+  because no other household could hold a document before the per-household
+  roots existed.
+
+**Rolling back.** The image before the per-household roots reads only the
+legacy paths. Before deploying it, move household 1's files back with the
+same command run backwards:
+
+```console
+docker compose exec api library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
+docker compose exec api library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
+```
+
+`--reverse` follows the same rules (same device, one file at a time, no file
+replaced) and moves every file of household 1's root, including those
+written since the upgrade. Files of any other household are not moved and
+are reported: the legacy layout has no place for them, and the older image
+could not serve them anyway. Migration `0050`'s downgrade recreates the
+instance-wide uniques, which fails once two households hold the same file,
+paperless id or open Message-ID; past that point, roll back by restoring a
+backup.
 
 ## 1.8 Troubleshooting
 

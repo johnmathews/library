@@ -1070,7 +1070,7 @@ def test_download_original_include_deleted_serves_trashed_file(
     """The read-only trash view must be able to preview/download a deleted doc's
     file, so the file endpoints honour ?include_deleted (404 without it)."""
     document_id = seed_document(api_database_url, "w1-original-deleted", title="Trashed file")
-    store(b"w1-original-deleted")  # materialise the content-addressed original
+    store(b"w1-original-deleted", household_id=1)  # materialise the content-addressed original
     assert api_client.delete(f"/api/documents/{document_id}").status_code == 204
 
     # Default 404s (deleted docs stay hidden on file endpoints too).
@@ -1101,9 +1101,9 @@ def test_permanent_delete_removes_row_and_files(
     document_id = seed_document(api_database_url, "w1-purge", tag_slugs=["w1-purge"])
     # Materialise the content-addressed original so we can assert it is unlinked
     # (seed_document only inserts the row; sha256 = sha256(marker)).
-    stored = store(b"w1-purge")
+    stored = store(b"w1-purge", household_id=1)
     sha256 = stored.sha256
-    assert path_for(sha256).is_file()
+    assert path_for(sha256, household_id=1).is_file()
 
     # Give the document a child row (a comment) so the delete exercises cascade
     # of a lazy="raise" relationship — a Core delete must not lazy-load it.
@@ -1144,7 +1144,7 @@ def test_permanent_delete_removes_row_and_files(
         == []
     )
     # Original file unlinked.
-    assert not path_for(sha256).exists()
+    assert not path_for(sha256, household_id=1).exists()
 
 
 def test_permanent_delete_404_on_live_document(
@@ -1214,7 +1214,7 @@ def test_download_original_content_type_and_disposition(
     api_client: TestClient, api_database_url: str
 ) -> None:
     content = b"%PDF-1.4 w7-download-original"
-    stored = store(content)  # data_dir points at the test tmp_path via api_app
+    stored = store(content, household_id=1)  # data_dir points at the test tmp_path via api_app
     document_id = seed_document(
         api_database_url,
         content.decode(),  # marker yielding sha256(content)... see below
@@ -1237,7 +1237,7 @@ def test_download_searchable_pdf(api_client: TestClient, api_database_url: str) 
         api_database_url, "w7-searchable-yes", original_filename="scan.pdf", searchable_pdf=True
     )
     sha = hashlib.sha256(b"w7-searchable-yes").hexdigest()
-    (derived_dir(sha) / "searchable.pdf").write_bytes(pdf)
+    (derived_dir(sha, household_id=1) / "searchable.pdf").write_bytes(pdf)
     without_pdf = seed_document(api_database_url, "w7-searchable-no")
 
     response = api_client.get(f"/api/documents/{with_pdf}/searchable.pdf")
@@ -1255,7 +1255,7 @@ def test_download_original_inline_disposition(
     """`?disposition=inline` serves inline (for the detail-page preview) but
     keeps the filename so a user-initiated save still gets the right name."""
     content = b"%PDF-1.4 w-disposition-original"
-    store(content)
+    store(content, household_id=1)
     document_id = seed_document(
         api_database_url, content.decode(), original_filename="factuur-juni.pdf"
     )
@@ -1305,7 +1305,7 @@ def test_download_searchable_pdf_inline_disposition(
         searchable_pdf=True,
     )
     sha = hashlib.sha256(b"w-disposition-searchable").hexdigest()
-    (derived_dir(sha) / "searchable.pdf").write_bytes(pdf)
+    (derived_dir(sha, household_id=1) / "searchable.pdf").write_bytes(pdf)
 
     response = api_client.get(f"/api/documents/{document_id}/searchable.pdf?disposition=inline")
     assert response.status_code == 200
@@ -1328,7 +1328,9 @@ def test_thumbnail_endpoint_serves_webp_and_marks_presence(
 ) -> None:
     with_thumb = seed_document(api_database_url, "w7-thumb-yes", tag_slugs=["w7-thumb"])
     sha = hashlib.sha256(b"w7-thumb-yes").hexdigest()
-    Image.new("RGB", (480, 640), "white").save(derived_dir(sha) / THUMBNAIL_NAME, format="WEBP")
+    Image.new("RGB", (480, 640), "white").save(
+        derived_dir(sha, household_id=1) / THUMBNAIL_NAME, format="WEBP"
+    )
     without_thumb = seed_document(api_database_url, "w7-thumb-no", tag_slugs=["w7-thumb"])
 
     response = api_client.get(f"/api/documents/{with_thumb}/thumbnail")
@@ -1450,7 +1452,7 @@ def test_inline_disposition_restricted_to_render_safe_types(
     blocks active content — is downgraded to attachment, and every file
     response carries nosniff + a sandboxing CSP."""
     content = b"plain text but imagine it were html"
-    store(content)
+    store(content, household_id=1)
     document_id = seed_document(
         api_database_url,
         content.decode(),
@@ -1466,7 +1468,7 @@ def test_inline_disposition_restricted_to_render_safe_types(
 
     # PDF stays inline-capable and carries the same hardening headers.
     pdf = b"%PDF-1.4 inline-allowlist-check"
-    store(pdf)
+    store(pdf, household_id=1)
     pdf_id = seed_document(api_database_url, pdf.decode(), original_filename="ok.pdf")
     response = api_client.get(f"/api/documents/{pdf_id}/original?disposition=inline")
     assert response.headers["content-disposition"].startswith("inline")

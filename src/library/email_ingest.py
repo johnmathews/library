@@ -114,7 +114,7 @@ from library.notifications import (
     dispatch_attachments_dropped_notification,
     dispatch_email_held_notification,
 )
-from library.tenancy import household_context
+from library.tenancy import household_context, household_id_default
 
 logger = logging.getLogger(__name__)
 
@@ -1746,9 +1746,13 @@ async def _persist_held_email(
 ) -> None:
     """Insert the durable ``held_emails`` row for one held message (idempotent).
 
-    Skip-if-exists on ``(message_id, status='held')``: a retry after a failed
-    Held-folder move finds the open row from the first attempt and returns
-    without inserting (the partial unique index backstops a race). The owner is
+    Skip-if-exists on ``(household, message_id, status='held')``: a retry after
+    a failed Held-folder move finds the open row from the first attempt and
+    returns without inserting (the per-household partial unique index
+    backstops a race). The check looks only in the household the message is
+    filed into: the poll runs on the system role, which sees every
+    household's holds, and another household's open hold of the same message
+    must neither suppress this one nor reveal itself. The owner is
     resolved from the sender exactly like a document's would be
     (``resolve_sender_owner``), so the review queue can scope to its user.
     ``imap_folder`` is the *held* folder — where the message lives once the
@@ -1764,11 +1768,13 @@ async def _persist_held_email(
     per hold — and a notification failure is NOT a hold failure: it is caught
     and logged here, never raised into the row-before-move contract above.
     """
+    household_id = household_id_default()
     async with session_factory() as session:
         if record.message_id is not None:
             existing = (
                 await session.execute(
                     select(HeldEmail.id).where(
+                        HeldEmail.household_id == household_id,
                         HeldEmail.message_id == record.message_id,
                         HeldEmail.status == HeldEmailStatus.HELD,
                     )
@@ -1786,6 +1792,7 @@ async def _persist_held_email(
         )
         session.add(
             HeldEmail(
+                household_id=household_id,
                 message_id=record.message_id,
                 sender=record.sender,
                 subject=record.subject,

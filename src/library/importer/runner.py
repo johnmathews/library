@@ -53,6 +53,7 @@ from library.models import (
     Tag,
 )
 from library.money.statistics import analyze_money_tables
+from library.tenancy import require_household
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +129,18 @@ async def _get_or_create_tag(session: AsyncSession, slug: str, name: str) -> Tag
 
 
 async def _existing_by_paperless_id(session: AsyncSession, paperless_id: int) -> int | None:
+    """The document the household being imported into already has for ``paperless_id``.
+
+    Only that household's: the id is unique per household, and another
+    household's import of the same id is no reason to skip this one.
+    """
     return (
-        await session.execute(select(Document.id).where(Document.paperless_id == paperless_id))
+        await session.execute(
+            select(Document.id).where(
+                Document.household_id == require_household(),
+                Document.paperless_id == paperless_id,
+            )
+        )
     ).scalar_one_or_none()
 
 

@@ -172,7 +172,7 @@ from library.search import (
     hybrid_search,
 )
 from library.spend_lines import AllocationError
-from library.storage import derived_path, path_for
+from library.storage import derived_file, path_for
 from library.structured_query import (
     COVERAGE_GUIDE,
     SUM_AMOUNT_GUIDE,
@@ -1581,11 +1581,13 @@ async def get_document_file(
         document = await _get_document(session, document_id)
 
     if variant == "original":
-        path = path_for(document.sha256)
+        path = path_for(document.sha256, household_id=document.household_id)
         mime = document.mime_type
         filename = document.original_filename or f"document-{document.id}"
     else:
-        path = derived_path(document.sha256) / SEARCHABLE_PDF_NAME
+        path = derived_file(
+            document.sha256, SEARCHABLE_PDF_NAME, household_id=document.household_id
+        )
         mime = "application/pdf"
         stem = (
             Path(document.original_filename).stem

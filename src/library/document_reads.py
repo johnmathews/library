@@ -39,7 +39,7 @@ from library.schemas import (
     TagOut,
     ValidationFindingSummary,
 )
-from library.storage import derived_path
+from library.storage import derived_file
 from library.thumbnails import THUMBNAIL_NAME
 
 #: How pages are joined into one text. Ask has always joined them this way;
@@ -226,7 +226,9 @@ def list_item_fields(document: Document) -> dict[str, Any]:
         "created_at": document.created_at,
         "updated_at": document.updated_at,
         "has_searchable_pdf": document.searchable_pdf,
-        "has_thumbnail": (derived_path(document.sha256) / THUMBNAIL_NAME).is_file(),
+        "has_thumbnail": derived_file(
+            document.sha256, THUMBNAIL_NAME, household_id=document.household_id
+        ).is_file(),
         "review_status": document.review_status,
         "review_findings": review_findings(document),
         "amount_total": document.amount_total,

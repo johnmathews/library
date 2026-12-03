@@ -55,7 +55,6 @@ from tests.isolation.corpus import (
     MONEY_AMOUNT,
     SENDER_NAME,
     Actor,
-    twin_bytes,
 )
 from tests.isolation.recipes import (
     Observation,
@@ -318,7 +317,8 @@ def _ingest(
 ) -> tuple[Reply, int | None, bool | None]:
     """``ingest_document`` of ``content`` as ``actor``: the reply, the id it names, ``duplicate``.
 
-    A new document is deleted, and its stored file removed, when ``scratch`` ends.
+    A new document is deleted, and its stored file removed from its own
+    household's root, when ``scratch`` ends.
     """
     reply = call_tool(
         world,
@@ -331,9 +331,11 @@ def _ingest(
     result = structured(reply)
     document_id, duplicate = int(result["id"]), bool(result["duplicate"])
     if not duplicate:
+        household_id = world.household_of("documents")(document_id)
+        assert household_id is not None, document_id
         scratch.adopt(Document, document_id)
         sha256 = str(result["sha256"])
-        scratch.on_cleanup(lambda: remove_stored(sha256))
+        scratch.on_cleanup(lambda: remove_stored(sha256, household_id=household_id))
     return reply, document_id, duplicate
 
 
@@ -343,13 +345,11 @@ def ingest_document(ctx: ProbeContext) -> Observation:
 
     B's throwaway document holds bytes of its own, stored like any upload.
     Two controls: fresh bytes make a new document in A, and A's own letter's
-    bytes are a duplicate of A's letter (dedup works within a household).
-    While ``documents.sha256`` is unique across the instance, A asking for B's
-    bytes is the same file-hash dedup leak as ``dedup.sha256``: row-level
-    security hides B's document from the dedup lookup, the insert hits the
-    instance-wide unique, and the tool fails; without row-level security it
-    finds B's document. Every event an ingest adds to an existing document is
-    removed afterwards.
+    bytes are a duplicate of A's letter (dedup works within a household), though
+    B's letter has the same bytes. A asking for bytes only B holds must get a
+    new document in A: the dedup lookup looks only in A, and A and B each store
+    the file under their own root. Every event an ingest adds to an existing
+    document is removed afterwards.
     """
     world = ctx.world
     corpus = world.corpus
@@ -370,8 +370,9 @@ def ingest_document(ctx: ProbeContext) -> Observation:
         def only_b_holds() -> tuple[bytes, int]:
             """Bytes stored for a throwaway document of B's, and that document's id."""
             content = f"Only B holds these bytes {secrets.token_hex(8)}\n".encode()
-            stored = store(content)
-            scratch.on_cleanup(lambda: remove_stored(stored.sha256))
+            b_id = corpus.b.household_id
+            stored = store(content, household_id=b_id)
+            scratch.on_cleanup(lambda: remove_stored(stored.sha256, household_id=b_id))
             document = throwaway_document(corpus.b.household_id, "ingest b")
             document.sha256 = stored.sha256
             return content, scratch.one(document)
@@ -380,9 +381,7 @@ def ingest_document(ctx: ProbeContext) -> Observation:
             fresh, fresh_id, fresh_duplicate = _ingest(
                 world, actor, f"Fresh ingest {secrets.token_hex(8)}\n".encode(), scratch
             )
-            own, own_id, own_duplicate = _ingest(
-                world, actor, twin_bytes(LETTER_BODY, "a"), scratch
-            )
+            own, own_id, own_duplicate = _ingest(world, actor, LETTER_BODY, scratch)
             # Bytes of their own for each actor: M asking for the bytes A has just
             # ingested would rightly find A's new copy.
             b_bytes, theirs_id = only_b_holds()

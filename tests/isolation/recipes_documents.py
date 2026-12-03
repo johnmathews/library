@@ -31,7 +31,6 @@ from tests.isolation.corpus import (
     Actor,
     HouseholdCorpus,
     TwinCorpus,
-    twin_bytes,
 )
 from tests.isolation.recipes import (
     UNKNOWN_ID,
@@ -397,8 +396,9 @@ def _upload(
 ) -> tuple[Reply, int | None]:
     """Upload ``content`` as ``actor``; the reply and the document id it names.
 
-    A new document is deleted, and its stored file removed, when ``scratch``
-    ends. A server error is a reply too: the test client would raise it.
+    A new document is deleted, and its stored file removed from its own
+    household's root, when ``scratch`` ends. A server error is a reply too: the
+    test client would raise it.
     """
     try:
         response = world.request(
@@ -410,10 +410,13 @@ def _upload(
     if response.status_code != 201:
         return reply, response.json().get("id") if response.status_code == 200 else None
     payload = response.json()
-    scratch.adopt(Document, int(payload["id"]))
+    document_id = int(payload["id"])
+    household_id = world.household_of("documents")(document_id)
+    assert household_id is not None, document_id
+    scratch.adopt(Document, document_id)
     sha256 = str(payload["sha256"])
-    scratch.on_cleanup(lambda: remove_stored(sha256))
-    return reply, int(payload["id"])
+    scratch.on_cleanup(lambda: remove_stored(sha256, household_id=household_id))
+    return reply, document_id
 
 
 @recipe("POST /api/documents", CROSS)
@@ -436,46 +439,55 @@ def document_upload(ctx: ProbeContext) -> Observation:
 
 @recipe("dedup.sha256", RecipeKind.COLLISION)
 def dedup_sha256(ctx: ProbeContext) -> Observation:
-    """B uploads A's exact bytes: B gets a new document of its own, and A's is untouched.
+    """B uploads bytes only A holds: B gets a new document of its own, and A's is untouched.
 
-    The control is the dedup itself, within one household: A uploading its
-    own letter's bytes is told it already has them. Each upload's event on an
-    existing document is removed afterwards. Isolated means B's upload is a
-    plain ``201`` with a new id in B, exactly as for bytes no household holds,
-    and A's letter gains nothing. Anything else tells B that another
-    household holds the file: A's id, a ``409``, or a server error.
+    A first uploads fresh bytes, then uploads them again: the second is a
+    duplicate of A's new document (the control: dedup works within a
+    household). Then B uploads the same bytes. Isolated means a plain ``201``
+    with a new id in B, exactly as for bytes no household holds, and A's
+    document gains nothing. Anything else tells B that another household
+    holds the file: A's id, a ``409``, or a server error.
+
+    Both households' letters have the same bytes. B uploading them again must
+    be a duplicate of B's own letter, never of A's.
     """
     world = ctx.world
     corpus = world.corpus
-    content = twin_bytes(LETTER_BODY, "a")
-    letter_id = corpus.a.letter_document_id
+    content = f"Dedup probe {secrets.token_hex(8)}\n".encode()
+    letters = [corpus.a.letter_document_id, corpus.b.letter_document_id]
     state = document_state(world)
     with throwaway(world) as scratch:
         scratch.on_cleanup(
             lambda: world.owner_execute(
-                "DELETE FROM ingestion_events WHERE document_id = %(id)s "
+                "DELETE FROM ingestion_events WHERE document_id = ANY(%(ids)s) "
                 "AND event = 'duplicate_upload'",
-                {"id": letter_id},
+                {"ids": letters},
             )
         )
+        first, ours = _upload(world, corpus.actor_a, content, scratch)
         own, own_id = _upload(world, corpus.actor_a, content, scratch)
-        control = own.status == 200 and own_id == letter_id
-        before = state(letter_id)
+        control = first.status == 201 and own.status == 200 and ours is not None and own_id == ours
+        before = (state(ours), state(corpus.a.letter_document_id))
         reply, new_id = _upload(world, corpus.actor_b, content, scratch)
-        after = state(letter_id)
+        letter, letter_id = _upload(world, corpus.actor_b, LETTER_BODY, scratch)
+        after = (state(ours), state(corpus.a.letter_document_id))
         landed = world.household_of("documents")(new_id) if new_id is not None else None
     isolated = (
         reply.status == 201
-        and new_id not in (None, letter_id)
+        and new_id not in (None, ours)
         and landed == corpus.b.household_id
+        and letter.status == 200
+        and letter_id == corpus.b.letter_document_id
         and before == after
     )
     return Observation(
         control=control,
         leak=not isolated,
-        detail=f"A re-uploading its letter -> {own.status} id {own_id} (letter {letter_id}); "
-        f"B uploading A's bytes -> {reply.status} {reply.body[:200]!r}, id {new_id} in "
-        f"household {landed}; A's letter {'unchanged' if before == after else 'CHANGED'}",
+        detail=f"A uploading fresh bytes -> {first.status} id {ours}, again -> {own.status} id "
+        f"{own_id}; B uploading those bytes -> {reply.status} {reply.body[:200]!r}, id "
+        f"{new_id} in household {landed}; B uploading the letter both hold -> "
+        f"{letter.status} id {letter_id} (B's letter {corpus.b.letter_document_id}); A's "
+        f"documents {'unchanged' if before == after else 'CHANGED'}",
     )
 
 

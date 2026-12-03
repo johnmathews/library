@@ -61,6 +61,7 @@ from library.models import (
     IngestionEvent,
     ReviewStatus,
 )
+from library.tenancy import household_context
 from tests.docx_fixtures import make_docx
 
 pytestmark = pytest.mark.integration
@@ -2173,6 +2174,64 @@ async def test_concurrent_same_content_ingest_returns_duplicate(
     duplicate_events = await events_for(session_factory, rows[0].id, "duplicate_upload")
     assert len(duplicate_events) == 1
     assert duplicate_events[0].detail["filename"] == name
+
+
+async def test_the_race_fallback_finds_the_winner_in_its_own_household(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    second_household: int,
+) -> None:
+    """The dedup race in household 1 while another household holds the same bytes.
+
+    This session is the owner's, so row-level security hides nothing: only
+    ingest's own household filter keeps the other household's row out. Its
+    pre-check must miss it (or the loser would be told it is the other
+    household's document), and so must the fallback after the unique
+    violation (or it would find two rows and raise).
+    """
+    content = make_pdf()
+    sha256 = hashlib.sha256(content).hexdigest()
+    name = f"race-two-{uuid.uuid4().hex[:8]}.pdf"
+    async with session_factory() as other:
+        with household_context(second_household):
+            theirs = await ingest_file(
+                other, content=content, filename=name, source=DocumentSource.EMAIL
+            )
+    assert theirs.duplicate is False
+
+    async with session_factory() as session:
+        real_flush = session.flush
+        raced = False
+
+        async def racing_flush(*args: object, **kwargs: object) -> None:
+            nonlocal raced
+            if not raced:
+                raced = True
+                async with session_factory() as rival:
+                    await ingest_file(
+                        rival, content=content, filename=name, source=DocumentSource.EMAIL
+                    )
+            await real_flush(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(session, "flush", racing_flush)
+        result = await ingest_file(
+            session, content=content, filename=name, source=DocumentSource.EMAIL
+        )
+
+    assert raced, "the pre-check found the other household's document"
+    assert result.duplicate is True
+    assert result.document.household_id == 1
+    assert result.document.id != theirs.document.id
+    async with session_factory() as check:
+        rows = (
+            await check.execute(
+                select(Document.household_id, Document.id).where(Document.sha256 == sha256)
+            )
+        ).all()
+    assert sorted(household for household, _ in rows) == sorted([1, second_household])
+    assert await events_for(session_factory, theirs.document.id, "duplicate_upload") == []
 
 
 def test_poller_disabled_when_host_unset() -> None:

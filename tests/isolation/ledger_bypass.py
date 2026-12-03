@@ -149,7 +149,7 @@ UNSCOPED: frozenset[str] = ledger.UNSCOPED | RLS_ONLY
 INITIAL_SNAPSHOT: frozenset[str] = ledger.INITIAL_SNAPSHOT
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 117
+LEDGER_BASELINE: int = 115
 
 #: Ledgered ids with no probe yet; recipes serve both passes.
 RECIPES_PENDING: frozenset[str] = ledger.RECIPES_PENDING

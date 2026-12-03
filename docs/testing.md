@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the isolation sweep of the MCP tools, the live event stream and the work the worker does: matching, purge, email routing and held-mail dedup. Every ledgered surface now has a probe; the ledger holds 20 and `RLS_ONLY` 97). Earlier the same day: the sweep of the taxonomy, money, settings and admin routes, the sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's twin-pending bullet, §1.4 and §1.5. Read `tests/isolation/` (`recipes_mcp.py`, `recipes_events.py`, `recipes_pipeline.py`, both ledgers and the new test modules) and the code they probe (`mcp_server.py`, `events_broker.py`, `api/events.py`, `email_ingest.py`, `extraction/apply.py`, the purge job and route); ran `pytest tests/isolation` in both passes and the full backend suite; saw the MCP probes go red with row-level security disabled on `documents` and with a token's household forced to B, the tool-list check go red both ways, the stream, matching and routing probes go red once taken off the ledger, and the purge and held-mail probes go red once their twin-pending entries were removed. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2, §1.4, §1.5: the twin corpus shares file bytes, the letter's paperless id and the held email's Message-ID between A and B; `TWIN_PENDING` holds only taxonomy names; `dedup.sha256` and `mcp.ingest_document` left both ledgers, which hold 18 and 115, `RLS_ONLY` still 97; the purge, paperless-id and held-mail probes assert the isolated outcome). Earlier the same day: the isolation sweep of the MCP tools, the live event stream and the work the worker does, the sweep of the taxonomy, money, settings and admin routes, the sweep of the documents, notes, comments, held-mail, jobs, Ask and saved-views routes, row-level security in the suite, the backend suite's household rules, and the household isolation harness. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's twin corpus and twin-pending bullets, the ledger counts and the purge, paperless-id and held-mail paragraphs. Read `tests/isolation/` (`corpus.py`, both ledgers, `recipes_documents.py`, `recipes_mcp.py`, `recipes_pipeline.py`, `test_collisions.py`, `test_pipeline_isolation.py`); ran `pytest tests/isolation` in both passes and the full backend suite; saw `dedup.sha256`, `storage.purge`, `test_paperless_id` and `test_held_mail_dedup` go red with the household filter of ingest, `storage.remove`, the importer and the held-mail check each taken out in turn. The rest carries its earlier verifications forward.
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -75,7 +75,8 @@ fixtures are package-scoped). The per-test truncation never touches it.
   route, or of creating a project or matter, holds it for its actors while it
   runs (`recipes.elevated`), and clears it after.
 - **The twin corpus** (`corpus.py`). B mirrors A row for row: the same sender,
-  recipient, tag and kind names, the same file, the same money pair (amount,
+  recipient, tag and kind names, the same file bytes (so the same `sha256`,
+  stored once under each household's root), the same money pair (amount,
   date and reference on a payment due and a payment made), and its own marker
   token in every title, OCR text, comment and note. A probe that confuses the
   households finds the other's marker. Each household also holds a
@@ -92,13 +93,14 @@ fixtures are package-scoped). The per-test truncation never touches it.
   probe as M can tell "M's own row" from "M's row in the household M is not
   working in".
 - **Twin pending.** Sender and recipient names, tag, kind, project and matter
-  slugs, facet keys, chart names, file hashes and paperless ids are still
-  unique across the whole instance, and so is an open hold's email
-  Message-ID, so B cannot hold A's exact values yet.
-  `TWIN_PENDING` in `corpus.py` lists each such field once; B gets A's value
-  with a suffix until the entry is deleted, after the instance-wide uniques
-  are dropped. No corpus row holds a paperless id: its entry only switches
-  `test_collisions.py`'s probe of it.
+  slugs, facet keys and chart names are still unique across the whole
+  instance, so B cannot hold A's exact values yet. `TWIN_PENDING` in
+  `corpus.py` lists each such field once; B gets A's value with a suffix
+  until the entry is deleted, after the instance-wide uniques are dropped.
+  File hashes, paperless ids and an open hold's Message-ID have left it:
+  migration 0050 dropped their instance-wide uniques, so B's letter has A's
+  exact bytes, and the paperless-id and held-mail probes use A's exact
+  values.
 - **The app** (`isolation_world`) is `create_app()` bound to the isolation
   database as the pass's role (§1.5), without the built frontend.
 
@@ -142,10 +144,11 @@ and, as probes were written for them, 36 routes of the documents, notes,
 comments, held-mail, Ask and saved-views routers, 51 of the taxonomy,
 projects, matters, facets, payments, spending, settings and admin routers,
 and 16 of the 17 MCP tools. The storage purge left too: its probe passes in
-both passes (below). It holds 20, and every one has a probe
-(`RECIPES_PENDING` is 0).
+both passes (below). File-hash dedup and the MCP `ingest_document` tool left
+once dedup and storage became per household. It holds 18, and every one has a
+probe (`RECIPES_PENDING` is 0).
 
-All 20 still leak under row-level security:
+All 18 still leak under row-level security:
 
 - `GET /api/jobs` reads Procrastinate's tables with raw SQL and no household
   filter. Another household's jobs show (task, status, document id; the
@@ -153,9 +156,6 @@ All 20 still leak under row-level security:
   `?document_id=` returns another household's job history where an unknown
   document returns `[]`.
 - `GET /api/jobs/task-names` lists every household's task names.
-- `dedup.sha256`: `documents.sha256` is still unique across the instance, so
-  B uploading bytes A holds gets a `500` (a unique violation) where any other
-  upload gets a `201`. That tells B the file exists elsewhere.
 - Every route that files a row under a name or slug still unique across the
   instance, for the same reason. B naming a value only A holds is told it
   exists:
@@ -174,9 +174,6 @@ All 20 still leak under row-level security:
 
   With the instance-wide unique dropped, each of these probes passes: the
   per-household uniques beside them are all the app needs.
-- `mcp.ingest_document`, for the same reason as `dedup.sha256`: A ingesting
-  bytes only B holds makes the tool fail, where fresh bytes make a new
-  document. With the unique dropped it passes.
 - `GET /api/events` and `sse`: the broker hands every payload to every open
   stream, so A's stream, M's and B's each receive the other households'
   document events (id, status and title).
@@ -264,16 +261,15 @@ routing). Their shapes:
   and the broker must hold none of them.
 - **Pipeline probes** call the worker's functions as the worker does. User
   and recipient matching run in A's household with B's names and addresses.
-  The purge removes B's document through the route and through the daily job
-  and must keep A's original and derived files (they can only share bytes
-  once the file hash leaves `TWIN_PENDING`; until then the probe passes).
+  The purge removes B's document, which holds the same bytes as one of A's,
+  through the route and through the daily job, and must keep A's original
+  and derived files.
   Email routing polls a fake mailbox holding a message to A's plus-address
   with a `From:` of B's, and the reverse.
 - **Held-mail dedup.** `test_held_mail_dedup` polls into B a message whose
-  Message-ID A already holds for review, and pins that only A's copy is
-  kept: the poll's duplicate check reads every household's holds, behind the
-  instance-wide unique on an open hold's Message-ID. It turns into a check
-  that both copies are kept once that entry leaves `TWIN_PENDING`.
+  Message-ID A already holds for review, and checks that B holds its own
+  copy and A's is kept: the poll's duplicate check looks only in the
+  household the message is filed into.
 
 Each module asserts the control first, then:
 
@@ -292,7 +288,8 @@ operator's user list, which shows every household's accounts: no route reads
 `household_memberships.role` yet. A `SELF` settings write (backed by
 `users.preferences`) must change the writer's row alone.
 `test_collisions.py` also probes `documents.paperless_id`, which only the
-importer writes, the way the importer does it, in B's household.
+importer writes, the way the importer does it, in B's household: B imports
+the paperless id A holds, as it would one no household holds.
 
 Payment pairing and a job's household were never ledgered: their probes
 passed from the start. Two documents paired into one payment stay one
@@ -366,12 +363,16 @@ spend-lines and admin currency route `ledger.py` does not hold, and the
 recent email skips. It also holds 15 MCP tools: every tool but `create_note`
 and `ingest_document` reads through a session with no household predicate of
 its own. The Ask and saved-views routes filter by user but not by
-household, so only M's probes see them leak. This ledger holds 117: the 20
-of `ledger.py` and the 97. Five surfaces probed are isolated by the app
+household, so only M's probes see them leak. This ledger holds 115: the 18
+of `ledger.py` and the 97. Seven surfaces probed are isolated by the app
 itself and are in neither ledger: `POST /api/documents`, `POST /api/notes`
-and the `create_note` tool stamp the caller's household on the new row, and
+and the `create_note` tool stamp the caller's household on the new row;
+file-hash dedup (`dedup.sha256`) and the `ingest_document` tool look for a
+duplicate only in the caller's household; and
 `GET /api/settings/email-triage` and `GET /api/settings/llm-backends` read
-instance-wide configuration that holds no household's rows.
+instance-wide configuration that holds no household's rows. The storage
+purge is in neither ledger either: each household's files are under its own
+root.
 
 In this pass a write on another household's document often fails with a
 `500` instead of succeeding: the composite household keys refuse the child

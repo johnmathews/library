@@ -31,6 +31,7 @@ from library.notifications import dispatch_loaded_document_notification
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.schemas import NotificationEvent
 from library.storage import derived_dir, store
+from library.tenancy import household_id_default
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +148,7 @@ async def _duplicate_result(
     """
     session.add(
         IngestionEvent(
+            household_id=existing.household_id,
             document_id=existing.id,
             event="duplicate_upload",
             detail={
@@ -171,6 +173,15 @@ async def _duplicate_result(
         document_url_base=get_settings().public_base_url,
     )
     return IngestResult(existing, duplicate=True)
+
+
+async def _same_content(session: AsyncSession, household_id: int, sha256: str) -> Document | None:
+    """The document of ``household_id`` with these bytes, deleted or not; never another's."""
+    return (
+        await session.execute(
+            select(Document).where(Document.household_id == household_id, Document.sha256 == sha256)
+        )
+    ).scalar_one_or_none()
 
 
 async def ingest_file(
@@ -230,10 +241,14 @@ async def ingest_file(
                 pdf_unlocked = True
 
     sha256 = hashlib.sha256(content).hexdigest()
+    # The household the document is filed into. Dedup looks only there, and
+    # the file is stored under its root: the same bytes in another household
+    # are another document, and saying otherwise would tell this household
+    # what another holds. Explicit rather than left to row-level security:
+    # the email poll runs on the system role, which sees every household.
+    household_id = household_id_default()
 
-    existing = (
-        await session.execute(select(Document).where(Document.sha256 == sha256))
-    ).scalar_one_or_none()
+    existing = await _same_content(session, household_id, sha256)
     if existing is not None:
         if existing.deleted_at is not None:
             raise DeletedDuplicateError(existing)
@@ -245,13 +260,13 @@ async def ingest_file(
             extra_event_detail=extra_event_detail,
         )
 
-    stored = store(content)
+    stored = store(content, household_id=household_id)
 
     # HEIC originals stay the source of truth; the JPEG conversion becomes a
     # derived artifact used by downstream steps.
     if detected in HEIC_MIME_TYPES:
         normalized = normalize_image(content, detected)
-        converted_path = derived_dir(sha256) / CONVERTED_JPEG_NAME
+        converted_path = derived_dir(sha256, household_id=household_id) / CONVERTED_JPEG_NAME
         converted_path.write_bytes(normalized.content)
 
     # The .docx original stays the source of truth (downloadable, re-convertible);
@@ -277,10 +292,13 @@ async def ingest_file(
                 exc_info=True,
             )
         else:
-            converted_path = derived_dir(sha256) / CONVERTED_MARKDOWN_NAME
+            converted_path = (
+                derived_dir(sha256, household_id=household_id) / CONVERTED_MARKDOWN_NAME
+            )
             converted_path.write_text(markdown, encoding="utf-8")
 
     document = Document(
+        household_id=household_id,
         sha256=sha256,
         mime_type=detected,
         source=source,
@@ -313,6 +331,7 @@ async def ingest_file(
         await session.flush()
         session.add(
             IngestionEvent(
+                household_id=household_id,
                 document_id=document.id,
                 event="received",
                 detail={
@@ -329,14 +348,13 @@ async def ingest_file(
         # so a job deferred first could be picked up before the row is visible.
         await session.commit()
     except IntegrityError:
-        # Two ingests raced the same content past the pre-insert check (sha256
-        # is unique). The stored file is content-addressed, so the winner's
-        # bytes are identical — recover by re-reading the winning row and
-        # reporting a normal duplicate instead of an error.
+        # Two ingests raced the same content into one household past the
+        # pre-insert check (sha256 is unique per household). The stored file
+        # is content-addressed, so the winner's bytes are identical — recover
+        # by re-reading the winning row, in this household only, and reporting
+        # a normal duplicate instead of an error.
         await session.rollback()
-        existing = (
-            await session.execute(select(Document).where(Document.sha256 == sha256))
-        ).scalar_one_or_none()
+        existing = await _same_content(session, household_id, sha256)
         if existing is None:
             raise  # not the dedup race — propagate the original failure
         if existing.deleted_at is not None:

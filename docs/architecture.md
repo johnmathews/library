@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.5.3: row-level security on every household table, the views that read as the caller, who it does not filter, the startup role check, and what it costs). Earlier the same day, §1.5.2: the CLI, MCP tool calls, the consume folder and the email poll each work in a household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.5.3. Read migration `0049_row_level_security.py`, `check_database_roles` in `db.py` and the household listener in `tenancy.py`; ran `tests/test_rls.py` (each test seen red with 0049 moved aside, or named a guard that passed before and after), both isolation passes and the full backend suite; timed the cost figures with `EXPLAIN (ANALYZE, BUFFERS)` as `library_app` on 4,000 documents at 0048 and at 0049. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (new §1.3.2: files are stored under one root per household, and dedup by file hash, paperless id and held Message-ID looks only in the household; the legacy layout and `storage adopt-legacy`; the instance-wide uniques 0050 dropped). Earlier the same day, new §1.5.3: row-level security on every household table. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2's first step, §1.3.2, the uniques paragraph and the CLI bullet. Read `storage.py`, `ingest_file` in `ingest.py`, `_persist_held_email` in `email_ingest.py`, `_existing_by_paperless_id` in `importer/runner.py`, the purge job and route, and migration `0050_household_dedup_keys.py`; ran `tests/test_storage.py`, `tests/test_cli_storage.py`, `tests/test_tenancy_schema.py`, both isolation passes and the full backend suite. The covered `tenancy.py` and `auth/deps.py` are unchanged. The rest carries its earlier verifications forward.
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -34,7 +34,7 @@ one shared data volume. `migrate` runs as the database owner; `api` and
                 └────────────────────────────────────────┘ │ + job queue   │
                             │                              └──────────────┘
                             ▼
-                /data: content-addressed originals + derived artifacts
+                /data/households/<h>: each household's originals + derived artifacts
 ```
 
 - **api** — FastAPI app. Serves the REST API under `/api`, the MCP server
@@ -71,9 +71,11 @@ row: `received → ocr → extract → markdown → embed → indexed` (or `fail
 at any stage, with the reason in `ingestion_events`).
 
 1. **Ingest** (any channel: web upload, consume folder, email, REST, MCP).
-   The file is hashed (SHA-256) and stored content-addressed under
-   `/data/originals/ab/cd/<sha256>`; duplicate content is detected by hash
-   and not re-ingested. HEIC is converted to JPEG (original kept).
+   The file is hashed (SHA-256) and stored content-addressed under its
+   household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
+   Duplicate content is detected by hash within the household and not
+   re-ingested; another household holding the same bytes gets a document and a
+   file of its own (§1.3.2). HEIC is converted to JPEG (original kept).
 2. **OCR** — routed by input type:
    - Born-digital `text/plain`/`text/markdown` → passthrough read, no OCR
      (the file content becomes the text layer directly).
@@ -335,9 +337,11 @@ row the ORM writes for a document's tags, projects or matters gets its
 Names are unique per household (also migration 0047): sender and recipient
 names, the tag, kind, project and matter slugs, facet keys, chart names, a
 document's `sha256` and `paperless_id`, and the one open held email per
-Message-ID. The older single-column references and the instance-wide uniques
-are still in place alongside them, so for now each of those names is still
-unique across the whole instance.
+Message-ID. Migration 0050 dropped the instance-wide uniques on the last three,
+so two households can hold the same file, the same paperless id and the same
+open Message-ID (§1.3.2). The older single-column references and the other
+instance-wide uniques are still in place alongside the per-household ones, so
+for now each of those names is still unique across the whole instance.
 
 `sessions.active_household_id`, `api_tokens.household_id` and
 `oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows.
@@ -356,6 +360,41 @@ paths sets a household.
 Nothing filters by `household_id` yet. Each API request knows its household,
 but no query uses it, so the live behaviour is still the one §1.5.1
 describes.
+
+### 1.3.2 Files and duplicates per household
+
+Each household has a storage root of its own, `{data_dir}/households/<h>/`,
+with the same two trees the store has always had:
+
+```
+{data_dir}/households/<h>/originals/<sha[0:2]>/<sha[2:4]>/<sha256>
+{data_dir}/households/<h>/derived/<sha[0:2]>/<sha[2:4]>/<sha256>/<artifact>
+```
+
+Every function in `library.storage` takes a required `household_id`, and every
+caller passes the household of the row it works on: the document's, or, at
+ingest, the household the new row is written in. So the same bytes uploaded in
+two households are two files, and deleting one never touches the other. The
+alternative, one shared tree with a count of the documents using each file,
+was rejected: one missed decrement deletes another household's file, and
+erasing a household could not be a directory removal.
+
+Duplicates are detected per household. Ingest looks for a document with the
+same `sha256` in the household it is filing into, and so does its fallback
+when two ingests race. The paperless importer's "already imported?" lookup is
+scoped the same way, and so is the email poll's "is this message already held
+for review?" check. B uploading a file A holds gets a new document, exactly as
+for a file no household holds: A's document gets no event and A's uploader no
+notification.
+
+**The legacy layout.** Before households had roots, files lived at
+`{data_dir}/originals/...` and `{data_dir}/derived/...`. Those files are
+household 1's. Until they are moved, reads for household 1 fall back to the
+legacy path when the new one has no file, per file, and `remove` deletes both
+copies. Writes always go to the new path. `library storage adopt-legacy`
+moves the legacy files into household 1's root
+([deployment.md §1.7.4](deployment.md)); once its `--check` passes on the
+host, the fallback can go.
 
 ## 1.4 Interfaces
 
@@ -522,7 +561,9 @@ periodic tasks work across households on system sessions. Both are in
   `label-archive`, `recipients`, `eval-disclosure` and `eval-recall`. An id
   that is not a household stops it before it does anything. The two eval
   commands roll everything back, and their savepoints get the household
-  too, through the `after_begin` listener.
+  too, through the `after_begin` listener. `storage adopt-legacy` is an
+  operator command that opens no database connection at all: it only moves
+  files (§1.3.2).
 - **MCP.** A middleware next to the metrics one picks each tool call's
   household and runs the call inside `household_context(h)`; every session a
   tool opens is bound to it ([mcp.md §1.4](mcp.md)).
@@ -634,6 +675,7 @@ top-level modules.
 | `src/library/search.py` | Shared document queries: the filter conditions, full-text search and ordering behind the REST list and MCP `search_documents` (`build_document_query`), and the hybrid vector + full-text retrieval with its coverage counts behind Ask's and MCP's `semantic_search` (`hybrid_search`). |
 | `src/library/consume.py` | Consume-folder watcher: ingest files dropped into a watched directory. |
 | `src/library/ingest.py` | Ingestion service: bytes in, `Document` row + queued job out. |
+| `src/library/storage.py` | Content-addressed file storage, one root per household under `households/<h>/`: every function takes the document's `household_id`; household 1 reads fall back to the legacy layout, and `adopt_legacy` moves it into household 1's root (§1.3.2). |
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |
 | `src/library/document_reads.py` | The one document-read path: a document's pages and comments (`load_pages`, `load_comments`), its readable text (`document_text`: page markdown, paged and capped, else OCR text), and the list-row fields (`list_item_fields`), shared by the REST list/detail/markdown routes, Ask's and MCP's `get_document`, MCP's `search_documents`, the comments list route, the embed stage, and the document link in notifications (`document_web_url`). |
 | `src/library/config.py` | Settings, loaded from the environment with the `LIBRARY_` prefix. |

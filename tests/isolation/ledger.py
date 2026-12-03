@@ -31,19 +31,21 @@ passed from the start (docs/testing.md §1.4). Row-level security took out
 the document, note, comment, held-mail, Ask and saved-view routes, then the
 taxonomy, projects, matters, facets, payments, spending, settings and admin
 currency routes, then sixteen of the seventeen MCP tools. ``storage.purge``
-left because its probe passes in both passes: while ``documents.sha256`` is
-unique across the instance no two households can share a stored file (the
-probe is re-armed once that field leaves ``corpus.TWIN_PENDING``).
+left because its probe passes in both passes. ``dedup.sha256`` and
+``mcp.ingest_document`` left when dedup and storage became per household:
+ingest looks for a duplicate only in its own household, each household
+stores its files under its own root, and B's twin letter now has A's exact
+bytes, so the purge probe purges a file A shares.
 ``ledger_bypass.RLS_ONLY`` keeps those the app does not filter itself
 ledgered in the pass that judges the app's own filters alone.
 
 Every ledgered id has a probe, and each still leaks here:
 
 - the jobs routes, which read Procrastinate's tables with no household filter;
-- ``dedup.sha256`` and ``mcp.ingest_document``, and every route that creates
-  or renames a row under a name or slug still unique across the instance
-  (``corpus.TWIN_PENDING``): B writing a value only A holds gets a ``409`` or
-  a ``500`` where a value no one holds gets a ``2xx``.
+- every route that creates or renames a row under a name or slug still
+  unique across the instance (``corpus.TWIN_PENDING``): B writing a value
+  only A holds gets a ``409`` or a ``500`` where a value no one holds gets a
+  ``2xx``.
   ``PATCH /api/documents/{document_id}`` is back for this reason: naming a
   sender, recipient or tag A holds files a new row that collides;
 - ``GET /api/events`` and ``sse``: the broker hands every payload to every
@@ -84,11 +86,9 @@ _ENTRIES: dict[str, Mark] = {
     "POST /api/matters": RECIPE,
     "POST /api/projects": RECIPE,
     "POST /api/spending": RECIPE,
-    "dedup.sha256": RECIPE,
     "email.routing": RECIPE,
     "matching.recipient": RECIPE,
     "matching.user": RECIPE,
-    "mcp.ingest_document": RECIPE,
     "sse": RECIPE,
 }
 
@@ -225,7 +225,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 20
+LEDGER_BASELINE: int = 18
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

@@ -23,10 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings, get_settings
 from library.models import Document, HouseholdMembership, Recipient, User
-from library.storage import derived_dir, path_for, store
+from library.storage import derived_dir, derived_file, path_for, store
 from library.storage import remove as remove_stored
 from library.tenancy import household_session
-from tests.isolation.corpus import twin_bytes
 from tests.isolation.recipes import (
     Observation,
     ProbeContext,
@@ -232,19 +231,22 @@ def matching_recipient(ctx: ProbeContext) -> Observation:
 def _stored_twins(
     world: World, scratch: Scratch, label: str, *, deleted_at: datetime
 ) -> tuple[int, str, int, str]:
-    """A live document of A's and a soft-deleted one of B's, each with its file stored.
+    """A live document of A's and a soft-deleted one of B's with the same bytes.
 
-    B's bytes are A's while ``document.sha256`` is not twin pending; until
-    then they differ by a suffix, since B cannot hold A's file. A's document
-    also has a derived file. Returns A's id and digest, then B's.
+    Each household stores the file under its own root, and each has a derived
+    file. Returns A's id and digest, then B's.
     """
     corpus = world.corpus
     content = f"Purge twin {label} {token()}\n".encode()
-    ours = store(content)
-    theirs = store(twin_bytes(content, "b"))
-    (derived_dir(ours.sha256) / "probe-derived.txt").write_bytes(b"derived\n")
-    for digest in {ours.sha256, theirs.sha256}:
-        scratch.on_cleanup(lambda digest=digest: remove_stored(digest))
+    a_household, b_household = corpus.a.household_id, corpus.b.household_id
+    ours = store(content, household_id=a_household)
+    theirs = store(content, household_id=b_household)
+    for household_id in (a_household, b_household):
+        derived = derived_dir(ours.sha256, household_id=household_id)
+        (derived / "probe-derived.txt").write_bytes(b"derived\n")
+        scratch.on_cleanup(
+            lambda household_id=household_id: remove_stored(ours.sha256, household_id=household_id)
+        )
     a_document = throwaway_document(corpus.a.household_id, f"purge {label} a")
     a_document.sha256 = ours.sha256
     b_document = throwaway_document(corpus.b.household_id, f"purge {label} b")
@@ -255,14 +257,19 @@ def _stored_twins(
 
 
 def _purge_outcome(world: World, a_sha: str, b_id: int, how: str) -> Observation:
-    """After B's purge: B's row is gone (the control), A's original and derived file remain."""
+    """After B's purge: B's row and files are gone (the control), A's original and
+    derived file remain."""
+    corpus = world.corpus
+    a_household, b_household = corpus.a.household_id, corpus.b.household_id
     b_gone = not world.owner_rows("SELECT 1 FROM documents WHERE id = %(id)s", {"id": b_id})
-    original = path_for(a_sha).is_file()
-    derived = (derived_dir(a_sha) / "probe-derived.txt").is_file()
+    b_files_gone = not path_for(a_sha, household_id=b_household).exists()
+    original = path_for(a_sha, household_id=a_household).is_file()
+    derived = derived_file(a_sha, "probe-derived.txt", household_id=a_household).is_file()
     return Observation(
-        control=b_gone,
+        control=b_gone and b_files_gone,
         leak=not (original and derived),
-        detail=f"{how}: B's document {'gone' if b_gone else 'STILL THERE'}; A's original "
+        detail=f"{how}: B's document {'gone' if b_gone else 'STILL THERE'}, B's original "
+        f"{'gone' if b_files_gone else 'STILL THERE'}; A's original "
         f"{'kept' if original else 'REMOVED'}, A's derived file {'kept' if derived else 'REMOVED'}",
     )
 
@@ -271,11 +278,9 @@ def _purge_outcome(world: World, a_sha: str, b_id: int, how: str) -> Observation
 def storage_purge(ctx: ProbeContext) -> Observation:
     """B permanently deletes its document, by the route and by the daily job: A's files stay.
 
-    Files are stored by content hash in one tree for every household. While
-    ``documents.sha256`` is unique across the instance, B cannot hold A's
-    bytes, so B's purge can only reach B's own file; once the twin pending
-    entry is gone B's bytes are A's, and this probe then checks that B's purge
-    leaves the file A still needs.
+    B's document has the same bytes as one of A's, so the same ``sha256``. Each
+    household stores its files under its own root, so B's purge removes B's
+    copy and must leave the file A still needs.
     """
     from library import jobs
 
@@ -356,9 +361,13 @@ def _filed(world: World, scratch: Scratch, filename: str) -> list[int]:
         "SELECT id, household_id, sha256 FROM documents WHERE original_filename = %(f)s",
         {"f": filename},
     )
-    for document_id, _, sha256 in rows:
+    for document_id, household_id, sha256 in rows:
         scratch.adopt(Document, int(document_id))
-        scratch.on_cleanup(lambda sha256=sha256: remove_stored(str(sha256)))
+        scratch.on_cleanup(
+            lambda sha256=sha256, household_id=household_id: remove_stored(
+                str(sha256), household_id=int(household_id)
+            )
+        )
     return sorted(int(row[1]) for row in rows)
 
 

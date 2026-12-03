@@ -23,7 +23,6 @@ Judged against the active pass's ledger (``verdicts.py``).
 
 import pytest
 
-from tests.isolation.corpus import TWIN_PENDING
 from tests.isolation.passes import active_pass
 from tests.isolation.recipes import ProbeContext, RecipeKind
 from tests.isolation.recipes_pipeline import held_twice
@@ -48,23 +47,16 @@ def test_isolated(surface: str, probe: ProbeContext) -> None:
 def test_held_mail_dedup(probe: ProbeContext) -> None:
     """A message held in A, then polled in B: held in both, as a message no one holds is.
 
-    While held mail is deduplicated by Message-ID across the instance it is
-    not. The poll runs on the system role, so its "already held?" check finds
-    A's open row and B's message is filed as held with no row of B's: B never
-    sees it, and A's held row is the only one. An instance-wide unique index
-    on open holds' Message-IDs stands behind that check. The test pins the
-    leak while the field is twin pending, and asserts the isolated answer
-    once ``held_email.message_id`` leaves ``corpus.TWIN_PENDING``.
+    The poll runs on the system role, which sees every household's holds, so
+    its "already held?" check must look only in the household the message is
+    filed into. Were it instance-wide, it would find A's open row and file B's
+    message as held with no row of B's: B would never see it.
     """
     world = probe.world
     corpus = world.corpus
     holders, summary = held_twice(world)
     a, b = corpus.a.household_id, corpus.b.household_id
     assert holders["fresh"] == [b], f"the control failed: {holders}; poll: {summary}"
-    leaks = holders["held by A"] != [a, b]
-    if "held_email.message_id" in TWIN_PENDING:
-        assert leaks, (
-            f"no longer leaks: {holders}. Take held_email.message_id off corpus.TWIN_PENDING."
-        )
-    else:
-        assert not leaks, f"B's copy of a message A holds: {holders}; poll: {summary}"
+    assert holders["held by A"] == [a, b], (
+        f"B's copy of a message A holds: {holders}; poll: {summary}"
+    )

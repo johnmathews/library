@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.9.5: the household a request works in, the `X-Library-Household` header, and the `403` and `409` a user without a household gets). Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.9.5. Read `tenancy.py`, `current_user` in `auth/deps.py` and the router assembly in `app.py`, and ran `tests/test_tenancy_context.py`, each test seen red first. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1 (`api/auth.py`, `auth/service.py`, `auth/ratelimit.py`, `auth/password_policy.py`, and their tests). The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (Restore and Permanent delete: the stored files are the document's household's, and a permanent delete removes only that household's copy). Earlier the same day, §1.9.5: the household a request works in, the `X-Library-Household` header, and the `403` and `409` a user without a household gets. Earlier, 2026-12-02, §1.9 and §1.9.1: the password policy, the known-device login lockout, the 90-day absolute session lifetime, and the proxy check on the client-IP header.
+**Last verified:** 2026-12-03 — method: partial, scoped to the Restore and Permanent delete paragraphs. Read `purge_document` and the file routes in `api/documents.py`; ran `tests/test_documents_api.py` and the `storage.purge` isolation probe in both passes, seen red with the route removing every household's copy. Earlier the same day: partial, scoped to §1.9.5. Earlier, 2026-12-02: partial, scoped to §1.9 and §1.9.1. The rest carries its earlier verifications forward.
 **Covers:** src/library/api/auth.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -407,16 +407,19 @@ carries `retention_days`, the configured window. This is the one endpoint that
 **Restore — `POST /api/documents/{id}/restore`.** Clears `deleted_at`, records a
 `restored` event, and returns the document detail. `404` unless the document
 exists and is *currently* soft-deleted (restoring a live document is an error).
-Restore never collides with a re-upload, because `sha256` is unique and uploads
-of soft-deleted content are refused with `409`.
+Restore never collides with a re-upload, because `sha256` is unique within a
+household and uploads of content the household holds soft-deleted are refused
+with `409`.
 
 **Permanent delete — `DELETE /api/documents/{id}/permanent`.** Hard-deletes a
 document that is already in the trash on demand — the manual equivalent of the
 daily purge, for emptying Recently Deleted without waiting out the retention
 window. Removes the row (chunks, comments, pages, events, note versions, and
 tag/project links cascade), commits, then unlinks the on-disk original and
-derived artifacts (row committed gone *before* files are unlinked, so a failed
-unlink leaves at worst a reclaimable orphan file). Returns `204`. `404` unless the
+derived artifacts under the document's own household's root, so another
+household holding the same bytes keeps its copy (row committed gone *before*
+files are unlinked, so a failed unlink leaves at worst a reclaimable orphan
+file). Returns `204`. `404` unless the
 document exists and is *currently* soft-deleted — you must soft-delete first, so
 this can never one-step nuke a live document (the same guard as restore).
 

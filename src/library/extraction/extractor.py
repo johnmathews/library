@@ -21,7 +21,7 @@ from library.config import Settings
 from library.extraction.pricing import MODEL_PRICING_USD_PER_MTOK
 from library.extraction.schema import KIND_SLUGS, ExtractedMetadata
 from library.models import Document
-from library.storage import derived_dir, path_for
+from library.storage import derived_file, path_for
 
 logger = logging.getLogger(__name__)
 
@@ -267,16 +267,16 @@ def build_user_content(
 
     mime = document.mime_type
     if mime == "application/pdf":
-        path = path_for(document.sha256)
+        path = path_for(document.sha256, household_id=document.household_id)
         media_type = "application/pdf"
         block_type = "document"
     elif mime in _IMAGE_MEDIA_TYPES:
-        path = path_for(document.sha256)
+        path = path_for(document.sha256, household_id=document.household_id)
         media_type = mime
         block_type = "image"
     elif mime in ("image/heic", "image/heif"):
         # Claude does not accept HEIC; the ingest step wrote a JPEG conversion.
-        path = derived_dir(document.sha256) / "converted.jpg"
+        path = derived_file(document.sha256, "converted.jpg", household_id=document.household_id)
         media_type = "image/jpeg"
         block_type = "image"
     else:

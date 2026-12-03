@@ -59,7 +59,7 @@ def _foreign_markers(world: World) -> list[str]:
 
 
 def _held(household_id: int, marker: str, label: str, owner_id: int | None = None) -> HeldEmail:
-    """An open hold for one probe; its Message-ID is unique, as open holds' must be."""
+    """An open hold for one probe; its Message-ID is its own, so it meets no other hold."""
     token = secrets.token_hex(6)
     return HeldEmail(
         household_id=household_id,

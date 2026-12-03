@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
 **Status:** active. **Last updated:** 2026-12-03 (`eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier, 2026-11-07, §1.4: each turn records its backend, token split and model calls, migration 0043. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the `--household` sentences of "Measuring disclosure" and "Measuring recall", and the covered `src/library/cli.py` change: both commands run through `_run_rolled_back` on the app role in the household `--household` names, and its savepoints carry the household. Read `eval_disclosure`, `eval_recall` and `_run_rolled_back` in `cli.py`; ran `tests/test_entry_point_households.py` (the rolled-back test) and `tests/test_cli.py`. The rest carries its earlier verifications forward.
+**Last verified:** 2026-12-03 — method: partial, scoped to the covered `src/library/cli.py` change: the new `storage adopt-legacy` command and the household filter in `sweep-encrypted`, neither of which this doc describes; `eval_disclosure`, `eval_recall` and `_run_rolled_back` are unchanged. Read the diff of `cli.py`; ran `tests/test_cli.py` and `tests/test_cli_storage.py`. The rest carries its earlier verifications forward.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose

@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-03 (new §1.2.3: the periodic tasks run on system-role sessions with no household; the budget backfill queues each document's jobs with its household). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3. Re-derived the periodic tasks from `src/library/jobs.py` (`grep -n '@job_app.periodic'`): still exactly `sweep_stalled_jobs`, `backfill_budget_skipped`, `purge_deleted_documents` and `poll_email_inbox`; read each body for the session it opens; ran the periodic-task tests in `tests/test_job_households.py`, which read the role of each session, each seen red first. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-03 (§1.2.2: the purge removes the files under the row's household's root, which only that row references). Earlier the same day, new §1.2.3: the periodic tasks run on system-role sessions with no household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.2's purge paragraph. Read `purge_deleted_documents` in `jobs.py`; ran `tests/test_jobs_pipeline.py` and the `storage.purge` isolation probe in both passes, seen red with the job removing the wrong household's copy. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -94,8 +94,11 @@ that completes the soft-delete lifecycle: it hard-deletes documents whose
 `deleted_at` is older than `LIBRARY_DELETED_RETENTION_DAYS` (default 30),
 removing the row (chunks, comments, pages, events, note versions, and
 tag/project links cascade at the DB level) and unlinking the on-disk
-original and derived artifacts. File unlink is safe and unconditional because
-`documents.sha256` is unique — exactly one row references each stored file. The
+original and derived artifacts under the document's household's root. File
+unlink is safe and unconditional because each household has a storage root of
+its own and `documents.sha256` is unique within a household: exactly one row
+references each stored file, and another household holding the same bytes has
+its own copy under its own root. The
 task is gated by `LIBRARY_DELETED_PURGE_ENABLED` (default on): with it off,
 soft-deleted documents stay in the Recently-Deleted area indefinitely and remain
 restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
