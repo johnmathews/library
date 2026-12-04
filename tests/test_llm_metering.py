@@ -468,11 +468,17 @@ async def test_the_subscription_is_refused_over_the_cap_before_it_runs(
 # ------------------------------------------------------------------ the sweep
 
 
+@pytest.mark.parametrize(
+    "stale_age",
+    # Just past the TTL; and a day old, always on an earlier UTC day than now.
+    [metering.RESERVATION_TTL + timedelta(minutes=1), timedelta(hours=26)],
+    ids=["just-stale", "a-day-old"],
+)
 async def test_a_stale_reservation_is_swept_and_a_fresh_one_is_not(
-    api_database_url: str, cleanup_households: list[int]
+    api_database_url: str, cleanup_households: list[int], stale_age: timedelta
 ) -> None:
     household = await _household(api_database_url, cleanup_households, cap="1.00")
-    for age in (metering.RESERVATION_TTL + timedelta(minutes=1), timedelta(minutes=1)):
+    for age in (stale_age, timedelta(minutes=1)):
         await _owner(
             api_database_url,
             "INSERT INTO llm_spend (household_id, surface, model, backend, status, "
@@ -492,6 +498,15 @@ async def test_a_stale_reservation_is_swept_and_a_fresh_one_is_not(
         ("settled", "0.400000", True),
         ("reserved", "0", False),
     ]
+    # Both rows then count, whatever the clock: the totals below are per UTC
+    # day and month, and a row made 37 minutes or a day ago may sit on the
+    # other side of midnight. When a row was made is the sweep's business,
+    # tested above; whether a settled estimate counts is these totals'.
+    await _owner(
+        api_database_url,
+        "UPDATE llm_spend SET created_at = now() WHERE household_id = :h",
+        h=household,
+    )
     async with household_session(household) as session:
         assert await metering.month_to_date_usd(session, household) == pytest.approx(0.8)
         assert await metering.instance_spend_today_usd(session, (Surface.ASK,)) >= 0.8
