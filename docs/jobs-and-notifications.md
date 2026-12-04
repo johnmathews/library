@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2.3 and §1.6: the periodic task `sweep_llm_reservations`, and the budget backfill works per household. Earlier the same day: §1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §1.2.3's items 1 and 5 and §1.6's list, read against `jobs.py`, `llm/metering.py` and `budget_backfill.py`, with `tests/test_jobs_pipeline.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (new §1.2.5: fair scheduling across households, the job priorities and migration 0062's index; §1.2.4 item 5: the list cannot use that index). Earlier, 2026-12-03 (§1.2.3 and §1.6: the periodic task `sweep_llm_reservations`, and the budget backfill works per household. Earlier the same day: §1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.2.5 and §1.2.4 item 5's last sentence. Read `jobs.py` and migration 0062; ran `tests/test_job_fairness.py` (real Postgres and Procrastinate's own fetch function; each priority rule mutated away turned a test red) and the 0062 tests in `tests/test_migrations.py`. EXPLAIN ANALYZE of the Jobs list and of the fetch on 20,000 synthetic jobs, before and after 0062: neither plan uses the index. Earlier, 2026-12-03: partial, scoped to §1.2.3's items 1 and 5 and §1.6's list, read against `jobs.py`, `llm/metering.py` and `budget_backfill.py`, with `tests/test_jobs_pipeline.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -195,11 +195,14 @@ not filter it, so the api does the filtering itself:
    with **Show system tasks** or a task filter. A document of another
    household, or one that does not exist, gives the same empty history.
    Nothing prunes Procrastinate's jobs, and the periodic tasks alone add about
-   430 a day, so the table is not small. There is still no index on the
-   household argument: the list reads every job to collapse them per document
+   430 a day, so the table is not small. The list has no index on the
+   household argument: it reads every job to collapse them per document
    either way, and on 172,000 jobs (150,000 system tasks, 4,400 documents) an
    expression index on `args->>'household_id'` made the planner choose a
-   slower plan (a member's list 667 ms against 120 ms without it). The filter
+   slower plan (a member's list 667 ms against 120 ms without it). The
+   partial index of §1.2.5 covers waiting jobs only, and the list has no
+   condition on the status, so Postgres cannot use it there: on 20,000
+   synthetic jobs the list's plan and time did not change with it. The filter
    itself made a member's list faster than the unfiltered one was (120 ms
    against 1,114 ms), since it drops the system tasks before the per-job
    work; the operator's list, which keeps them, took 773 ms.
@@ -210,6 +213,42 @@ not filter it, so the api does the filtering itself:
    one. The email poll works on system sessions, which row-level security does
    not bind, so it names the household itself in every held-mail and
    skip-trace read and write.
+
+### 1.2.5 Fair scheduling across households
+
+One worker runs every household's jobs. Procrastinate takes the waiting job
+with the highest priority first, and the oldest first within one priority.
+Without ranking, a household that uploads 500 documents would make every other
+household wait behind all of them. So `library.jobs.defer_in_household`, the
+one place a job is queued, picks each job's priority (`job_priority`):
+
+1. **A household's job** gets minus the number of that household's jobs
+   already waiting (`household_backlog`, capped at 1,000,000). A household
+   with nothing waiting queues at 0, ahead of every job of a household with a
+   backlog, so a single upload is among the first jobs run whatever else is
+   waiting. Two backlogs interleave. Exports rank like any other job.
+2. **A follow-up keeps its parent's priority.** A job that a household task
+   queues in its own household, such as the thumbnail and matter
+   classification `process_document` queues, inherits the running job's
+   priority instead of reading the backlog. A document's later stages then
+   keep the place its first job had. The household tasks are registered with
+   Procrastinate's `pass_context` through `_household_task`, which is how a
+   running task learns its job's priority.
+3. **Periodic tasks** declare priority 100 (`PERIODIC_PRIORITY`): the email
+   poll, the sweeps, the purges, the budget backfill and the signup purge run
+   on time however much work is waiting. Their own follow-ups, such as the
+   jobs the budget backfill queues, rank by backlog.
+4. **The erasure** declares priority 50 (`ERASURE_PRIORITY`). It waits for
+   its household's running jobs and looks again every 30 seconds (§1.2.3),
+   and its fixed priority keeps other households' backlogs from starving it.
+5. **A priority given in the options** is kept, and a job in no household,
+   such as account mail, queues at the default, 0.
+
+The count reads `ix_procrastinate_jobs_household_todo` (migration 0062), a
+partial index on `CAST(args ->> 'household_id' AS bigint)` over waiting jobs
+only. Ranking is best-effort: when the backlog cannot be read, the job is
+queued at the default priority and a warning names the household and the
+error type. A failed count never stops work from being queued.
 
 ## 1.3 Scope & non-goals
 

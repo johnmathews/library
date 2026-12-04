@@ -28,7 +28,14 @@ from library.app import create_app
 from library.auth.deps import CSRF_COOKIE, CSRF_HEADER
 from library.auth.passwords import hash_password
 from library.config import get_settings
-from library.db import dispose_engine, get_session
+from library.db import (
+    dispose_engine,
+    get_engine,
+    get_session,
+    get_sessionmaker,
+    get_system_engine,
+    get_system_sessionmaker,
+)
 from library.extraction import apply as extraction_apply_module
 from library.facets.vocabulary import create_facet, create_value, set_document_label
 from library.jobs import job_app, procrastinate_conninfo
@@ -574,6 +581,11 @@ def api_app(
     # be sent back, so tests run with the dev override.
     monkeypatch.setenv("LIBRARY_COOKIE_SECURE", "false")
     get_settings.cache_clear()
+    # Forget any process-wide engine an earlier test built from other settings:
+    # a task queued outside a configured runtime (a backlog count, W28) builds
+    # the system engine against the default URL, and the app would reuse it.
+    for cached in (get_system_sessionmaker, get_system_engine, get_sessionmaker, get_engine):
+        cached.cache_clear()
     yield _api_app_instance
     get_settings.cache_clear()
 

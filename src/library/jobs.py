@@ -39,20 +39,29 @@ household into the arguments. The periodic tasks work across households on
 system sessions (``docs/jobs-and-notifications.md`` §1.2.3). No job starts work
 in a household that is being erased (:class:`~library.tenancy.HouseholdErasingError`),
 except the erasure itself.
+
+**Priorities.** One household's backlog must not hold up another's work, so
+:func:`defer_in_household` queues a household's job at minus that household's
+waiting jobs, a follow-up at its running job's priority, and the periodic tasks
+and the erasure at fixed priorities above every backlog (:func:`job_priority`,
+``docs/jobs-and-notifications.md`` §1.2.5).
 """
 
 import asyncio
+import functools
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import anthropic
 import httpx
-from procrastinate import App, PsycopgConnector, RetryStrategy
+from procrastinate import App, JobContext, PsycopgConnector, RetryStrategy
 from procrastinate.exceptions import AlreadyEnqueued
+from procrastinate.jobs import DEFAULT_PRIORITY
 from procrastinate.tasks import Task
 from sqlalchemy import Select, delete, select
 from sqlalchemy import text as sql_text
@@ -190,11 +199,105 @@ class HouseholdMismatchError(RuntimeError):
     """
 
 
+#: The priority of every periodic task: ahead of any household's backlog, so
+#: the mail poll and the sweeps run on time however much work is waiting.
+PERIODIC_PRIORITY: int = 100
+
+#: The priority of a household's erasure: ahead of every household's work, so
+#: an erasure waiting for the household's running jobs is not starved by other
+#: households' backlogs. Below :data:`PERIODIC_PRIORITY`.
+ERASURE_PRIORITY: int = 50
+
+#: The most waiting jobs a household's backlog counts, so the count stays cheap.
+BACKLOG_CAP: int = 1_000_000
+
+#: The priority of the job running in this task, while a household task runs
+#: (set by :func:`_household_task`). A follow-up it queues in its own household
+#: inherits it, so a document's later stages keep the place its first job had.
+_running_job_priority: ContextVar[int | None] = ContextVar(
+    "library_running_job_priority", default=None
+)
+
+#: A household's waiting jobs. The expression and the ``status`` test match the
+#: partial index migration 0062 makes, so the count reads that index. ``CAST``,
+#: not ``::type``.
+_HOUSEHOLD_BACKLOG = sql_text(
+    """
+    SELECT count(*) FROM (
+        SELECT 1 FROM procrastinate_jobs
+        WHERE status = 'todo' AND CAST(args ->> 'household_id' AS bigint) = :household_id
+        LIMIT :cap
+    ) AS waiting
+    """
+)
+
+
+async def household_backlog(household_id: int, session: AsyncSession | None = None) -> int:
+    """How many of ``household_id``'s jobs are waiting, at most :data:`BACKLOG_CAP`.
+
+    Read through ``session`` when given (a CLI command's own connection), else
+    on a system session. ``procrastinate_jobs`` has no row-level security.
+    """
+    parameters = {"household_id": household_id, "cap": BACKLOG_CAP}
+    if session is not None:
+        return int((await session.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
+    async with system_session() as system:
+        return int((await system.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
+
+
+async def job_priority(
+    task: Task[Any, Any, Any],
+    *,
+    household_id: int | None,
+    options: dict[str, Any] | None = None,
+    session: AsyncSession | None = None,
+) -> int | None:
+    """The priority a job of ``task`` gets, or ``None`` to keep the task's own.
+
+    Procrastinate runs the highest priority first, and the oldest job first
+    within one priority. So that one household's backlog cannot hold up
+    another's work, a household's job gets minus the number of its jobs
+    already waiting: a household with nothing waiting goes first. In order:
+
+    * a priority in ``options`` is kept (``None``);
+    * a task that declares a priority of its own keeps it (``None``): the
+      periodic tasks and the erasure;
+    * a job in no household keeps the default (``None``);
+    * a follow-up queued by a household task in its own household inherits
+      the running job's priority;
+    * else minus the household's backlog (:func:`household_backlog`).
+
+    Ranking is best-effort: a backlog that cannot be read is logged and the
+    job keeps the default priority, because a failed count must never stop
+    work from being queued.
+    """
+    if options is not None and options.get("priority") is not None:
+        return None
+    if task.priority != DEFAULT_PRIORITY or household_id is None:
+        return None
+    inherited = _running_job_priority.get()
+    if inherited is not None and household_id == current_household.get():
+        return inherited
+    try:
+        backlog = await household_backlog(household_id, session)
+    except Exception as error:
+        # The type only, as elsewhere: a database error's text can quote arguments.
+        logger.warning(
+            "could not read household %s's job backlog (%s); queueing %s at the default priority",
+            household_id,
+            type(error).__name__,
+            task.name,
+        )
+        return None
+    return -backlog
+
+
 async def defer_in_household(
     task: Task[Any, Any, Any],
     *,
     household_id: int | None,
     options: dict[str, Any] | None = None,
+    session: AsyncSession | None = None,
     **task_kwargs: Any,
 ) -> int:
     """Queue ``task`` with ``household_id`` among its arguments; the job id.
@@ -203,8 +306,13 @@ async def defer_in_household(
     data names it. ``None`` leaves the argument out: the job then reads the
     household from its row when it runs, as a job queued before households
     did. ``options`` are Procrastinate's ``configure`` options (a lock, a
-    queueing lock, a delay). :func:`defer_for_document` is the usual way in.
+    queueing lock, a delay, a priority). Unless they or the task name a
+    priority, the job's comes from :func:`job_priority`, read through
+    ``session`` when given. :func:`defer_for_document` is the usual way in.
     """
+    priority = await job_priority(task, household_id=household_id, options=options, session=session)
+    if priority is not None and priority != task.priority:
+        options = {**(options or {}), "priority": priority}
     if household_id is not None:
         task_kwargs["household_id"] = household_id
     # Without options, the task's own ``defer_async``, which tests replace to make queueing fail.
@@ -248,7 +356,7 @@ async def defer_for_document(
         if household_id is None:
             logger.warning("queueing %s for missing document %s", task.name, document_id)
     return await defer_in_household(
-        task, household_id=household_id, document_id=document_id, **task_kwargs
+        task, household_id=household_id, session=session, document_id=document_id, **task_kwargs
     )
 
 
@@ -304,6 +412,42 @@ def _in_household_of_document(
     return _in_household_of(
         task, "document", document_id, _document_household(document_id), household_id
     )
+
+
+_HouseholdTaskBody = Callable[..., Coroutine[Any, Any, None]]
+
+
+def _household_task(
+    *, name: str, retry: RetryStrategy | bool = False
+) -> Callable[[_HouseholdTaskBody], Task[Any, Any, Any]]:
+    """Register a household task whose follow-ups inherit its job's priority.
+
+    Procrastinate hands a task its job (and so the job's priority) only when it
+    is registered with ``pass_context``. This registers the body that way and
+    keeps the body's own signature: the worker's call carries the
+    :class:`~procrastinate.JobContext` first, which sets
+    :data:`_running_job_priority` while the body runs, and a direct call (a
+    test's) carries none and sets nothing.
+    """
+
+    def register(body: _HouseholdTaskBody) -> Task[Any, Any, Any]:
+        @functools.wraps(body)
+        async def run(*args: Any, **kwargs: Any) -> None:
+            priority: int | None = None
+            if args and isinstance(args[0], JobContext):
+                job = args[0].job
+                priority = job.priority if job is not None else None
+                args = args[1:]
+            token = _running_job_priority.set(priority)
+            try:
+                await body(*args, **kwargs)
+            finally:
+                _running_job_priority.reset(token)
+
+        task = job_app.task(name=name, retry=retry, pass_context=True)(run)
+        return cast(Task[Any, Any, Any], task)
+
+    return register
 
 
 #: Exception classes that mean "try again", never "this input is wrong".
@@ -806,7 +950,7 @@ async def advance_pipeline(
             raise
 
 
-@job_app.task(name="library.jobs.process_document", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.process_document", retry=TRANSIENT_RETRY)
 async def process_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: run the processing pipeline for one document."""
     async with _in_household_of_document("process_document", document_id, household_id):
@@ -843,7 +987,7 @@ async def run_generate_thumbnail(
         logger.info("thumbnail %s for document %s", event, document_id)
 
 
-@job_app.task(name="library.jobs.generate_thumbnail")
+@_household_task(name="library.jobs.generate_thumbnail")
 async def generate_thumbnail(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: render the first-page thumbnail for one document.
 
@@ -854,7 +998,7 @@ async def generate_thumbnail(document_id: int, *, household_id: int | None = Non
         await run_generate_thumbnail(get_sessionmaker(), document_id)
 
 
-@job_app.task(name="library.jobs.extract_document", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.extract_document", retry=TRANSIENT_RETRY)
 async def extract_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)run metadata extraction for one document.
 
@@ -876,7 +1020,7 @@ async def extract_document(document_id: int, *, household_id: int | None = None)
         await apply_extraction(session, document, get_settings(), force=True)
 
 
-@job_app.task(name="library.jobs.classify_document_matters", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.classify_document_matters", retry=TRANSIENT_RETRY)
 async def classify_document_matters(
     document_id: int,
     replace: bool = False,
@@ -927,7 +1071,7 @@ async def classify_document_matters(
         await session.commit()
 
 
-@job_app.task(name="library.jobs.embed_document", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.embed_document", retry=TRANSIENT_RETRY)
 async def embed_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)embed one document, independent of pipeline status.
 
@@ -945,7 +1089,7 @@ async def embed_document(document_id: int, *, household_id: int | None = None) -
         await run_embed(session, document)
 
 
-@job_app.task(name="library.jobs.markdown_document", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.markdown_document", retry=TRANSIENT_RETRY)
 async def markdown_document(document_id: int, *, household_id: int | None = None) -> None:
     """Background task: (re-)generate markdown for one document, then re-embed.
 
@@ -991,7 +1135,7 @@ def sweep_cron(minutes: int) -> str:
 
 
 @job_app.periodic(cron=sweep_cron(get_settings().stalled_job_sweep_minutes))
-@job_app.task(name="library.jobs.sweep_stalled_jobs")
+@job_app.task(name="library.jobs.sweep_stalled_jobs", priority=PERIODIC_PRIORITY)
 async def sweep_stalled_jobs(timestamp: int) -> None:
     """Periodic task: re-enqueue ``process_document`` jobs stranded by a crash.
 
@@ -1031,7 +1175,7 @@ async def sweep_stalled_jobs(timestamp: int) -> None:
 
 
 @job_app.periodic(cron="*/5 * * * *")
-@job_app.task(name="library.jobs.sweep_llm_reservations")
+@job_app.task(name="library.jobs.sweep_llm_reservations", priority=PERIODIC_PRIORITY)
 async def sweep_llm_reservations(timestamp: int) -> None:
     """Periodic task: charge AI spend reservations no call settled their estimate.
 
@@ -1056,7 +1200,7 @@ async def sweep_llm_reservations(timestamp: int) -> None:
 
 
 @job_app.periodic(cron="17 3 * * *")
-@job_app.task(name="library.jobs.backfill_budget_skipped")
+@job_app.task(name="library.jobs.backfill_budget_skipped", priority=PERIODIC_PRIORITY)
 async def backfill_budget_skipped(timestamp: int) -> None:
     """Daily task: re-enqueue documents whose LLM metadata was skipped by budget.
 
@@ -1114,7 +1258,7 @@ async def backfill_budget_skipped(timestamp: int) -> None:
 
 
 @job_app.periodic(cron="41 3 * * *")
-@job_app.task(name="library.jobs.purge_deleted_documents")
+@job_app.task(name="library.jobs.purge_deleted_documents", priority=PERIODIC_PRIORITY)
 async def purge_deleted_documents(timestamp: int) -> None:
     """Daily task: hard-delete documents soft-deleted longer than the retention
     window — the second half of the Recently-Deleted lifecycle (see
@@ -1164,6 +1308,7 @@ async def purge_deleted_documents(timestamp: int) -> None:
     name="library.jobs.poll_email_inbox",
     queueing_lock="poll_email_inbox",
     lock="poll_email_inbox",
+    priority=PERIODIC_PRIORITY,
 )
 async def poll_email_inbox(timestamp: int) -> None:
     """Periodic task: poll the IMAP inbox for attachment documents (W14).
@@ -1190,7 +1335,7 @@ async def poll_email_inbox(timestamp: int) -> None:
     logger.info("email poll (scheduled for %s): %s", timestamp, summary)
 
 
-@job_app.task(name="library.jobs.ingest_held_email", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.ingest_held_email", retry=TRANSIENT_RETRY)
 async def ingest_held_email(
     held_email_id: int, resolved_by_id: int | None = None, *, household_id: int | None = None
 ) -> None:
@@ -1224,7 +1369,7 @@ async def ingest_held_email(
 # ------------------------------------------------------- household export and erasure
 
 
-@job_app.task(name="library.jobs.export_household", retry=TRANSIENT_RETRY)
+@_household_task(name="library.jobs.export_household", retry=TRANSIENT_RETRY)
 async def export_household(export_id: int, *, household_id: int | None = None) -> None:
     """On-demand task: make one household export's zip file (docs/api.md §1.26.4).
 
@@ -1272,7 +1417,7 @@ async def defer_erasure(household_id: int, *, schedule_in: int | None = None) ->
     return True
 
 
-@job_app.task(name="library.jobs.erase_household", retry=TRANSIENT_RETRY)
+@job_app.task(name="library.jobs.erase_household", retry=TRANSIENT_RETRY, priority=ERASURE_PRIORITY)
 async def erase_household(*, household_id: int) -> None:
     """On-demand task: erase one household marked for erasure (docs/architecture.md §1.3.3).
 
@@ -1291,7 +1436,7 @@ async def erase_household(*, household_id: int) -> None:
 
 
 @job_app.periodic(cron="53 3 * * *")
-@job_app.task(name="library.jobs.purge_expired_exports")
+@job_app.task(name="library.jobs.purge_expired_exports", priority=PERIODIC_PRIORITY)
 async def purge_expired_exports(timestamp: int) -> None:
     """Daily task: delete household exports past their expiry, and export files with no row.
 
@@ -1325,7 +1470,7 @@ _LOST_ERASURES = sql_text(
 
 
 @job_app.periodic(cron="23 * * * *")
-@job_app.task(name="library.jobs.resume_household_erasures")
+@job_app.task(name="library.jobs.resume_household_erasures", priority=PERIODIC_PRIORITY)
 async def resume_household_erasures(timestamp: int) -> None:
     """Hourly task: queue the erasure again of each household whose erasure job was lost.
 

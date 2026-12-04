@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from library import models
 from library.extraction.schema import KIND_SLUGS
+from library.jobs import _HOUSEHOLD_BACKLOG
 from library.models import FTS_EXPRESSION
 from tests.conftest import APP_ROLE, SYSTEM_ROLE, alembic_config, create_database, fetch_all
 
@@ -2175,3 +2176,65 @@ def test_0061_refuses_a_table_it_did_not_create(admin_database_url: str, table: 
         command.upgrade(config, "0061")
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0081",)]
+
+
+# --- The index on each household's waiting jobs (0062) -------------------------
+
+_JOBS_INDEX: str = (
+    "SELECT indexdef FROM pg_indexes WHERE tablename = 'procrastinate_jobs' "
+    "AND indexname = 'ix_procrastinate_jobs_household_todo'"
+)
+
+
+def test_0062_round_trip_adds_and_drops_the_household_jobs_index(admin_database_url: str) -> None:
+    """0062 -> 0061 -> 0062, twice: the partial index comes and goes, and the backlog
+    count in ``library.jobs`` can read it."""
+    url = create_database(admin_database_url, "library_jobs_index_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0061")
+    assert fetch_all(url, _JOBS_INDEX) == []
+
+    for _ in range(2):
+        command.upgrade(config, "0062")
+        [(definition,)] = fetch_all(url, _JOBS_INDEX)
+        assert "((args ->> 'household_id'::text))::bigint" in definition
+        assert "WHERE (status = 'todo'::procrastinate_job_status)" in definition
+        # With sequential scans off, the planner looks the household up in the index when
+        # library.jobs' backlog query matches the index expression.
+        plan = asyncio.run(_explain_without_seqscan(url, "EXPLAIN " + _HOUSEHOLD_BACKLOG.text))
+        assert "Index Scan using ix_procrastinate_jobs_household_todo" in plan
+        # The household is the index condition, not a filter over the whole partial index.
+        assert "Index Cond: (((args ->> 'household_id'::text))::bigint = " in plan
+        command.downgrade(config, "0061")
+        assert fetch_all(url, _JOBS_INDEX) == []
+
+
+def test_0062_refuses_an_index_it_did_not_create(admin_database_url: str) -> None:
+    url = create_database(admin_database_url, "library_jobs_index_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0061")
+    asyncio.run(
+        _execute(
+            url, ["CREATE INDEX ix_procrastinate_jobs_household_todo ON procrastinate_jobs (id)"]
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="the index already exists"):
+        command.upgrade(config, "0062")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0061",)]
+
+
+async def _explain_without_seqscan(url: str, statement: str) -> str:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SET enable_seqscan = off"))
+            rows = (
+                (await connection.execute(text(statement), {"household_id": 2, "cap": 10}))
+                .scalars()
+                .all()
+            )
+    finally:
+        await engine.dispose()
+    return "\n".join(rows)
