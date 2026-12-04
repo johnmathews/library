@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 from procrastinate.testing import InMemoryConnector
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -35,6 +35,7 @@ from library.ingest import ALLOWED_MIME_TYPES
 from library.models import (
     Document,
     DocumentSource,
+    Household,
     HouseholdMembership,
     HouseholdRole,
     IngestionEvent,
@@ -893,3 +894,47 @@ async def test_worker_runs_watcher_alongside_and_shuts_down_cleanly(
     assert stub.concurrency == 2  # worker_concurrency is threaded through
     assert len(await documents_named(session_factory, name)) == 1
     assert any(path.name == name for path in archived_files(consume_root))
+
+
+@pytest.mark.parametrize("state", ["being erased", "gone"])
+@pytest.mark.usefixtures("created_households")
+async def test_a_household_being_erased_or_gone_takes_no_file(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+    state: str,
+) -> None:
+    """The file is parked in failed/ with the reason, not ingested and not retried forever."""
+    async with session_factory() as session:
+        household = Household(name=f"Consume {uuid.uuid4().hex[:8]}")
+        session.add(household)
+        await session.commit()
+        household_id = household.id
+        if state == "being erased":
+            household.erasing_at = func.now()
+        else:
+            await session.delete(household)
+        await session.commit()
+    watcher = ConsumeWatcher(
+        consume_root,
+        session_factory,
+        consumed_dir=consumed_dir,
+        failed_dir=failed_dir,
+        stability_s=0.05,
+        poll_interval_s=0.05,
+        stability_timeout_s=5.0,
+        household_id=household_id,
+    )
+    name = f"refused-{uuid.uuid4().hex[:8]}.pdf"
+    (consume_root / name).write_bytes(make_pdf())
+
+    with caplog.at_level(logging.WARNING, logger="library.consume"):
+        await watcher.process_path(consume_root / name)
+
+    assert (failed_dir / name).exists()
+    assert not (consume_root / name).exists()
+    assert await documents_named(session_factory, name) == []
+    assert f"household {household_id} is {state}" in caplog.text

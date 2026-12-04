@@ -15,6 +15,7 @@ from library.config import get_settings as get_app_settings
 from library.db import get_session
 from library.email_ingest import BODY_MIN_CHARS, BODY_MIN_WORDS, SKIP_TRACE_REASONS
 from library.email_label import PROMPT_VERSION
+from library.households import email_in
 from library.llm import backends as llm_backends
 from library.models import EmailSelectionTrace, User
 from library.schemas import (
@@ -57,6 +58,7 @@ async def get_settings(
     summary="Effective email triage configuration (read-only)",
 )
 async def get_email_triage(
+    db: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(current_user)],
 ) -> EmailTriageOut:
     """The live email-in triage pipeline configuration, for the Settings tab.
@@ -67,9 +69,27 @@ async def get_email_triage(
     are environment-only (server .env + worker restart); see
     docs/runbooks/email-triage.md and docs/ingestion.md ("Email item
     selection", "Held for review") for semantics.
+
+    With ``LIBRARY_EMAIL_ADDRESS`` set, the allowlist is the household worked
+    in's own (``households.email_in``): it is always in force, and empty lets
+    no one in. Without it, the instance-wide list, where empty lets anyone in.
     """
     settings = get_app_settings()
-    allowlist = settings.email_allowed_senders
+    if settings.email_address is not None:
+        household_id = household_of(db)
+        allowlist = sorted(
+            set(await email_in.stored_senders(db, household_id))
+            | set(await email_in.member_addresses(db, household_id))
+            | (
+                set(settings.email_allowed_senders)
+                if household_id == settings.email_household_id
+                else set()
+            )
+        )
+        configured = True
+    else:
+        allowlist = settings.email_allowed_senders
+        configured = bool(allowlist)
     return EmailTriageOut(
         email_in_configured=bool(settings.email_host),
         poll_minutes=settings.email_poll_minutes,
@@ -80,10 +100,7 @@ async def get_email_triage(
             below_substance=settings.email_hold_below_substance,
             unknown_senders=settings.email_hold_unknown_senders,
         ),
-        allowlist=EmailTriageAllowlistOut(
-            configured=bool(allowlist),
-            count=len(allowlist),
-        ),
+        allowlist=EmailTriageAllowlistOut(configured=configured, count=len(allowlist)),
         noise_filter=EmailTriageNoiseFilterOut(
             enabled=settings.email_filter_noise_enabled,
             tiny_image_max_bytes=settings.email_filter_tiny_image_max_bytes,

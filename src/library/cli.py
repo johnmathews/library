@@ -57,7 +57,7 @@ from library.extraction.eval import (
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import JudgeResult, judge
 from library.extraction.validation import derive_review_status, findings_to_payload, validate
-from library.households import pdf_passwords
+from library.households import email_in, pdf_passwords
 from library.households.erase import ErasureRefused, ResetReport, reset_household
 from library.households.service import AlreadyMemberError, add_member, create_household
 from library.importer.client import PaperlessClient
@@ -623,11 +623,87 @@ def household_import_pdf_passwords(
     typer.echo(f"added {added} of {offered} password(s) to household {household}; it has {total}")
 
 
+@household_app.command("email-token")
+def household_email_token(
+    household: int = typer.Option(..., "--household", min=1, help="The household, by id."),
+    rotate: bool = typer.Option(
+        False, "--rotate", help="Give it a new address; the old one works 7 days more."
+    ),
+    adopt: str | None = typer.Option(
+        None,
+        "--adopt",
+        help="Make this +tag its address: the one the dropbox's address had before households.",
+    ),
+) -> None:
+    """Print a household's mail-in address, making one if it has none.
+
+    The address is LIBRARY_EMAIL_ADDRESS with the household's token as its
+    +tag. --rotate makes a new one; --adopt keeps an address already in use, so
+    mail forwarded to it before households still arrives (the operator's
+    household, once). Either way the old address keeps working for 7 days.
+    Needs LIBRARY_EMAIL_ADDRESS and LIBRARY_SECRET_KEY.
+    """
+    settings = get_settings()
+    if settings.email_address is None:
+        typer.echo("error: LIBRARY_EMAIL_ADDRESS is not set, so there is no address to make")
+        raise typer.Exit(code=1)
+
+    async def operation(session: AsyncSession) -> tuple[str | None, datetime | None]:
+        await _require_household(session, household)
+        if rotate or adopt is not None:
+            await email_in.rotate_token(session, household, settings, adopt=adopt)
+        else:
+            await email_in.ensure_token(session, household, settings)
+        await session.commit()
+        return (
+            await email_in.address_of(session, household, settings),
+            await email_in.previous_address_until(session, household),
+        )
+
+    try:
+        address, previous_until = _run_system(operation)
+    except (SecretKeyMissing, email_in.TagInUse, ValueError) as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(code=1) from None
+    typer.echo(f"household {household}: {address}")
+    if previous_until is not None:
+        typer.echo(f"its previous address works until {previous_until.isoformat()}")
+
+
+@household_app.command("import-email-senders")
+def household_import_email_senders(
+    household: int = typer.Option(..., "--household", min=1, help="The household, by id."),
+) -> None:
+    """Add LIBRARY_EMAIL_ALLOWED_SENDERS to one household's allowed senders.
+
+    The env list was the whole instance's; it now counts only for the
+    operator's household (LIBRARY_EMAIL_HOUSEHOLD_ID), and only until the next
+    release. Run this once for that household, then unset the variable. Run
+    again, it adds nothing.
+    """
+    settings = get_settings()
+
+    async def operation(session: AsyncSession) -> tuple[int, int]:
+        await _require_household(session, household)
+        added, total = await email_in.import_env_senders(session, household, settings)
+        await session.commit()
+        return added, total
+
+    try:
+        added, total = _run_system(operation)
+    except email_in.TooManySenders as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(code=1) from None
+    offered = len(settings.email_allowed_senders)
+    typer.echo(f"added {added} of {offered} sender(s) to household {household}; it has {total}")
+
+
 @app.command("secret-key")
 def secret_key() -> None:
     """Print a new LIBRARY_SECRET_KEY, for the server's environment.
 
-    It encrypts the secrets kept for each household (their PDF passwords).
+    It encrypts the secrets kept for each household (their PDF passwords and
+    mail-in addresses).
     Set it once and keep it: with another key the stored secrets cannot be read.
     """
     typer.echo(secret_box.new_key())

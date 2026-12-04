@@ -1035,7 +1035,10 @@ class EmailTriageAllowlistOut(BaseModel):
     themselves (other people's email addresses) are not exposed.
     """
 
-    configured: bool  # false = empty allowlist = accept all senders
+    # False only when mail is not routed by address and the instance-wide list
+    # is empty: then every sender is accepted. Routed, the household's own list
+    # is always in force, and empty lets no one in.
+    configured: bool
     count: int
 
 

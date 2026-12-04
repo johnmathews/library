@@ -26,6 +26,13 @@ The PDF passwords: ``GET /api/household/pdf-passwords`` counts A's alone
 whatever B and the decoy store, and ``PUT`` replaces A's list and leaves
 theirs as they were.
 
+The mail-in address: ``GET /api/household/email`` shows A's address and
+allowed senders whatever B and the decoy hold, an old address of theirs
+still in its grace period included; rotating gives A a new address and
+leaves their tokens as they were; ``PUT .../senders`` replaces A's senders
+alone. That a message reaches the household whose address it was delivered
+to is ``email.routing`` (tests/isolation/recipes_pipeline.py).
+
 The household creation, switching and invite-by-token routes are ``SELF``
 (in no household): ``tests/test_households_api.py`` and
 ``tests/test_household_invites.py`` cover them.
@@ -58,7 +65,10 @@ from library.models import (
     TENANT_TABLES,
     ApiToken,
     Base,
+    EmailTokenState,
     ExportStatus,
+    HouseholdEmailSender,
+    HouseholdEmailToken,
     HouseholdExport,
     HouseholdInvite,
     HouseholdPdfPassword,
@@ -283,6 +293,74 @@ def pdf_password_count(ctx: ProbeContext) -> Observation:
         )
 
 
+@contextmanager
+def _mail_in_on() -> Iterator[None]:
+    """Mail-in set up for the block: a mailbox, the dropbox's address and a secret key."""
+    names = ("LIBRARY_EMAIL_HOST", "LIBRARY_EMAIL_ADDRESS", "LIBRARY_SECRET_KEY")
+    before = {name: os.environ.get(name) for name in names}
+    os.environ["LIBRARY_EMAIL_HOST"] = "imap.isolation.invalid"
+    os.environ["LIBRARY_EMAIL_ADDRESS"] = "library@isolation.invalid"
+    os.environ["LIBRARY_SECRET_KEY"] = Fernet.generate_key().decode()
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        get_settings.cache_clear()
+
+
+def _email_token(household_id: int, label: str, *, grace: bool = False) -> HouseholdEmailToken:
+    """A token row; its hash and ciphertext are labels, never routed or decrypted."""
+    return HouseholdEmailToken(
+        household_id=household_id,
+        token_hash=secrets.token_hex(32),
+        ciphertext=f"probe-{label}-{token()}",
+        state=EmailTokenState.GRACE if grace else EmailTokenState.ACTIVE,
+        grace_until=datetime.now(UTC) + timedelta(days=30) if grace else None,
+    )
+
+
+def _email_sender(household_id: int, label: str) -> HouseholdEmailSender:
+    return HouseholdEmailSender(
+        household_id=household_id, address=f"{label}-{token()}@isolation.invalid"
+    )
+
+
+def _forget_a_s_mail_in(world: World) -> None:
+    world.owner_execute(
+        "DELETE FROM household_email_tokens WHERE household_id = %(h)s",
+        {"h": world.corpus.a.household_id},
+    )
+
+
+@recipe("GET /api/household/email", LISTS)
+def mail_in_address(ctx: ProbeContext) -> Observation:
+    """A's address and A's one sender, unmoved by B's and the decoy's tokens and senders."""
+    world = ctx.world
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_email_sender(household_id, f"hostile-{corpus.a.marker}"))
+            # An old address in its grace period: A has none, so a leak shows
+            # as A's previous_address_until.
+            scratch.add(_email_token(household_id, "hostile", grace=True))
+
+    with throwaway(world) as own, elevated(world, corpus.actor_m), _mail_in_on():
+        own.add(_email_sender(corpus.a.household_id, f"own-{corpus.a.marker}"))
+        own.on_cleanup(lambda: _forget_a_s_mail_in(world))
+        return probe_differential(
+            world,
+            reads=_reads(world, "/api/household/email", f"own-{corpus.a.marker}"),
+            seed=seed,
+            foreign_markers=_markers(world),
+        )
+
+
 # ---------------------------------------------------------------------- writes
 
 
@@ -376,6 +454,77 @@ def set_pdf_passwords(ctx: ProbeContext) -> Observation:
                 control=reply.status == 200 and len(after.get(a, [])) == 2,
                 leak=bool(changed),
                 detail=f"{reply.status}; other households' passwords changed: {changed or 'none'}",
+            )
+    return combine(observations)
+
+
+def _email_rows(world: World, table: str, columns: str) -> dict[int, list[str]]:
+    rows: dict[int, list[str]] = {}
+    for household_id, *values in world.owner_rows(
+        f"SELECT household_id, {columns} FROM {table} ORDER BY id", {}
+    ):
+        rows.setdefault(int(household_id), []).append(repr(values))
+    return rows
+
+
+@recipe("POST /api/household/email/rotate", CROSS)
+def rotate_mail_in(ctx: ProbeContext) -> Observation:
+    """Rotating gives A a new address; B's and the decoy's tokens stay as they were."""
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    columns = "token_hash, state, grace_until"
+    observations: dict[str, Observation] = {}
+    with throwaway(world) as scratch, elevated(world, corpus.actor_m), _mail_in_on():
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_email_token(household_id, "hostile"))
+        for name, actor in working_in_a(corpus).items():
+            before = _email_rows(world, "household_email_tokens", columns)
+            try:
+                reply = world.reply(actor, "POST", "/api/household/email/rotate")
+                after = _email_rows(world, "household_email_tokens", columns)
+            finally:
+                _forget_a_s_mail_in(world)
+            others = {h for h in before.keys() | after.keys() if h != a}
+            changed = sorted(h for h in others if before.get(h) != after.get(h))
+            observations[name] = Observation(
+                control=reply.status == 200 and len(after.get(a, [])) == 1,
+                leak=bool(changed),
+                detail=f"{reply.status}; other households' tokens changed: {changed or 'none'}",
+            )
+    return combine(observations)
+
+
+@recipe("PUT /api/household/email/senders", CROSS)
+def set_mail_in_senders(ctx: ProbeContext) -> Observation:
+    """Replacing the senders replaces A's, and leaves B's and the decoy's as they were."""
+    world = ctx.world
+    corpus = world.corpus
+    a = corpus.a.household_id
+    observations: dict[str, Observation] = {}
+    with throwaway(world) as scratch, elevated(world, corpus.actor_m):
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_email_sender(household_id, f"hostile-{corpus.a.marker}"))
+        for name, actor in working_in_a(corpus).items():
+            before = _email_rows(world, "household_email_senders", "address")
+            try:
+                reply = world.reply(
+                    actor,
+                    "PUT",
+                    "/api/household/email/senders",
+                    json={"senders": [f"probe-{token()}@isolation.invalid"]},
+                )
+                after = _email_rows(world, "household_email_senders", "address")
+            finally:
+                world.owner_execute(
+                    "DELETE FROM household_email_senders WHERE household_id = %(h)s", {"h": a}
+                )
+            others = {h for h in before.keys() | after.keys() if h != a}
+            changed = sorted(h for h in others if before.get(h) != after.get(h))
+            observations[name] = Observation(
+                control=reply.status == 200 and len(after.get(a, [])) == 1,
+                leak=bool(changed),
+                detail=f"{reply.status}; other households' senders changed: {changed or 'none'}",
             )
     return combine(observations)
 

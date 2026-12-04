@@ -75,9 +75,16 @@ ACCOUNT_TABLES: frozenset[str] = frozenset({"household_memberships", "api_tokens
 #: document are set NULL when those go.
 SURVIVES_ERASURE: frozenset[str] = frozenset({"llm_spend"})
 
-#: The household tables a reset keeps: who is invited and how it is set up.
+#: The household tables a reset keeps: who is invited and how it is set up,
+#: its mail-in address and allowed senders included.
 RESET_KEEPS: frozenset[str] = frozenset(
-    {"household_invites", "household_settings", "household_pdf_passwords"}
+    {
+        "household_invites",
+        "household_settings",
+        "household_pdf_passwords",
+        "household_email_tokens",
+        "household_email_senders",
+    }
 )
 
 #: How long an erasure waits for the household's running jobs before going on.

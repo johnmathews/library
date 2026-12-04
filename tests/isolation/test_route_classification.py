@@ -33,13 +33,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 CLASS_COUNTS: dict[RouteClass, int] = {
     RouteClass.PUBLIC: 18,
     RouteClass.SELF: 23,
-    RouteClass.HOUSEHOLD: 88,
-    RouteClass.HOUSEHOLD_ADMIN: 30,
+    RouteClass.HOUSEHOLD: 89,
+    RouteClass.HOUSEHOLD_ADMIN: 32,
     RouteClass.OPERATOR: 16,
 }
 
 #: The ``/api`` method and path pairs, as the evaluation counted them.
-API_ROUTE_PAIRS: int = 163
+API_ROUTE_PAIRS: int = 166
 
 
 def ratchet_failure(count: int, baseline: int, what: str, where: str) -> str | None:

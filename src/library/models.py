@@ -221,6 +221,17 @@ class SpendLineOrigin(enum.StrEnum):
     MANUAL = "manual"
 
 
+class EmailTokenState(enum.StrEnum):
+    """A household's mail-in token (``HouseholdEmailToken``): its address now, or the old one.
+
+    ``grace`` is a rotated-out token that still routes mail until its
+    ``grace_until``.
+    """
+
+    ACTIVE = "active"
+    GRACE = "grace"
+
+
 class HeldEmailStatus(enum.StrEnum):
     """Lifecycle of a held email (see ``HeldEmail``).
 
@@ -316,6 +327,8 @@ TENANT_TABLES: frozenset[str] = frozenset(
         "household_invites",
         "household_exports",
         "household_pdf_passwords",
+        "household_email_tokens",
+        "household_email_senders",
     }
 )
 
@@ -559,6 +572,78 @@ class HouseholdPdfPassword(Base):
     )
     ciphertext: Mapped[str] = mapped_column(Text)
     position: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HouseholdEmailToken(Base):
+    """A household's mail-in token: the ``+tag`` of its address (migration 0061).
+
+    ``token_hash`` is what an incoming message's tag is looked up by
+    (``library.email_routing.token_hash``); ``ciphertext`` is the token
+    encrypted with ``LIBRARY_SECRET_KEY``, so members can be shown their
+    address again. One ``active`` token per household, and any number in
+    ``grace`` until their ``grace_until`` (``library.households.email_in``).
+    """
+
+    __tablename__ = "household_email_tokens"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_household_email_tokens_token_hash"),
+        Index(
+            "uq_household_email_tokens_active",
+            "household_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        CheckConstraint("state IN ('active', 'grace')", name="ck_household_email_tokens_state"),
+        CheckConstraint(
+            "(state = 'grace') = (grace_until IS NOT NULL)",
+            name="ck_household_email_tokens_grace_until",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+    )
+    token_hash: Mapped[str] = mapped_column(String(64))
+    ciphertext: Mapped[str] = mapped_column(Text)
+    state: Mapped[EmailTokenState] = mapped_column(
+        Enum(
+            EmailTokenState,
+            name="email_token_state",
+            native_enum=False,
+            length=8,
+            values_callable=lambda obj: [member.value for member in obj],
+        ),
+        default=EmailTokenState.ACTIVE,
+    )
+    grace_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HouseholdEmailSender(Base):
+    """An address a household takes mail from (migration 0061): its allowlist.
+
+    Stored lowercased. Mail from an address not listed is held for review in
+    the household as ``sender_unknown`` (``library.households.email_in``).
+    """
+
+    __tablename__ = "household_email_senders"
+    __table_args__ = (
+        UniqueConstraint("household_id", "address", name="uq_household_email_senders_household_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("households.id", ondelete="RESTRICT"),
+        default=household_id_default,
+        server_default=text("1"),
+    )
+    address: Mapped[str] = mapped_column(String(254))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

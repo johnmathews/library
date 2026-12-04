@@ -47,14 +47,14 @@ name or a forwarding address resolved only among the members of the household
 worked in, and email sender ownership with it. The jobs routes left when
 they filtered on the household each job names in its arguments, and
 ``GET /api/events`` and ``sse`` when every event named its household and the
-broker gave it to that household's streams alone.
+broker gave it to that household's streams alone. ``email.routing``, the
+last, left when each household got its own address on the dropbox and the
+poll filed a message in the household whose address it was delivered to
+(migration 0061).
 ``ledger_bypass.RLS_ONLY`` would keep those the app does not filter itself
 ledgered in the pass that judges the app's own filters alone; it is empty.
 
-Every ledgered id has a probe, and each still leaks here:
-
-- ``email.routing``: the poll files every message in one configured
-  household, whatever it is addressed to.
+The ledger is empty: no surface is known to leak in this pass.
 """
 
 import enum
@@ -70,9 +70,7 @@ class Mark(enum.StrEnum):
 RECIPE = Mark.RECIPE
 PENDING = Mark.PENDING
 
-_ENTRIES: dict[str, Mark] = {
-    "email.routing": RECIPE,
-}
+_ENTRIES: dict[str, Mark] = {}
 
 INITIAL_SNAPSHOT: frozenset[str] = frozenset(
     {
@@ -207,7 +205,7 @@ INITIAL_SNAPSHOT: frozenset[str] = frozenset(
 UNSCOPED: frozenset[str] = frozenset(_ENTRIES)
 
 #: ``len(UNSCOPED)``, written out: lower it in the same change that removes an entry.
-LEDGER_BASELINE: int = 1
+LEDGER_BASELINE: int = 0
 
 #: ``sha256`` of ``INITIAL_SNAPSHOT``'s ids, sorted and joined by newlines.
 #: The snapshot is frozen: this pins it against an edit.

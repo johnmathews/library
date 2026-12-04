@@ -1346,13 +1346,16 @@ def test_0046_names_every_constraint_it_adds(migrated_database_url: str) -> None
     }
     definitions = {str(name): str(definition) for _, name, _, _, definition in rows}
 
-    # 0055's household_invites, 0056's household_exports and 0059's
-    # household_pdf_passwords reference households the same way.
+    # 0055's household_invites, 0056's household_exports, 0059's
+    # household_pdf_passwords and 0060's two mail-in tables reference
+    # households the same way.
     for table in (
         *_TENANT_COLUMN_TABLES,
         "household_invites",
         "household_exports",
         "household_pdf_passwords",
+        "household_email_tokens",
+        "household_email_senders",
     ):
         assert found.pop(f"fk_{table}_household_id_households") == (table, "f", "r")
     for table in _HOUSEHOLD_PARENTS:
@@ -1477,6 +1480,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
             "household_invites",
             "household_exports",
             "household_pdf_passwords",
+            "household_email_tokens",
+            "household_email_senders",
         }
         == models.TENANT_TABLES
     )
@@ -2099,3 +2104,74 @@ def test_0060_refuses_without_household_1(admin_database_url: str) -> None:
         command.upgrade(config, "0060")
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0059",)]
+
+
+# --- Each household's mail-in token and allowed senders (0061) ----------------
+
+_EMAIL_IN_POLICIES: str = (
+    "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
+    "(SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid "
+    "AND p.polname = 'household_isolation') "
+    "FROM pg_class c WHERE c.relname IN ('household_email_tokens', 'household_email_senders') "
+    "ORDER BY c.relname"
+)
+
+
+def test_0061_round_trip_makes_both_tables_under_their_policies(admin_database_url: str) -> None:
+    """0061 -> 0081 -> 0061, twice: both tables, their row-level security and their
+    policies come and go together, and the token constraints hold."""
+    url = create_database(admin_database_url, "library_email_in_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0081")
+    assert fetch_all(url, _EMAIL_IN_POLICIES) == []
+
+    for _ in range(2):
+        command.upgrade(config, "0061")
+        assert fetch_all(url, _EMAIL_IN_POLICIES) == [
+            ("household_email_senders", True, True, 1),
+            ("household_email_tokens", True, True, 1),
+        ]
+        asyncio.run(
+            _execute(
+                url,
+                [
+                    "INSERT INTO household_email_tokens (token_hash, ciphertext, state) "
+                    "VALUES ('h1', 'c1', 'active')",
+                    "INSERT INTO household_email_tokens (token_hash, ciphertext, state, "
+                    "grace_until) VALUES ('h0', 'c0', 'grace', now())",
+                    "INSERT INTO household_email_senders (address) VALUES ('a@example.com')",
+                ],
+            )
+        )
+        assert fetch_all(url, "SELECT household_id FROM household_email_senders") == [(1,)]
+        for statement in (
+            # a second active token in one household
+            "INSERT INTO household_email_tokens (token_hash, ciphertext, state) "
+            "VALUES ('h2', 'c2', 'active')",
+            # one token for two households
+            "INSERT INTO household_email_tokens (token_hash, ciphertext, state, "
+            "grace_until) VALUES ('h1', 'c3', 'grace', now())",
+            # grace without its end, and an unknown state
+            "INSERT INTO household_email_tokens (token_hash, ciphertext, state) "
+            "VALUES ('h4', 'c4', 'grace')",
+            "INSERT INTO household_email_tokens (token_hash, ciphertext, state) "
+            "VALUES ('h5', 'c5', 'retired')",
+            "INSERT INTO household_email_senders (address) VALUES ('a@example.com')",
+        ):
+            with pytest.raises(IntegrityError):
+                asyncio.run(_execute(url, [statement]))
+        command.downgrade(config, "0081")
+        assert fetch_all(url, _EMAIL_IN_POLICIES) == []
+
+
+@pytest.mark.parametrize("table", ["household_email_tokens", "household_email_senders"])
+def test_0061_refuses_a_table_it_did_not_create(admin_database_url: str, table: str) -> None:
+    url = create_database(admin_database_url, f"library_email_in_guard_{table[16:]}")
+    config = alembic_config(url)
+    command.upgrade(config, "0081")
+    asyncio.run(_execute(url, [f"CREATE TABLE {table} (id int)"]))
+
+    with pytest.raises(RuntimeError, match=f"{table}: the table already exists"):
+        command.upgrade(config, "0061")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0081",)]
