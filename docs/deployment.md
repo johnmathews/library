@@ -255,7 +255,7 @@ instead, also default 1.
    users from the UI:
 
    ```console
-   docker compose exec api library user add anna --display-name "Anna" --admin --household 1
+   docker compose exec worker library user add anna --display-name "Anna" --admin --household 1
    # or promote an existing user: library user set-admin anna
    # prompts for a password; `library user --help` for passwd/disable/list
    ```
@@ -808,7 +808,7 @@ see 1.7.2 for that instance's exact shape):
 7. **Backfill embeddings** for documents indexed before this release:
 
    ```console
-   docker compose exec api library backfill-embeddings
+   docker compose exec worker library backfill-embeddings
    ```
 
    Idempotent and throttleable (`--limit N`); the worker embeds on CPU
@@ -817,7 +817,7 @@ see 1.7.2 for that instance's exact shape):
    summary:
 
    ```console
-   docker compose exec api library backfill-summaries
+   docker compose exec worker library backfill-summaries
    ```
 
    Re-runs extraction (honours user edits + the daily budget) for indexed docs
@@ -915,9 +915,9 @@ image; proxmox-setup owns how it is run. Concrete details:
 
    ```console
    ssh library
-   docker exec library-webserver library storage adopt-legacy --check   # counts the legacy files, exits 1
-   docker exec library-webserver library storage adopt-legacy           # moves them
-   docker exec library-webserver library storage adopt-legacy --check   # exits 0: none left
+   docker exec library-worker library storage adopt-legacy --check   # counts the legacy files, exits 1
+   docker exec library-worker library storage adopt-legacy           # moves them
+   docker exec library-worker library storage adopt-legacy --check   # exits 0: none left
    ```
 
    `/data` is the `data/` directory of the TrueNAS NFS dataset, and
@@ -967,9 +967,9 @@ the command in a one-off container, `docker compose run --rm --no-deps api
 library storage adopt-legacy`, instead of `exec`:
 
 ```console
-docker compose exec api library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
-docker compose exec api library storage adopt-legacy           # move them into /data/households/1/
-docker compose exec api library storage adopt-legacy --check   # exit 0
+docker compose exec worker library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
+docker compose exec worker library storage adopt-legacy           # move them into /data/households/1/
+docker compose exec worker library storage adopt-legacy --check   # exit 0
 ```
 
 - **It renames, it never copies.** Each file moves to the same relative path
@@ -1000,8 +1000,8 @@ legacy paths. Before deploying it, move household 1's files back with the
 same command run backwards:
 
 ```console
-docker compose exec api library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
-docker compose exec api library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
+docker compose exec worker library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
+docker compose exec worker library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
 ```
 
 `--reverse` follows the same rules (same device, one file at a time, no file
@@ -1033,7 +1033,7 @@ backup.
   system role like the other operator commands:
 
   ```console
-  docker compose exec api library household reset --household 7 --confirm "Example household"
+  docker compose exec worker library household reset --household 7 --confirm "Example household"
   ```
 
   It refuses while one of the household's jobs is running; run it again
@@ -1046,7 +1046,7 @@ its PDF passwords, and its mail-in address token (§1.7.7). Make one once and ke
 (the vault behind the `.env`):
 
 ```console
-docker compose exec api library secret-key
+docker compose exec worker library secret-key
 ```
 
 The api and the worker both read it. The database holds only ciphertext, so
@@ -1101,12 +1101,12 @@ Upgrading an instance that already receives mail at a plus-address:
 1. Create the Rejected folder in the mailbox.
 2. Set `LIBRARY_EMAIL_ADDRESS` and `LIBRARY_SECRET_KEY` in the `.env`, and
    restart the api and the worker. From here the worker's polls wait.
-3. Keep the address in use: `docker compose exec api library household
+3. Keep the address in use: `docker compose exec worker library household
    email-token --household 1 --adopt <tag>`, where `<tag>` is what follows the
    `+` in the address mail is forwarded to today. It prints the address. Run
    it on the server only: the tag picks the household, so it belongs in no
    file, commit or ticket. The next poll routes the mail that waited.
-4. Move the sender allowlist: `docker compose exec api library household
+4. Move the sender allowlist: `docker compose exec worker library household
    import-email-senders --household 1`, then remove
    `LIBRARY_EMAIL_ALLOWED_SENDERS` from the `.env`. Until it is removed the
    list still counts for household 1, so this step can come at any time.
@@ -1135,7 +1135,7 @@ After the upgrade, record the size of every document filed before sizes were
 kept; until then they count as 0 bytes:
 
 ```
-docker compose exec api library storage backfill-sizes
+docker compose exec worker library storage backfill-sizes
 ```
 
 It reads each such document's original and prints how many it sized, and the

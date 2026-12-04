@@ -950,7 +950,7 @@ provisioning steps and the credential runbook: [`llm-backends.md`](llm-backends.
   be running):
 
   ```console
-  docker compose exec api library backfill-embeddings
+  docker compose exec worker library backfill-embeddings
   # --limit N to throttle; --include-existing to re-embed everything
   ```
 

@@ -86,7 +86,7 @@ container.
 
 Follow [`docs/deployment.md`](docs/deployment.md) — clone, `cp
 .env.example .env`, `docker compose up -d --build`, create a user with
-`docker compose exec api library user add … --household 1`, log in on
+`docker compose exec worker library user add … --household 1`, log in on
 `:8000`. The
 guide covers the Proxmox-LXC walkthrough, reverse proxy, backups,
 upgrades, and troubleshooting.

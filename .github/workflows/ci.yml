@@ -538,11 +538,11 @@ jobs:
         run: timeout 180 bash -c 'until curl -fsS http://localhost:8000/healthz; do sleep 3; done'
       - name: Create the e2e user
         run: |
-          echo 'e2e-password-123' | docker compose exec -T api \
+          echo 'e2e-password-123' | docker compose exec -T worker \
             library user add e2e --display-name "E2E" --household 1 --password-stdin
       - name: Create the e2e admin user
         run: |
-          echo 'e2e-admin-password-123' | docker compose exec -T api \
+          echo 'e2e-admin-password-123' | docker compose exec -T worker \
             library user add e2e-admin --display-name "E2E Admin" --admin --household 1 \
               --password-stdin
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -747,7 +747,7 @@ jobs:
       - name: Create a user
         run: |
           echo 'smoke-password-123' | docker compose exec -T \
-            -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
+            -e LIBRARY_PASSWORD_BREACH_CHECK=false worker \
             library user add smoke --display-name "Smoke" --household 1 --password-stdin
       - name: Log in (cookie) and list documents
         run: |
@@ -789,7 +789,7 @@ jobs:
         run: |
           for side in a b; do
             echo "probe-password-$side-123" | docker compose exec -T \
-              -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
+              -e LIBRARY_PASSWORD_BREACH_CHECK=false worker \
               library user add "probe-$side" --display-name "Probe $side" \
               --new-household "Probe $side" --password-stdin
           done
