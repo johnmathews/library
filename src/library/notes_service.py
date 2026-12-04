@@ -25,7 +25,7 @@ from library.jobs import defer_for_document, process_document
 from library.markdown.apply import document_markdown_text
 from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
 from library.storage import original_path
-from library.tenancy import household_id_default
+from library.tenancy import household_of
 
 
 def _salted_sha256(body_bytes: bytes) -> str:
@@ -164,7 +164,7 @@ async def create_note(
     """
     body_bytes = body_markdown.encode("utf-8")
     _require_size(body_bytes)
-    await require_room(session, household_id_default(), incoming_bytes=len(body_bytes))
+    await require_room(session, household_of(session), incoming_bytes=len(body_bytes))
     document = Document(
         sha256=_salted_sha256(body_bytes),
         mime_type="text/markdown",
