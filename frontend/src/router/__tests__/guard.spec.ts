@@ -25,6 +25,7 @@ function makeRouter(): Router {
       { path: '/', name: 'documents', component: Stub },
       { path: '/login', name: 'login', component: Stub, meta: { public: true } },
       { path: '/admin', name: 'admin', component: Stub, meta: { operatorOnly: true } },
+      { path: '/upload', name: 'upload', component: Stub, meta: { writerOnly: true } },
     ],
   })
   router.beforeEach(authGuard)
@@ -107,6 +108,29 @@ describe('authGuard', () => {
     await router.push('/admin')
 
     expect(router.currentRoute.value.name).toBe('documents')
+  })
+
+  it('sends a viewer away from a page that only writes (Upload, New note)', async () => {
+    fetchMock.mockResolvedValue(me(false, 'viewer'))
+    const router = makeRouter()
+
+    await router.push('/upload')
+
+    expect(router.currentRoute.value.name).toBe('documents')
+  })
+
+  it('lets a member reach a page that only writes', async () => {
+    fetchMock.mockResolvedValue(me(false, 'member'))
+    const router = makeRouter()
+
+    await router.push('/upload')
+
+    expect(router.currentRoute.value.name).toBe('upload')
+  })
+
+  it('marks Upload and New note as pages that only write', () => {
+    const writerOnly = routes.filter((r) => r.meta?.writerOnly).map((r) => r.name)
+    expect(writerOnly).toEqual(['upload', 'note-new'])
   })
 
   it('lets the operator reach an admin-only route', async () => {

@@ -342,6 +342,23 @@ describe('AppSidebar', () => {
     expect(document.body.classList.contains('sidebar-expanded')).toBe(true)
   })
 
+  it.each([
+    ['viewer', false],
+    ['member', true],
+  ] as const)('shows Upload and New note to a %s only if they can add documents', async (role, shown) => {
+    seedAuth(false, role)
+    router.push('/')
+    await router.isReady()
+    const wrapper = mount(AppSidebar, {
+      props: { sidebarOpen: false },
+      global: { plugins: [router] },
+    })
+    expect(wrapper.find('[data-testid="sidebar-upload-link"]').exists()).toBe(shown)
+    expect(wrapper.find('[data-testid="sidebar-notes-link"]').exists()).toBe(shown)
+    // Reading stays open to every role.
+    expect(wrapper.find('[data-testid="sidebar-vocabulary-link"]').exists()).toBe(true)
+  })
+
   it('hides the Admin nav link from a member who is not the operator', async () => {
     seedAuth(false, 'member')
     router.push('/')

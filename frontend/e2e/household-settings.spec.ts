@@ -2,11 +2,14 @@
  * The household page and the way into a first household (W35; mockup
  * 261203-household-settings, decided 1A and 2A).
  *
- *  - A member sees the read-only tabs: Members (no role controls), AI usage
- *    and Email triage, and no Rename.
+ *  - A member sees the read-only tabs: Members (no role controls), AI usage,
+ *    Storage and Email triage, and no Rename and no PDF passwords.
  *  - Someone in no household is sent to create one. Its dashboard is empty
  *    and offers the ways in. Its owner, who is not the operator, has the
  *    Household page with every tab and no Admin link.
+ *  - An owner sees the household's storage in figures, and saves two PDF
+ *    passwords (the page then says 2, and shows none of them), then clears
+ *    them.
  *
  * Every page is checked for sideways scroll on each project (the phone one is
  * 375px wide) and with axe on chromium. Setup goes through the API as the
@@ -60,6 +63,12 @@ async function emailInLoaded(page: Page): Promise<void> {
   await expect(page.getByTestId('email-in-address')).toHaveValue(/@example\.com$/)
 }
 
+/** Storage in figures: "0 bytes of 5 GB used", "2,140 documents". */
+async function storageLoaded(page: Page): Promise<void> {
+  await expect(page.getByTestId('storage-bytes-summary')).toHaveText(/^\d[\d.,]* (bytes?|KB|MB|GB|TB)( of .+)? used$/)
+  await expect(page.getByTestId('storage-documents-summary')).toHaveText(/^\d[\d,]*( of [\d,]+)? documents?$/)
+}
+
 async function emailTriageLoaded(page: Page): Promise<void> {
   await expect(
     page.getByTestId('email-triage-config').or(page.getByTestId('email-triage-unconfigured')),
@@ -73,8 +82,15 @@ test('a member sees the household\'s read-only tabs, and no Rename', async ({ pa
 
   await page.goto('/household')
   await membersLoaded(page)
-  expect((await tabLabels(page)).map((t) => t.trim())).toEqual(['Members', 'Email-in', 'AI usage', 'Email triage'])
+  expect((await tabLabels(page)).map((t) => t.trim())).toEqual([
+    'Members',
+    'Email-in',
+    'AI usage',
+    'Storage',
+    'Email triage',
+  ])
   await expect(page.getByTestId('household-rename')).toHaveCount(0)
+  await expect(page.getByTestId('household-tab-pdf-passwords-btn')).toHaveCount(0)
   // Read-only, checked on the loaded list: no role select and no Remove on any row.
   await expect(page.locator('#household-panel-members select')).toHaveCount(0)
   await expect(page.locator('[data-testid^="member-remove-"]')).toHaveCount(0)
@@ -91,6 +107,12 @@ test('a member sees the household\'s read-only tabs, and no Rename', async ({ pa
   await page.getByTestId('household-tab-ai-usage-btn').click()
   await expect(page.getByTestId('ai-usage-spent')).toBeVisible()
   await checkPage(page, 'household page, AI usage, as a member', chromium)
+
+  // Storage: the figures, and nothing to change.
+  await page.getByTestId('household-tab-storage-btn').click()
+  await storageLoaded(page)
+  await expect(page.locator('#household-panel-storage input')).toHaveCount(0)
+  await checkPage(page, 'household page, Storage, as a member', chromium)
 
   await page.getByTestId('household-tab-email-triage-btn').click()
   await emailTriageLoaded(page)
@@ -156,7 +178,9 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
     'Invites',
     'Email-in',
     'AI usage',
+    'Storage',
     'Email triage',
+    'PDF passwords',
     'Taxonomy',
     'Export and delete',
   ])
@@ -200,4 +224,60 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   await emailInLoaded(page)
   await expect(page.getByTestId('email-in-grace')).toContainText('The old address keeps working until')
   await checkPage(page, 'household page, Email-in after a new address, as owner', chromium)
+})
+
+test('an owner sees the storage, saves two PDF passwords, and clears them', async ({ page }, testInfo) => {
+  const chromium = testInfo.project.name === 'chromium'
+  const token = `${testInfo.project.name.replace(/[^a-z]/g, '')}${Date.now().toString(36)}`
+  const username = `hpdf-${token}`
+
+  // An owner of a household of their own, so the passwords touch no other spec.
+  const admin = await signInApi(BASE_URL, ADMIN_USERNAME, ADMIN_PASSWORD)
+  await admin.post('/api/admin/users', {
+    username,
+    password: PASSWORD,
+    display_name: `Owner ${token}`,
+    new_household_name: `Passwords ${token}`,
+  })
+  await admin.dispose()
+
+  await signIn(page, username, PASSWORD)
+  await expect(page.getByTestId('empty-library')).toBeVisible()
+
+  await page.goto('/household?tab=storage')
+  await expect(page.getByTestId('household-tab-storage-btn')).toHaveAttribute('aria-selected', 'true')
+  await storageLoaded(page)
+  // A new household holds nothing yet.
+  await expect(page.getByTestId('storage-documents-summary')).toHaveText(/^0( of [\d,]+)? documents$/)
+  await checkPage(page, 'household page, Storage, as owner', chromium)
+
+  await page.getByTestId('household-tab-pdf-passwords-btn').click()
+  const count = page.getByTestId('pdf-passwords-count')
+  await expect(count).toHaveText('No passwords saved.')
+  await expect(page.getByTestId('pdf-passwords-replace-warning')).toHaveCount(0)
+  await checkPage(page, 'household page, PDF passwords, as owner', chromium)
+
+  // Two passwords, saved: the count says 2 and the fields are empty again.
+  await page.getByTestId('pdf-password-input-0').fill(`first-${token}`)
+  await page.getByTestId('pdf-passwords-add-row').click()
+  await page.getByTestId('pdf-password-input-1').fill(`second-${token}`)
+  await page.getByTestId('pdf-passwords-save').click()
+  await expect(count).toHaveText('2 passwords saved.')
+  await expect(page.getByTestId('pdf-password-input-0')).toHaveValue('')
+  await expect(page.getByTestId('pdf-password-input-1')).toHaveCount(0)
+
+  // The count survives a fresh page (opened on its tab by link), and saving
+  // again now says it replaces them.
+  await page.goto('/household?tab=pdf-passwords')
+  await expect(count).toHaveText('2 passwords saved.')
+  await expect(page.getByTestId('pdf-passwords-replace-warning')).toContainText('replaces all 2 saved passwords')
+  await checkPage(page, 'household page, PDF passwords with two saved, as owner', chromium)
+
+  // Clear asks first, then the list is empty.
+  await page.getByTestId('pdf-passwords-clear').click()
+  const dialog = page.getByTestId('pdf-passwords-clear-dialog')
+  await expect(dialog).toContainText('Clear all 2 PDF passwords?')
+  await dialog.getByTestId('confirm-accept').click()
+  await expect(count).toHaveText('No passwords saved.')
+  await expect(page.getByTestId('pdf-passwords-clear')).toHaveCount(0)
 })

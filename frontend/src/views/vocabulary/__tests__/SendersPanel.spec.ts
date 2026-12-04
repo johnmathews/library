@@ -5,8 +5,25 @@ import { SPLIT_PALETTE } from '@/utils/splitPalette'
 
 vi.mock('@/api/taxonomy', () => ({ listSenders: vi.fn(), setSenderColour: vi.fn() }))
 import * as api from '@/api/taxonomy'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
+
+/** Sign in with `role` in the household this session works in. */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('owner')
   vi.mocked(api.listSenders).mockResolvedValue([
     { id: 1, name: 'Aardvark Testing Ltd', document_count: 3, colour: null },
     { id: 2, name: 'Zebra Fixture Co', document_count: 11, colour: SPLIT_PALETTE[0]!.light },
@@ -90,5 +107,22 @@ describe('SendersPanel', () => {
     const wrapper = await open()
     expect(wrapper.find('[data-testid="sender-row-1-rename-btn"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="sender-row-1-delete-btn"]').exists()).toBe(false)
+  })
+
+  it('a viewer sees each sender and no colour picker', async () => {
+    signInAs('viewer')
+    const wrapper = await open()
+    expect(wrapper.findAll('[data-testid^="sender-row-"]')).toHaveLength(2)
+    expect(wrapper.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(0)
+    expect(wrapper.find('[data-testid="senders-readonly-note"]').text()).toBe(
+      'Only a member, an admin or an owner can change these.',
+    )
+  })
+
+  it('a member sets a sender\'s colour', async () => {
+    signInAs('member')
+    const wrapper = await open()
+    expect(wrapper.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(2)
+    expect(wrapper.find('[data-testid="senders-readonly-note"]').exists()).toBe(false)
   })
 })

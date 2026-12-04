@@ -17,6 +17,21 @@ vi.mock('@/api/facets', () => ({
   deleteValue: vi.fn(),
 }))
 import * as api from '@/api/facets'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
+
+/** Sign in with `role` in the household this session works in. */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
 
 /** jsdom renders an inline `background-color` hex as `rgb(r, g, b)` when the
  * style attribute is read back, so a swatch colour assertion has to compare
@@ -42,6 +57,8 @@ const VOCAB = [
 ]
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('owner')
   vi.mocked(api.fetchFacets).mockResolvedValue(structuredClone(VOCAB))
   vi.mocked(api.fetchFacetCounts).mockResolvedValue([
     { facet_key: 'category', value_key: 'alpha', documents: 2, first_date: '2026-01-01', last_date: '2026-02-01' },
@@ -314,5 +331,47 @@ describe('FacetsPanel', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="create-value-category-error"]').text())
       .toContain('nothing matching')
+  })
+
+  describe('shows each role only the controls it may use', () => {
+    const exists = (w: Awaited<ReturnType<typeof open>>, id: string) =>
+      w.find(`[data-testid="${id}"]`).exists()
+    const curate = ['rename-btn', 'alias-btn', 'merge-btn', 'delete-btn'].map(
+      (c) => `value-category-alpha-${c}`,
+    )
+    const create = ['create-facet-key', 'create-facet-label', 'create-facet-save', 'create-value-category-btn']
+
+    it('a viewer reads the vocabulary and can change nothing', async () => {
+      signInAs('viewer')
+      const w = await open()
+      expect(w.find('[data-testid="value-category-alpha-counts"]').text()).toContain('7 labelled')
+      for (const id of [...create, ...curate]) expect(exists(w, id), id).toBe(false)
+      expect(w.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(0)
+      expect(w.find('[data-testid="facets-readonly-note"]').text()).toBe(
+        'Only a member, an admin or an owner can change these.',
+      )
+      expect(exists(w, 'facets-curate-note')).toBe(false)
+    })
+
+    it('a member creates facets and values, but does not rename, alias, merge, delete or colour a value', async () => {
+      signInAs('member')
+      const w = await open()
+      for (const id of create) expect(exists(w, id), id).toBe(true)
+      for (const id of curate) expect(exists(w, id), id).toBe(false)
+      expect(w.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(0)
+      expect(w.find('[data-testid="facets-curate-note"]').text()).toBe(
+        'Only an admin or an owner can rename, alias, merge, delete or colour a value.',
+      )
+      expect(exists(w, 'facets-readonly-note')).toBe(false)
+    })
+
+    it('an admin has every control', async () => {
+      signInAs('admin')
+      const w = await open()
+      for (const id of [...create, ...curate]) expect(exists(w, id), id).toBe(true)
+      expect(w.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(2)
+      expect(exists(w, 'facets-readonly-note')).toBe(false)
+      expect(exists(w, 'facets-curate-note')).toBe(false)
+    })
   })
 })

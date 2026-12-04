@@ -16,21 +16,27 @@
  * page could show a count computed for target A beside an Apply button that
  * merges into target B. `canApply` therefore checks not just "do we have a
  * count" but "is that count *for the value in the select right now*".
+ *
+ * Merging, dry run included, is an admin's or an owner's (route_policy.py):
+ * anyone else is told so and offered the way back, and nothing is loaded.
  */
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchFacets, mergeValue, type FacetRef, type FacetValueRef } from '@/api/facets'
 import { ApiError } from '@/api/client'
 import { AppBackLink } from '@/components/app'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+const canMerge = computed(() => auth.isHouseholdAdmin)
 
 const facetKey = String(route.params.facetKey)
 const valueKey = String(route.params.valueKey)
 
 const vocabulary = ref<FacetRef[]>([])
-const loading = ref(true)
+const loading = ref(canMerge.value)
 const loadError = ref<string | null>(null)
 
 const facet = computed<FacetRef | undefined>(() =>
@@ -59,7 +65,7 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
-void load()
+if (canMerge.value) void load()
 
 // --- Dry-run preview -----------------------------------------------------
 
@@ -146,7 +152,11 @@ async function apply(): Promise<void> {
       <AppBackLink :to="'/vocabulary'" text="Back to vocabulary" />
     </div>
 
-    <p v-if="loading" class="text-sm text-ink-secondary" data-testid="merge-loading">
+    <p v-if="!canMerge" class="text-ink-secondary" data-testid="merge-not-allowed">
+      Only an admin or an owner can merge values.
+    </p>
+
+    <p v-else-if="loading" class="text-sm text-ink-secondary" data-testid="merge-loading">
       Loading the facet vocabulary…
     </p>
 

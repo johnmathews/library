@@ -4,9 +4,9 @@
  *
  *  - A normal user (`e2e`) sees no Admin sidebar link, and navigating straight
  *    to /admin bounces them back to the documents dashboard.
- *  - The operator (`e2e-admin`) sees the link, reaches /admin, and the six
- *    tabs (Users / AI spend / LLM backend / Architecture / Coverage / System)
- *    render real data.
+ *  - The operator (`e2e-admin`) sees the link, reaches /admin, and the seven
+ *    tabs (Users / AI spend / Storage / LLM backend / Architecture / Coverage /
+ *    System) render real data. Storage lists household 1 with its limits.
  *  - Taxonomy is the household's, so a sender rename shows on the household
  *    page's Taxonomy tab (W35).
  *
@@ -40,7 +40,7 @@ test('a normal user has no admin link and is redirected away from /admin', async
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
 })
 
-test('the operator reaches /admin and the six tabs render', async ({ page }) => {
+test('the operator reaches /admin and the seven tabs render', async ({ page }) => {
   await signIn(page, ADMIN_USERNAME, ADMIN_PASSWORD)
 
   // The admin link is present in the sidebar (the gating signal). We assert its
@@ -60,6 +60,14 @@ test('the operator reaches /admin and the six tabs render', async ({ page }) => 
   // Each of the other tabs is reachable and reveals its own panel.
   await page.getByTestId('admin-tab-ai-spend-btn').click()
   await expect(page.getByTestId('admin-tab-ai-spend')).toBeVisible()
+
+  // Storage lists every household: household 1, with its figures and a change.
+  await page.getByTestId('admin-tab-storage-btn').click()
+  await expect(page.getByTestId('admin-tab-storage')).toBeVisible()
+  const home = page.getByTestId('admin-storage-row-1')
+  await expect(home).toBeVisible()
+  await expect(home).toContainText(/\d[\d.,]* (bytes?|KB|MB|GB|TB)/)
+  await expect(home.getByTestId('admin-storage-edit-1')).toBeVisible()
 
   await page.getByTestId('admin-tab-llm-backend-btn').click()
   await expect(page.getByTestId('admin-tab-llm-backend')).toBeVisible()

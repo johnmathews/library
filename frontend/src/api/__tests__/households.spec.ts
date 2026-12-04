@@ -7,9 +7,12 @@ import {
   eraseHousehold,
   exportDownloadUrl,
   getAdminAiUsage,
+  getAdminStorage,
   getAiUsage,
   getExport,
   getHousehold,
+  getHouseholdStorage,
+  getPdfPasswordCount,
   leaveHousehold,
   listExports,
   listInvites,
@@ -18,6 +21,8 @@ import {
   removeMember,
   renameHousehold,
   setHouseholdAiCap,
+  setHouseholdStorageQuota,
+  setPdfPasswords,
   startExport,
   withdrawInvite,
 } from '../households'
@@ -86,6 +91,37 @@ describe('households API', () => {
       () => setHouseholdAiCap(2, null),
       { url: '/api/admin/households/2/ai-cap', method: 'PATCH', body: { monthly_ai_cap_usd: null } },
     ],
+    ['getHouseholdStorage', () => getHouseholdStorage(), { url: '/api/household/storage', method: 'GET' }],
+    ['getAdminStorage', () => getAdminStorage(), { url: '/api/admin/storage', method: 'GET' }],
+    [
+      'setHouseholdStorageQuota',
+      () => setHouseholdStorageQuota(2, { storage_quota_bytes: 20_000_000_000, document_quota: 0 }),
+      {
+        url: '/api/admin/households/2/storage-quota',
+        method: 'PATCH',
+        body: { storage_quota_bytes: 20_000_000_000, document_quota: 0 },
+      },
+    ],
+    [
+      'setHouseholdStorageQuota back to the defaults',
+      () => setHouseholdStorageQuota(2, { storage_quota_bytes: null, document_quota: null }),
+      {
+        url: '/api/admin/households/2/storage-quota',
+        method: 'PATCH',
+        body: { storage_quota_bytes: null, document_quota: null },
+      },
+    ],
+    ['getPdfPasswordCount', () => getPdfPasswordCount(), { url: '/api/household/pdf-passwords', method: 'GET' }],
+    [
+      'setPdfPasswords',
+      () => setPdfPasswords(['first', 'second']),
+      { url: '/api/household/pdf-passwords', method: 'PUT', body: { passwords: ['first', 'second'] } },
+    ],
+    [
+      'setPdfPasswords clearing the list',
+      () => setPdfPasswords([]),
+      { url: '/api/household/pdf-passwords', method: 'PUT', body: { passwords: [] } },
+    ],
   ]
 
   it.each(cases)('%s makes the documented request', async (_name, call, expected) => {
@@ -97,6 +133,17 @@ describe('households API', () => {
     await removeMember(7)
     const init = fetchMock.mock.calls[0]![1] as RequestInit
     expect((init.headers as Headers).get('X-CSRF-Token')).toBe('csrf-xyz')
+  })
+
+  it('answers the PDF password count, never the passwords', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ count: 3 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    await expect(getPdfPasswordCount()).resolves.toBe(3)
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ count: 2 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    await expect(setPdfPasswords(['a', 'b'])).resolves.toBe(2)
   })
 
   it('downloads an export from a plain link, which the browser follows with its cookie', () => {

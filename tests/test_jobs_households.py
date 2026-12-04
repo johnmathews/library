@@ -155,6 +155,33 @@ def test_system_tasks_are_the_operators_alone(
     assert POLL in admin_client.get("/api/jobs/task-names").json()
 
 
+def test_finished_exports_and_erasures_show_and_periodic_successes_stay_hidden(
+    api_client: TestClient,
+    admin_client: TestClient,
+    api_database_url: str,
+    second_household: int,
+) -> None:
+    """A finished export or erasure names a household and no document, as a
+    periodic task names neither: the default view shows the first and still
+    hides the second's routine successes (D4)."""
+    export = _job(api_database_url, "library.jobs.export_household", household_id=1)
+    erase = _job(api_database_url, "library.jobs.erase_household", household_id=1)
+    foreign_export = _job(
+        api_database_url, "library.jobs.export_household", household_id=second_household
+    )
+    held = _job(api_database_url, "library.jobs.ingest_held_email", household_id=1)
+    poll = _job(api_database_url, POLL)
+
+    ids = _ids(api_client)
+    assert {export, erase} <= ids
+    assert foreign_export not in ids
+    # Only the two a person starts and waits for: other document-less
+    # successes, and the operator's periodic ones, stay out of the default view.
+    assert held not in ids
+    assert poll not in _ids(admin_client)
+    assert {held, poll} <= _ids(admin_client, include_system="true")
+
+
 def test_a_job_from_before_jobs_named_a_household_counts_as_its_documents(
     api_client: TestClient, api_database_url: str, second_household: int
 ) -> None:

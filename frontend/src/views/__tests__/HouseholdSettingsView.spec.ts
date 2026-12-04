@@ -20,6 +20,8 @@ const STUBS = {
   InvitesPanel: panel('invites'),
   EmailInPanel: panel('email-in'),
   AiUsagePanel: panel('ai-usage'),
+  StoragePanel: panel('storage'),
+  PdfPasswordsPanel: panel('pdf-passwords'),
   EmailTriagePanel: panel('email-triage'),
   AdminMetadataPanel: panel('taxonomy'),
   ExportPanel: panel('export'),
@@ -99,22 +101,45 @@ describe('HouseholdSettingsView', () => {
   it('shows an owner every tab, Members first and mounted', async () => {
     const w = await mountAs('owner')
 
-    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy', 'Export and delete'])
+    expect(tabLabels(w)).toEqual([
+      'Members',
+      'Invites',
+      'Email-in',
+      'AI usage',
+      'Storage',
+      'Email triage',
+      'PDF passwords',
+      'Taxonomy',
+      'Export and delete',
+    ])
     expect(w.find('[data-testid="panel-members"]').attributes('data-active')).toBe('true')
   })
 
   it('shows an admin every tab but Export and delete', async () => {
     const w = await mountAs('admin')
 
-    expect(tabLabels(w)).toEqual(['Members', 'Invites', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy'])
+    expect(tabLabels(w)).toEqual([
+      'Members',
+      'Invites',
+      'Email-in',
+      'AI usage',
+      'Storage',
+      'Email triage',
+      'PDF passwords',
+      'Taxonomy',
+    ])
     expect(w.find('[data-testid="panel-export"]').exists()).toBe(false)
+    expect(w.find('[data-testid="panel-storage"]').exists()).toBe(true)
+    expect(w.find('[data-testid="panel-pdf-passwords"]').exists()).toBe(true)
   })
 
   it('shows a member the read-only tabs and no Rename', async () => {
     const w = await mountAs('member')
 
-    expect(tabLabels(w)).toEqual(['Members', 'Email-in', 'AI usage', 'Email triage'])
+    expect(tabLabels(w)).toEqual(['Members', 'Email-in', 'AI usage', 'Storage', 'Email triage'])
     expect(w.find('[data-testid="panel-invites"]').exists()).toBe(false)
+    expect(w.find('[data-testid="panel-storage"]').exists()).toBe(true)
+    expect(w.find('[data-testid="panel-pdf-passwords"]').exists()).toBe(false)
     expect(w.find('[data-testid="panel-taxonomy"]').exists()).toBe(false)
     expect(w.find('[data-testid="household-rename"]').exists()).toBe(false)
   })
@@ -123,6 +148,8 @@ describe('HouseholdSettingsView', () => {
     const w = await mountAs('viewer')
 
     expect(tabLabels(w)).toEqual([])
+    expect(w.find('[data-testid="panel-storage"]').exists()).toBe(false)
+    expect(w.find('[data-testid="panel-pdf-passwords"]').exists()).toBe(false)
     expect(w.find('[data-testid="household-name"]').text()).toBe('Home')
     expect(w.find('[data-testid="panel-leave"]').exists()).toBe(true)
   })
@@ -163,6 +190,26 @@ describe('HouseholdSettingsView', () => {
     await flushPromises()
 
     expect(w.find('[data-testid="household-tab-invites-btn"]').attributes('aria-selected')).toBe('true')
+  })
+
+  it('tells Storage and PDF passwords when they show, so each loads on first opening', async () => {
+    const w = await mountAs('admin')
+    expect(w.find('[data-testid="panel-storage"]').attributes('data-active')).toBe('false')
+    expect(w.find('[data-testid="panel-pdf-passwords"]').attributes('data-active')).toBe('false')
+
+    await w.find('[data-testid="household-tab-storage-btn"]').trigger('click')
+    expect(w.find('[data-testid="panel-storage"]').attributes('data-active')).toBe('true')
+
+    await w.find('[data-testid="household-tab-pdf-passwords-btn"]').trigger('click')
+    expect(w.find('[data-testid="panel-pdf-passwords"]').attributes('data-active')).toBe('true')
+    expect(w.find('[data-testid="panel-storage"]').attributes('data-active')).toBe('false')
+  })
+
+  it('never opens PDF passwords for a member, even from a link', async () => {
+    const w = await mountAs('member', '/household?tab=pdf-passwords')
+
+    expect(w.find('[data-testid="panel-pdf-passwords"]').exists()).toBe(false)
+    expect(w.find('[data-testid="household-tab-members-btn"]').attributes('aria-selected')).toBe('true')
   })
 
   it('ignores a tab the role may not see', async () => {

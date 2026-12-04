@@ -8,6 +8,7 @@
  */
 
 import { apiFetch } from './client'
+import type { HouseholdRole } from '@/stores/auth'
 
 // The recipients management panel reuses the public list endpoint rather than
 // duplicating it; re-exported here so the panel imports everything from one
@@ -107,12 +108,31 @@ export interface AdminUser {
   created_at: string
 }
 
-/** Body for POST /api/admin/users. */
-export interface CreateUserBody {
+interface CreateUserFields {
   username: string
   password: string
   display_name?: string
   is_admin?: boolean
+}
+
+/**
+ * Body for POST /api/admin/users. The user joins the existing `household_id`;
+ * or founds a household named `new_household_name` (1 to 120 characters), as
+ * its owner; or, with neither, joins the household the operator's session
+ * works in. Never both (422). `role` is for an existing household only, and
+ * defaults to owner when `is_admin`, else member.
+ */
+export type CreateUserBody = CreateUserFields &
+  (
+    | { household_id?: number; new_household_name?: never; role?: HouseholdRole }
+    | { new_household_name: string; household_id?: never; role?: never }
+  )
+
+/** The user just created, and the household they joined, with their role there. */
+export interface AdminUserCreated extends AdminUser {
+  /** Optional only for an older server that does not say. */
+  household_id?: number
+  household_role?: HouseholdRole
 }
 
 /** Body for PATCH /api/admin/users/{id} — both fields optional. */
@@ -141,9 +161,9 @@ export function listUsers(signal?: AbortSignal): Promise<AdminUser[]> {
   return apiFetch<AdminUser[]>('/api/admin/users', { signal })
 }
 
-/** POST /api/admin/users — create a user; returns the created record (201). */
-export function createUser(body: CreateUserBody): Promise<AdminUser> {
-  return apiFetch<AdminUser>('/api/admin/users', { method: 'POST', body })
+/** POST /api/admin/users — create a user; returns the created record and where they went (201). */
+export function createUser(body: CreateUserBody): Promise<AdminUserCreated> {
+  return apiFetch<AdminUserCreated>('/api/admin/users', { method: 'POST', body })
 }
 
 /** PATCH /api/admin/users/{id} — toggle a user's admin/active flags. */

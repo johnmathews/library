@@ -208,7 +208,17 @@ async function removeSender(email: string): Promise<void> {
         <AppBanner v-if="graceUntil" :title="`The old address keeps working until ${graceUntil}.`" data-testid="email-in-grace">
           <p class="text-sm">After that, mail sent to it is refused. Change it anywhere mail is forwarded from.</p>
         </AppBanner>
-        <div class="space-y-1">
+        <!-- Mail-in is on, but no address can be shown: the stored one was made
+             with another LIBRARY_SECRET_KEY (docs/deployment.md §1.7.6). -->
+        <p v-if="!mail.address" class="text-sm text-ink" data-testid="email-in-no-address">
+          <span class="font-medium">No address yet.</span>
+          {{
+            canEdit
+              ? 'Get a new address to show one here and start taking mail at it.'
+              : 'An admin or an owner of the household can get a new address.'
+          }}
+        </p>
+        <div v-else class="space-y-1">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div class="min-w-0 sm:flex-1">
               <label for="email-in-address" class="mb-1 block text-sm font-medium text-ink">Address</label>
@@ -234,7 +244,9 @@ async function removeSender(email: string): Promise<void> {
           </p>
         </div>
         <template v-if="canEdit">
-          <p class="text-sm text-ink-secondary">If the address got out, get a new one. The old one keeps working for 7 days.</p>
+          <p v-if="mail.address" class="text-sm text-ink-secondary">
+            If the address got out, get a new one. The old one keeps working for 7 days.
+          </p>
           <div>
             <AppButton
               type="button"
@@ -242,7 +254,7 @@ async function removeSender(email: string): Promise<void> {
               :disabled="rotating"
               :aria-busy="rotating ? 'true' : undefined"
               data-testid="email-in-rotate"
-              @click="askRotate = true"
+              @click="mail.address ? (askRotate = true) : rotate()"
             >
               {{ rotating ? 'Getting a new address…' : 'Get a new address' }}
             </AppButton>
