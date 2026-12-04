@@ -128,7 +128,7 @@ app.add_typer(household_app, name="household")
 
 
 #: The household a household command works in when ``--household`` is not
-#: given, and the one ``user add`` adds a new user to when it is told no other.
+#: given. ``user add`` has no default: it is told which household.
 DEFAULT_HOUSEHOLD_ID: int = 1
 
 #: ``--household``'s help, the same on every household command.
@@ -293,7 +293,7 @@ def user_add(
         None,
         "--household",
         min=1,
-        help="Join this existing household, by id. Default 1 when no household option is given.",
+        help="Join this existing household, by id.",
     ),
     role: str | None = typer.Option(
         None,
@@ -307,9 +307,10 @@ def user_add(
 ) -> None:
     """Create a user in one household (prompts for a password unless --password-stdin).
 
-    The household is exactly one of: a new one (--new-household NAME, which
-    the user owns), the household of an existing user (--household-of USER),
-    or an existing one by id (--household ID). With none of them, household 1.
+    The household is exactly one of, and one is required: a new one
+    (--new-household NAME, which the user owns), the household of an existing
+    user (--household-of USER), or an existing one by id (--household ID). On a
+    new install, the instance's first household is --household 1.
     """
     chosen = [
         flag
@@ -322,6 +323,12 @@ def user_add(
     ]
     if len(chosen) > 1:
         typer.echo(f"error: give one of {', '.join(chosen)}, not several")
+        raise typer.Exit(code=1)
+    if not chosen:
+        typer.echo(
+            "error: say which household the user joins: --new-household NAME, "
+            "--household-of USER or --household ID (the first household is 1)"
+        )
         raise typer.Exit(code=1)
     if new_household is not None and not new_household.strip():
         typer.echo("error: --new-household needs a name")
@@ -341,9 +348,8 @@ def user_add(
         target = household
         if household_of is not None:
             target = await _only_household_of(session, household_of)
-        elif new_household is None:
-            target = DEFAULT_HOUSEHOLD_ID if household is None else household
-            await _require_household(session, target)
+        elif household is not None:
+            await _require_household(session, household)
         user = User(
             username=username,
             password_hash=hash_password(password),

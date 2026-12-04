@@ -25,7 +25,6 @@ import pytest
 from fastapi.testclient import TestClient
 from procrastinate.testing import InMemoryConnector
 
-from library import tenancy
 from library.config import get_settings
 from library.jobs import job_app
 from tests.conftest import SYSTEM_ROLE, build_test_app, create_database, migrate_to_head, role_url
@@ -33,7 +32,6 @@ from tests.isolation.corpus import (
     ISOLATION_BASE_URL,
     TwinCorpus,
     corpus_from_json,
-    drop_household_defaults,
     seed_twin_corpus,
 )
 from tests.isolation.passes import IsolationPass, active_pass
@@ -66,14 +64,13 @@ def isolation_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="package")
 def isolation_owner_url(request: pytest.FixtureRequest) -> str:
-    """The owner's URL for ``library_isolation``: migrated, with no ``household_id`` default."""
+    """The owner's URL for ``library_isolation``, migrated to head."""
     reused = _reused()
     if reused is not None:
         return str(reused["owner_url"])
     admin_url: str = request.getfixturevalue("admin_database_url")
     url = create_database(admin_url, ISOLATION_DATABASE)
     migrate_to_head(url)
-    asyncio.run(drop_household_defaults(url))
     return url
 
 
@@ -81,14 +78,13 @@ def isolation_owner_url(request: pytest.FixtureRequest) -> str:
 def twin_corpus(isolation_owner_url: str, isolation_data_dir: Path) -> TwinCorpus:
     """Households A and B, actors A, B and M, and the twin corpus; seeded once.
 
-    Seeded with ``tenancy.STRICT`` on, so every row names its household.
+    Seeded with no household set, so a row that does not name its household is
+    refused by the ``household_id`` default (migration 0082).
     """
     reused = _reused()
     if reused is not None:
         return corpus_from_json(reused["corpus"])
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(tenancy, "STRICT", True)
-        return asyncio.run(seed_twin_corpus(isolation_owner_url, isolation_data_dir))
+    return asyncio.run(seed_twin_corpus(isolation_owner_url, isolation_data_dir))
 
 
 @pytest.fixture(scope="package")

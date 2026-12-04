@@ -13,6 +13,7 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-04** — [The tenancy contract](261204-tenancy-contract.md)
 - **2026-12-04** — [Mail routed to each household by its own address](261204-plus-address-mail-routing.md)
 - **2026-12-04** — [Per-household storage quotas](261204-per-household-storage-quotas.md)
 - **2026-12-04** — [Per-account limits and the MCP body cap](261204-per-account-limits-and-mcp-body-cap.md)

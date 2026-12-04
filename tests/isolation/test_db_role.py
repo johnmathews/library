@@ -49,12 +49,14 @@ def test_the_role_check_sees_the_owner_as_a_superuser(isolation_owner_url: str) 
     assert (superuser, bypassrls) == (True, True)
 
 
-def test_no_household_column_has_a_default(isolation_owner_url: str) -> None:
+def test_no_household_column_defaults_to_a_fixed_household(isolation_owner_url: str) -> None:
+    """Every default is the transaction's household (migration 0082): a row the
+    corpus writes without naming its household is refused, never filed in 1."""
     with psycopg.connect(procrastinate_conninfo(isolation_owner_url)) as connection:
         defaults = connection.execute(
             "SELECT table_name, column_default FROM information_schema.columns "
             "WHERE table_schema = 'public' AND column_name = 'household_id' "
-            "AND column_default IS NOT NULL"
+            "AND column_default IS NOT NULL AND column_default <> 'app_household_id()'"
         ).fetchall()
     assert defaults == []
 

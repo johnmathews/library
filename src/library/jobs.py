@@ -30,10 +30,11 @@ race the schedule.
 **Households.** Every task that acts on one household's data takes
 ``household_id`` beside ``document_id`` (or ``held_email_id``) and runs its body
 inside :func:`library.tenancy.household_context`, so the rows it writes and
-each transaction it opens carry that household. The argument is optional: a
-job queued before it existed has none and runs in the household its document
-belongs to. A job whose household is not its document's fails closed with
-:class:`HouseholdMismatchError`. Jobs are queued only through
+each transaction it opens carry that household. The argument is required: a
+job without one (queued for a document already gone, or by an image from
+before migration 0082, which gave every waiting job its household) fails
+closed with :class:`JobHouseholdMissingError`, and a job whose household is
+not its document's with :class:`HouseholdMismatchError`. Jobs are queued only through
 :func:`defer_for_document` and :func:`defer_in_household`, which put the
 household into the arguments. The periodic tasks work across households on
 system sessions (``docs/jobs-and-notifications.md`` §1.2.3). No job starts work
@@ -189,6 +190,15 @@ async def notify_document_event(
 job_app: App = App(
     connector=PsycopgConnector(conninfo=procrastinate_conninfo(get_settings().database_url))
 )
+
+
+class JobHouseholdMissingError(RuntimeError):
+    """A household task's job does not name its household.
+
+    Raised before the job does any work, and not on the transient allowlist:
+    the same arguments can never succeed. Queue the work again, which names
+    the household (:func:`defer_for_document`).
+    """
 
 
 class HouseholdMismatchError(RuntimeError):
@@ -349,8 +359,8 @@ async def defer_for_document(
     (a request's, or the job's that queues a follow-up), else the document's
     own, read through ``session`` when given (the caller's own connection,
     which a CLI command must use) or a system session. A document that does not
-    exist queues the job without a household, and the job then fails as a job
-    for a missing document always has.
+    exist queues the job without a household, and the job then fails at once
+    (:class:`JobHouseholdMissingError`), as a job for a missing document failed.
     """
     if household_id is None:
         household_id = current_household.get()
@@ -365,29 +375,23 @@ async def defer_for_document(
 
 @asynccontextmanager
 async def _in_household_of(
-    task: str, what: str, row_id: int, statement: Select[tuple[int]], household_id: int | None
+    task: str, what: str, row_id: int, statement: Select[tuple[int]], household_id: int
 ) -> AsyncIterator[None]:
-    """Run a job's body in the household of the row it acts on.
+    """Run a job's body in its household, once the row it acts on is found there.
 
-    One system-role session reads the row's household. A job queued without
-    one (before households were job arguments) takes it from there. A job
-    that names another household raises :class:`HouseholdMismatchError`, and
-    one whose household is being erased raises
+    One system-role session reads the row's household. A job that names
+    another household raises :class:`HouseholdMismatchError`, and one whose
+    household is being erased raises
     :class:`~library.tenancy.HouseholdErasingError`, before doing anything. A
     row that is gone leaves the body to fail or skip as it always has, in the
-    job's household if it names one.
+    job's household.
     """
     async with system_session() as system:
         actual = await _household_of(statement, system)
-        effective = household_id if household_id is not None else actual
         erasing = (
-            effective is not None
-            and (
-                await system.execute(select(Household.erasing_at).where(Household.id == effective))
-            ).scalar_one_or_none()
-            is not None
-        )
-    if household_id is not None and actual is not None and household_id != actual:
+            await system.execute(select(Household.erasing_at).where(Household.id == household_id))
+        ).scalar_one_or_none() is not None
+    if actual is not None and household_id != actual:
         logger.error(
             "%s: job for %s %s names household %s, but it belongs to household %s; not processing",
             task,
@@ -400,17 +404,20 @@ async def _in_household_of(
             f"{what} {row_id} belongs to household {actual}, not {household_id}"
         )
     if erasing:
-        assert effective is not None
         logger.warning(
-            "%s: household %s is being erased; not processing %s %s", task, effective, what, row_id
+            "%s: household %s is being erased; not processing %s %s",
+            task,
+            household_id,
+            what,
+            row_id,
         )
-        raise HouseholdErasingError(effective)
-    with household_context(effective):
+        raise HouseholdErasingError(household_id)
+    with household_context(household_id):
         yield
 
 
 def _in_household_of_document(
-    task: str, document_id: int, household_id: int | None
+    task: str, document_id: int, household_id: int
 ) -> AbstractAsyncContextManager[None]:
     return _in_household_of(
         task, "document", document_id, _document_household(document_id), household_id
@@ -420,10 +427,18 @@ def _in_household_of_document(
 _HouseholdTaskBody = Callable[..., Coroutine[Any, Any, None]]
 
 
+def _job_arguments(kwargs: dict[str, Any]) -> str:
+    """A job's arguments for a log line: ids only, which is all a household task takes."""
+    return ", ".join(f"{key}={value}" for key, value in sorted(kwargs.items()))
+
+
 def _household_task(
     *, name: str, retry: RetryStrategy | bool = False
 ) -> Callable[[_HouseholdTaskBody], Task[Any, Any, Any]]:
-    """Register a household task whose follow-ups inherit its job's priority.
+    """Register a household task: it needs its household; its follow-ups inherit its priority.
+
+    A call without ``household_id`` raises :class:`JobHouseholdMissingError`
+    before the body runs.
 
     Procrastinate hands a task its job (and so the job's priority) only when it
     is registered with ``pass_context``. This registers the body that way and
@@ -441,6 +456,14 @@ def _household_task(
                 job = args[0].job
                 priority = job.priority if job is not None else None
                 args = args[1:]
+            if kwargs.get("household_id") is None:
+                logger.error(
+                    "%s: job %s names no household; not processing", name, _job_arguments(kwargs)
+                )
+                raise JobHouseholdMissingError(
+                    f"{name}: the job names no household ({_job_arguments(kwargs)}); "
+                    "queue the work again"
+                )
             token = _running_job_priority.set(priority)
             try:
                 await body(*args, **kwargs)
@@ -954,7 +977,7 @@ async def advance_pipeline(
 
 
 @_household_task(name="library.jobs.process_document", retry=TRANSIENT_RETRY)
-async def process_document(document_id: int, *, household_id: int | None = None) -> None:
+async def process_document(document_id: int, *, household_id: int) -> None:
     """Background task: run the processing pipeline for one document."""
     async with _in_household_of_document("process_document", document_id, household_id):
         await advance_pipeline(get_sessionmaker(), document_id)
@@ -991,7 +1014,7 @@ async def run_generate_thumbnail(
 
 
 @_household_task(name="library.jobs.generate_thumbnail")
-async def generate_thumbnail(document_id: int, *, household_id: int | None = None) -> None:
+async def generate_thumbnail(document_id: int, *, household_id: int) -> None:
     """Background task: render the first-page thumbnail for one document.
 
     Deferred by the pipeline after OCR completes; safe to re-run (the
@@ -1002,7 +1025,7 @@ async def generate_thumbnail(document_id: int, *, household_id: int | None = Non
 
 
 @_household_task(name="library.jobs.extract_document", retry=TRANSIENT_RETRY)
-async def extract_document(document_id: int, *, household_id: int | None = None) -> None:
+async def extract_document(document_id: int, *, household_id: int) -> None:
     """Background task: (re-)run metadata extraction for one document.
 
     Deferred manually (e.g. after a prompt upgrade) — independent of the
@@ -1029,7 +1052,7 @@ async def classify_document_matters(
     replace: bool = False,
     skip_if_classified: bool = False,
     *,
-    household_id: int | None = None,
+    household_id: int,
 ) -> None:
     """Background task: auto-file one document into business matters.
 
@@ -1075,7 +1098,7 @@ async def classify_document_matters(
 
 
 @_household_task(name="library.jobs.embed_document", retry=TRANSIENT_RETRY)
-async def embed_document(document_id: int, *, household_id: int | None = None) -> None:
+async def embed_document(document_id: int, *, household_id: int) -> None:
     """Background task: (re-)embed one document, independent of pipeline status.
 
     Deferred by the backfill CLI to populate chunks for documents indexed
@@ -1093,7 +1116,7 @@ async def embed_document(document_id: int, *, household_id: int | None = None) -
 
 
 @_household_task(name="library.jobs.markdown_document", retry=TRANSIENT_RETRY)
-async def markdown_document(document_id: int, *, household_id: int | None = None) -> None:
+async def markdown_document(document_id: int, *, household_id: int) -> None:
     """Background task: (re-)generate markdown for one document, then re-embed.
 
     Deferred by the backfill CLI (and after a prompt upgrade), independent of
@@ -1340,7 +1363,7 @@ async def poll_email_inbox(timestamp: int) -> None:
 
 @_household_task(name="library.jobs.ingest_held_email", retry=TRANSIENT_RETRY)
 async def ingest_held_email(
-    held_email_id: int, resolved_by_id: int | None = None, *, household_id: int | None = None
+    held_email_id: int, resolved_by_id: int | None = None, *, household_id: int
 ) -> None:
     """On-demand task: ingest a held email anyway (the human override, W12).
 
@@ -1373,7 +1396,7 @@ async def ingest_held_email(
 
 
 @_household_task(name="library.jobs.export_household", retry=TRANSIENT_RETRY)
-async def export_household(export_id: int, *, household_id: int | None = None) -> None:
+async def export_household(export_id: int, *, household_id: int) -> None:
     """On-demand task: make one household export's zip file (docs/api.md §1.26.4).
 
     Deferred by ``POST /api/household/export``. Runs in the export's
@@ -1387,9 +1410,7 @@ async def export_household(export_id: int, *, household_id: int | None = None) -
         select(HouseholdExport.household_id).where(HouseholdExport.id == export_id),
         household_id,
     ):
-        effective = current_household.get()
-        assert effective is not None
-        await household_export.run_export(export_id, effective)
+        await household_export.run_export(export_id, household_id)
 
 
 #: How long an erasure waiting for the household's running jobs waits before looking again.

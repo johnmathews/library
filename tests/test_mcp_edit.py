@@ -646,7 +646,7 @@ async def test_edit_apply_kind_removed_after_preview_refused(
     try:
         async with engine.begin() as connection:
             await connection.execute(
-                text("INSERT INTO kinds (slug, name) VALUES (:s, :s)"), {"s": slug}
+                text("INSERT INTO kinds (household_id, slug, name) VALUES (1, :s, :s)"), {"s": slug}
             )
         document_id = await _seed_document(api_database_url, slug, title="Kindless")
         arguments = {"document_id": document_id, "kind_slug": slug}

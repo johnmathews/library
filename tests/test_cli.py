@@ -157,7 +157,7 @@ def test_user_add_with_prompt(cli_database_url: str) -> None:
     username = unique_username()
     result = runner.invoke(
         app,
-        ["user", "add", username, "--display-name", "Test Person"],
+        ["user", "add", username, "--display-name", "Test Person", "--household", "1"],
         input="hunter2hunter2\nhunter2hunter2\n",
     )
     assert result.exit_code == 0, result.output
@@ -178,7 +178,9 @@ def test_user_add_with_prompt(cli_database_url: str) -> None:
 def test_user_add_strong_password_saves_without_warning(cli_database_url: str) -> None:
     username = unique_username()
     result = runner.invoke(
-        app, ["user", "add", username, "--password-stdin"], input="plum tractor quietly orbits\n"
+        app,
+        ["user", "add", username, "--password-stdin", "--household", "1"],
+        input="plum tractor quietly orbits\n",
     )
     assert result.exit_code == 0, result.output
     assert "warning" not in result.output
@@ -190,7 +192,9 @@ def test_user_add_strong_password_saves_without_warning(cli_database_url: str) -
 def test_user_add_common_password_warns_with_the_reason(cli_database_url: str) -> None:
     username = unique_username()
     result = runner.invoke(
-        app, ["user", "add", username, "--password-stdin"], input="passwordpassword\n"
+        app,
+        ["user", "add", username, "--password-stdin", "--household", "1"],
+        input="passwordpassword\n",
     )
     assert result.exit_code == 0, result.output
     assert "warning: The password is too easy to guess" in result.output
@@ -201,18 +205,24 @@ def test_user_add_common_password_warns_with_the_reason(cli_database_url: str) -
 def test_user_add_password_stdin(cli_database_url: str) -> None:
     username = unique_username()
     result = runner.invoke(
-        app, ["user", "add", username, "--password-stdin"], input="from-stdin-pw\n"
+        app,
+        ["user", "add", username, "--password-stdin", "--household", "1"],
+        input="from-stdin-pw\n",
     )
     assert result.exit_code == 0, result.output
     assert verify_password("from-stdin-pw", password_hash_of(cli_database_url, username))
 
 
 @pytest.mark.parametrize(("flags", "role"), [([], "member"), (["--admin"], "owner")])
-def test_user_add_joins_household_1(cli_database_url: str, flags: list[str], role: str) -> None:
-    """A new user belongs to the one household there is, so it is never orphaned."""
+def test_user_add_joins_the_household_named(
+    cli_database_url: str, flags: list[str], role: str
+) -> None:
+    """``--household 1``: a member, or with ``--admin`` its owner."""
     username = unique_username()
     result = runner.invoke(
-        app, ["user", "add", username, *flags, "--password-stdin"], input="from-stdin-pw\n"
+        app,
+        ["user", "add", username, *flags, "--password-stdin", "--household", "1"],
+        input="from-stdin-pw\n",
     )
     assert result.exit_code == 0, result.output
     rows = fetch_all(
@@ -222,6 +232,17 @@ def test_user_add_joins_household_1(cli_database_url: str, flags: list[str], rol
         u=username,
     )
     assert rows == [(1, role)]
+
+
+def test_user_add_without_a_household_option_is_refused(cli_database_url: str) -> None:
+    """Household 1 is no longer where a user lands for want of another (W37)."""
+    username = unique_username()
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin"], input="from-stdin-pw\n"
+    )
+    assert result.exit_code == 1
+    assert "--new-household NAME, --household-of USER or --household ID" in result.output
+    assert fetch_all(cli_database_url, "SELECT 1 FROM users WHERE username = :u", u=username) == []
 
 
 def _memberships(database_url: str, username: str) -> list[tuple[object, ...]]:
@@ -432,7 +453,9 @@ def test_operator_commands_refuse_a_system_url_without_bypassrls(
 def test_user_add_duplicate_username_fails(cli_database_url: str) -> None:
     existing = create_user(cli_database_url)
     result = runner.invoke(
-        app, ["user", "add", existing.username, "--password-stdin"], input="whatever\n"
+        app,
+        ["user", "add", existing.username, "--password-stdin", "--household", "1"],
+        input="whatever\n",
     )
     assert result.exit_code != 0
     assert "exists" in result.output
@@ -543,7 +566,9 @@ def _is_admin(database_url: str, username: str) -> bool:
 def test_user_add_admin_flag_creates_admin(cli_database_url: str) -> None:
     username = unique_username()
     result = runner.invoke(
-        app, ["user", "add", username, "--admin", "--password-stdin"], input="pw-pw-pw\n"
+        app,
+        ["user", "add", username, "--admin", "--password-stdin", "--household", "1"],
+        input="pw-pw-pw\n",
     )
     assert result.exit_code == 0, result.output
     assert _is_admin(cli_database_url, username) is True
@@ -551,7 +576,9 @@ def test_user_add_admin_flag_creates_admin(cli_database_url: str) -> None:
 
 def test_user_add_without_admin_flag_is_not_admin(cli_database_url: str) -> None:
     username = unique_username()
-    result = runner.invoke(app, ["user", "add", username, "--password-stdin"], input="pw-pw-pw\n")
+    result = runner.invoke(
+        app, ["user", "add", username, "--password-stdin", "--household", "1"], input="pw-pw-pw\n"
+    )
     assert result.exit_code == 0, result.output
     assert _is_admin(cli_database_url, username) is False
 

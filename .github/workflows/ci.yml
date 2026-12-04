@@ -539,11 +539,12 @@ jobs:
       - name: Create the e2e user
         run: |
           echo 'e2e-password-123' | docker compose exec -T api \
-            library user add e2e --display-name "E2E" --password-stdin
+            library user add e2e --display-name "E2E" --household 1 --password-stdin
       - name: Create the e2e admin user
         run: |
           echo 'e2e-admin-password-123' | docker compose exec -T api \
-            library user add e2e-admin --display-name "E2E Admin" --admin --password-stdin
+            library user add e2e-admin --display-name "E2E Admin" --admin --household 1 \
+              --password-stdin
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -747,7 +748,7 @@ jobs:
         run: |
           echo 'smoke-password-123' | docker compose exec -T \
             -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
-            library user add smoke --display-name "Smoke" --password-stdin
+            library user add smoke --display-name "Smoke" --household 1 --password-stdin
       - name: Log in (cookie) and list documents
         run: |
           curl -fsS -c cookies.txt -H 'Content-Type: application/json' \

@@ -24,7 +24,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from procrastinate import PsycopgConnector
 
-from library import mcp_server, tenancy
+from library import mcp_server
 from library.auth.service import API_TOKEN_PREFIX, sha256_hex
 from library.jobs import job_app, procrastinate_conninfo
 from library.tenancy import NoHouseholdError
@@ -195,14 +195,12 @@ async def test_a_token_bound_to_household_2_writes_in_household_2(
     assert jobs == [(str(h),)]
 
 
-async def test_a_write_tool_runs_with_strict_on(
+async def test_a_write_tool_writes_only_rows_with_a_household(
     connect: Connector,
     api_database_url: str,
     auth_user: AuthUser,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With ``STRICT``, a row written with no household raises; none is written so."""
-    monkeypatch.setattr(tenancy, "STRICT", True)
+    """A row written with no household would be refused (migration 0082): none is."""
     token = await _token(api_database_url, auth_user.id, None)
     async with connect(token) as session:
         note = payload(

@@ -55,8 +55,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from library.tenancy import household_id_default
-
 # Dimensionality of the bge-m3 embeddings stored in ``document_chunks``.
 EMBEDDING_DIM: int = 1024
 
@@ -263,9 +261,9 @@ class Base(DeclarativeBase):
 # ----------------------------------------------------------------- Households
 #
 # A household owns its documents and everything hung off them (migration 0046).
-# Each table in ``TENANT_TABLES`` carries ``household_id``; nothing filters on
-# it yet. A row written without one takes the current household
-# (``library.tenancy.household_id_default``), else household 1.
+# Each table in ``TENANT_TABLES`` carries ``household_id``. A row written
+# without one takes the household of the transaction, through the database
+# default (:data:`HOUSEHOLD_DEFAULT`), and with none set it is refused.
 #
 # None of these columns has an ORM relationship to ``Household``, on purpose.
 # A relationship would let the ORM write ``household_id`` itself (and null it
@@ -281,10 +279,15 @@ class Base(DeclarativeBase):
 # ``sender_id`` to NULL and leaves ``household_id``; unpinned, it would null
 # ``household_id`` too. A link row the ORM inserts for ``Document.tags``,
 # ``projects`` or ``matters`` carries the two references and takes
-# ``household_id`` from the column's Python-side default, the current
-# household. The database default (1) would put a link to another
-# household's document in household 1, which its composite key refuses.
-# ``tests/test_tenancy_schema.py`` checks every such relationship.
+# ``household_id`` from the database default, the transaction's household,
+# which is the document's: row-level security lets a session write only in
+# the household it works in. ``tests/test_tenancy_schema.py`` checks every
+# such relationship.
+
+#: The database default of every ``household_id`` (migration 0082): the
+#: household the transaction works in, as ``library.tenancy`` hands it to
+#: Postgres, or ``NULL``, which ``NOT NULL`` refuses. Never household 1.
+HOUSEHOLD_DEFAULT = text("app_household_id()")
 
 #: Every table that holds a household's data: each has ``household_id NOT NULL``
 #: referencing ``households``. These are the tables row-level security is to cover.
@@ -365,19 +368,18 @@ _HOUSEHOLD_ROLE_ORDER: tuple[HouseholdRole, ...] = (
 
 
 def _household_id() -> Mapped[int]:
-    """``household_id`` on a tenant model: ``NOT NULL DEFAULT 1``, ``ON DELETE RESTRICT``.
+    """``household_id`` on a tenant model: ``NOT NULL DEFAULT app_household_id()``.
 
-    The foreign key's name comes from the naming convention
-    (``fk_<table>_household_id_households``), which is the name 0046 gives it.
-    An insert that leaves it out gets the current household from the
-    Python-side default, so the database default is reached only by an
-    INSERT written as SQL text.
+    ``ON DELETE RESTRICT``. The foreign key's name comes from the naming
+    convention (``fk_<table>_household_id_households``), which is the name
+    0046 gives it. An insert that leaves it out gets the transaction's
+    household from the database default (:data:`HOUSEHOLD_DEFAULT`), or fails
+    with none set. The ORM reads the value back in the same ``INSERT``.
     """
     return mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
     )
 
 
@@ -388,8 +390,7 @@ def _household_id_column() -> Column[int]:
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
         nullable=False,
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
     )
 
 
@@ -407,10 +408,7 @@ def _household_key(table: str, column: str, referred: str, ondelete: str) -> For
     takes the first column, ``household_id``, so two keys from one table to
     the same parent (``payment_overrides.doc_a``/``doc_b``) would collide.
 
-    The database also still has the single-column key each one shadows, until
-    the contract migration drops it. The model declares only the composite
-    one: with both, every relationship over the column has two foreign-key
-    paths and SQLAlchemy cannot choose between them.
+    The single-column key each one replaced is gone (migration 0082).
     """
     return ForeignKeyConstraint(
         ["household_id", column],
@@ -524,8 +522,7 @@ class HouseholdInvite(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
         index=True,
     )
     #: Who the invite is for, lowercased. Accepting will need a verified
@@ -573,8 +570,7 @@ class HouseholdPdfPassword(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
     )
     ciphertext: Mapped[str] = mapped_column(Text)
     position: Mapped[int] = mapped_column(Integer)
@@ -611,8 +607,7 @@ class HouseholdEmailToken(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
     )
     token_hash: Mapped[str] = mapped_column(String(64))
     ciphertext: Mapped[str] = mapped_column(Text)
@@ -646,8 +641,7 @@ class HouseholdEmailSender(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
     )
     address: Mapped[str] = mapped_column(String(254))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -673,8 +667,7 @@ class HouseholdExport(Base):
     household_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("households.id", ondelete="RESTRICT"),
-        default=household_id_default,
-        server_default=text("1"),
+        server_default=HOUSEHOLD_DEFAULT,
         index=True,
     )
     requested_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))

@@ -599,8 +599,10 @@ def test_household_1_with_legacy_files_is_refused(
 ) -> None:
     owner = create_user(api_database_url, role=HouseholdRole.OWNER, household_id=1)
     [(name,)] = _fetch(api_database_url, "SELECT name FROM households WHERE id = 1")
-    legacy = _legacy_file(tmp_path)
     client = client_for(owner)
+    # After startup, which refuses while the legacy layout holds a file: one
+    # that reappears later is still never erased with household 1's root.
+    legacy = _legacy_file(tmp_path)
     try:
         response = client.request("DELETE", "/api/household", json={"name": name})
 
@@ -689,11 +691,10 @@ async def test_a_job_refuses_to_start_in_a_household_being_erased(
     cleanup_households.extend([twins.a.household_id, twins.b.household_id])
     _mark(api_database_url, twins.a.household_id)
 
-    for household_id in (twins.a.household_id, None):
-        with pytest.raises(tenancy.HouseholdErasingError):
-            await jobs.generate_thumbnail(
-                document_id=twins.a.letter_document_id, household_id=household_id
-            )
+    with pytest.raises(tenancy.HouseholdErasingError):
+        await jobs.generate_thumbnail(
+            document_id=twins.a.letter_document_id, household_id=twins.a.household_id
+        )
 
 
 # ------------------------------------------------------------------- reset

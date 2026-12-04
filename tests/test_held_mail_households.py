@@ -3,8 +3,8 @@
 The poll runs on system sessions, which row-level security does not bind and
 which carry no household, so nothing but its own predicates files a hold in
 the right household. These tests call the poll's persisters as it does, on a
-system session, with no household set and ``tenancy.STRICT`` on: a write that
-fell back to the current household would raise instead of landing anywhere.
+system session, with no household set: a write that named none would be
+refused by the ``household_id`` default instead of landing anywhere.
 """
 
 import uuid

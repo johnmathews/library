@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.6: the `households/` row names `quota.py`). Earlier the same day (§1.6: the `auth/` row names `usage_limits.py`). Earlier the same day (§1.3: `household_email_tokens` and `household_email_senders`; §1.5.3: 35 tables under the policy; §1.6: `email_routing.py`, `households/email_in.py`, and the email and secret-box rows; the consume folder and email bullet). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: §1.6: `accounts/` holds `signup.py`. Earlier the same day: §1.6: the new `accounts/` row. From main, 2026-12-03: (§1.3: `household_pdf_passwords`; §1.3.3: export leaves the PDF passwords out; §1.5.3: 33 tables under the policy; §1.6: `secret_box.py` and `households/pdf_passwords.py`. Earlier the same day: §1.3.3: the AI spend ledger survives erasure; §1.5.3: the ledger is under the household policy, outside `TENANT_TABLES`; §1.6: `llm/` holds the metering wrapper. Earlier the same day: new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.6's `households/` row read against `households/quota.py`. Earlier the same day: partial, §1.6's `auth/` row read against `auth/usage_limits.py`. Earlier the same day: partial, the new §1.3 bullet, §1.5.3's table count, the consume-and-email bullet and the four §1.6 rows read against `models.py`, migration 0061, `email_ingest.py`, `email_routing.py`, `households/email_in.py` and `secret_box.py`, with `tests/test_migrations.py` (0061 and the tenant-table catalog) passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.6's `accounts/` row read against the package's modules, `signup.py` included, with `tests/test_check_docs.py` passing. From main, 2026-12-03: partial, the `household_pdf_passwords` bullet, §1.3.3's export sentence, §1.5.3's table count and the two §1.6 rows read against `models.py`, migration 0059, `households/export.py`, `households/pdf_passwords.py` and `secret_box.py`, with `tests/test_migrations.py` (0059 and the tenant-table catalog) and `tests/test_household_export.py` passing. Earlier the same day: partial, §1.3.3's "Which tables" paragraph, §1.5.3's ledger paragraph and §1.6's `llm/` row read against `households/erase.py`, `models.py`, `llm/metering.py` and migration 0057, with `tests/test_household_erasure.py`, `tests/test_rls.py` and the 0057 tests in `tests/test_migrations.py` passing. Earlier the same day: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (§1.3: the `household_id` default is the transaction's household, the single-column keys and the instance-wide uniques are gone, a session with no household of its own hands Postgres the context's, the legacy layout is no longer read; §1.5.2: `user add` needs its household; §1.6: the `storage.py` row). Earlier the same day (§1.6: the `households/` row names `quota.py`). Earlier the same day (§1.6: the `auth/` row names `usage_limits.py`). Earlier the same day (§1.3: `household_email_tokens` and `household_email_senders`; §1.5.3: 35 tables under the policy; §1.6: `email_routing.py`, `households/email_in.py`, and the email and secret-box rows; the consume folder and email bullet). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: §1.6: `accounts/` holds `signup.py`. Earlier the same day: §1.6: the new `accounts/` row. From main, 2026-12-03: (§1.3: `household_pdf_passwords`; §1.3.3: export leaves the PDF passwords out; §1.5.3: 33 tables under the policy; §1.6: `secret_box.py` and `households/pdf_passwords.py`. Earlier the same day: §1.3.3: the AI spend ledger survives erasure; §1.5.3: the ledger is under the household policy, outside `TENANT_TABLES`; §1.6: `llm/` holds the metering wrapper. Earlier the same day: new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.3's tenancy paragraphs and legacy-layout paragraph, §1.5.2's CLI bullet and §1.6's `storage.py` row read against migration 0082, `models.py`, `tenancy.py`, `storage.py` and `cli.py`, with `tests/test_migrations.py` (0082), `tests/test_tenancy_context.py`, `tests/test_tenancy_schema.py`, `tests/test_storage.py` and `tests/test_cli.py` passing. Earlier the same day: partial, §1.6's `households/` row read against `households/quota.py`. Earlier the same day: partial, §1.6's `auth/` row read against `auth/usage_limits.py`. Earlier the same day: partial, the new §1.3 bullet, §1.5.3's table count, the consume-and-email bullet and the four §1.6 rows read against `models.py`, migration 0061, `email_ingest.py`, `email_routing.py`, `households/email_in.py` and `secret_box.py`, with `tests/test_migrations.py` (0061 and the tenant-table catalog) passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.6's `accounts/` row read against the package's modules, `signup.py` included, with `tests/test_check_docs.py` passing. From main, 2026-12-03: partial, the `household_pdf_passwords` bullet, §1.3.3's export sentence, §1.5.3's table count and the two §1.6 rows read against `models.py`, migration 0059, `households/export.py`, `households/pdf_passwords.py` and `secret_box.py`, with `tests/test_migrations.py` (0059 and the tenant-table catalog) and `tests/test_household_export.py` passing. Earlier the same day: partial, §1.3.3's "Which tables" paragraph, §1.5.3's ledger paragraph and §1.6's `llm/` row read against `households/erase.py`, `models.py`, `llm/metering.py` and migration 0057, with `tests/test_household_erasure.py`, `tests/test_rls.py` and the 0057 tests in `tests/test_migrations.py` passing. Earlier the same day: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted personal/family document archive. This document
@@ -349,7 +349,8 @@ are stored as SHA-256 digests only:
   ([ingestion.md](ingestion.md), "Household: each has its own address").
 
 Every table that holds a household's data has a `household_id` column:
-`NOT NULL`, `DEFAULT 1`, and a foreign key to `households` with
+`NOT NULL`, `DEFAULT app_household_id()` (the household of the transaction,
+migration 0082), and a foreign key to `households` with
 `ON DELETE RESTRICT`. `TENANT_TABLES` in `src/library/models.py` lists them, and
 `tests/test_migrations.py` checks that list against the database in both
 directions. The twelve tables other rows point at (documents, the lookup and
@@ -363,21 +364,21 @@ A household-owned row references its parent by `(household_id, id)` (migration
 `senders (household_id, id)`, and the same holds for every reference between
 two household-owned tables. A row therefore cannot point into another
 household, whatever the application code does. Each composite key keeps the
-`ON DELETE` of the reference it shadows. Where that is `SET NULL` (a
-document's sender, recipient and kind), it clears only the reference column
-(`ON DELETE SET NULL (sender_id)`) and leaves `household_id`. The ORM
-relationships write only the reference column, never `household_id`. A link
-row the ORM writes for a document's tags, projects or matters gets its
-`household_id` from the column default.
+`ON DELETE` of the single-column reference it replaced, which migration 0082
+dropped. Where that is `SET NULL` (a document's sender, recipient and kind),
+it clears only the reference column (`ON DELETE SET NULL (sender_id)`) and
+leaves `household_id`. The ORM relationships write only the reference column,
+never `household_id`. A link row the ORM writes for a document's tags,
+projects or matters gets its `household_id` from the column default.
 
 Names are unique per household (also migration 0047): sender and recipient
 names, the tag, kind, project and matter slugs, facet keys, chart names, a
 document's `sha256` and `paperless_id`, and the one open held email per
 Message-ID. Migration 0050 dropped the instance-wide uniques on the last three,
 so two households can hold the same file, the same paperless id and the same
-open Message-ID (§1.3.2). The older single-column references and the other
-instance-wide uniques are still in place alongside the per-household ones, so
-for now each of those names is still unique across the whole instance.
+open Message-ID (§1.3.2), and 0051 and 0052 dropped the rest, so no name is
+unique across the whole instance. Signup refuses to start while any of the
+eleven is back (`GLOBAL_UNIQUES` in `accounts/signup.py`).
 
 `sessions.active_household_id`, `api_tokens.household_id` and
 `oauth_grants.household_id` are nullable. 0046 set them to 1 on existing rows,
@@ -388,13 +389,16 @@ clears a session's active household and deletes the API tokens and OAuth
 grants bound to it.
 
 A new row's `household_id` comes from the household the code is working in
-(§1.5.2), through a Python-side default on every `household_id` column, the
-link tables' included. Every path that writes rows sets one: requests, the
+(§1.5.2), through the database default on every `household_id` column, the
+link tables' included: `app_household_id()`, the household `library.tenancy`
+hands the transaction. Every path that writes rows sets one: requests, the
 worker's jobs, the CLI, MCP tool calls, the consume folder and the email
-poll. A row written where none is set anyway falls back to 1, as the
-database default does. `library.tenancy.STRICT` turns that fallback into an
-error. It is off by default; tests turn it on to show that each of those
-paths sets a household.
+poll. A row written where none is set is refused (`NOT NULL`), never filed
+into household 1. A session with no household of its own (a system session,
+or one opened in a job) hands Postgres the context's household when its
+transaction begins, and again before a flush or an ORM `INSERT` when the
+context has changed since, so the email poll's system sessions file each
+message's rows in its household.
 
 Every query a request makes is limited to its household twice: row-level
 security in the database (§1.5.3), and an explicit `household_id` filter
@@ -428,12 +432,10 @@ notification.
 
 **The legacy layout.** Before households had roots, files lived at
 `{data_dir}/originals/...` and `{data_dir}/derived/...`. Those files are
-household 1's. Until they are moved, reads for household 1 fall back to the
-legacy path when the new one has no file, per file, and `remove` deletes both
-copies. Writes always go to the new path. `library storage adopt-legacy`
-moves the legacy files into household 1's root
-([deployment.md §1.7.4](deployment.md)); once its `--check` passes on the
-host, the fallback can go.
+household 1's. `library storage adopt-legacy` moves them into household 1's
+root ([deployment.md §1.7.4](deployment.md)). Nothing reads or deletes them
+there any more: the api and the worker refuse to start while a file is left
+in the legacy layout, rather than answer 404 for household 1's documents.
 
 ### 1.3.3 Exporting and erasing a household
 
@@ -757,7 +759,8 @@ periodic tasks work across households on system sessions. Both are in
   queues each document's job with that document's household, and a row such
   a command writes names its household: the event a sweep records takes its
   document's, and `user add` puts the new member and their recipient in
-  household 1. A command that acts on one household's data runs on the app
+  the household it is told (one of `--new-household`, `--household-of` and
+  `--household` is required). A command that acts on one household's data runs on the app
   role in the household `--household` names, default 1: `import paperless`,
   `label-archive`, `recipients`, `eval-disclosure` and `eval-recall`. An id
   that is not a household stops it before it does anything. The two eval
@@ -952,7 +955,7 @@ top-level modules.
 | `src/library/search.py` | Shared document queries: the filter conditions, full-text search and ordering behind the REST list and MCP `search_documents` (`build_document_query`), and the hybrid vector + full-text retrieval with its coverage counts behind Ask's and MCP's `semantic_search` (`hybrid_search`). |
 | `src/library/consume.py` | Consume-folder watcher: ingest files dropped into a watched directory. |
 | `src/library/ingest.py` | Ingestion service: bytes in, `Document` row + queued job out. |
-| `src/library/storage.py` | Content-addressed file storage, one root per household under `households/<h>/`: every function takes the document's `household_id`; household 1 reads fall back to the legacy layout, and `adopt_legacy` moves it into household 1's root (§1.3.2). |
+| `src/library/storage.py` | Content-addressed file storage, one root per household under `households/<h>/`: every function takes the document's `household_id`; `adopt_legacy` moves the legacy layout into household 1's root, and `check_no_legacy_files` stops startup while a file is left there (§1.3.2). |
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |
 | `src/library/document_reads.py` | The one document-read path: a document's pages and comments (`load_pages`, `load_comments`), its readable text (`document_text`: page markdown, paged and capped, else OCR text), and the list-row fields (`list_item_fields`), shared by the REST list/detail/markdown routes, Ask's and MCP's `get_document`, MCP's `search_documents`, the comments list route, the embed stage, and the document link in notifications (`document_web_url`). |
 | `src/library/config.py` | Settings, loaded from the environment with the `LIBRARY_` prefix. |

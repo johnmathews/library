@@ -3,10 +3,9 @@
 Besides requests and jobs, three entry points write rows: the operator's CLI,
 the consume-folder watcher and the email poll (MCP has its own file,
 ``tests/test_mcp_households.py``). Each must say which household it works
-in, or its rows fall back to household 1 through the column default, which
-``library.tenancy.STRICT`` turns into an error. The ``STRICT`` tests here show
-that none of them relies on that fallback (docs/architecture.md §1.5.2,
-"Other entry points").
+in: with none set, the ``household_id`` default (migration 0082) refuses a
+row that does not name one. The tests here show that none of them writes
+such a row (docs/architecture.md §1.5.2, "Other entry points").
 
 Household 2 is inserted directly as the owner. Nothing filters by household
 yet, so the tests read every row back from the owner's connection.
@@ -272,11 +271,8 @@ def test_a_rolled_back_command_works_in_its_household_through_every_savepoint(
     assert fetch_all(cli_roles, "SELECT id FROM senders WHERE name = :n", n=name) == []
 
 
-def test_a_household_command_runs_with_strict_on(
-    cli_roles: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With ``STRICT``, a row written with no household raises; none is written so."""
-    monkeypatch.setattr(tenancy, "STRICT", True)
+def test_a_household_command_writes_only_rows_with_a_household(cli_roles: str) -> None:
+    """A row written with no household would be refused; none is written so."""
 
     result = runner.invoke(app, ["label-archive"])
 
@@ -284,16 +280,24 @@ def test_a_household_command_runs_with_strict_on(
     assert _facet_households(cli_roles) == [1]
 
 
-def test_user_add_puts_the_member_and_their_recipient_in_household_1_with_strict_on(
-    cli_roles: str, monkeypatch: pytest.MonkeyPatch
+def test_user_add_puts_the_member_and_their_recipient_in_the_household_named(
+    cli_roles: str,
 ) -> None:
     """An operator command on a system session names the household of what it writes."""
-    monkeypatch.setattr(tenancy, "STRICT", True)
     username = f"cli-{uuid.uuid4().hex[:12]}"
 
     result = runner.invoke(
         app,
-        ["user", "add", username, "--display-name", f"Strict {username}", "--password-stdin"],
+        [
+            "user",
+            "add",
+            username,
+            "--display-name",
+            f"Strict {username}",
+            "--household",
+            "1",
+            "--password-stdin",
+        ],
         input="a long enough password for the test\n",
     )
 
@@ -433,7 +437,6 @@ async def test_the_consume_folder_runs_with_strict_on(
     monkeypatch: pytest.MonkeyPatch,
     job_connector: InMemoryConnector,
 ) -> None:
-    monkeypatch.setattr(tenancy, "STRICT", True)
     settings = consume_settings(1)
     watcher = ConsumeWatcher.from_settings(
         settings, async_sessionmaker(app_engine, expire_on_commit=False)
@@ -530,7 +533,13 @@ async def test_the_email_poll_writes_each_message_inside_its_household_on_system
     job_connector: InMemoryConnector,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The poll stays on the system role; each message's work runs in the household."""
+    """The poll stays on the system role; each message's work runs in the household.
+
+    The system session hands that household to Postgres (migration 0082's
+    release), so a row it writes without a ``household_id`` takes it through
+    the column's database default, as one written by the old Python-side
+    default did.
+    """
     seen: list[tuple[str, str | None, bool, int | None]] = []
     real = email_ingest.ingest_file
 
@@ -543,7 +552,7 @@ async def test_the_email_poll_writes_each_message_inside_its_household_on_system
 
     await _poll(second_household, system_factory, mailbox)
 
-    assert seen == [("library_system", None, True, second_household)]
+    assert seen == [("library_system", str(second_household), True, second_household)]
 
 
 async def test_the_email_poll_leaves_the_mailbox_alone_without_its_household(
@@ -601,7 +610,6 @@ async def test_the_email_poll_runs_with_strict_on(
     job_connector: InMemoryConnector,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tenancy, "STRICT", True)
     mailbox, name = _mailbox()
 
     summary = await _poll(1, system_factory, mailbox)

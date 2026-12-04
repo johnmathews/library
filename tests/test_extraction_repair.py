@@ -613,7 +613,7 @@ async def test_markdown_document_task_runs_repair_pass(
     get_settings.cache_clear()
 
     try:
-        await jobs.markdown_document(document_id=document_id)
+        await jobs.markdown_document(document_id=document_id, household_id=1)
     finally:
         get_settings.cache_clear()
 

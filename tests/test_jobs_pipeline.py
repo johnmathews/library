@@ -945,11 +945,13 @@ async def test_classification_job_skips_a_document_already_classified(
         }
         await session.commit()
 
-    await jobs.classify_document_matters(document_id=document_id, skip_if_classified=True)
+    await jobs.classify_document_matters(
+        document_id=document_id, household_id=1, skip_if_classified=True
+    )
     assert billed_calls == []
 
     # The CLI's deliberate re-sweep (no flag) still classifies.
-    await jobs.classify_document_matters(document_id=document_id)
+    await jobs.classify_document_matters(document_id=document_id, household_id=1)
     assert billed_calls == [document_id]
 
 

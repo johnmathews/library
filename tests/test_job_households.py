@@ -3,9 +3,8 @@
 Every job that acts on one household's data names the household in its
 arguments (``household_id`` beside ``document_id`` or ``held_email_id``) and
 runs its whole body in that household, so the rows it writes take it and each
-transaction hands it to Postgres. A job queued before the argument existed
-reads its document's household first. A job whose household is not its
-document's fails closed. The periodic tasks work across households on system
+transaction hands it to Postgres. A job that names no household, or one that
+is not its document's, fails closed. The periodic tasks work across households on system
 sessions (docs/ingestion.md, "Households in jobs"; docs/jobs-and-notifications.md
 §1.2.3).
 
@@ -191,8 +190,9 @@ def test_every_job_the_api_defers_carries_the_household(
 def test_every_task_on_one_households_data_takes_a_household() -> None:
     """A new task taking a document or held email must take ``household_id`` too.
 
-    Optional and ``None`` by default: a job queued before the argument existed
-    is called without it, and Procrastinate refuses unknown or missing kwargs.
+    Keyword-only and required: migration 0082 gave every waiting job its
+    household, and a call without one is refused before the body runs
+    (``JobHouseholdMissingError``).
     """
     checked = []
     for name, task in jobs.job_app.tasks.items():
@@ -204,7 +204,8 @@ def test_every_task_on_one_households_data_takes_a_household() -> None:
         checked.append(name)
         household = parameters.get("household_id")
         assert household is not None, f"{name} takes no household_id"
-        assert household.default is None, f"{name}: household_id must default to None"
+        assert household.kind is inspect.Parameter.KEYWORD_ONLY, name
+        assert household.default is inspect.Parameter.empty, f"{name}: household_id is required"
     assert len(checked) == len(_DOCUMENT_TASKS) + 1
 
 
@@ -362,30 +363,50 @@ async def test_a_documents_follow_ups_keep_its_jobs_priority(
     ]
 
 
-async def test_a_job_queued_without_a_household_runs_in_its_documents(
+async def test_the_worker_fails_a_job_that_names_no_household_and_runs_the_next(
     worker_database: None,
     job_connector: InMemoryConnector,
     pipeline_stubs: list[int],
     api_database_url: str,
     second_household: int,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A job queued before this change still processes, in the document's household."""
-    document_id = await _insert_document(api_database_url, second_household)
-    # Queued the way every caller queued it before: no household in the args.
-    old_job = await jobs.process_document.defer_async(document_id=document_id)
-    assert job_connector.jobs[old_job]["args"] == {"document_id": document_id}
+    """The rollout window of migration 0082: the image before it may still queue
+    a job with no household. The worker fails that job at once, untried and
+    with one ERROR line, and goes on to the next job, which runs."""
+    old_document = await _insert_document(api_database_url, second_household)
+    new_document = await _insert_document(api_database_url, second_household)
+    queue = "household-probe"
+    # Queued as the image before 0082 queued it, and as this one does.
+    old_job = await jobs.process_document.configure(queue=queue).defer_async(
+        document_id=old_document
+    )
+    new_job = await jobs.process_document.configure(queue=queue).defer_async(
+        document_id=new_document, household_id=second_household
+    )
 
-    await _run_queued(job_connector, old_job)
+    await jobs.job_app.run_worker_async(queues=[queue], wait=False, install_signal_handlers=False)
 
+    statuses = {job_id: job_connector.jobs[job_id]["status"] for job_id in (old_job, new_job)}
+    assert statuses == {old_job: "failed", new_job: "succeeded"}
+    assert job_connector.jobs[old_job]["attempts"] == 1  # not retried
     assert await _fetch_all(
-        api_database_url, "SELECT status FROM documents WHERE id = :id", id=document_id
-    ) == [("indexed",)]
-    assert await _households_of(api_database_url, "ingestion_events", document_id) == [
-        second_household
+        api_database_url,
+        "SELECT id, status FROM documents WHERE id IN (:a, :b) ORDER BY id",
+        a=old_document,
+        b=new_document,
+    ) == [(old_document, "received"), (new_document, "indexed")]
+    assert await _households_of(api_database_url, "ingestion_events", old_document) == []
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "ERROR" and record.name == "library.jobs"
+    ] == [
+        f"library.jobs.process_document: job document_id={old_document} names no household; "
+        "not processing"
     ]
 
 
-@pytest.mark.parametrize("shape", ["old", "new"])
 @pytest.mark.parametrize("task_name", sorted(_DOCUMENT_TASKS))
 async def test_each_document_task_runs_in_its_documents_household(
     worker_database: None,
@@ -393,7 +414,6 @@ async def test_each_document_task_runs_in_its_documents_household(
     second_household: int,
     monkeypatch: pytest.MonkeyPatch,
     task_name: str,
-    shape: str,
 ) -> None:
     seen: list[int | None] = []
 
@@ -404,10 +424,11 @@ async def test_each_document_task_runs_in_its_documents_household(
         monkeypatch.setattr(jobs, seam, record)
     document_id = await _insert_document(api_database_url, second_household)
     task = getattr(jobs, task_name)
-    if shape == "old":
+    with pytest.raises(jobs.JobHouseholdMissingError, match=f"document_id={document_id}"):
         await task(document_id=document_id)
-    else:
-        await task(document_id=document_id, household_id=second_household)
+    assert seen == []
+
+    await task(document_id=document_id, household_id=second_household)
 
     assert seen and set(seen) == {second_household}
     # The context ends with the job.
@@ -446,32 +467,21 @@ async def test_a_job_naming_another_household_fails_closed(
 async def test_a_job_for_a_missing_document_still_fails_as_not_found(
     worker_database: None,
 ) -> None:
-    """Pin: today's behaviour for a document that is gone is kept."""
+    """Pin: a job naming its household, for a document that is gone, fails as it did."""
     with pytest.raises(ValueError, match="document 999999999 not found"):
-        await jobs.process_document(document_id=999_999_999)
+        await jobs.process_document(document_id=999_999_999, household_id=1)
 
 
-@pytest.mark.parametrize("shape", ["old", "new"])
-async def test_the_pipeline_runs_with_the_strict_switch_on(
+async def test_the_pipeline_writes_only_rows_with_a_household(
     worker_database: None,
     job_connector: InMemoryConnector,
     pipeline_stubs: list[int],
     api_database_url: str,
-    monkeypatch: pytest.MonkeyPatch,
-    shape: str,
 ) -> None:
-    """With STRICT on, a row written with no household raises: none is.
-
-    Household 1, so the fallback to household 1 would otherwise hide a write
-    with no household; STRICT is what turns that into a failure here.
-    """
-    monkeypatch.setattr(tenancy, "STRICT", True)
+    """A row written with no household would be refused (migration 0082): none is."""
     document_id = await _insert_document(api_database_url, 1)
 
-    if shape == "old":
-        await jobs.process_document(document_id=document_id)
-    else:
-        await jobs.process_document(document_id=document_id, household_id=1)
+    await jobs.process_document(document_id=document_id, household_id=1)
 
     assert await _fetch_all(
         api_database_url, "SELECT status FROM documents WHERE id = :id", id=document_id
@@ -483,13 +493,11 @@ async def test_the_pipeline_runs_with_the_strict_switch_on(
 # ------------------------------------------------------------- held email
 
 
-@pytest.mark.parametrize("shape", ["old", "new"])
 async def test_held_email_ingest_runs_in_the_held_emails_household(
     worker_database: None,
     api_database_url: str,
     second_household: int,
     monkeypatch: pytest.MonkeyPatch,
-    shape: str,
 ) -> None:
     seen: list[int | None] = []
 
@@ -498,10 +506,11 @@ async def test_held_email_ingest_runs_in_the_held_emails_household(
 
     monkeypatch.setattr(email_ingest, "ingest_held_email_async", record)
     held_id = await _seed_held(api_database_url, household_id=second_household)
-    if shape == "old":
+    with pytest.raises(jobs.JobHouseholdMissingError, match=f"held_email_id={held_id}"):
         await jobs.ingest_held_email(held_email_id=held_id, resolved_by_id=None)
-    else:
-        await jobs.ingest_held_email(held_email_id=held_id, household_id=second_household)
+    assert seen == []
+
+    await jobs.ingest_held_email(held_email_id=held_id, household_id=second_household)
     assert seen == [second_household]
 
 

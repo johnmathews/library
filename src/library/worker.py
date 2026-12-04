@@ -15,6 +15,7 @@ from library.config import Settings, get_settings
 from library.consume import ConsumeHouseholdError, ConsumeWatcher
 from library.db import DatabaseRoleError, check_database_roles, get_sessionmaker
 from library.jobs import job_app
+from library.storage import LegacyStorageError, refuse_legacy_storage
 from library.telemetry import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,9 @@ def main() -> None:
 
     First the database role check (docs/deployment.md §1.1.3): a worker whose
     app role bypasses row-level security, or whose system role does not, exits
-    with status 1 before taking a job.
+    with status 1 before taking a job. So does one whose data directory still
+    holds files in the legacy layout (docs/deployment.md §1.7.4), which
+    nothing reads any more.
     """
     configure_logging(logging.INFO)
     settings = get_settings()
@@ -73,6 +76,10 @@ def main() -> None:
         asyncio.run(check_database_roles(settings))
     except DatabaseRoleError as error:
         logger.critical("%s", error)
+        raise SystemExit(1) from None
+    try:
+        refuse_legacy_storage()
+    except LegacyStorageError:
         raise SystemExit(1) from None
     if settings.consume_dir is None:
         with job_app.open():

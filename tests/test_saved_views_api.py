@@ -104,8 +104,8 @@ def test_views_are_per_user(api_client: TestClient, api_database_url: str) -> No
             ).scalar_one()
             foreign_view_id = conn.execute(
                 text(
-                    "INSERT INTO saved_views (user_id, name, filter_state)"
-                    " VALUES (:uid, 'foreign view', '{}'::jsonb) RETURNING id"
+                    "INSERT INTO saved_views (household_id, user_id, name, filter_state)"
+                    " VALUES (1, :uid, 'foreign view', '{}'::jsonb) RETURNING id"
                 ),
                 {"uid": foreign_user_id},
             ).scalar_one()
