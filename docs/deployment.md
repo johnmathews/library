@@ -624,12 +624,13 @@ so they need no proxy rule of their own.
 `scripts/isolation_probe.py` checks from outside that two households cannot
 reach each other. It needs two accounts, each working in a household of its
 own, and talks to the site over HTTP as a browser and an MCP client do. It
-needs Python 3 and nothing else.
+needs Python 3 and nothing else. An account made by signup signs in with its
+email, so give the email as `--user-a` or `--user-b`.
 
 ```sh
 export ISOLATION_PROBE_PASSWORD_A='...' ISOLATION_PROBE_PASSWORD_B='...'
 python3 scripts/isolation_probe.py --base-url https://library.example.com \
-  --user-a probe-a --user-b probe-b
+  --user-a probe-a@example.com --user-b probe-b@example.com
 ```
 
 Each account files a marker note, whose title and text carry a random word.
@@ -637,35 +638,43 @@ Then, both ways round:
 
 | Check | Passes when |
 |-------|-------------|
-| `by-id` | `GET /api/documents/{id}` of the other's note answers exactly as an id no document has: `404`, same body |
+| `by-id` | the other's note, at `/api/documents/{id}`, `/original` and `/markdown`, answers exactly as an id no document has: `404`, same body |
 | `search` | a search for the other's marker finds nothing |
 | `events` | the account's event stream (`/api/events`) shows no event of the other's note |
-| `mcp` | through an API token, `get_document` of the other's note is an error and `search_documents` for its marker finds nothing |
+| `mcp` | through an API token, `get_document` of the other's note fails exactly as for an absent id, and `search_documents` for its marker finds nothing |
 
-Each check first makes sure the account reaches its own note the same way.
-If it cannot, the check fails: it has proved nothing, and a site that shows
-nobody anything would otherwise pass. The events check waits up to
-`--sse-timeout` seconds (default 60) for each stream to show its own note, so
-the worker must be running.
+Each check first makes sure the account reaches its own note the same way,
+and search must find that very note. If it cannot, the check fails: it has
+proved nothing, and a site that shows nobody anything would otherwise pass.
+The events check waits up to `--sse-timeout` seconds (default 60) for each
+stream to show its own note, so the worker must be running.
 
+- `--document-a ID`, `--document-b ID` (repeatable): a document already in
+  that household, such as an uploaded marker document. The by-id and MCP read
+  checks cover it too, both ways.
 - `--marker-a TEXT`, `--marker-b TEXT` (repeatable): text already filed in
   that household, such as the subject of a mail sent to its plus-address
   (§1.7.7). The search check then also requires that household to find it and
   the other not to.
-- `--host`: the `Host` header for `/mcp/`, when it must differ from the base
-  URL's, as in CI's compose-smoke.
+- `--host` is for CI only: the `Host` header for `/mcp/` in compose-smoke,
+  where the base URL is `localhost`. Against the live site leave it out.
 
 Exit status 0 means every check passed. 1 means a check failed, each problem
-on its own `isolation-probe: FAIL` line. 2 means the probe could not run: a
-login failed, the site was unreachable, or both accounts work in the same
-household.
+on its own `isolation-probe: FAIL` line. 2 means the probe could not run, or
+could not clean up: a login failed, the site was unreachable or answered
+something that is not JSON (an access proxy's sign-in page, say), both
+accounts work in the same household, or a token could not be revoked or an
+account logged out. Each of those is named on an `isolation-probe: ERROR`
+line, a token by its id. Revoke one left behind in that account's settings.
 
-The probe leaves its two notes in place and revokes the API tokens it made.
-Use throwaway accounts and erase their households afterwards (§1.7.5).
-Compose-smoke runs the probe against two households made with
-`library user add --new-household` (§1.4). `tests/test_isolation_probe.py`
-runs it against a test server with one household filter removed at a time,
-and checks that it fails and names the check.
+What the probe leaves on the server: its two notes, one in each household.
+It revokes the two API tokens it made, which leaves its two MCP sessions
+unusable, and it logs both accounts out. Use throwaway accounts and erase their
+households afterwards (§1.7.5). Compose-smoke runs the probe against two
+households made with `library user add --new-household` (§1.4).
+`tests/test_isolation_probe.py` runs it against a test server with one
+household filter removed at a time, including on `/original` alone, and
+checks that it fails and names the check.
 
 ## 1.6 Backups
 

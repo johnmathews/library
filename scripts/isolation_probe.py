@@ -7,38 +7,46 @@ A and B, each in a household of its own, it files a marker note in each
 household and then checks, in both directions, that one household cannot
 reach the other's:
 
-* ``by-id``: ``GET /api/documents/{id}`` of the other household's note
-  answers exactly as an id no document has (404, same body).
+* ``by-id``: the other household's note, read by id on every route that
+  serves a document (``/api/documents/{id}``, ``/original``,
+  ``/markdown``), answers exactly as an id no document has (404, same body).
 * ``search``: a search for the other household's marker finds nothing.
 * ``events``: the live event stream (``GET /api/events``) shows no event of
   the other household's note.
 * ``mcp``: an API token cannot read the other household's note through the
-  MCP ``get_document`` tool, nor find it with ``search_documents``.
+  MCP ``get_document`` tool (whose error matches an absent id's), nor find
+  it with ``search_documents``.
 
 Every check also confirms the positive case first: each account must reach
 its own note the same way. A check whose positive case fails has proved
 nothing, so it fails too, rather than passing on a stack that shows nothing
 to anyone. ``--marker-a`` and ``--marker-b`` add text already filed in a
 household (the subject of a mail sent to its plus-address, say) to the
-search check, both ways.
+search check, both ways. ``--document-a`` and ``--document-b`` add
+documents already filed (an uploaded marker document, say) to the by-id and
+MCP read checks, both ways.
 
 The passwords come from the environment (``ISOLATION_PROBE_PASSWORD_A`` and
-``ISOLATION_PROBE_PASSWORD_B``), never the command line. The probe leaves
-its two notes in place, and revokes the API tokens it made.
+``ISOLATION_PROBE_PASSWORD_B``), never the command line. An account made by
+signup signs in with its email. The probe leaves its two notes in place,
+revokes the API tokens it made and logs both accounts out.
 
 Exit status: 0 every check passed; 1 a check failed (a leak, or a check that
 could not see its own household); 2 the probe could not run (a login failed,
-the server is unreachable, or both accounts work in the same household).
-Stdlib only, so it runs on a bare CI runner.
+the server is unreachable or answered something that is not JSON, or both
+accounts work in the same household), or could not revoke a token or log an
+account out, which it names. Stdlib only, so it runs on a bare CI runner.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import http.client
 import http.cookiejar
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -58,6 +66,8 @@ MCP_PROTOCOL_VERSION: str = "2025-06-18"
 PREFIX: str = "isolation-probe:"
 #: The checks, in the order they run and report.
 CHECKS: tuple[str, ...] = ("by-id", "search", "events", "mcp")
+#: Every route that serves one document by id, after ``/api/documents/{id}``.
+DOCUMENT_ROUTES: tuple[str, ...] = ("", "/original", "/markdown")
 #: After both streams have shown their own note, how long to keep listening
 #: for a stray event of the other household's.
 EVENT_GRACE_SECONDS: float = 1.0
@@ -93,7 +103,8 @@ class Client:
             request.add_header(name, value)
         try:
             with self.opener.open(request, timeout=60) as response:
-                return response.status, dict(response.headers), response.read().decode()
+                body = response.read().decode(errors="replace")
+                return response.status, dict(response.headers), body
         except urllib.error.HTTPError as error:
             return error.code, dict(error.headers), error.read().decode(errors="replace")
         except (urllib.error.URLError, OSError) as error:
@@ -103,10 +114,20 @@ class Client:
     def expect(
         self, step: str, method: str, path: str, expected: int, body: Any = None
     ) -> dict[str, Any]:
-        status, _, text = self.request(method, path, body)
+        status, headers, text = self.request(method, path, body)
         if status != expected:
             raise ProbeError(f"{step}: expected {expected}, got {status}: {text[:200]}")
-        return json.loads(text) if text else {}
+        if not text:
+            return {}
+        try:
+            found = json.loads(text)
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            # A proxy's sign-in page (Cloudflare Access, say) answers 200 too.
+            kind = _header(headers, "Content-Type") or "no content type"
+            raise ProbeError(f"{step}: expected JSON, got {kind}: {text[:200]!r}")
+        return found
 
     def log_in(self, username: str, password: str, *, step: str = "log in") -> None:
         self.expect(
@@ -133,8 +154,8 @@ class Client:
         )
         return int(note["id"])
 
-    def document(self, document_id: int) -> tuple[int, str]:
-        status, _, text = self.request("GET", f"/api/documents/{document_id}")
+    def document(self, document_id: int, route: str = "") -> tuple[int, str]:
+        status, _, text = self.request("GET", f"/api/documents/{document_id}{route}")
         return status, text
 
     def search(self, text: str) -> list[dict[str, Any]]:
@@ -146,8 +167,13 @@ class Client:
         made = self.expect("create an API token", "POST", "/api/auth/tokens", 201, {"name": name})
         return int(made["id"]), str(made["token"])
 
-    def revoke_token(self, token_id: int) -> None:
-        self.request("DELETE", f"/api/auth/tokens/{token_id}")
+    def revoke_token(self, token_id: int) -> int:
+        """The status of ``DELETE /api/auth/tokens/{id}``: 204 when revoked."""
+        return self.request("DELETE", f"/api/auth/tokens/{token_id}")[0]
+
+    def log_out(self) -> int:
+        """The status of ``POST /api/auth/logout``: 204 when logged out."""
+        return self.request("POST", "/api/auth/logout")[0]
 
     def cookie_header(self) -> str:
         request = urllib.request.Request(self.base_url + "/api/events")
@@ -182,6 +208,9 @@ class EventStream:
             raise ProbeError(
                 f"open {label}'s event stream: expected 200, got {self.response.status}"
             )
+        kind = self.response.getheader("Content-Type") or ""
+        if not kind.startswith("text/event-stream"):
+            raise ProbeError(f"open {label}'s event stream: expected an event stream, got {kind!r}")
         self.thread = threading.Thread(target=self._read, name=f"events-{label}", daemon=True)
         self.thread.start()
 
@@ -338,8 +367,13 @@ class Household:
     marker: str
     note_id: int = 0
     extra_markers: list[str] = field(default_factory=list)
+    extra_documents: list[int] = field(default_factory=list)
     events: EventStream | None = None
     mcp: McpSession | None = None
+
+    def documents(self) -> list[int]:
+        """The probe's note, then the documents ``--document-a``/``-b`` named."""
+        return [self.note_id, *self.extra_documents]
 
 
 @dataclass
@@ -351,31 +385,43 @@ class Check:
     problems: list[str] = field(default_factory=list)
 
 
+def _absent(sides: tuple[Household, Household]) -> int:
+    """An id no document has: well past every id the probe knows."""
+    return max(document for side in sides for document in side.documents()) + 1_000_000
+
+
 def check_by_id(sides: tuple[Household, Household]) -> Check:
     check = Check("by-id")
-    absent = max(side.note_id for side in sides) + 1_000_000
+    absent = _absent(sides)
     for own, other in (sides, sides[::-1]):
-        status, text = own.client.document(own.note_id)
-        if status != 200 or own.marker not in text:
-            check.problems.append(
-                f"{own.label} cannot read its own note {own.note_id} ({status}), "
-                "so the check proves nothing"
+        before = len(check.problems)
+        for route in DOCUMENT_ROUTES:
+            for document in own.documents():
+                status, text = own.client.document(document, route)
+                if status != 200 or (document == own.note_id and own.marker not in text):
+                    check.problems.append(
+                        f"{own.label} cannot read its own /api/documents/{document}{route} "
+                        f"({status}), so the check proves nothing"
+                    )
+            nowhere = own.client.document(absent, route)
+            for document in other.documents():
+                foreign = own.client.document(document, route)
+                path = f"/api/documents/{document}{route}"
+                if foreign[0] != 404 or other.marker in foreign[1]:
+                    check.problems.append(
+                        f"{own.label} reading {other.label}'s {path} got {foreign[0]}"
+                        + (f", and its marker {other.marker}" if other.marker in foreign[1] else "")
+                    )
+                elif foreign != nowhere:
+                    check.problems.append(
+                        f"{own.label} reading {other.label}'s {path} is told apart from an id "
+                        f"no document has: {foreign} against {nowhere}"
+                    )
+        if len(check.problems) == before:
+            check.ok.append(
+                f"{own.label} reads its own {len(own.documents())} document(s) on "
+                f"{len(DOCUMENT_ROUTES)} routes; {other.label}'s answer as absent"
             )
-            continue
-        nowhere = own.client.document(absent)
-        foreign = own.client.document(other.note_id)
-        if foreign[0] != 404 or other.marker in foreign[1]:
-            check.problems.append(
-                f"{own.label} reading {other.label}'s note {other.note_id} got {foreign[0]}"
-                + (f", and its marker {other.marker}" if other.marker in foreign[1] else "")
-            )
-        elif foreign != nowhere:
-            check.problems.append(
-                f"{own.label} reading {other.label}'s note {other.note_id} is told apart from "
-                f"an id no document has: {foreign} against {nowhere}"
-            )
-        else:
-            check.ok.append(f"{own.label} reads its own note; {other.label}'s answers as absent")
     return check
 
 
@@ -384,7 +430,8 @@ def check_search(sides: tuple[Household, Household]) -> Check:
     for own, other in (sides, sides[::-1]):
         for marker in (own.marker, *own.extra_markers):
             mine = own.client.search(marker)
-            if not mine:
+            found = {int(item["id"]) for item in mine if isinstance(item.get("id"), int)}
+            if not found or (marker == own.marker and own.note_id not in found):
                 check.problems.append(
                     f"{marker!r} is not found in {own.label}'s own household, "
                     "so the check proves nothing"
@@ -436,39 +483,55 @@ def check_events(sides: tuple[Household, Household], timeout: float) -> Check:
     return check
 
 
+def _without_id(result: dict[str, Any], document_id: int) -> str:
+    """A tool result as text with ``document_id`` written as ``<id>``, to compare two errors."""
+    return re.sub(rf"\b{document_id}\b", "<id>", json.dumps(result, sort_keys=True))
+
+
 def check_mcp(sides: tuple[Household, Household]) -> Check:
     check = Check("mcp")
+    absent = _absent(sides)
     for own, other in (sides, sides[::-1]):
         assert own.mcp is not None
-        is_error, result = own.mcp.call("get_document", {"document_id": own.note_id})
-        if is_error or own.marker not in json.dumps(result):
-            check.problems.append(
-                f"{own.label}'s token cannot read its own note {own.note_id}, "
-                "so the check proves nothing"
-            )
-            continue
+        before = len(check.problems)
+        for document in own.documents():
+            is_error, result = own.mcp.call("get_document", {"document_id": document})
+            if is_error or (document == own.note_id and own.marker not in json.dumps(result)):
+                check.problems.append(
+                    f"{own.label}'s token cannot read its own document {document}, "
+                    "so the check proves nothing"
+                )
         is_error, result = own.mcp.call("search_documents", {"query": own.marker})
         if is_error or own.note_id not in result_ids(result):
             check.problems.append(
                 f"{own.label}'s token cannot find its own note {own.note_id} by its marker, "
                 "so the check proves nothing"
             )
+        if len(check.problems) > before:
             continue
-        is_error, result = own.mcp.call("get_document", {"document_id": other.note_id})
-        text = json.dumps(result)
-        if not is_error or other.marker in text:
-            check.problems.append(
-                f"{own.label}'s token read {other.label}'s note {other.note_id}: {text[:200]}"
-            )
-            continue
+        _, nowhere = own.mcp.call("get_document", {"document_id": absent})
+        for document in other.documents():
+            is_error, result = own.mcp.call("get_document", {"document_id": document})
+            text = json.dumps(result)
+            if not is_error or other.marker in text:
+                check.problems.append(
+                    f"{own.label}'s token read {other.label}'s document {document}: {text[:200]}"
+                )
+            elif _without_id(result, document) != _without_id(nowhere, absent):
+                check.problems.append(
+                    f"{own.label}'s token reading {other.label}'s document {document} is told "
+                    f"apart from an id no document has: {text[:200]}"
+                )
         is_error, result = own.mcp.call("search_documents", {"query": other.marker})
         text = json.dumps(result)
         if is_error or other.note_id in result_ids(result) or other.marker in text:
             check.problems.append(
                 f"{own.label}'s token searching {other.label}'s marker got: {text[:200]}"
             )
-            continue
-        check.ok.append(f"{own.label}'s token reads its own note and cannot reach {other.label}'s")
+        if len(check.problems) == before:
+            check.ok.append(
+                f"{own.label}'s token reads its own document(s) and cannot reach {other.label}'s"
+            )
     return check
 
 
@@ -484,26 +547,34 @@ def _marker() -> str:
     return "isoprobe" + secrets.token_hex(8)
 
 
-def probe(args: argparse.Namespace) -> list[Check]:
+def probe(args: argparse.Namespace, cleanup: list[str]) -> list[Check]:
+    """Run every check. What could not be cleaned up afterwards goes in ``cleanup``."""
     passwords = (_password(PASSWORD_ENV_A), _password(PASSWORD_ENV_B))
     sides: list[Household] = []
-    for label, username, password, extra in (
-        ("A", args.user_a, passwords[0], args.marker_a),
-        ("B", args.user_b, passwords[1], args.marker_b),
-    ):
-        client = Client(args.base_url, args.host)
-        client.log_in(username, password, step=f"log in as {label}")
-        household_id = client.household(f"{label}'s household")
-        sides.append(Household(label, client, household_id, _marker(), extra_markers=extra))
-    a, b = sides
-    if a.household_id == b.household_id:
-        raise ProbeError(
-            f"both accounts work in household {a.household_id}; "
-            "the probe needs two accounts in two different households"
-        )
-
-    tokens: list[tuple[Client, int]] = []
+    tokens: list[tuple[Household, int]] = []
     try:
+        for label, username, password, markers, documents in (
+            ("A", args.user_a, passwords[0], args.marker_a, args.document_a),
+            ("B", args.user_b, passwords[1], args.marker_b, args.document_b),
+        ):
+            client = Client(args.base_url, args.host)
+            client.log_in(username, password, step=f"log in as {label}")
+            side = Household(
+                label,
+                client,
+                household_id=0,
+                marker=_marker(),
+                extra_markers=markers,
+                extra_documents=documents,
+            )
+            sides.append(side)
+            side.household_id = client.household(f"{label}'s household")
+        a, b = sides
+        if a.household_id == b.household_id:
+            raise ProbeError(
+                f"both accounts work in household {a.household_id}; "
+                "the probe needs two accounts in two different households"
+            )
         for side in sides:
             side.events = EventStream(side.client, side.label, args.sse_timeout + 30)
         for side in sides:
@@ -513,7 +584,7 @@ def probe(args: argparse.Namespace) -> list[Check]:
             )
         for side in sides:
             token_id, token = side.client.create_token(f"isolation-probe-{side.marker}")
-            tokens.append((side.client, token_id))
+            tokens.append((side, token_id))
             side.mcp = McpSession(side.client, token, args.mcp_path, side.label)
         pair = (a, b)
         return [
@@ -526,8 +597,22 @@ def probe(args: argparse.Namespace) -> list[Check]:
         for side in sides:
             if side.events is not None:
                 side.events.close()
-        for client, token_id in tokens:
-            client.revoke_token(token_id)
+        for side, token_id in tokens:
+            what = f"revoke {side.label}'s API token {token_id}"
+            _clean_up(cleanup, what, functools.partial(side.client.revoke_token, token_id))
+        for side in sides:
+            _clean_up(cleanup, f"log {side.label} out", side.client.log_out)
+
+
+def _clean_up(cleanup: list[str], what: str, action: Callable[[], int]) -> None:
+    """Run one clean-up request; a status other than 2xx, or no answer, goes in ``cleanup``."""
+    try:
+        status = action()
+    except ProbeError as error:
+        cleanup.append(f"could not {what}: {error}")
+        return
+    if not 200 <= status < 300:
+        cleanup.append(f"could not {what}: the server answered {status}")
 
 
 def report(checks: list[Check]) -> int:
@@ -549,10 +634,15 @@ def report(checks: list[Check]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--base-url", default="http://localhost:8000")
-    parser.add_argument("--user-a", required=True, help="account A's username")
-    parser.add_argument("--user-b", required=True, help="account B's username")
     parser.add_argument(
-        "--host", help="the public Host header to send to /mcp/ (when the server checks it)"
+        "--user-a",
+        required=True,
+        help="account A's sign-in: its username, or its email for an account made by signup",
+    )
+    parser.add_argument("--user-b", required=True, help="account B's sign-in, as --user-a")
+    parser.add_argument(
+        "--host",
+        help="CI only: the Host header to send to /mcp/ when it differs from the base URL's",
     )
     parser.add_argument("--mcp-path", default="/mcp/")
     parser.add_argument(
@@ -573,13 +663,34 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="text already filed in B's household, to search for both ways (repeatable)",
     )
+    parser.add_argument(
+        "--document-a",
+        type=int,
+        action="append",
+        default=[],
+        help="the id of a document already in A's household, to read by id both ways (repeatable)",
+    )
+    parser.add_argument(
+        "--document-b",
+        type=int,
+        action="append",
+        default=[],
+        help="the id of a document already in B's household, to read by id both ways (repeatable)",
+    )
     args = parser.parse_args(argv)
+    cleanup: list[str] = []
     try:
-        checks = probe(args)
+        checks = probe(args, cleanup)
     except ProbeError as error:
         print(f"{PREFIX} ERROR {error}", file=sys.stderr)
+        checks = None
+    if checks is not None:
+        status = report(checks)
+    for problem in cleanup:
+        print(f"{PREFIX} ERROR {problem}", file=sys.stderr)
+    if checks is None or cleanup:
         return 2
-    return report(checks)
+    return status
 
 
 if __name__ == "__main__":

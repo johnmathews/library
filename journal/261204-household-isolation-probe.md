@@ -29,13 +29,21 @@ sign up, that check has to exist and has to run against the real site.
    nothing, and an isolation check would pass on it. So each check first requires the account to
    reach its own note the same way, and fails, saying it proved nothing, when it cannot. The
    event check waits for each stream to show its own note before it judges the other's.
-4. **A foreign id answers exactly as an absent one.** The by-id check compares status and body
-   with an id no document has, so a `404` that differs from the absent case still fails.
+4. **A foreign id answers exactly as an absent one, on every route that serves a document.**
+   The by-id check reads the detail, `/original` and `/markdown`, and compares status and body
+   with an id no document has, so a `404` that differs from the absent case still fails. The
+   first version read only the detail route; the gate pointed out that a leak through
+   `/original` alone would then pass. The MCP read compares its error with an absent id's the
+   same way. `--document-a` and `--document-b` add an uploaded document to these reads.
 5. **Two accounts in one household stop the probe.** Every check would pass for the wrong reason,
    so it exits 2 rather than 0.
 6. **Passwords come from the environment**, never the command line, where they would sit in the
    shell history and the process list.
-7. **`--marker-a` and `--marker-b`** add text already filed in a household, such as a mail-in
+7. **What it leaves behind is named.** A token the probe cannot revoke is a live credential on
+   a throwaway account, so it is named by id and the exit status is 2. The same goes for a
+   logout that fails, and for a `200` that is not JSON, such as an access proxy's sign-in page:
+   the probe could not run, which is not the same as a failed check.
+8. **`--marker-a` and `--marker-b`** add text already filed in a household, such as a mail-in
    subject, to the search check. The live run uses them to show that plus-address mail lands only
    in its own household.
 
@@ -50,8 +58,9 @@ sign up, that check has to exist and has to run against the real site.
 `tests/test_isolation_probe.py` serves the real app with uvicorn on a loopback port and runs the
 probe against it. A clean stack passes, under row-level security and also as the `BYPASSRLS`
 role with nothing removed. Then, as that role, one household filter at a time is removed: the
-document route's loader, all three of search's filters (any one alone still stops the leak), the
-event broker's fan-out and the MCP loader. The probe fails each time and names the check. A
+document route's loader, `/original` alone, all three of search's filters (any one alone still stops the leak), the
+event broker's fan-out and the MCP loader. One more answers a foreign id with a different
+`404` than an absent id's, an existence leak. The probe fails each time and names the check. A
 second set blinds each surface, so a household cannot see even its own, and the probe fails
 there too. Each of the probe's own comparisons was then mutated away in a scratch copy, and a
 test went red every time. Compose-smoke ran locally with the new steps.
