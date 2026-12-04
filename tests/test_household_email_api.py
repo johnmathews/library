@@ -174,8 +174,13 @@ def test_a_token_the_key_cannot_read_is_no_address_logged_and_a_new_one_fixes_it
 
     assert rotated.status_code == 200, rotated.text
     assert ADDRESS.match(rotated.json()["address"])
-    # The unreadable token still routes by its hash for its grace.
-    assert [state for _, _, state in _tokens(api_database_url, household)] == ["grace", "active"]
+    # The unreadable token still routes for its grace: inbound mail is matched
+    # on the tag's hash (``email_in.owner_of``), which no key goes into.
+    tokens = _tokens(api_database_url, household)
+    assert [state for _, _, state in tokens] == ["grace", "active"]
+    old_tag = ADDRESS.match(old)
+    assert old_tag is not None
+    assert tokens[0][0] == token_hash(old_tag.group(1))
 
 
 @pytest.mark.usefixtures("mail_in_on")
