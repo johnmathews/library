@@ -94,8 +94,9 @@ production and passed.
   list.
 - **The public read-only demo** comes in a later run (issue #252). Until
   then the public host shows the sign-in page.
-- **An open question for the owner:** whether a browser on the plain-HTTP
-  LAN origin can keep a session now that cookies are `Secure`.
+- **Settled at the end:** browsers sign in on the HTTPS address only. The
+  session cookie stays `Secure`, and the plain-HTTP LAN origin is not a
+  browser target.
 - Smaller follow-ups are in `roadmap.md` §1.1 item 4.
 
 ## 6. Lessons

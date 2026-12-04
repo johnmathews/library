@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.7.6: a changed key leaves the mail-in tokens undecryptable, and how to store each household's address again). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.7.6's changed-key bullet read against `households/email_in.py` (`address_of`, `rotate_token`), `email_routing.token_hash` and `cli.py`'s `household email-token`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (§1.8: browsers use the HTTPS origin, and production keeps the session cookie `Secure`; §1.7.6: a changed key leaves the mail-in tokens undecryptable, and how to store each household's address again). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.8's plain-HTTP entry read against `config.py` (`cookie_secure` defaults to true) and the owner's decision of 2026-12-04; §1.7.6's changed-key bullet read against `households/email_in.py` (`address_of`, `rotate_token`), `email_routing.token_hash` and `cli.py`'s `household email-token`. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -1194,8 +1194,9 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
   its cap), `input_unusable`/`file_too_large`. Re-run per document with
   `POST /api/documents/{id}/extract` (or the detail page's button).
 - **Cannot log in over plain HTTP** — the browser is dropping the
-  `Secure` session cookie. Use HTTPS (1.5) or set
-  `LIBRARY_COOKIE_SECURE=false` while testing.
+  `Secure` session cookie. Browsers use the HTTPS origin (§1.5); production
+  keeps the cookie `Secure`. Set `LIBRARY_COOKIE_SECURE=false` only on a
+  local test stack.
 - **Consume folder ignores files on a NAS mount** — inotify does not
   cross NFS/SMB: set `LIBRARY_CONSUME_FORCE_POLLING=true`
   ([ingestion.md](ingestion.md), "Syncthing / NAS notes").

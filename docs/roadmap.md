@@ -62,8 +62,6 @@ they don't get lost between sessions. Most recent context lives in
    - Nothing prunes finished Procrastinate jobs, and logging out does not end
      an open event stream
      ([jobs-and-notifications.md](jobs-and-notifications.md)).
-   - Whether a browser on the plain-HTTP LAN origin can keep a session now
-     that cookies are `Secure` is an open question.
 
 
 The **admin role + admin views** shipped in the 2026-06-28 cycle: a boolean
