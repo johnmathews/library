@@ -26,12 +26,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.accounts import limits as account_limits
+from library.accounts.tasks import send_invite_mail
 from library.auth.deps import (
     HouseholdAccess,
     choose_household,
@@ -592,17 +594,22 @@ async def get_invites(
     response_model=InviteCreatedOut,
     status_code=status.HTTP_201_CREATED,
     summary="Invite someone to the household",
-    responses={422: {"description": "Not an email address, or the role is owner"}},
+    responses={
+        422: {"description": "Not an email address, or the role is owner"},
+        429: {"description": "Too many invites from this household, or to this address"},
+    },
 )
 async def create_invite(
     payload: InviteCreate,
     user: Annotated[User, Depends(current_user)],
     access: Annotated[HouseholdAccess, Depends(current_household_access)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    background: BackgroundTasks,
 ) -> InviteCreatedOut:
     """A pending invite for seven days. The token and link are in this response only.
 
-    No mail is sent yet: pass the link on yourself.
+    The link is also mailed to the invite's address, when mail is on
+    (docs/accounts.md §1.3).
     """
     email = invite_service.normalise_email(payload.email)
     if email is None:
@@ -616,11 +623,20 @@ async def create_invite(
             detail="An invite can make someone an admin, member or viewer. To make someone "
             "an owner, invite them, then change their role once they have joined.",
         )
+    wait = account_limits.invite_wait(access.household_id, email)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invites today, from this household or to this address. "
+            "Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
     token, invite = await invite_service.create_invite(
         db, access.household_id, email=email, role=payload.role, invited_by_user_id=user.id
     )
     await db.commit()
     await db.refresh(invite)
+    background.add_task(send_invite_mail, email, token, access.household_id)
     return InviteCreatedOut(
         **_invite_out(invite).model_dump(),
         token=token,

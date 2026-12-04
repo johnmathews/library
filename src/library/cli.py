@@ -425,17 +425,17 @@ def user_passwd(
         False, "--password-stdin", help="Read the password from stdin instead of prompting."
     ),
 ) -> None:
-    """Set a new password for a user."""
+    """Set a new password for a user, and sign them out everywhere."""
 
     async def operation(session: AsyncSession) -> None:
         user = await _get_user(session, username)
         user.password_hash = hash_password(password)
-        await session.commit()
+        await revoke_all_credentials(session, user.id)
 
     password = _read_password(password_stdin=password_stdin)
     _run_system(operation)
     _warn_about_password(password)
-    typer.echo(f"password updated for {username}")
+    typer.echo(f"password updated for {username} (sessions, tokens and connected apps revoked)")
 
 
 @user_app.command("disable")
@@ -2387,3 +2387,9 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ``library user set-email`` lives with the accounts code (docs/accounts.md §1.1).
+from library.accounts.cli import user_set_email  # noqa: E402
+
+user_app.command("set-email")(user_set_email)

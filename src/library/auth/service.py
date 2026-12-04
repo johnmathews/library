@@ -17,7 +17,7 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -72,15 +72,57 @@ def dummy_password_hash() -> str:
     return _dummy_hash
 
 
-async def authenticate_user(db: AsyncSession, username: str, password: str) -> User | None:
-    """The user, iff the username exists, is active, and the password matches.
+async def user_for_login(db: AsyncSession, identifier: str) -> User | None:
+    """The account ``identifier`` names: its username, or else its verified email.
 
-    An unknown username or a disabled account still runs one verification,
-    against ``dummy_password_hash()``, so every failure costs the same Argon2
-    work and the response time does not reveal which usernames exist or are
-    active.
+    The username is compared exactly. An email is compared without case, and
+    only a verified one signs anyone in (docs/accounts.md §1.1). An account
+    from signup is found by its email before it is verified too, so that the
+    login route can refuse it with its own answer once the password is right
+    (docs/accounts.md §1.7); every caller has to check
+    ``accounts.service.is_pending_signup``.
     """
-    user = (await db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.username == identifier))).scalar_one_or_none()
+    if user is not None or "@" not in identifier:
+        return user
+    return (
+        await db.execute(
+            select(User).where(
+                func.lower(User.email) == identifier.strip().lower(),
+                or_(User.email_verified_at.is_not(None), User.signed_up_at.is_not(None)),
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def authenticate_user(db: AsyncSession, username: str, password: str) -> User | None:
+    """The user, iff ``username`` names one (:func:`user_for_login`), it is active,
+    the password matches (:func:`check_login`), and it is not a signup still
+    waiting for its email to be confirmed (docs/accounts.md §1.7)."""
+    user = check_login(await user_for_login(db, username), password)
+    if user is not None and user.signed_up_at is not None and user.email_verified_at is None:
+        return None
+    return user
+
+
+def login_name(user: User | None, typed: str) -> str:
+    """The name a login attempt is counted under: the account's username when
+    what was typed names one, else what was typed.
+
+    So an account has one lockout budget whether it is signed in to by its
+    username or by its email (docs/accounts.md §1.5).
+    """
+    return user.username if user is not None else typed
+
+
+def check_login(user: User | None, password: str) -> User | None:
+    """``user``, iff it is active and ``password`` is its password.
+
+    No account or a disabled one still runs one verification, against
+    ``dummy_password_hash()``, so every failure costs the same Argon2 work
+    and the response time does not reveal which usernames or emails exist or
+    are active.
+    """
     if user is None or not user.is_active:
         verify_password(password, dummy_password_hash())
         return None
@@ -352,8 +394,11 @@ async def revoke_household_credentials(db: AsyncSession, user_id: int, household
     await db.flush()
 
 
-async def revoke_all_credentials(db: AsyncSession, user_id: int) -> None:
-    """Kill every credential of a user (used by `user disable`).
+async def revoke_all_credentials(
+    db: AsyncSession, user_id: int, *, keep_session_id: int | None = None
+) -> None:
+    """Kill every credential of a user (used by `user disable`, `user passwd`,
+    a password reset and, keeping the session that asked, a password change).
 
     Sessions are deleted; API tokens, OAuth grants and the OAuth access and
     refresh tokens under those grants get ``revoked_at``; unredeemed OAuth
@@ -361,10 +406,20 @@ async def revoke_all_credentials(db: AsyncSession, user_id: int) -> None:
     none of them back: every connected app has to be approved again. Known
     devices are forgotten too: they sign no one in, but a browser that was
     trusted before the account was shut down should not keep its own lockout
-    bucket afterwards.
+    bucket afterwards. Open verification and reset links are deleted, so none
+    minted before survives (docs/accounts.md §1.6). ``keep_session_id`` spares
+    one session: the one that changed the password.
     """
+    from library.accounts.models import AccountToken
+
     moment = _now()
-    await db.execute(delete(SessionModel).where(SessionModel.user_id == user_id))
+    await db.execute(
+        delete(AccountToken).where(AccountToken.user_id == user_id, AccountToken.used_at.is_(None))
+    )
+    sessions = delete(SessionModel).where(SessionModel.user_id == user_id)
+    if keep_session_id is not None:
+        sessions = sessions.where(SessionModel.id != keep_session_id)
+    await db.execute(sessions)
     await db.execute(delete(UserDevice).where(UserDevice.user_id == user_id))
     await db.execute(
         update(ApiToken)

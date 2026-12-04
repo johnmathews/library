@@ -1156,6 +1156,13 @@ class UserOut(BaseModel):
         "there is none to work in (no membership, or several and none chosen)."
     )
     preferences: UserPreferences
+    email: str | None = Field(
+        default=None, description="The account's own email address; null when it has none."
+    )
+    email_verified: bool = Field(
+        default=False,
+        description="Whether that address is confirmed; false when there is no address.",
+    )
 
 
 class TokenCreateRequest(BaseModel):

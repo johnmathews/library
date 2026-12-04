@@ -221,6 +221,12 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str | None = None  # e.g. http://collector:4318/v1/metrics
     otel_exporter_otlp_headers: str | None = None  # "k=v,k2=v2" per the OTel spec
     otel_metric_export_interval_ms: int = 60_000  # OTLP push cadence
+    # Set: GET /metrics answers only `Authorization: Bearer <token>`, 401
+    # otherwise (library.security_headers). Unset: open, as before.
+    metrics_token: SecretStr | None = None
+    # The Content-Security-Policy is sent Report-Only until this is true, then
+    # enforced (library.security_headers, docs/observability.md §8).
+    csp_enforce: bool = False
 
     # Claude Code's OWN telemetry, for the subscription backend only. The CLI
     # emits `claude_code.token.usage` broken down by input/output/cacheRead/
@@ -399,6 +405,55 @@ class Settings(BaseSettings):
     # paperless-ngx importer (see docs/migration.md).
     paperless_url: str | None = None
     paperless_token: SecretStr | None = None
+    # Account mail: verification, password reset and invites (docs/accounts.md §1.3).
+    # "disabled" sends nothing; "memory" keeps each message in the process
+    # (tests and the e2e stack); "smtp" sends through the server below.
+    mail_transport: Literal["smtp", "memory", "disabled"] = "disabled"
+    mail_from: str | None = None  # "Library <library@example.com>"; required by smtp
+    mail_smtp_host: str | None = None
+    mail_smtp_port: int = Field(default=587, ge=1, le=65535)
+    mail_smtp_security: Literal["starttls", "tls", "none"] = "starttls"
+    mail_smtp_username: SecretStr | None = None
+    mail_smtp_password: SecretStr | None = None
+    mail_smtp_timeout_seconds: float = Field(default=20.0, gt=0)
+    # Public signup (docs/accounts.md §1.7). Off: every signup route answers
+    # 404. Read per request; the api refuses to start with it on while a
+    # precondition is missing (library.accounts.signup.signup_refusals).
+    signup_enabled: bool = False
+    # The version of the terms and privacy notice a signup accepts (both at
+    # once); empty: signup cannot be turned on, and the legal pages are 404.
+    signup_terms_version: str | None = None
+    # The operator's terms of use and privacy notice, as Markdown files,
+    # served at /api/legal/{terms,privacy} (library.legal). Unset: 404.
+    terms_path: Path | None = None
+    privacy_path: Path | None = None
+    # Signups counted per day: from one client, to one email domain, in all.
+    signup_daily_per_client: int = Field(default=5, ge=1)
+    signup_daily_per_domain: int = Field(default=20, ge=1)
+    signup_daily_global: int = Field(default=200, ge=1)
+    # Lets signup start with cookie_secure off, for a local test stack only:
+    # it counts only while public_base_url's host is loopback or localhost
+    # (library.accounts.signup.static_refusals, docs/deployment.md §1.5.4).
+    signup_allow_insecure_cookies: bool = False
+    # The ALTCHA proof of work: the key that signs each challenge, how hard
+    # one is (the browser tries half this many hashes on average), and how
+    # long one stays valid.
+    altcha_hmac_secret: SecretStr | None = None
+    altcha_max_number: int = Field(default=250_000, ge=1000)
+    altcha_challenge_ttl_seconds: int = Field(default=600, ge=60)
+
+    @model_validator(mode="after")
+    def _require_smtp_settings(self) -> "Settings":
+        """Refuse ``mail_transport=smtp`` without a server, a sender and a link base."""
+        if self.mail_transport == "smtp":
+            missing = [
+                f"LIBRARY_{name.upper()}"
+                for name in ("mail_smtp_host", "mail_from", "public_base_url")
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(f"LIBRARY_MAIL_TRANSPORT=smtp needs {', '.join(missing)}")
+        return self
 
     @field_validator("email_allowed_senders", mode="before")
     @classmethod

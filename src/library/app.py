@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -18,7 +18,8 @@ from starlette.requests import Request as StarletteRequest
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 import library
-from library import db, telemetry
+from library import db, security_headers, telemetry
+from library.accounts.signup import check_signup_or_refuse
 from library.api import (
     admin,
     ask,
@@ -438,6 +439,7 @@ def create_app() -> FastAPI:
         )
         _configure_telemetry_from_settings(settings)
         app.state.db_role = await check_db_roles_or_refuse(settings)
+        await check_signup_or_refuse(settings)  # docs/accounts.md §1.7
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
@@ -469,6 +471,10 @@ def create_app() -> FastAPI:
         description=API_DESCRIPTION,
         openapi_tags=OPENAPI_TAGS,
         lifespan=lifespan,
+        # Served by security_headers.docs_router, for the operator only.
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     # The consent API (api/oauth.py) answers for this provider, so the
     # issuer it puts on the redirect is the one the metadata advertises.
@@ -572,10 +578,15 @@ def create_app() -> FastAPI:
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).
     app.include_router(auth.login_router, prefix="/api")
+    app.include_router(security_headers.docs_router)
 
-    @app.get("/metrics", include_in_schema=False)
+    @app.get(
+        "/metrics",
+        include_in_schema=False,
+        dependencies=[Depends(security_headers.require_metrics_token)],
+    )
     def metrics_endpoint() -> Response:
-        """Prometheus scrape target. Unauthenticated, like /healthz.
+        """Prometheus scrape target. Open unless ``LIBRARY_METRICS_TOKEN`` is set.
 
         Returns 404 when metrics are disabled rather than an empty 200: an
         empty exposition is indistinguishable from "the app is running and
@@ -592,7 +603,7 @@ def create_app() -> FastAPI:
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str | dict[str, bool] | None]:
+    def healthz(request: Request) -> dict[str, str | dict[str, bool] | None]:
         """Container healthcheck: no auth, no database access.
 
         ``git_sha`` is the commit baked into the image at build time (CI's
@@ -606,8 +617,12 @@ def create_app() -> FastAPI:
         ``BYPASSRLS``, or the check refused to start it; ``None`` only when
         ``unsafe_skip_db_role_check`` let it start without reaching the
         database.
+
+        The ``*_detail`` fields name files and errors on this host, so only a
+        caller on this machine gets them (``security_headers.is_loopback_caller``).
         """
         settings = get_settings()
+        local = security_headers.is_loopback_caller(request)
         role: db.DbRole | None = getattr(app.state, "db_role", None)
         payload: dict[str, str | dict[str, bool] | None] = {
             "status": "ok",
@@ -619,7 +634,8 @@ def create_app() -> FastAPI:
         if credentials is not None:
             status, detail = credentials
             payload["claude_credentials"] = status
-            payload["claude_credentials_detail"] = detail
+            if local:
+                payload["claude_credentials_detail"] = detail
             if status != "healthy":
                 payload["status"] = "degraded"
         # The photo OCR weights (GH #109). They ship in the image under
@@ -639,9 +655,10 @@ def create_app() -> FastAPI:
         missing = missing_models()
         payload["ocr_models"] = "missing" if missing else "ok"
         if missing:
-            payload["ocr_models_detail"] = "not found: " + ", ".join(
-                str(model.path) for model in missing
-            )
+            if local:
+                payload["ocr_models_detail"] = "not found: " + ", ".join(
+                    str(model.path) for model in missing
+                )
             payload["status"] = "degraded"
         return payload
 
@@ -670,5 +687,10 @@ def create_app() -> FastAPI:
     dist = get_settings().frontend_dist
     if (dist / "index.html").is_file():
         _mount_spa(app, dist)
+    # Outermost, so every answer gets the headers, a 429 from above included.
+    app.add_middleware(
+        security_headers.SecurityHeaders,
+        script_hashes=security_headers.spa_script_hashes(dist),
+    )
 
     return app

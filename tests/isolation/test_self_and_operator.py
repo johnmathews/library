@@ -37,6 +37,10 @@ _PROBE_CURRENCY: str = "QQQ"
 #: Path ids name nothing, and the LLM surface is unknown, so a leak shows as a
 #: ``404`` or a ``2xx`` rather than changing a real row.
 OPERATOR_REQUESTS: dict[str, tuple[str, str, dict[str, Any] | None]] = {
+    # The API docs, outside /api: they check the operator themselves.
+    "GET /openapi.json": ("GET", "/openapi.json", None),
+    "GET /docs": ("GET", "/docs", None),
+    "GET /redoc": ("GET", "/redoc", None),
     "GET /api/admin/system": ("GET", "/api/admin/system", None),
     "GET /api/admin/architecture": ("GET", "/api/admin/architecture", None),
     "GET /api/admin/coverage": ("GET", "/api/admin/coverage", None),

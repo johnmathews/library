@@ -99,16 +99,23 @@ def test_healthz_reports_healthy_credentials(
 
 
 def test_healthz_degrades_when_credentials_need_a_human(
-    client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    app: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A dead credentials mount must not report "ok" while every question fails."""
+    """A dead credentials mount must not report "ok" while every question fails.
+
+    Asked from this machine, as the container healthcheck does: the detail is
+    for loopback callers only (tests/test_security_headers.py).
+    """
+    from fastapi.testclient import TestClient
+
     from library.config import get_settings
 
     settings = get_settings()
     monkeypatch.setattr(settings, "ask_llm_backend", "subscription")
     monkeypatch.setattr(settings, "claude_config_dir", tmp_path)  # no credentials file
 
-    body = client.get("/healthz").json()
+    with TestClient(app, client=("127.0.0.1", 50000)) as local:
+        body = local.get("/healthz").json()
 
     assert body["status"] == "degraded"
     assert body["claude_credentials"] == "unhealthy"

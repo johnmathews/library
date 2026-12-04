@@ -141,9 +141,12 @@ def test_healthz_unaffected(spa_client: TestClient) -> None:
     assert response.json()["status"] == "ok"
 
 
-def test_openapi_docs_unaffected(spa_client: TestClient) -> None:
-    assert spa_client.get("/docs").status_code == 200
-    assert spa_client.get("/openapi.json").status_code == 200
+def test_openapi_docs_are_not_shadowed_by_the_spa(spa_client: TestClient) -> None:
+    """Signed out, the operator's docs are a JSON 404, never the SPA shell."""
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        response = spa_client.get(path)
+        assert response.status_code == 404, path
+        assert response.headers["content-type"] == "application/json", path
 
 
 def test_no_dist_means_no_spa(no_dist_client: TestClient) -> None:

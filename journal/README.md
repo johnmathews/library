@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-232 entries.
+233 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -14,6 +14,7 @@ CI checks it is current.
 ## December 2026
 
 - **2026-12-04** — [Households, part 2: isolation and the household features](261204-households-isolation-and-household-features.md)
+- **2026-12-04** — [Accounts, public signup and public exposure](261204-accounts-signup-and-public-exposure.md)
 - **2026-12-03** — [Households, part 1: the foundation](261203-households-foundation.md)
 - **2026-12-03** — [Households: Ask's backend and the PDF passwords](261203-household-ask-backend-and-pdf-passwords.md)
 
