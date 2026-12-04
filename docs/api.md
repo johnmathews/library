@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-04 (new §1.26.8: the mail-in address and allowed senders, three routes, and members' verified emails pass; §1.10.6: the email-triage `allowlist` is the household's own when mail is routed; the route table's three rows). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: intro: the OpenAPI docs are the operator's, with no OAuth redirect page. Earlier the same day: §1.26.3: invites are mailed and capped (`429`), and accepting needs the invitee's verified email. Earlier the same day: new §1.9.9: signup and the legal pages; §1.9.8: verify-email's password, `403` and per-link limit; §1.9.1: `email` and `email_verified` on the user. Earlier the same day: §1.9.1: a username and its email share one lockout budget; new §1.9.8: an account's email, verification, forgot and reset password, and changing your password; §1.9.1: login takes a verified email; the summary table's five new rows. Earlier the same day: §1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. From main, 2026-12-03: (§1.26.7: a refused list's `422` leaves out the passwords sent, and two saves at once take turns. Earlier the same day: new §1.26.7: each household's PDF passwords, write-only, with the count route. Earlier the same day: §1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.26.8, §1.10.6's `allowlist` paragraph and the three route-table rows read against `api/households.py`, `api/settings.py`, `households/email_in.py` (`member_addresses` included) and `auth/route_policy.py`, with `tests/test_household_email_api.py`, `tests/test_email_plus_address.py`, `tests/test_settings_api.py` and `tests/test_route_policy.py` passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, the intro's docs paragraph read against `security_headers.py`'s `docs_router`, with `tests/test_security_headers.py` passing. Earlier the same day: partial, §1.26.3 read against `api/households.py`, `accounts/limits.py` and `households/invites.py`, with the invite tests in `tests/accounts/test_signup_seams.py` and `tests/test_household_invites.py` passing. Earlier the same day: partial, §1.9.9, §1.9.8's verify-email table, §1.9.1's user fields and the five new summary rows read against `api/auth.py`, `legal.py`, `schemas.py` and `auth/route_policy.py`, with `tests/accounts/` and `tests/test_route_policy.py` passing. From main, 2026-12-03: partial, §1.26.7's `422` row and the two-saves line read against the `RequestValidationError` handler in `app.py` and `replace_passwords`, with `tests/test_pdf_passwords.py` run, each new test seen red first. Earlier the same day: partial, §1.26.7 and its two rows in the route table read against `api/households.py` and `households/pdf_passwords.py`, with `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-04 (new §1.26.9: each household's storage and quota, three routes; §1.2 and §1.17: the `403 household_storage_full`, and §1.17: a note body over the upload limit is `413`; the route tables' three rows). Earlier the same day (new §1.2.1: per-account limits on uploads, notes, Ask, chart drafts, new households and invite links; §1.2 and §1.11 point to it). Earlier the same day (new §1.26.8: the mail-in address and allowed senders, three routes, and members' verified emails pass; §1.10.6: the email-triage `allowlist` is the household's own when mail is routed; the route table's three rows). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: intro: the OpenAPI docs are the operator's, with no OAuth redirect page. Earlier the same day: §1.26.3: invites are mailed and capped (`429`), and accepting needs the invitee's verified email. Earlier the same day: new §1.9.9: signup and the legal pages; §1.9.8: verify-email's password, `403` and per-link limit; §1.9.1: `email` and `email_verified` on the user. Earlier the same day: §1.9.1: a username and its email share one lockout budget; new §1.9.8: an account's email, verification, forgot and reset password, and changing your password; §1.9.1: login takes a verified email; the summary table's five new rows. Earlier the same day: §1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. From main, 2026-12-03: (§1.26.7: a refused list's `422` leaves out the passwords sent, and two saves at once take turns. Earlier the same day: new §1.26.7: each household's PDF passwords, write-only, with the count route. Earlier the same day: §1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.26.9, §1.2's and §1.17's quota and size paragraphs and the three route rows read against `households/quota.py`, `api/households.py`, `ingest.py`, `notes_service.py`, `app.py`'s two handlers and `auth/route_policy.py`, with `tests/test_storage_quota.py` and `tests/test_route_policy.py` passing and each check's mutation seen red. Earlier the same day: partial, §1.2.1 and its two pointers read against `auth/usage_limits.py`, `config.py`, `mcp_server.py` and the seven routes' dependencies, with `tests/test_usage_limits.py` passing and mutations of the counter, the per-user key and three route wirings each turning a test red. Earlier the same day: partial, §1.26.8, §1.10.6's `allowlist` paragraph and the three route-table rows read against `api/households.py`, `api/settings.py`, `households/email_in.py` (`member_addresses` included) and `auth/route_policy.py`, with `tests/test_household_email_api.py`, `tests/test_email_plus_address.py`, `tests/test_settings_api.py` and `tests/test_route_policy.py` passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, the intro's docs paragraph read against `security_headers.py`'s `docs_router`, with `tests/test_security_headers.py` passing. Earlier the same day: partial, §1.26.3 read against `api/households.py`, `accounts/limits.py` and `households/invites.py`, with the invite tests in `tests/accounts/test_signup_seams.py` and `tests/test_household_invites.py` passing. Earlier the same day: partial, §1.9.9, §1.9.8's verify-email table, §1.9.1's user fields and the five new summary rows read against `api/auth.py`, `legal.py`, `schemas.py` and `auth/route_policy.py`, with `tests/accounts/` and `tests/test_route_policy.py` passing. From main, 2026-12-03: partial, §1.26.7's `422` row and the two-saves line read against the `RequestValidationError` handler in `app.py` and `replace_passwords`, with `tests/test_pdf_passwords.py` run, each new test seen red first. Earlier the same day: partial, §1.26.7 and its two rows in the route table read against `api/households.py` and `households/pdf_passwords.py`, with `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -67,6 +67,7 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/household/exports/{id}` | One of your exports: its state (owner) |
 | GET    | `/api/household/exports/{id}/download` | Download a finished export, a zip file (owner) |
 | GET    | `/api/household/ai-usage` | The household's AI spend this month, and its cap (member and above; §1.26.6) |
+| GET    | `/api/household/storage` | The household's storage and its quota (member and above; §1.26.9) |
 | GET    | `/api/household/pdf-passwords` | How many PDF passwords the household has (household admin; §1.26.7) |
 | PUT    | `/api/household/pdf-passwords` | Replace the household's PDF passwords (household admin; §1.26.7) |
 | GET    | `/api/household/email` | The household's mail-in address and allowed senders (viewer; §1.26.8) |
@@ -74,6 +75,8 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | PUT    | `/api/household/email/senders` | Replace the household's allowed senders (household admin; §1.26.8) |
 | GET    | `/api/admin/ai-usage` | Every household's AI spend this month (operator; §1.26.6) |
 | PATCH  | `/api/admin/households/{id}/ai-cap` | Set a household's monthly AI cap (operator; §1.26.6) |
+| GET    | `/api/admin/storage` | Every household's storage and quota (operator; §1.26.9) |
+| PATCH  | `/api/admin/households/{id}/storage-quota` | Set a household's storage quota (operator; §1.26.9) |
 | POST   | `/api/ask` | Ask a natural-language question; cited answer |
 | GET    | `/api/ask/threads` | List your Ask conversations |
 | GET    | `/api/ask/threads/{id}` | Full thread detail (all turns) |
@@ -188,9 +191,39 @@ unknown document, `422` validation problem (FastAPI detail body),
 Multipart upload (`file` field). `201` with `{id, sha256, status,
 duplicate}` for a new document, `200` for duplicate content (pointing at
 the existing document), `409` if the content matches a soft-deleted
-document, `413` over the size limit, `415` unsupported type. The
+document, `413` over the size limit, `415` unsupported type, `403` with
+`code: household_storage_full` when a new file would take the household past
+its storage quota ([admin.md §1.1.7](admin.md)); nothing is stored then, and a
+duplicate is never refused. The
 authenticated user is recorded as the document's uploader. Full
 ingestion semantics are documented in [ingestion.md](ingestion.md).
+`429` over the per-account limit (§1.2.1).
+
+### 1.2.1 Per-account limits
+
+The routes that cost work count each request per signed-in user, and the
+household ones per household too (`library.auth.usage_limits`). Over either
+count the route answers `429` with `Retry-After` (seconds) and a `detail`
+that says what was limited, before it does anything. A refused request is not
+counted. The counts slide over the window and live in the api process, so a
+restart resets them.
+
+| Action | Routes and tools | Default per user | Default per household | Window |
+| --- | --- | --- | --- | --- |
+| Uploads and notes | `POST /api/documents`, `POST /api/notes`, MCP `ingest_document` and `create_note` | 300 | 600 | 1 hour |
+| AI requests | `POST /api/ask`, `POST /api/spending/draft` | 60 | 150 | 1 hour |
+| New households | `POST /api/households` | 5 | none | 1 day |
+| Invite links | `POST /api/invites/preview` and `/accept`, together | 30 | none | 1 hour |
+
+Each number is a setting (`LIBRARY_INGEST_PER_USER_PER_HOUR`,
+`LIBRARY_INGEST_PER_HOUSEHOLD_PER_HOUR`, `LIBRARY_AI_REQUESTS_PER_USER_PER_HOUR`,
+`LIBRARY_AI_REQUESTS_PER_HOUSEHOLD_PER_HOUR`,
+`LIBRARY_HOUSEHOLDS_CREATED_PER_USER_PER_DAY`,
+`LIBRARY_INVITE_REDEMPTIONS_PER_USER_PER_HOUR`), and `0` turns that count off.
+An MCP tool over its limit fails with the same text and the wait in seconds.
+This `429` carries no `code`, which tells it apart from the AI budget's
+(`household_ai_budget_exhausted`, §1.11). Making invites keeps its own limits
+(§1.26.3).
 
 ## 1.3 List and search — `GET /api/documents`
 
@@ -1594,6 +1627,8 @@ was asked of the model, and nothing is saved:
 ```
 
 `POST /api/spending/draft` answers the same `429` ([charts.md §11](charts.md)).
+Both also answer a `429` with no `code` over the per-account limit on AI
+requests (§1.2.1).
 
 When the cap refuses a later call of the turn instead, the turn has already
 read the archive and paid for it, so it stands: `200`, saved with its cost, and
@@ -1792,6 +1827,14 @@ CSRF apply exactly as elsewhere (§1.9).
 | GET | `/api/notes/{id}/versions` | The note's version history, **newest first**: `[{version_no, title, body, created_at}, …]`. `404` for non-note documents. |
 | POST | `/api/notes/{id}/versions/{version_no}/restore` | Snapshots the current state, then re-applies the chosen version's title + body (a restore is itself an edit, so it can be undone). Returns the updated detail. `404` for an unknown note **or** unknown version number. |
 
+**Size and quota.** A body over `LIBRARY_MAX_UPLOAD_BYTES` (counted in UTF-8
+bytes) is refused with `413` on create, edit and restore, as an upload over it
+is: `{"detail": "The note is … bytes, over the … byte limit for a file. Split
+it into smaller notes."}`. A note counts towards the household's storage quota
+by its body's size: a create, or an edit or restore that grows it, past the
+quota is `403` with `code: household_storage_full` (§1.2); an edit that
+shrinks it always goes through. Nothing is written when either refuses.
+
 **Title is locked.** A note's `title` is added to `extra["user_edited_fields"]`
 on create, so re-extraction (and the re-extraction a body edit triggers)
 never overwrites it; the body still drives the auto-extracted summary, topics,
@@ -1826,6 +1869,8 @@ notes in [admin.md](admin.md).
 | DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents. See §1.18.2. |
 | GET | `/api/admin/ai-usage` | Every household's AI spend this month, for the operator. See §1.26.6. |
 | PATCH | `/api/admin/households/{id}/ai-cap` | Set one household's monthly AI cap, for the operator. See §1.26.6. |
+| GET | `/api/admin/storage` | Every household's storage and quota, for the operator. See §1.26.9. |
+| PATCH | `/api/admin/households/{id}/storage-quota` | Set one household's storage quota, for the operator. See §1.26.9. |
 
 The system `config` view exposes only a curated, secret-free subset of settings
 — never API keys, passwords, or internal URLs.
@@ -2638,3 +2683,35 @@ Case and duplicates are folded. `422` for an unknown field, more than 100
 senders, or an entry that is not a plain address of at most 254 characters
 (no display name, no spaces). Both writes take the expected-household header
 of §1.9.5.
+
+### 1.26.9 Storage and the quota
+
+Each household may keep at most so many bytes and so many documents, its
+trash included ([admin.md §1.1.7](admin.md)). `0` is no limit.
+
+`GET /api/household/storage` (a member or above) answers for the household:
+
+```json
+{
+  "household_id": 4,
+  "name": null,
+  "used_bytes": 1830000000,
+  "documents": 2140,
+  "max_bytes": 5000000000,
+  "max_documents": 10000,
+  "bytes_is_default": true,
+  "documents_is_default": true
+}
+```
+
+`*_is_default` is `true` when the limit is the instance's setting rather than
+one the operator set for the household. `GET /api/admin/storage` (the
+operator) answers `{default_max_bytes, default_max_documents, households}`,
+with an entry in the shape above, its `name` filled in, for every household.
+
+`PATCH /api/admin/households/{household_id}/storage-quota` (the operator) with
+`{"storage_quota_bytes": 20000000000, "document_quota": null}` sets that
+household's limits: a number (`0` for none), or `null` for the default. Both
+fields are required. The answer is `200` with the household's entry. A
+negative limit or an unknown field is a `422`, and a household that does not
+exist a `404`. Lowering a limit removes nothing.

@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
     environment: str = "production"
     max_upload_bytes: int = 100 * 1024 * 1024
+    # Per-account limits (library.auth.usage_limits, docs/api.md §1.2.1).
+    # Each is a count in a sliding window; 0 turns that bucket off. Uploads and
+    # notes share one bucket (web and MCP), as do Ask and the chart draft.
+    ingest_per_user_per_hour: int = 300
+    ingest_per_household_per_hour: int = 600
+    ai_requests_per_user_per_hour: int = 60
+    ai_requests_per_household_per_hour: int = 150
+    households_created_per_user_per_day: int = 5
+    invite_redemptions_per_user_per_hour: int = 30
     # Public base URL of the web app (e.g. https://library.example.com), used
     # to deep-link push notifications back to a document. Unset = no link.
     public_base_url: str | None = None
@@ -162,6 +171,12 @@ class Settings(BaseSettings):
     # against it, on either backend (docs/llm-backends.md §9.3). This is the
     # one place the default is set.
     household_monthly_ai_cap_usd: float = 5.0
+    # Each household's storage quota, for a household whose
+    # ``households.storage_quota_bytes`` / ``document_quota`` is NULL: bytes of
+    # originals and documents, the trash included; 0 is no limit
+    # (library.households.quota, docs/admin.md §1.1.7).
+    household_storage_quota_bytes: int = Field(default=5_000_000_000, ge=0)
+    household_document_quota: int = Field(default=10_000, ge=0)
     extraction_validation_ocr_floor: float = 50.0
     extraction_judge_model: str = "claude-sonnet-4-6"
     extraction_judge_inline: bool = False  # reserved; judge is batch-only this phase

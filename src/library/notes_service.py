@@ -19,10 +19,13 @@ from uuid import uuid4
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.config import get_settings
+from library.ingest import require_room
 from library.jobs import defer_for_document, process_document
 from library.markdown.apply import document_markdown_text
 from library.models import Document, DocumentPage, DocumentSource, IngestionEvent
 from library.storage import original_path
+from library.tenancy import household_id_default
 
 
 def _salted_sha256(body_bytes: bytes) -> str:
@@ -58,7 +61,9 @@ def _write_body(sha256: str, household_id: int, body_bytes: bytes) -> None:
         raise
 
 
-async def apply_body(session: AsyncSession, document: Document, body_markdown: str) -> None:
+async def apply_body(
+    session: AsyncSession, document: Document, body_markdown: str, *, check_room: bool = True
+) -> None:
     """Materialize a note's body in place: stored file, ``ocr_text``, the
     single born-digital ``DocumentPage`` the reader renders, and the
     ``pages_markdown`` mirror full-text search indexes.
@@ -69,9 +74,20 @@ async def apply_body(session: AsyncSession, document: Document, body_markdown: s
     the worker is backed up or down. The deferred pipeline still re-runs
     extraction (metadata) and embedding (search) idempotently. The sha stays
     fixed; the file is overwritten atomically.
+
+    A body that grows is weighed against the household's storage quota first,
+    and refused with ``StorageFullError`` before anything is written
+    (``check_room=False``: the caller already weighed it).
     """
     body_bytes = body_markdown.encode("utf-8")
+    _require_size(body_bytes)
+    growth = len(body_bytes) - (document.size_bytes or 0)
+    if check_room and growth > 0:
+        await require_room(
+            session, document.household_id, incoming_bytes=growth, incoming_documents=0
+        )
     _write_body(document.sha256, document.household_id, body_bytes)
+    document.size_bytes = len(body_bytes)
     document.ocr_text = body_markdown
     await session.execute(delete(DocumentPage).where(DocumentPage.document_id == document.id))
     body = body_markdown.strip()
@@ -100,6 +116,27 @@ def lock_title(document: Document, title: str) -> None:
     document.extra = {**document.extra, "user_edited_fields": edited}
 
 
+class NoteTooLargeError(ValueError):
+    """A note body over the upload limit (``LIBRARY_MAX_UPLOAD_BYTES``); nothing was written.
+
+    The REST API answers ``413``, MCP a tool error (docs/api.md §1.17).
+    """
+
+    def __init__(self, size: int, limit: int) -> None:
+        self.size = size
+        self.limit = limit
+        super().__init__(
+            f"The note is {size} bytes, over the {limit} byte limit for a file. "
+            "Split it into smaller notes."
+        )
+
+
+def _require_size(body_bytes: bytes) -> None:
+    limit = get_settings().max_upload_bytes
+    if len(body_bytes) > limit:
+        raise NoteTooLargeError(len(body_bytes), limit)
+
+
 class NoteNotQueued(RuntimeError):
     """The note was committed, but queueing its processing pipeline failed.
 
@@ -126,6 +163,8 @@ async def create_note(
     it) when the note was committed but the pipeline could not be queued.
     """
     body_bytes = body_markdown.encode("utf-8")
+    _require_size(body_bytes)
+    await require_room(session, household_id_default(), incoming_bytes=len(body_bytes))
     document = Document(
         sha256=_salted_sha256(body_bytes),
         mime_type="text/markdown",
@@ -140,7 +179,7 @@ async def create_note(
     # Materialize the body synchronously (file + ocr_text + DocumentPage +
     # pages_markdown) so the reader and search are correct immediately; the
     # deferred pipeline still adds metadata, markdown re-render, and embeddings.
-    await apply_body(session, document, body_markdown)
+    await apply_body(session, document, body_markdown, check_room=False)
     session.add(
         IngestionEvent(
             document_id=document.id,

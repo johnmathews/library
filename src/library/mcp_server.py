@@ -127,6 +127,8 @@ from library import comments_service, matters, notes_service, projects, taxonomy
 from library.ask.context import load_archive_context, render_archive_context
 from library.auth.oauth_provider import LibraryOAuthProvider
 from library.auth.service import validate_api_token_record
+from library.auth.usage_limits import REFUSALS as USAGE_REFUSALS
+from library.auth.usage_limits import UsageAction, usage_wait
 from library.config import Settings, get_settings
 from library.db import get_sessionmaker
 from library.document_reads import (
@@ -148,7 +150,12 @@ from library.documents_service import (
 )
 from library.embedding import EmbeddingError, embed_query
 from library.filter_vocabulary import unknown_filter_values
-from library.ingest import DeletedDuplicateError, UnsupportedMimeTypeError, ingest_file
+from library.ingest import (
+    DeletedDuplicateError,
+    StorageFullError,
+    UnsupportedMimeTypeError,
+    ingest_file,
+)
 from library.models import (
     Document,
     DocumentLanguage,
@@ -592,6 +599,20 @@ def _current_user_id() -> int | None:
     claims = getattr(token, "claims", None) or {}
     user_id = claims.get("user_id")
     return user_id if isinstance(user_id, int) else None
+
+
+def _count_usage(action: UsageAction) -> None:
+    """Count one ``action`` by the caller in the call's household; a ``ToolError`` over its limit.
+
+    The same buckets as the web routes (``library.auth.usage_limits``), so an
+    upload through MCP and one through the browser share one count.
+    """
+    user_id = _current_user_id()
+    if user_id is None:
+        raise ToolError(NO_USER_ERROR)
+    wait = usage_wait(action, user_id=user_id, household_id=require_household())
+    if wait:
+        raise ToolError(f"{USAGE_REFUSALS[action]} Retry after {wait} seconds.")
 
 
 # ------------------------------------------------------------------ metrics
@@ -1748,6 +1769,7 @@ async def ingest_document(
     base64, unsupported file types, and content matching a deleted
     document. To file text you wrote yourself, use create_note instead.
     """
+    _count_usage(UsageAction.INGEST)
     try:
         content = base64.b64decode(content_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -1765,7 +1787,7 @@ async def ingest_document(
                 source=DocumentSource.MCP,
                 uploader_id=_current_user_id(),
             )
-        except UnsupportedMimeTypeError as exc:
+        except (UnsupportedMimeTypeError, StorageFullError) as exc:
             raise ToolError(str(exc)) from exc
         except DeletedDuplicateError as exc:
             raise ToolError(
@@ -2155,12 +2177,15 @@ async def create_note(
     """
     if not body_markdown.strip():
         raise ToolError("body_markdown must not be blank")
+    _count_usage(UsageAction.INGEST)
     warning: str | None = None
     async with _session() as session:
         try:
             document = await notes_service.create_note(
                 session, title=title, body_markdown=body_markdown, uploader_id=_current_user_id()
             )
+        except (StorageFullError, notes_service.NoteTooLargeError) as exc:
+            raise ToolError(str(exc)) from exc
         except notes_service.NoteNotQueued as exc:
             logger.exception(
                 "mcp create_note: note %s saved, processing not queued", exc.document.id

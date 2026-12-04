@@ -328,6 +328,40 @@ async def test_a_household_2_job_writes_its_rows_in_household_2(
     ]
 
 
+async def test_a_documents_follow_ups_keep_its_jobs_priority(
+    worker_database: None,
+    job_connector: InMemoryConnector,
+    pipeline_stubs: list[int],
+    api_database_url: str,
+    second_household: int,
+) -> None:
+    """Called as the worker calls it, with its job: the follow-ups inherit (W28)."""
+    from procrastinate import JobContext
+    from procrastinate.jobs import Job
+
+    document_id = await _insert_document(api_database_url, second_household)
+    context = JobContext(
+        app=jobs.job_app,
+        job=Job(
+            id=1,
+            queue="default",
+            priority=-12,
+            lock=None,
+            queueing_lock=None,
+            task_name="library.jobs.process_document",
+        ),
+        start_timestamp=0.0,
+        abort_reason=lambda: None,
+    )
+
+    await jobs.process_document(context, document_id=document_id, household_id=second_household)
+
+    assert sorted((job["task_name"], job["priority"]) for job in job_connector.jobs.values()) == [
+        ("library.jobs.classify_document_matters", -12),
+        ("library.jobs.generate_thumbnail", -12),
+    ]
+
+
 async def test_a_job_queued_without_a_household_runs_in_its_documents(
     worker_database: None,
     job_connector: InMemoryConnector,
@@ -583,7 +617,8 @@ async def test_budget_backfill_runs_on_a_system_session_and_queues_each_document
 
     await jobs.backfill_budget_skipped(timestamp=0)
 
-    assert seen == [("library_system", True)]
+    # One read across households, then one backlog count per job queued (W28).
+    assert seen == [("library_system", True)] * (1 + 2 * len(document_ids))
     queued = sorted(
         (job["task_name"], job["args"]["document_id"], job["args"]["household_id"])
         for job in job_connector.jobs.values()

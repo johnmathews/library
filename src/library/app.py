@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from ipaddress import IPv4Network, IPv6Network
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
 from starlette.requests import Request as StarletteRequest
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import library
 from library import db, security_headers, telemetry
@@ -52,11 +53,13 @@ from library.auth.deps import (
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
+from library.ingest import StorageFullError
 from library.jobs import job_app, procrastinate_conninfo
 from library.llm import oauth as llm_oauth
 from library.llm.metering import HouseholdBudgetExhausted
 from library.mcp_rejected_log import McpRejectedLog
 from library.mcp_server import build_mcp_auth, create_mcp_http_app, oauth_provider_of
+from library.notes_service import NoteTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +206,86 @@ class SlashlessMcpPath:
                 "raw_path": f"{MCP_MOUNT_PATH}/".encode(),
             }
         await self.app(scope, receive, send)
+
+
+#: Room in an MCP request body beyond an upload's base64: the JSON-RPC envelope,
+#: the filename and the source note.
+MCP_BODY_HEADROOM_BYTES: int = 1024 * 1024
+
+
+def mcp_body_cap(max_upload_bytes: int) -> int:
+    """The largest MCP request body accepted, in bytes.
+
+    ``ingest_document`` carries a file of up to ``max_upload_bytes`` as base64,
+    which is 4/3 of its size, inside a JSON-RPC body:
+    ``ceil(max_upload_bytes * 4/3)`` plus :data:`MCP_BODY_HEADROOM_BYTES`.
+    """
+    return math.ceil(max_upload_bytes * 4 / 3) + MCP_BODY_HEADROOM_BYTES
+
+
+class McpBodyCap:
+    """ASGI wrapper: refuse an MCP request body over :func:`mcp_body_cap` with ``413``.
+
+    A declared ``Content-Length`` over the cap is refused before anything is
+    read. A body without one (chunked) is counted as it arrives. It is never
+    buffered here, so an unauthenticated caller cannot make the api hold a
+    large body that the bearer check would have refused unread. Once the
+    count passes the cap the app is told the client went away, whatever it
+    answers is dropped, and the caller gets the ``413``. Without the cap a
+    caller could stream a body of any size into the JSON parser.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    @staticmethod
+    def _too_large(cap: int) -> JSONResponse:
+        return JSONResponse(
+            {"detail": f"The request body is larger than this server accepts ({cap} bytes)."},
+            status_code=413,
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        cap = mcp_body_cap(get_settings().max_upload_bytes)
+        declared = StarletteRequest(scope).headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > cap:
+            await self._too_large(cap)(scope, receive, send)
+            return
+
+        received = 0
+        over = False
+        started = False
+
+        async def counted_receive() -> Message:
+            nonlocal received, over
+            if over:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:
+                    over = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal started
+            if over:
+                return
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            if not over:
+                raise
+        if over and not started:
+            await self._too_large(cap)(scope, receive, send)
 
 
 class OAuthRateLimit:
@@ -494,6 +577,22 @@ def create_app() -> FastAPI:
             {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
         )
 
+    @app.exception_handler(StorageFullError)
+    async def household_storage_full(
+        request: StarletteRequest, exc: StorageFullError
+    ) -> JSONResponse:
+        """A household at its storage quota: ``403`` with a code the client can act on.
+
+        Raised by ``library.ingest.require_room`` before a new file is stored, from
+        uploads and notes (docs/admin.md §1.1.7). Nothing was stored.
+        """
+        return JSONResponse({"detail": str(exc), "code": StorageFullError.code}, status_code=403)
+
+    @app.exception_handler(NoteTooLargeError)
+    async def note_too_large(request: StarletteRequest, exc: NoteTooLargeError) -> JSONResponse:
+        """A note body over the upload limit: ``413``, as an upload over it is."""
+        return JSONResponse({"detail": str(exc)}, status_code=413)
+
     @app.exception_handler(RequestValidationError)
     async def request_validation_failed(
         request: StarletteRequest, exc: RequestValidationError
@@ -670,7 +769,8 @@ def create_app() -> FastAPI:
     # routing.
     # McpRejectedLog logs why a 4xx (not 401) was answered: the 400 a client on a
     # newer MCP revision gets on its first request (docs/mcp.md 1.2).
-    app.mount(MCP_MOUNT_PATH, McpRejectedLog(mcp_http))
+    # McpBodyCap answers 413 to a body over the cap (W29, docs/mcp.md §1.4).
+    app.mount(MCP_MOUNT_PATH, McpBodyCap(McpRejectedLog(mcp_http)))
     # Added first = innermost: the slash rewrite (added next, outer) runs
     # before it, and it sees the path the mount will route on.
     app.add_middleware(OAuthRateLimit)

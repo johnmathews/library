@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library import notes_service
 from library.api.documents import _detail, _refresh_for_detail
 from library.auth.deps import current_user
+from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.db import get_session
 from library.jobs import defer_for_document, embed_document, extract_document
 from library.models import (
@@ -104,6 +105,8 @@ async def _reprocess_note(document_id: int) -> None:
     response_model=DocumentDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Author a new note",
+    dependencies=[Depends(limit_per_user_and_household(UsageAction.INGEST))],
+    responses={429: {"description": "Too many uploads and notes; see Retry-After"}},
 )
 async def create_note(
     payload: NoteCreate,

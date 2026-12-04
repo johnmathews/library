@@ -1678,6 +1678,50 @@ def storage_adopt_legacy(
         raise typer.Exit(code=1)
 
 
+@storage_app.command("backfill-sizes")
+def storage_backfill_sizes() -> None:
+    """Record the size of each document filed before sizes were kept.
+
+    Reads the original of every document whose ``size_bytes`` is unset and
+    writes its size, which the household's storage quota counts
+    (docs/admin.md §1.1.7). A document whose file is missing is reported and
+    left unset, and counts as 0 bytes. Safe to run again: it reads only the
+    documents still unset.
+    """
+    data_dir = get_settings().data_dir
+
+    async def operation(session: AsyncSession) -> tuple[int, list[int]]:
+        rows = (
+            await session.execute(
+                select(Document.id, Document.sha256, Document.household_id)
+                .where(Document.size_bytes.is_(None))
+                .order_by(Document.id)
+            )
+        ).all()
+        sized = 0
+        missing: list[int] = []
+        for document_id, sha256, household_id in rows:
+            try:
+                size = path_for(sha256, household_id=household_id, data_dir=data_dir).stat().st_size
+            except FileNotFoundError:
+                missing.append(document_id)
+                continue
+            await session.execute(
+                update(Document).where(Document.id == document_id).values(size_bytes=size)
+            )
+            sized += 1
+        await session.commit()
+        return sized, missing
+
+    sized, missing = _run_system(operation)
+    typer.echo(f"recorded the size of {sized} document(s)")
+    if missing:
+        typer.echo(
+            f"{len(missing)} document(s) have no file and stay unsized: "
+            + ", ".join(str(document_id) for document_id in missing)
+        )
+
+
 @app.command("eval-extractions")
 def eval_extractions(
     sample: int | None = typer.Option(

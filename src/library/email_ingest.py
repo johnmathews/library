@@ -93,7 +93,7 @@ from library import email_routing
 from library.config import Settings
 from library.email_label import LabelItem, LabelOutcome, LabelUsage, label_email_items
 from library.extraction.apply import match_user_by_email
-from library.households import email_in
+from library.households import email_in, quota
 from library.ingest import (
     ALLOWED_MIME_TYPES,
     IngestError,
@@ -398,6 +398,10 @@ class Routed:
 #: household's allowlist, and makes that household the one every later
 #: callback for this message runs in. Raising leaves the message in place.
 RouteCallable = Callable[[MailMessage], Routed]
+
+#: Synchronous bridge asking whether a message's documents fit its household's
+#: storage quota: (bytes, documents) in, the refusal or ``None`` out.
+StorageCallable = Callable[[int, int], str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1293,6 +1297,7 @@ def poll_mailbox(
     persist_hold: HoldPersister | None = None,
     persist_skip_trace: SkipTracePersister | None = None,
     route: RouteCallable | None = None,
+    storage: StorageCallable | None = None,
 ) -> EmailPollSummary:
     """Poll the configured mailbox once and ingest its documents.
 
@@ -1412,6 +1417,28 @@ def poll_mailbox(
                     # INGESTED is still decided below, only after the attachments
                     # produced nothing — exactly as before.
                     body, body_skip_reason = _body_candidate(message, settings.max_upload_bytes)
+                    # Before the label pass, so a message that cannot be filed costs
+                    # no model call. Held whatever ``email_hold_enabled`` says: the
+                    # quota is not a judgement to switch off, and filing the message
+                    # to Processed with nothing in it would lose it.
+                    incoming = candidates or ([body] if body is not None else [])
+                    full = (
+                        storage(sum(len(item.content) for item in incoming), len(incoming))
+                        if storage is not None and incoming
+                        else None
+                    )
+                    if full is not None:
+                        _hold_message(
+                            mailbox,
+                            message,
+                            settings,
+                            persist_hold,
+                            [_skip_decision(item) for item in classify_skipped],
+                            verdict="quota_exceeded",
+                            reason=full,
+                        )
+                        held += 1
+                        continue
                     label_outcome = LabelOutcome({}, None, None)
                     if label is not None:
                         label_items = _label_items(candidates, body, body_skip_reason)
@@ -1677,6 +1704,24 @@ async def resolve_sender_owner(
             )
         ).scalar_one_or_none()
     return None
+
+
+async def _storage_refusal(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    household_id: int,
+    incoming_bytes: int,
+    incoming_documents: int,
+) -> str | None:
+    """Why the household has no room for this message's documents, or ``None``."""
+    async with session_factory() as session:
+        return await quota.refusal(
+            session,
+            household_id,
+            settings,
+            incoming_bytes=incoming_bytes,
+            incoming_documents=incoming_documents,
+        )
 
 
 async def _ingest_candidate(
@@ -2246,6 +2291,30 @@ async def poll_mailbox_async(
                 exc_info=True,
             )
 
+    def storage_on_loop(incoming_bytes: int, incoming_documents: int) -> str | None:
+        # Fail open: ingest_file weighs each file again, so a failed read here
+        # only means the message is read as usual.
+        household_id = current()
+        future = asyncio.run_coroutine_threadsafe(
+            _in_household(
+                household_id,
+                _storage_refusal(
+                    session_factory, settings, household_id, incoming_bytes, incoming_documents
+                ),
+            ),
+            loop,
+        )
+        try:
+            return future.result(timeout=_LOOP_BRIDGE_TIMEOUT_SECONDS)
+        except Exception:
+            future.cancel()
+            logger.warning(
+                "email: could not read household %s's storage; reading the message as usual",
+                household_id,
+                exc_info=True,
+            )
+            return None
+
     def persist_hold_on_loop(record: HoldRecord) -> None:
         # NOT best-effort (unlike notify/trace): a failure here must propagate
         # so the per-message handler leaves the mail in place — a hold must
@@ -2314,6 +2383,7 @@ async def poll_mailbox_async(
             persist_hold=persist_hold_on_loop,
             persist_skip_trace=persist_skip_trace_on_loop,
             route=route_on_loop if dropbox is not None else None,
+            storage=storage_on_loop,
         )
 
 

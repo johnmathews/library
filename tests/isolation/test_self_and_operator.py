@@ -63,6 +63,12 @@ OPERATOR_REQUESTS: dict[str, tuple[str, str, dict[str, Any] | None]] = {
         f"/api/admin/households/{UNKNOWN_ID}/ai-cap",
         {"monthly_ai_cap_usd": 1000.0},
     ),
+    "GET /api/admin/storage": ("GET", "/api/admin/storage", None),
+    "PATCH /api/admin/households/{household_id}/storage-quota": (
+        "PATCH",
+        f"/api/admin/households/{UNKNOWN_ID}/storage-quota",
+        {"storage_quota_bytes": 0, "document_quota": 0},
+    ),
     "POST /api/admin/fx-rates": (
         "POST",
         "/api/admin/fx-rates",

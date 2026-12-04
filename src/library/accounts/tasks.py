@@ -28,7 +28,7 @@ from library.accounts.models import TokenPurpose
 from library.accounts.service import user_by_email, wants_mail
 from library.config import get_settings
 from library.households.invites import INVITE_TTL, invite_link
-from library.jobs import defer_in_household, job_app
+from library.jobs import PERIODIC_PRIORITY, defer_in_household, job_app
 from library.models import Household, User
 from library.tenancy import system_session, system_sessionmaker
 
@@ -159,7 +159,12 @@ async def _defer(user_id: int, purpose: AccountMail) -> None:
 
 
 @job_app.periodic(cron="23 4 * * *")
-@job_app.task(name=PURGE_TASK_NAME, queueing_lock=PURGE_TASK_NAME, lock=PURGE_TASK_NAME)
+@job_app.task(
+    name=PURGE_TASK_NAME,
+    queueing_lock=PURGE_TASK_NAME,
+    lock=PURGE_TASK_NAME,
+    priority=PERIODIC_PRIORITY,
+)
 async def purge_signups(timestamp: int) -> None:
     """Periodic task: delete accounts from signup left unverified for 7 days, and the
     signup attempts and spent challenges no limit needs any more (docs/accounts.md §1.7).
