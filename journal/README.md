@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-238 entries.
+239 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -18,6 +18,7 @@ CI checks it is current.
 - **2026-12-04** — [Per-account limits and the MCP body cap](261204-per-account-limits-and-mcp-body-cap.md)
 - **2026-12-04** — [Households, part 2: isolation and the household features](261204-households-isolation-and-household-features.md)
 - **2026-12-04** — [Households, the web app](261204-households-frontend.md)
+- **2026-12-04** — [Frontend security alerts: dompurify, cross-spawn and minimatch](261204-frontend-security-alerts.md)
 - **2026-12-04** — [Fair job scheduling across households](261204-fair-job-scheduling.md)
 - **2026-12-04** — [Accounts, public signup and public exposure](261204-accounts-signup-and-public-exposure.md)
 - **2026-12-03** — [Households, part 1: the foundation](261203-households-foundation.md)
