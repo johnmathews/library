@@ -51,6 +51,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.charts.draft import MAX_QUESTION_CHARS, DraftError, draft_rule
 from library.charts.footer import (
     CONFLICTING,
@@ -1360,7 +1361,12 @@ async def preview_rule(
 # --- drafting ----------------------------------------------------------------
 
 
-@router.post("/spending/draft", summary="Draft a rule from a question")
+@router.post(
+    "/spending/draft",
+    summary="Draft a rule from a question",
+    dependencies=[Depends(limit_per_user_and_household(UsageAction.AI))],
+    responses={429: {"description": "Too many questions; see Retry-After"}},
+)
 async def draft_chart(
     body: DraftIn, session: Annotated[AsyncSession, Depends(get_session)]
 ) -> DraftOut:

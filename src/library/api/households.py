@@ -41,6 +41,7 @@ from library.auth.deps import (
     current_user,
     memberships_of,
 )
+from library.auth.usage_limits import UsageAction, limit_per_user
 from library.config import get_settings
 from library.db import get_session
 from library.households import email_in, pdf_passwords
@@ -340,6 +341,8 @@ async def list_my_households(
     response_model=HouseholdMembershipOut,
     status_code=status.HTTP_201_CREATED,
     summary="Create a household",
+    dependencies=[Depends(limit_per_user(UsageAction.HOUSEHOLD_CREATE))],
+    responses={429: {"description": "Too many households made today; see Retry-After"}},
 )
 async def create_my_household(
     request: Request,
@@ -367,7 +370,9 @@ async def create_my_household(
     "/invites/preview",
     response_model=InvitePreviewOut,
     summary="See what an invite offers",
+    dependencies=[Depends(limit_per_user(UsageAction.INVITE_REDEEM))],
     responses={
+        429: {"description": "Too many invite links tried; see Retry-After"},
         404: {"description": "No invite has this token"},
         410: {"description": "The invite was used or withdrawn, or has expired"},
     },
@@ -402,7 +407,9 @@ async def preview_invite(
     "/invites/accept",
     response_model=HouseholdMembershipOut,
     summary="Accept an invite",
+    dependencies=[Depends(limit_per_user(UsageAction.INVITE_REDEEM))],
     responses={
+        429: {"description": "Too many invite links tried; see Retry-After"},
         403: {"description": "The invite is for another email address"},
         404: {"description": "No invite has this token"},
         409: {"description": "You are already a member of that household"},

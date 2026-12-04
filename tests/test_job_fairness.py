@@ -200,6 +200,26 @@ async def test_a_backlog_that_cannot_be_read_still_queues_the_job(
     assert "could not read household 1's job backlog (OSError)" in caplog.text
 
 
+async def test_a_failed_count_on_the_callers_session_leaves_its_transaction_usable(
+    worker_database: None,
+    job_connector: InMemoryConnector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count runs in a savepoint: the caller (a CLI command) keeps working."""
+    from sqlalchemy import text
+
+    from library.tenancy import system_session
+
+    monkeypatch.setattr(jobs, "_HOUSEHOLD_BACKLOG", text("SELECT 1 / 0"))
+    async with system_session() as session:
+        job_id = await jobs.defer_for_document(
+            jobs.embed_document, document_id=5, household_id=1, session=session
+        )
+        assert (await session.execute(text("SELECT 2"))).scalar_one() == 2
+
+    assert job_connector.jobs[job_id]["priority"] == 0
+
+
 # ------------------------------------------------------------- follow-ups
 
 

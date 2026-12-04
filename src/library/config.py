@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
     environment: str = "production"
     max_upload_bytes: int = 100 * 1024 * 1024
+    # Per-account limits (library.auth.usage_limits, docs/api.md §1.2.1).
+    # Each is a count in a sliding window; 0 turns that bucket off. Uploads and
+    # notes share one bucket (web and MCP), as do Ask and the chart draft.
+    ingest_per_user_per_hour: int = 300
+    ingest_per_household_per_hour: int = 600
+    ai_requests_per_user_per_hour: int = 60
+    ai_requests_per_household_per_hour: int = 150
+    households_created_per_user_per_day: int = 5
+    invite_redemptions_per_user_per_hour: int = 30
     # Public base URL of the web app (e.g. https://library.example.com), used
     # to deep-link push notifications back to a document. Unset = no link.
     public_base_url: str | None = None

@@ -19,6 +19,7 @@ from library.ask import run_ask
 from library.ask.context import load_archive_context, render_archive_context
 from library.ask.engine import _NO_ANSWER, generate_thread_title
 from library.auth.deps import HouseholdAccess, current_household_access, current_user
+from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.config import get_settings
 from library.db import get_session
 from library.llm.backends import resolve_backend
@@ -183,7 +184,12 @@ async def _history_messages(
     return history
 
 
-@router.post("/ask", response_model=AskResponse, summary="Ask a question about your documents")
+@router.post(
+    "/ask",
+    response_model=AskResponse,
+    summary="Ask a question about your documents",
+    dependencies=[Depends(limit_per_user_and_household(UsageAction.AI))],
+)
 async def ask(
     request: AskRequest,
     user: Annotated[User, Depends(current_user)],

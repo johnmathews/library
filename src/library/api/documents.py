@@ -18,6 +18,7 @@ from sqlalchemy import and_, delete, func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.auth.deps import current_user
+from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.config import get_settings
 from library.db import get_session
 from library.document_reads import list_item_fields, load_comments, load_pages
@@ -109,7 +110,9 @@ def _file_response(path: Path, *, media_type: str, filename: str, disposition: s
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload a document",
+    dependencies=[Depends(limit_per_user_and_household(UsageAction.INGEST))],
     responses={
+        429: {"description": "Too many uploads and notes; see Retry-After"},
         200: {"description": "Duplicate of an existing document (no resource created)"},
         409: {"description": "Content matches a soft-deleted document"},
         413: {"description": "File exceeds the upload size limit"},

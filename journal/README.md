@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-236 entries.
+237 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -14,6 +14,7 @@ CI checks it is current.
 ## December 2026
 
 - **2026-12-04** — [Mail routed to each household by its own address](261204-plus-address-mail-routing.md)
+- **2026-12-04** — [Per-account limits and the MCP body cap](261204-per-account-limits-and-mcp-body-cap.md)
 - **2026-12-04** — [Households, part 2: isolation and the household features](261204-households-isolation-and-household-features.md)
 - **2026-12-04** — [Households, the web app](261204-households-frontend.md)
 - **2026-12-04** — [Fair job scheduling across households](261204-fair-job-scheduling.md)
