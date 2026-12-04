@@ -100,3 +100,19 @@ relied on it.
   `user add` without a household.
 - Tests that wrote rows with raw SQL and no `household_id` relied on
   `DEFAULT 1`; they now name household 1, as the suite's fixtures do.
+
+## After the gate
+
+The reviewer found two gaps, both latent (no code hits them today):
+
+- **A savepoint inside `transaction_in_household`.** `after_begin` fires for
+  a savepoint too, and handed Postgres the session's own household, not the
+  block's. A session bound to household 1 seeding a new household inside a
+  savepoint would have had the seed refused, or a defaulted row filed into
+  household 1. The block's household now sits in `session.info` and outranks
+  the session's own; a test seeds inside a savepoint inside the block, and is
+  red without the fix.
+- **A raw `text()` `INSERT`.** The ORM listeners cannot read one, so it is not
+  handed the context's household. `src/` has none; a source scan
+  (`tests/test_household_raw_inserts.py`) keeps every one into a household
+  table naming `household_id`, and is shown red by a probe line.

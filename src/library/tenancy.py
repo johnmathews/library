@@ -75,14 +75,25 @@ class HouseholdErasingError(RuntimeError):
         self.household_id = household_id
 
 
-def _session_household(session: Session) -> int | None:
-    """The household ``session`` hands Postgres now: its own, else the context's.
+#: ``session.info`` key: the household of the :func:`transaction_in_household`
+#: block the session is in, if any. It outranks the session's own household,
+#: so a savepoint begun inside the block (``after_begin`` fires for it too)
+#: hands Postgres the block's household, not the session's.
+_IN_BLOCK = "tenancy.transaction_household"
 
-    A system session has no household of its own (row-level security does not
-    bind it), so it takes the context's: inside :func:`household_context`, the
-    rows it writes without a ``household_id`` take that household through the
-    column's database default.
+
+def _session_household(session: Session) -> int | None:
+    """The household ``session`` hands Postgres now.
+
+    The :func:`transaction_in_household` block's, else the session's own, else
+    the context's. A system session has no household of its own (row-level
+    security does not bind it), so it takes the context's: inside
+    :func:`household_context`, the rows it writes without a ``household_id``
+    take that household through the column's database default.
     """
+    block: int | None = session.info.get(_IN_BLOCK)
+    if block is not None:
+        return block
     household_id: int | None = session.info.get("household_id")
     return household_id if household_id is not None else current_household.get()
 
@@ -194,8 +205,10 @@ async def transaction_in_household(session: AsyncSession, household_id: int) -> 
     row against ``household_id``, as for any other write. Sets the Postgres
     setting (opening a transaction if none is open) and
     :data:`current_household`, flushes before leaving, and puts both back.
-    ``session.info`` is untouched, so the session's later transactions work
-    where they did. A system session gets the setting too, for the block:
+    ``session.info`` names the block's household while it runs, so a
+    savepoint begun inside it keeps the block's household; afterwards the
+    session's later transactions work where they did. A system session gets
+    the setting too, for the block:
     row-level security does not apply to it, but the rows it writes there
     without a ``household_id`` take their household from the setting, through
     the column's database default.
@@ -205,15 +218,24 @@ async def transaction_in_household(session: AsyncSession, household_id: int) -> 
     ``set_config(..., true)``), and a transaction that failed in the database
     could not run the statement that puts it back anyway.
     """
+    info = session.sync_session.info
     await session.connection()
     previous = (await session.execute(_READ_HOUSEHOLD)).scalar_one_or_none()
-    await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
-    session.sync_session.info.pop(_SET_IN_TRANSACTION, None)
-    with household_context(household_id):
-        yield
-        await session.flush()
+    outer_block = info.get(_IN_BLOCK)
+    info[_IN_BLOCK] = household_id
+    try:
+        await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
+        info.pop(_SET_IN_TRANSACTION, None)
+        with household_context(household_id):
+            yield
+            await session.flush()
+    finally:
+        if outer_block is None:
+            info.pop(_IN_BLOCK, None)
+        else:
+            info[_IN_BLOCK] = outer_block
     await session.execute(_SET_HOUSEHOLD, {"h": previous or ""})
-    session.sync_session.info.pop(_SET_IN_TRANSACTION, None)
+    info.pop(_SET_IN_TRANSACTION, None)
 
 
 @asynccontextmanager

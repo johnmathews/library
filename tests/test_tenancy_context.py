@@ -42,11 +42,13 @@ from library.auth import service
 from library.auth.deps import HOUSEHOLD_HEADER, csrf_protect, current_household, current_user
 from library.config import get_settings
 from library.db import dispose_engine, get_session, get_sessionmaker, get_system_engine
+from library.households.seed import seed_household
 from library.jobs import job_app
 from library.models import (
     Document,
     DocumentSource,
     DocumentStatus,
+    Household,
     Tag,
     User,
 )
@@ -604,6 +606,37 @@ async def test_a_system_session_writes_in_the_household_of_transaction_in_househ
     assert await _fetch_all(
         api_database_url, "SELECT household_id FROM tags WHERE slug = :slug", slug=marker
     ) == [(second_household,)]
+
+
+@pytest.mark.usefixtures("created_households")
+async def test_a_savepoint_inside_transaction_in_household_keeps_the_blocks_household(
+    household_sessions: None, api_database_url: str
+) -> None:
+    """A session bound to household 1 seeds a new household inside a savepoint
+    inside the block. ``after_begin`` fires for the savepoint too; it must hand
+    Postgres the block's household, not the session's, or row-level security
+    refuses the seed and a row naming no household lands in household 1."""
+    marker = f"tenancy-block-savepoint-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(1) as session:
+        household = Household(name=marker)
+        session.add(household)
+        await session.flush()
+        household_id = household.id
+        async with tenancy.transaction_in_household(session, household_id):
+            async with session.begin_nested():
+                await seed_household(session, household_id)
+                session.add(Tag(slug=marker, name=marker))
+                await session.flush()
+            assert (await session.execute(_SETTING)).scalar_one() == str(household_id)
+        assert (await session.execute(_SETTING)).scalar_one() == "1"
+        await session.commit()
+    assert await _fetch_all(
+        api_database_url, "SELECT household_id FROM tags WHERE slug = :slug", slug=marker
+    ) == [(household_id,)]
+    kinds = await _fetch_all(
+        api_database_url, "SELECT count(*) FROM kinds WHERE household_id = :h", h=household_id
+    )
+    assert kinds[0][0] > 0
 
 
 async def test_a_session_without_a_household_follows_the_context_within_a_transaction(

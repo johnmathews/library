@@ -316,10 +316,12 @@ async def defer_in_household(
     """Queue ``task`` with ``household_id`` among its arguments; the job id.
 
     The one place a job is queued, so every job that acts on a household's
-    data names it. ``None`` leaves the argument out: the job then reads the
-    household from its row when it runs, as a job queued before households
-    did. ``options`` are Procrastinate's ``configure`` options (a lock, a
-    queueing lock, a delay, a priority). Unless they or the task name a
+    data names it. ``None`` leaves the argument out, which only a system task
+    (one that takes no household) should: a household task queued so fails at
+    once with :class:`JobHouseholdMissingError` (migration 0082). That is what
+    :func:`defer_for_document` does for a document that is gone. ``options``
+    are Procrastinate's ``configure`` options (a lock, a queueing lock, a
+    delay, a priority). Unless they or the task name a
     priority, the job's comes from :func:`job_priority`, read through
     ``session`` when given. :func:`defer_for_document` is the usual way in.
     """
