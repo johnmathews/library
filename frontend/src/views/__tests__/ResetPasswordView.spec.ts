@@ -87,6 +87,18 @@ describe('ResetPasswordView', () => {
     expect(w.find('form').exists()).toBe(true)
   })
 
+  it('reads a validation error\'s list as a sentence on the field, never as raw JSON', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ detail: [{ type: 'string_too_long', loc: ['body', 'password'], msg: 'String should have at most 1024 characters' }] }, 422),
+    )
+    const w = await open()
+    await save(w)
+    const error = w.find('#new-password-error').text()
+    expect(error).toContain('Password: string should have at most 1024 characters.')
+    expect(error).not.toContain('[')
+    expect(w.find('form').exists()).toBe(true)
+  })
+
   it('says a used or expired link no longer works, and offers a new one', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ detail: 'This link does not work any more.' }, 400))
     const w = await open()

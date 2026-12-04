@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   SIGNUP_CHALLENGE_URL,
+  SIGNUP_FIELDS,
+  SIGNUP_REFUSALS,
   changePassword,
   deleteAccount,
   forgotPassword,
@@ -134,5 +138,21 @@ describe('account API (docs/api.md §1.9)', () => {
     fetchMock.mockResolvedValue(json({ version: '2026-12-01', markdown: '# Terms' }))
     await expect(getLegal(kind)).resolves.toEqual({ version: '2026-12-01', markdown: '# Terms' })
     expect(call().url).toBe(`/api/legal/${kind}`)
+  })
+})
+
+// The signup page places a string 422 by matching the server's sentence
+// exactly (SIGNUP_REFUSALS). Read the server's source, so a change of wording
+// there goes red here rather than landing a refusal on the wrong field.
+describe('the signup page\'s copy of the server\'s contract', () => {
+  const authPy = readFileSync(join(process.cwd(), '..', 'src', 'library', 'api', 'auth.py'), 'utf8') // vitest's root is frontend/
+  const signupIn = authPy.slice(authPy.indexOf('class SignupIn('), authPy.indexOf('def _unprocessable('))
+
+  it.each(Object.keys(SIGNUP_REFUSALS))('auth.py still answers "%s" word for word', (sentence) => {
+    expect(authPy).toContain(`"${sentence}"`)
+  })
+
+  it.each(Object.keys(SIGNUP_FIELDS))('the signup body still has a field named %s', (name) => {
+    expect(signupIn).toMatch(new RegExp(`\\n    ${name}: `))
   })
 })

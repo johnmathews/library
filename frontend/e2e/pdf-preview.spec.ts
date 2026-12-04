@@ -83,6 +83,23 @@ async function uploadAndOpenDetailPage(page: Page, marker: string): Promise<numb
   return id
 }
 
+/**
+ * Wait until the preview has painted page 1. Until then the detail page is
+ * still settling (pdf.js loading, layout shifting under the toolbar), and a
+ * tap on the toolbar can land before the page is ready for it (#270: one
+ * share-sheet run in six missed under full-suite load on mobile-webkit).
+ */
+async function waitForFirstPage(page: Page): Promise<void> {
+  const firstCanvas = page.getByTestId('preview-pdf').locator('canvas[data-page="1"]')
+  await expect(firstCanvas).toBeVisible()
+  await expect
+    .poll(async () => firstCanvas.evaluate((c: HTMLCanvasElement) => c.width), {
+      message: 'canvas[data-page="1"] width should be > 0 (canvas must be painted)',
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(0)
+}
+
 test('pdf preview renders canvas pages and scrolls through them', async ({ page }, testInfo) => {
   await signIn(page)
 
@@ -95,14 +112,7 @@ test('pdf preview renders canvas pages and scrolls through them', async ({ page 
 
   // Page 1 must paint to a canvas element (not a native viewer, not a
   // black-box embed). A non-zero .width proves the canvas was drawn into.
-  const firstCanvas = preview.locator('canvas[data-page="1"]')
-  await expect(firstCanvas).toBeVisible()
-  await expect
-    .poll(async () => firstCanvas.evaluate((c: HTMLCanvasElement) => c.width), {
-      message: 'canvas[data-page="1"] width should be > 0 (canvas must be painted)',
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0)
+  await waitForFirstPage(page)
 
   // The pdf-preview-pages scroll container must be visible.
   const pagesContainer = page.getByTestId('pdf-preview-pages')
@@ -157,6 +167,8 @@ test('in an iOS home-screen app, Download opens the share sheet with the named f
   const id = await uploadAndOpenDetailPage(page, marker)
   const detailUrl = page.url()
 
+  // Tap only once the preview has loaded, as a person would.
+  await waitForFirstPage(page)
   await page.getByTestId('preview-download').click()
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared))

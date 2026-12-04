@@ -102,6 +102,45 @@ describe('apiFetch', () => {
     expect((error as ApiError).detail).toBe('invalid credentials')
   })
 
+  it('reads a list-shaped 422 detail (a validation error) as a sentence, keeping the list on body', async () => {
+    const list = [
+      { type: 'string_too_long', loc: ['body', 'email'], msg: 'String should have at most 254 characters' },
+      { type: 'missing', loc: ['body', 'new_password'], msg: 'Field required' },
+    ]
+    fetchMock.mockResolvedValue(jsonResponse({ detail: list }, 422))
+
+    const error = (await apiFetch('/api/auth/forgot-password', { method: 'POST', body: {} }).catch(
+      (e: unknown) => e,
+    )) as ApiError
+
+    expect(error.detail).toBe('Email: string should have at most 254 characters. New password: field required.')
+    expect(error.body?.detail).toEqual(list)
+  })
+
+  it('reads a list item with a value error or no field as plain words', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ detail: [{ loc: ['body'], msg: 'Value error, Enter a name.' }, { msg: 'Too long' }] }, 422),
+    )
+
+    const error = (await apiFetch('/api/x', { method: 'POST', body: {} }).catch((e: unknown) => e)) as ApiError
+
+    expect(error.detail).toBe('Enter a name. Too long.')
+  })
+
+  it('falls back to the status text when a list detail carries no words', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ detail: [{ loc: ['body', 'email'] }] }), {
+        status: 422,
+        statusText: 'Unprocessable Content',
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    const error = (await apiFetch('/api/x').catch((e: unknown) => e)) as ApiError
+
+    expect(error.detail).toBe('Unprocessable Content')
+  })
+
   it('falls back to status text for non-JSON error bodies', async () => {
     fetchMock.mockResolvedValue(
       new Response('boom', { status: 502, statusText: 'Bad Gateway' }),

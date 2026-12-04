@@ -40,6 +40,35 @@ export const PASSWORD_HINT = '15 to 64 characters. A few unrelated words work we
 /** The app's own pages that show the terms and the privacy notice (LegalView). */
 export const LEGAL_PAGES = { terms: '/terms', privacy: '/privacy' } as const
 
+/** A field of the signup form, by its input's id. */
+export type SignupField = 'email' | 'display-name' | 'password' | 'accept-terms' | 'altcha'
+
+/** A validation list's `loc` field name on `POST /api/auth/signup`, and its form field. */
+export const SIGNUP_FIELDS: Readonly<Record<string, SignupField>> = {
+  email: 'email',
+  display_name: 'display-name',
+  password: 'password',
+  accept_terms: 'accept-terms',
+  altcha: 'altcha',
+}
+
+/** The signup route's answer when the terms changed while the form was open. */
+export const SIGNUP_TERMS_CHANGED = 'The terms have changed. Reload the page to read the new ones.'
+
+/**
+ * The signup route's fixed 422 sentences (`create_signup` in
+ * src/library/api/auth.py) and the field each is about; null for the form as a
+ * whole. A sentence names no field, so the page matches it exactly. Any other
+ * string 422 is the password policy's reason, the route's only other one.
+ * `account.spec.ts` reads auth.py and fails when its wording drifts from this.
+ */
+export const SIGNUP_REFUSALS: Readonly<Record<string, SignupField | null>> = {
+  'That does not look like an email address.': 'email',
+  'Enter a name.': 'display-name',
+  'Accept the terms and the privacy notice to create an account.': 'accept-terms',
+  [SIGNUP_TERMS_CHANGED]: null,
+}
+
 /** The proof-of-work challenge, given as is to the ALTCHA widget's `challengeurl`. */
 export const SIGNUP_CHALLENGE_URL = '/api/auth/signup/challenge'
 

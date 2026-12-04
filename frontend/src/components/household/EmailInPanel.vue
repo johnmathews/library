@@ -138,8 +138,8 @@ async function save(next: string[], change: { kind: 'add' | 'remove'; email: str
     return true
   } catch (err: unknown) {
     if (change.kind === 'add' && err instanceof ApiError && err.status === 422) {
-      // The server's 422 detail is a list of field errors, not a sentence.
-      senderError.value = err.detail && !err.detail.startsWith('[') ? err.detail : FORMAT_HINT
+      // A validation error's list is about the format: say it the page's way.
+      senderError.value = typeof err.body?.detail === 'string' && err.detail ? err.detail : FORMAT_HINT
     } else {
       listError.value =
         err instanceof ApiError && err.status < 500 && err.status !== 422 && err.detail
