@@ -44,7 +44,7 @@ from library.auth.deps import (
 from library.auth.usage_limits import UsageAction, limit_per_user
 from library.config import get_settings
 from library.db import get_session
-from library.households import email_in, pdf_passwords
+from library.households import email_in, pdf_passwords, quota
 from library.households import erase as erase_service
 from library.households import export as export_service
 from library.households import invites as invite_service
@@ -1137,3 +1137,107 @@ async def set_household_ai_cap(household_id: int, payload: AiCapIn) -> AdminHous
         await session.commit()
         spend = await metering.household_spend(session, household_id)
     return _admin_entry(spend, name)
+
+
+class StorageOut(BaseModel):
+    """A household's storage against its quota; a limit of ``0`` is none."""
+
+    household_id: int
+    name: str | None = None
+    used_bytes: int
+    documents: int
+    max_bytes: int
+    max_documents: int
+    bytes_is_default: bool
+    documents_is_default: bool
+
+
+class StorageQuotaIn(BaseModel):
+    """The household's limits; ``null`` puts one back on the default, ``0`` is none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    storage_quota_bytes: int | None = Field(ge=0, le=2**62)
+    document_quota: int | None = Field(ge=0, le=2**31 - 1)
+
+
+class AdminStorageOut(BaseModel):
+    """Every household's storage, for the operator."""
+
+    default_max_bytes: int
+    default_max_documents: int
+    households: list[StorageOut]
+
+
+def _storage_out(
+    household_id: int, use: quota.StorageUse, limits: quota.StorageQuota, name: str | None = None
+) -> StorageOut:
+    return StorageOut(
+        household_id=household_id,
+        name=name,
+        used_bytes=use.bytes,
+        documents=use.documents,
+        max_bytes=limits.max_bytes,
+        max_documents=limits.max_documents,
+        bytes_is_default=limits.bytes_is_default,
+        documents_is_default=limits.documents_is_default,
+    )
+
+
+@router.get(
+    "/household/storage",
+    response_model=StorageOut,
+    summary="The household's storage against its quota",
+)
+async def get_household_storage(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> StorageOut:
+    """Bytes of originals and documents held, the trash included, and the limits."""
+    settings = get_settings()
+    use = await quota.storage_use(db, access.household_id)
+    limits = await quota.household_quota(db, access.household_id, settings)
+    return _storage_out(access.household_id, use, limits)
+
+
+@router.get(
+    "/admin/storage",
+    response_model=AdminStorageOut,
+    summary="Every household's storage",
+)
+async def get_admin_storage() -> AdminStorageOut:
+    """Each household's storage and limits, for the operator, on the system role."""
+    settings = get_settings()
+    async with system_session() as session:
+        rows = await quota.instance_storage(session, settings)
+    return AdminStorageOut(
+        default_max_bytes=settings.household_storage_quota_bytes,
+        default_max_documents=settings.household_document_quota,
+        households=[_storage_out(h, use, limits, name) for h, name, use, limits in rows],
+    )
+
+
+@router.patch(
+    "/admin/households/{household_id}/storage-quota",
+    response_model=StorageOut,
+    summary="Set a household's storage quota",
+    responses={404: {"description": "No such household"}},
+)
+async def set_household_storage_quota(household_id: int, payload: StorageQuotaIn) -> StorageOut:
+    """Set the household's limits, ``null`` for the default and ``0`` for none.
+
+    Lowering a limit below what the household holds removes nothing: its next
+    new file is refused until it is back under.
+    """
+    settings = get_settings()
+    async with system_session() as session:
+        household = await session.get(Household, household_id)
+        if household is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
+        household.storage_quota_bytes = payload.storage_quota_bytes
+        household.document_quota = payload.document_quota
+        await session.commit()
+        use = await quota.storage_use(session, household_id)
+        limits = await quota.household_quota(session, household_id, settings)
+        name = household.name
+    return _storage_out(household_id, use, limits, name)

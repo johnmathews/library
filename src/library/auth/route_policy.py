@@ -151,6 +151,8 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("DELETE", "/api/household"): HO,
     # The household's AI spend this month: any member but a viewer reads it.
     ("GET", "/api/household/ai-usage"): M,
+    # The household's storage against its quota: any member but a viewer reads it.
+    ("GET", "/api/household/storage"): M,
     # The household's PDF passwords: an admin replaces them and sees how many.
     ("GET", "/api/household/pdf-passwords"): HA,
     ("PUT", "/api/household/pdf-passwords"): HA,
@@ -281,6 +283,9 @@ _POLICY: dict[tuple[str, str], Access] = {
     # Every household's AI spend, and each household's monthly AI cap.
     ("GET", "/api/admin/ai-usage"): OP,
     ("PATCH", "/api/admin/households/{household_id}/ai-cap"): OP,
+    # Every household's storage, and each household's storage quota.
+    ("GET", "/api/admin/storage"): OP,
+    ("PATCH", "/api/admin/households/{household_id}/storage-quota"): OP,
     # ---- admin: the household's vocabulary and currencies
     ("POST", "/api/admin/recipients"): M,
     ("PATCH", "/api/admin/recipients/{recipient_id}"): HA,

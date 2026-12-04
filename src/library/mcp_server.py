@@ -150,7 +150,12 @@ from library.documents_service import (
 )
 from library.embedding import EmbeddingError, embed_query
 from library.filter_vocabulary import unknown_filter_values
-from library.ingest import DeletedDuplicateError, UnsupportedMimeTypeError, ingest_file
+from library.ingest import (
+    DeletedDuplicateError,
+    StorageFullError,
+    UnsupportedMimeTypeError,
+    ingest_file,
+)
 from library.models import (
     Document,
     DocumentLanguage,
@@ -1782,7 +1787,7 @@ async def ingest_document(
                 source=DocumentSource.MCP,
                 uploader_id=_current_user_id(),
             )
-        except UnsupportedMimeTypeError as exc:
+        except (UnsupportedMimeTypeError, StorageFullError) as exc:
             raise ToolError(str(exc)) from exc
         except DeletedDuplicateError as exc:
             raise ToolError(
@@ -2179,6 +2184,8 @@ async def create_note(
             document = await notes_service.create_note(
                 session, title=title, body_markdown=body_markdown, uploader_id=_current_user_id()
             )
+        except (StorageFullError, notes_service.NoteTooLargeError) as exc:
+            raise ToolError(str(exc)) from exc
         except notes_service.NoteNotQueued as exc:
             logger.exception(
                 "mcp create_note: note %s saved, processing not queued", exc.document.id

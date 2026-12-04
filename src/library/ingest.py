@@ -24,6 +24,7 @@ from library.extraction.validation import (
     email_findings,
     findings_to_payload,
 )
+from library.households import quota
 from library.households.pdf_passwords import passwords_for
 from library.images import CONVERTED_JPEG_NAME, HEIC_MIME_TYPES, normalize_image
 from library.jobs import defer_for_document, process_document
@@ -83,6 +84,31 @@ class DeletedDuplicateError(IngestError):
     def __init__(self, document: Document) -> None:
         self.document = document
         super().__init__(f"content matches soft-deleted document {document.id}")
+
+
+class StorageFullError(IngestError):
+    """A new file would take the household past its storage quota; nothing was stored.
+
+    The message says how full it is (``library.households.quota``).
+    """
+
+    #: The ``code`` of the ``403`` the API answers with.
+    code = "household_storage_full"
+
+
+async def require_room(
+    session: AsyncSession, household_id: int, *, incoming_bytes: int, incoming_documents: int = 1
+) -> None:
+    """Raise :class:`StorageFullError` when this would take the household past its quota."""
+    reason = await quota.refusal(
+        session,
+        household_id,
+        get_settings(),
+        incoming_bytes=incoming_bytes,
+        incoming_documents=incoming_documents,
+    )
+    if reason is not None:
+        raise StorageFullError(reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +321,9 @@ async def ingest_file(
             extra_event_detail=extra_event_detail,
         )
 
+    # A duplicate stores nothing, so only a new file is weighed against the quota.
+    await require_room(session, household_id, incoming_bytes=len(content))
+
     stored = store(content, household_id=household_id)
 
     # HEIC originals stay the source of truth; the JPEG conversion becomes a
@@ -336,6 +365,7 @@ async def ingest_file(
         household_id=household_id,
         sha256=sha256,
         mime_type=detected,
+        size_bytes=len(content),
         source=source,
         original_filename=filename,
         uploader_id=uploader_id,

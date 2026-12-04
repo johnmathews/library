@@ -2238,3 +2238,65 @@ async def _explain_without_seqscan(url: str, statement: str) -> str:
     finally:
         await engine.dispose()
     return "\n".join(rows)
+
+
+# --- Each document's size and each household's storage quota (0063) -----------
+
+#: The three columns 0063 adds, in order, with their types.
+_QUOTA_COLUMNS = """
+SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns
+WHERE (table_name, column_name) IN (('documents', 'size_bytes'),
+                                    ('households', 'storage_quota_bytes'),
+                                    ('households', 'document_quota'))
+ORDER BY table_name, column_name
+"""
+
+
+def test_0063_round_trip_leaves_household_1_without_limits(admin_database_url: str) -> None:
+    """0063 -> 0062 -> 0063, twice: three nullable columns; household 1's limits are
+    0 (none) and every other household's NULL (the default)."""
+    url = create_database(admin_database_url, "library_storage_quota_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0062")
+    asyncio.run(
+        _execute(
+            url, ["INSERT INTO households (id, name) OVERRIDING SYSTEM VALUE VALUES (7, 'Another')"]
+        )
+    )
+    assert fetch_all(url, _QUOTA_COLUMNS) == []
+
+    for _ in range(2):
+        command.upgrade(config, "0063")
+        assert fetch_all(url, _QUOTA_COLUMNS) == [
+            ("documents", "size_bytes", "bigint", "YES"),
+            ("households", "document_quota", "integer", "YES"),
+            ("households", "storage_quota_bytes", "bigint", "YES"),
+        ]
+        assert fetch_all(
+            url, "SELECT id, storage_quota_bytes, document_quota FROM households ORDER BY id"
+        ) == [(1, 0, 0), (7, None, None)]
+        command.downgrade(config, "0062")
+        assert fetch_all(url, _QUOTA_COLUMNS) == []
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("documents", "size_bytes"),
+        ("households", "storage_quota_bytes"),
+        ("households", "document_quota"),
+    ],
+)
+def test_0063_refuses_a_column_it_did_not_create(
+    admin_database_url: str, table: str, column: str
+) -> None:
+    url = create_database(admin_database_url, f"library_storage_quota_guard_{column}")
+    config = alembic_config(url)
+    command.upgrade(config, "0062")
+    asyncio.run(_execute(url, [f"ALTER TABLE {table} ADD COLUMN {column} text"]))
+
+    with pytest.raises(RuntimeError, match=rf"{table}\.{column}: the column already exists"):
+        command.upgrade(config, "0063")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0062",)]
+    assert fetch_all(url, _QUOTA_COLUMNS) == [(table, column, "text", "YES")]

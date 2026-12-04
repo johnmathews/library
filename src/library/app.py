@@ -53,11 +53,13 @@ from library.auth.deps import (
 from library.auth.ratelimit import OAUTH_LIMITS, client_key, limiter
 from library.config import Settings, get_settings
 from library.events_broker import EventsBroker
+from library.ingest import StorageFullError
 from library.jobs import job_app, procrastinate_conninfo
 from library.llm import oauth as llm_oauth
 from library.llm.metering import HouseholdBudgetExhausted
 from library.mcp_rejected_log import McpRejectedLog
 from library.mcp_server import build_mcp_auth, create_mcp_http_app, oauth_provider_of
+from library.notes_service import NoteTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -574,6 +576,22 @@ def create_app() -> FastAPI:
         return JSONResponse(
             {"detail": str(exc), "code": HouseholdBudgetExhausted.code}, status_code=429
         )
+
+    @app.exception_handler(StorageFullError)
+    async def household_storage_full(
+        request: StarletteRequest, exc: StorageFullError
+    ) -> JSONResponse:
+        """A household at its storage quota: ``403`` with a code the client can act on.
+
+        Raised by ``library.ingest.require_room`` before a new file is stored, from
+        uploads and notes (docs/admin.md §1.1.7). Nothing was stored.
+        """
+        return JSONResponse({"detail": str(exc), "code": StorageFullError.code}, status_code=403)
+
+    @app.exception_handler(NoteTooLargeError)
+    async def note_too_large(request: StarletteRequest, exc: NoteTooLargeError) -> JSONResponse:
+        """A note body over the upload limit: ``413``, as an upload over it is."""
+        return JSONResponse({"detail": str(exc)}, status_code=413)
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_failed(

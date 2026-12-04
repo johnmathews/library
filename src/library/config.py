@@ -171,6 +171,12 @@ class Settings(BaseSettings):
     # against it, on either backend (docs/llm-backends.md §9.3). This is the
     # one place the default is set.
     household_monthly_ai_cap_usd: float = 5.0
+    # Each household's storage quota, for a household whose
+    # ``households.storage_quota_bytes`` / ``document_quota`` is NULL: bytes of
+    # originals and documents, the trash included; 0 is no limit
+    # (library.households.quota, docs/admin.md §1.1.7).
+    household_storage_quota_bytes: int = Field(default=5_000_000_000, ge=0)
+    household_document_quota: int = Field(default=10_000, ge=0)
     extraction_validation_ocr_floor: float = 50.0
     extraction_judge_model: str = "claude-sonnet-4-6"
     extraction_judge_inline: bool = False  # reserved; judge is batch-only this phase

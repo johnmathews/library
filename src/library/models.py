@@ -448,6 +448,12 @@ class Household(Base):
     #: 0057). ``None``: ``Settings.household_monthly_ai_cap_usd``. Set by the
     #: operator (docs/llm-backends.md §9.3).
     monthly_ai_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    #: The household's storage quota (migration 0063): bytes of originals and
+    #: documents. ``None``: ``Settings.household_storage_quota_bytes`` and
+    #: ``household_document_quota``; ``0``: no limit. Set by the operator
+    #: (docs/admin.md §1.1.7).
+    storage_quota_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    document_quota: Mapped[int | None] = mapped_column(Integer)
     #: Whether Ask may run on the operator's Claude subscription here
     #: (migration 0058). Only household 1 starts with it; every other household
     #: uses the API key (``library.llm.backends.resolve_backend``). Set by the
@@ -1391,6 +1397,9 @@ class Document(Base):
     # same file, each under its own storage root (migration 0050).
     sha256: Mapped[str] = mapped_column(String(64))
     mime_type: Mapped[str] = mapped_column(String(255))
+    #: Bytes of the stored original (migration 0063), set when it is filed;
+    #: ``None`` until ``library storage backfill-sizes`` for older documents.
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(
             DocumentStatus,

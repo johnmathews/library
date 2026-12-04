@@ -22,6 +22,9 @@ The AI spend: ``GET /api/household/ai-usage`` shows A's month whatever B and
 the decoy spend, and ``llm.cap`` (a pipeline probe) shows B over its monthly
 cap, with its ledger lock held, neither refusing nor holding up a call of A's.
 
+The storage: ``GET /api/household/storage`` counts A's documents and bytes
+whatever B and the decoy file, their trash included.
+
 The PDF passwords: ``GET /api/household/pdf-passwords`` counts A's alone
 whatever B and the decoy store, and ``PUT`` replaces A's list and leaves
 theirs as they were.
@@ -262,6 +265,39 @@ def ai_usage(ctx: ProbeContext) -> Observation:
             reads=_reads(world, "/api/household/ai-usage", "chart_draft"),
             seed=seed,
             foreign_markers=[*_markers(world), "amount_backfill"],
+        )
+
+
+@recipe("GET /api/household/storage", LISTS)
+def storage(ctx: ProbeContext) -> Observation:
+    """A's bytes and documents, unmoved by B's and the decoy's, in use and in the trash.
+
+    The hostile documents are large, so one counted in A's total moves
+    ``used_bytes`` by far more than A holds.
+    """
+    world = ctx.world
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            for deleted in (False, True):
+                document = throwaway_document(
+                    household_id, f"hostile-{corpus.a.marker}", deleted=deleted
+                )
+                document.size_bytes = 913_000_000
+                scratch.add(document)
+
+    with throwaway(world) as own:
+        mine = throwaway_document(corpus.a.household_id, f"own-{corpus.a.marker}")
+        mine.size_bytes = 4321
+        own.add(mine)
+        return probe_differential(
+            world,
+            reads=_reads(
+                world, "/api/household/storage", f'"household_id":{corpus.a.household_id}'
+            ),
+            seed=seed,
+            foreign_markers=_markers(world),
         )
 
 
