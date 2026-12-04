@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: create-user's household is the one named or the operator's own, never household 1 by default; the missing operator routes in §1.2.2; signup's routes answer 404 while off; the Email-in tab in §1.3; operator wording in §1.2.4). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
+**Status:** active. **Last updated:** 2026-12-04 (§1.1.6: the cap's month and the daily budgets' day start at midnight in Amsterdam). Before that, the same day (households audit: create-user's household is the one named or the operator's own, never household 1 by default; the missing operator routes in §1.2.2; signup's routes answer 404 while off; the Email-in tab in §1.3; operator wording in §1.2.4). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, scoped to §1.1.6's last paragraph: read `llm/metering.py` and migration 0092, with `tests/test_llm_metering.py` green. Before that the same day, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
 
 Library has two kinds of authority, and they do not mix:
@@ -309,7 +309,9 @@ month is capped ([llm-backends.md §9](llm-backends.md)):
   raise their own cap.
 
 A household over its cap gets no model call: background work records a skip,
-and Ask and chart drafting answer `429`. The other households carry on.
+and Ask and chart drafting answer `429`. The other households carry on. The
+month starts at midnight in Amsterdam on the 1st, for every household, and the
+instance's daily budgets start their day at midnight there too.
 
 ### 1.1.7 Storage and each household's quota
 

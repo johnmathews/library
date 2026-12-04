@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: the backend is the operator's setting; subscription credentials serve only the allowed households, every other one needs the API key; the per-account limit's 429 told apart from the cap's). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `llm/backends.py`, `llm/metering.py`, `api/settings.py`, `api/households.py`, `auth/route_policy.py`, `auth/usage_limits.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060. §9.3's background-work bullets carry their 2026-12-03 verification forward.
+**Status:** active. **Last updated:** 2026-12-04 (§9.3 and §9.4: the cap's month and the daily budgets' day start at midnight in Amsterdam, migration 0092). Before that, the same day (households audit: the backend is the operator's setting; subscription credentials serve only the allowed households, every other one needs the API key; the per-account limit's 429 told apart from the cap's). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, scoped to §9.3 and §9.4: read `llm/metering.py` (`month_start`, `next_month_start`, `instance_spend_today_usd`) and migration 0092, with `tests/test_llm_metering.py` green, and red on a UTC day and month. Before that the same day, full read against `llm/backends.py`, `llm/metering.py`, `api/settings.py`, `api/households.py`, `auth/route_policy.py`, `auth/usage_limits.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060. §9.3's background-work bullets carry their 2026-12-03 verification forward.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -562,7 +562,8 @@ cannot drift apart.
 
 ### 9.3 The monthly cap
 
-Each household has a cap per calendar month (UTC): `households.monthly_ai_cap_usd`
+Each household has a cap per calendar month, from midnight in Amsterdam on the
+1st (`metering.SPEND_TIME_ZONE`): `households.monthly_ai_cap_usd`
 when the operator set one, else `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`
 (docs/deployment.md). The operator's household, household 1, starts with a cap
 of $50 of its own (migration 0060), because it already had a month of spend
@@ -634,8 +635,9 @@ refused with `Retry-After` before any model call, and nothing is reserved.
 `LIBRARY_EXTRACTION_DAILY_BUDGET_USD`, `LIBRARY_MARKDOWN_DAILY_BUDGET_USD`,
 `LIBRARY_EMAIL_LABEL_DAILY_BUDGET_USD` and
 `LIBRARY_MATTER_CLASSIFICATION_DAILY_BUDGET_USD` stay as the operator's circuit
-breaker across every household. They now read the ledger: today's (UTC) spend
-on their surfaces, settled plus reserved, in every household, through the
+breaker across every household. They now read the ledger: today's spend, from
+midnight in Amsterdam (migration 0092; the clock changes give 23- and 25-hour
+days), on their surfaces, settled plus reserved, in every household, through the
 function `llm_spend_today(surfaces)` (`SECURITY DEFINER`, owned by
 `library_system`, callable by `library_app`), so a household's session can read
 the instance's total without seeing any household's rows. A budget skip still

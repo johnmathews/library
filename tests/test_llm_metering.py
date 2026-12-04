@@ -21,11 +21,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio
 import httpx
 import pypdfium2 as pdfium
 import pytest
+from alembic import command
 from claude_agent_sdk import ClaudeSDKError
 from claude_agent_sdk.types import AssistantMessage, ResultMessage, TextBlock
 from pydantic import BaseModel
@@ -46,6 +48,7 @@ from library.llm.metering import (
 )
 from library.models import LlmSpend
 from library.tenancy import household_session
+from tests.conftest import APP_ROLE, SYSTEM_ROLE, alembic_config, create_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("worker_database")]
 
@@ -932,3 +935,181 @@ async def test_the_daily_sum_has_an_index_on_its_predicate(api_database_url: str
         "AND indexname = 'ix_llm_spend_surface_created_at'",
     )
     assert rows and "(surface, created_at)" in rows[0][0]
+
+
+# ---------------------------------------- the daily sum's day is Amsterdam's (0092)
+
+#: ``(moment in UTC, the Amsterdam day it counts towards)``, each on both sides of
+#: a boundary: midnight in winter (CET, 23:00 UTC) and in summer (CEST, 22:00 UTC),
+#: and the two clock-change days, whose Amsterdam days last 23 and 25 hours. A
+#: fixed offset of either one or two hours gets at least one of these wrong.
+SPEND_DAYS: list[tuple[str, str]] = [
+    # A winter day: 23:30 UTC is already the next day in Amsterdam.
+    ("2026-01-15 22:59:59+00", "2026-01-15"),
+    ("2026-01-15 23:00:00+00", "2026-01-16"),
+    ("2026-01-15 23:30:00+00", "2026-01-16"),
+    # A summer day: 22:30 UTC likewise.
+    ("2026-07-15 21:59:59+00", "2026-07-15"),
+    ("2026-07-15 22:00:00+00", "2026-07-16"),
+    ("2026-07-15 22:30:00+00", "2026-07-16"),
+    # 29 March 2026, clocks forward at 01:00 UTC: the day begins at 23:00 UTC
+    # (CET) and ends at 22:00 UTC (CEST), 23 hours later.
+    ("2026-03-28 22:59:59+00", "2026-03-28"),
+    ("2026-03-28 23:00:00+00", "2026-03-29"),
+    ("2026-03-29 21:59:59+00", "2026-03-29"),
+    ("2026-03-29 22:00:00+00", "2026-03-30"),
+    # 25 October 2026, clocks back at 01:00 UTC: the day begins at 22:00 UTC
+    # (CEST) and ends at 23:00 UTC (CET), 25 hours later.
+    ("2026-10-24 21:59:59+00", "2026-10-24"),
+    ("2026-10-24 22:00:00+00", "2026-10-25"),
+    ("2026-10-25 22:30:00+00", "2026-10-25"),
+    ("2026-10-25 23:00:00+00", "2026-10-26"),
+]
+
+
+@pytest.mark.parametrize(("moment", "day"), SPEND_DAYS)
+async def test_a_moment_counts_towards_its_amsterdam_day(
+    api_database_url: str, moment: str, day: str
+) -> None:
+    """``llm_spend_day_start`` starts the day at midnight in Amsterdam, clock changes included."""
+    [(start, local_start, local_day)] = await _owner(
+        api_database_url,
+        "SELECT s, to_char(s AT TIME ZONE 'Europe/Amsterdam', 'HH24:MI:SS'), "
+        "CAST(s AT TIME ZONE 'Europe/Amsterdam' AS date) "
+        "FROM (SELECT llm_spend_day_start(:m) AS s) AS d",
+        m=datetime.fromisoformat(moment),
+    )
+    assert local_start == "00:00:00", start
+    assert str(local_day) == day
+    assert start <= datetime.fromisoformat(moment)
+
+
+async def test_the_daily_sum_counts_from_midnight_in_amsterdam(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """A row a second before today's Amsterdam midnight is yesterday's, one after is today's.
+
+    Placed around Amsterdam's midnight as the test computes it, not as the
+    helper does, so a helper on the wrong day fails here too. It holds at any
+    hour: with a UTC day, one of the two rows lands on the wrong side whatever
+    the time (before 22:00 or 23:00 UTC the second is dropped, after it the
+    first is counted).
+    """
+    household = await _household(api_database_url, cleanup_households)
+
+    async def today() -> Decimal:
+        async with household_session(household) as session:
+            return Decimal(
+                str(await session.scalar(text("SELECT llm_spend_today(ARRAY['markdown'])")))
+            )
+
+    before = await today()
+    await _owner(
+        api_database_url,
+        "INSERT INTO llm_spend (household_id, surface, model, backend, status, cost_usd, "
+        "created_at) SELECT :h, 'markdown', :m, 'api', 'settled', cost, "
+        "date_trunc('day', now(), 'Europe/Amsterdam') + offset_s * interval '1 second' "
+        "FROM (VALUES (CAST(1000 AS numeric), -1), (CAST(0.125 AS numeric), 1)) "
+        "AS r(cost, offset_s)",
+        h=household,
+        m=MODEL,
+    )
+    assert await today() - before == Decimal("0.125")
+
+
+async def _function_state(url: str) -> list[Any]:
+    return await _owner(
+        url,
+        "SELECT pg_get_userbyid(f.proowner), f.prosecdef, "
+        "has_function_privilege(:app, f.oid, 'EXECUTE'), "
+        "has_function_privilege('public', f.oid, 'EXECUTE'), "
+        "position('llm_spend_day_start' IN f.prosrc) > 0, position('UTC' IN f.prosrc) > 0, "
+        "to_regprocedure('public.llm_spend_day_start(timestamptz)') IS NOT NULL "
+        "FROM pg_proc f WHERE f.oid = to_regprocedure('public.llm_spend_today(text[])')",
+        app=APP_ROLE,
+    )
+
+
+def test_0092_round_trip_keeps_the_function_s_owner_and_grants(admin_database_url: str) -> None:
+    """0092 changes only the day: the owner, ``SECURITY DEFINER`` and the grants stay,
+    and the downgrade restores the UTC body and drops the helper."""
+    url = create_database(admin_database_url, "library_spend_day")
+    config = alembic_config(url)
+    amsterdam = [(SYSTEM_ROLE, True, True, False, True, False, True)]
+    utc = [(SYSTEM_ROLE, True, True, False, False, True, False)]
+    command.upgrade(config, "0092")
+    assert asyncio.run(_function_state(url)) == amsterdam
+    for _ in range(2):
+        command.downgrade(config, "0092-1")
+        assert asyncio.run(_function_state(url)) == utc
+        command.upgrade(config, "0092")
+        assert asyncio.run(_function_state(url)) == amsterdam
+
+
+# ------------------------------------- the cap's month is Amsterdam's too (W6)
+
+#: ``(moment in UTC, the Amsterdam month it is in, when that month starts and
+#: when the next one starts, both in UTC)``. Midnight on the 1st is 23:00 UTC
+#: the day before in winter and 22:00 in summer; March and October each hold a
+#: clock change, so their two ends have different offsets.
+SPEND_MONTHS: list[tuple[str, str, str, str]] = [
+    ("2026-01-31 22:59:59+00", "2026-01", "2025-12-31 23:00+00", "2026-01-31 23:00+00"),
+    ("2026-01-31 23:00:00+00", "2026-02", "2026-01-31 23:00+00", "2026-02-28 23:00+00"),
+    ("2026-06-30 21:59:59+00", "2026-06", "2026-05-31 22:00+00", "2026-06-30 22:00+00"),
+    ("2026-06-30 22:00:00+00", "2026-07", "2026-06-30 22:00+00", "2026-07-31 22:00+00"),
+    ("2026-03-15 12:00:00+00", "2026-03", "2026-02-28 23:00+00", "2026-03-31 22:00+00"),
+    ("2026-10-31 22:59:59+00", "2026-10", "2026-09-30 22:00+00", "2026-10-31 23:00+00"),
+    ("2026-10-31 23:00:00+00", "2026-11", "2026-10-31 23:00+00", "2026-11-30 23:00+00"),
+    ("2026-12-31 23:00:00+00", "2027-01", "2026-12-31 23:00+00", "2027-01-31 23:00+00"),
+]
+
+
+@pytest.mark.parametrize(("moment", "month", "starts", "ends"), SPEND_MONTHS)
+def test_the_cap_s_month_starts_at_midnight_in_amsterdam(
+    moment: str, month: str, starts: str, ends: str
+) -> None:
+    now = datetime.fromisoformat(moment)
+    start = metering.month_start(now)
+    following = metering.next_month_start(now)
+    assert start.strftime("%Y-%m") == month
+    assert (start.hour, start.minute, start.day) == (0, 0, 1)
+    assert start.astimezone(UTC) == datetime.fromisoformat(starts)
+    assert following.astimezone(UTC) == datetime.fromisoformat(ends)
+    assert start <= now < following
+
+
+async def test_the_month_to_date_counts_from_midnight_in_amsterdam(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """A row a second before this month's start in Amsterdam is last month's; one after counts.
+
+    A UTC month starts an hour or two later, so it would leave out the second
+    row; and in the hour or two after Amsterdam's midnight on the 1st, when the
+    UTC month is still the previous one, it would count both.
+    """
+    household = await _household(api_database_url, cleanup_households)
+    # Computed here, not by month_start, so a month_start on the wrong month fails.
+    start = datetime.now(ZoneInfo("Europe/Amsterdam")).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    for usd, moment in (
+        ("1000", start - timedelta(seconds=1)),
+        ("0.125", start + timedelta(seconds=1)),
+    ):
+        await _owner(
+            api_database_url,
+            "INSERT INTO llm_spend (household_id, surface, model, backend, status, cost_usd, "
+            "created_at) "
+            "VALUES (:h, 'extraction', :m, 'api', 'settled', CAST(:usd AS numeric), :at)",
+            h=household,
+            m=MODEL,
+            usd=usd,
+            at=moment,
+        )
+    async with household_session(household) as session:
+        assert await metering.month_to_date_usd(session, household) == pytest.approx(0.125)
+
+
+def test_the_cap_notice_names_amsterdam_time() -> None:
+    notice = metering.HouseholdBudgetExhausted(7, 5.0, 5.0).notice()
+    assert f"{metering.next_month_start():%Y-%m-%d} (Amsterdam time)" in notice
