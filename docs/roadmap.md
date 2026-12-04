@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.1 item 4: the household picker, the Email-in empty address and the storage and PDF password pages done, and the viewer bullet narrowed to the document page's editors; earlier: §1.1: switching public signup on, the public demo household and the small household follow-ups; §1.4: households shipped; §1.2: scale wording per household). Earlier entries are in this file's history. **Supersedes:** none.
-**Last verified:** 2026-12-04 — method: partial, §1.1 item 4 read against the screens branch (`AdminUsersPanel.vue`, `EmailInPanel.vue`, `StoragePanel.vue`, `PdfPasswordsPanel.vue`, `AdminStoragePanel.vue`, the Vocabulary panels, `router/index.ts`, `AppSidebar.vue`); the rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 4: the AI spend day, job pruning and event streams ending at sign-out done, leaving the document page's editors; earlier: the household picker, the Email-in empty address and the storage and PDF password pages done, and the viewer bullet narrowed to the document page's editors; earlier: §1.1: switching public signup on, the public demo household and the small household follow-ups; §1.4: households shipped; §1.2: scale wording per household). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-05 — method: partial, §1.1 item 4 read against the integration branch (`llm/metering.py`, `job_retention.py`, `api/events.py`) and earlier the screens branch (`AdminUsersPanel.vue`, `EmailInPanel.vue`, `StoragePanel.vue`, `PdfPasswordsPanel.vue`, `AdminStoragePanel.vue`, the Vocabulary panels, `router/index.ts`, `AppSidebar.vue`); the rest carries its earlier verification forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -47,15 +47,12 @@ they don't get lost between sessions. Most recent context lives in
 3. **A public read-only demo household** (issue #252). A household whose
    visitors are viewers. Until it exists, the public host shows the sign-in
    page.
-4. **Small household follow-ups**, each open:
-   - "AI spend today" counts the UTC day, not the household's.
-   - On a document's page a viewer still sees the editors (details, tags,
-     notes, comments, delete), and the server refuses the write with `403`.
-     Upload, New note, the Vocabulary page and the household pages already
-     hide what a role cannot use ([frontend.md](frontend.md), "Roles").
-   - Nothing prunes finished Procrastinate jobs, and logging out does not end
-     an open event stream
-     ([jobs-and-notifications.md](jobs-and-notifications.md)).
+4. **A household follow-up, open:** on a document's page a viewer still sees
+   the editors (details, tags, notes, comments, delete), and the server
+   refuses the write with `403`. Upload, New note, the Vocabulary page and the
+   household pages already hide what a role cannot use
+   ([frontend.md](frontend.md), "Roles"). The public demo household (item 3)
+   hides these first, since its visitors are viewers.
 
 
 The **admin role + admin views** shipped in the 2026-06-28 cycle: a boolean

@@ -1,7 +1,7 @@
 """The app role runs without JIT: money queries stop paying for compilation
 
 Revision ID: 0090
-Revises: 0082
+Revises: 0083
 
 Postgres compiles a statement with LLVM when its estimated cost passes
 ``jit_above_cost`` (100,000 by default). The money views' recursive payment
@@ -34,7 +34,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0090"
-down_revision: str | None = "0082"
+down_revision: str | None = "0083"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

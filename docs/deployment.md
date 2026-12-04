@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.6 restore: the definer functions' owner, and re-applying migration 0090's role setting in a new cluster; the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.1: the order for taking the system URL out of an existing api's environment; earlier: §1.6 restore: the definer functions' owner, and re-applying migration 0090's role setting in a new cluster; the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -68,7 +68,10 @@ environment, and keep the `library_system` password out of it too, since a
 process holding the password can connect as that role itself. An env file
 that both containers load must therefore not carry it.
 `docker-compose.yml` sets the URL to an empty string for the `api` service,
-which also overrides any value in `.env`.
+which also overrides any value in `.env`. On a host that already hands the
+api the URL, deploy an image that includes this first, then take the URL and
+password out of the api's environment: an older image refuses to start
+without a distinct system URL, so the other order takes the api down.
 
 **Who creates what.**
 
