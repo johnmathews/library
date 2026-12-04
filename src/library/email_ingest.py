@@ -1971,7 +1971,8 @@ async def _route_message(
     """Route one message by the token it was delivered to (library.email_routing).
 
     The log names the message's uid, the reason, the header that decided, and
-    for a token the first characters of its hash: never the token, the
+    for a known token its row id: never the token or any hash of it (an
+    adopted tag is chosen by a person, so a hash could be guessed back), the
     subject or the sender.
     """
     addressed = email_routing.addressed_tag(message.obj, dropbox)
@@ -1984,7 +1985,6 @@ async def _route_message(
             addressed.header or "no recipient header",
         )
         return Routed(None, addressed.rejection, False)
-    hash_prefix = email_routing.token_hash(addressed.tag)[:8]
     async with session_factory() as session:
         owner = await email_in.owner_of(session, addressed.tag)
         if owner is None or owner.closed:
@@ -1993,23 +1993,31 @@ async def _route_message(
                 if owner is None
                 else email_routing.Rejection.HOUSEHOLD_CLOSED
             )
-            logger.info(
-                "email: message uid %s routes to no household (%s, by %s, token hash %s)",
-                message.uid,
-                rejection,
-                addressed.header,
-                hash_prefix,
-            )
+            if owner is None:
+                logger.info(
+                    "email: message uid %s routes to no household (%s, by %s)",
+                    message.uid,
+                    rejection,
+                    addressed.header,
+                )
+            else:
+                logger.info(
+                    "email: message uid %s routes to no household (%s, by %s, token %s)",
+                    message.uid,
+                    rejection,
+                    addressed.header,
+                    owner.token_id,
+                )
             return Routed(None, rejection, False)
         allowed = await email_in.sender_allowed(
             session, owner.household_id, message.from_ or "", settings
         )
     logger.info(
-        "email: message uid %s routed to household %s (by %s, token hash %s)",
+        "email: message uid %s routed to household %s (by %s, token %s)",
         message.uid,
         owner.household_id,
         addressed.header,
-        hash_prefix,
+        owner.token_id,
     )
     return Routed(owner.household_id, None, allowed)
 
@@ -2040,6 +2048,32 @@ async def _legacy_household(settings: Settings, factory: async_sessionmaker[Asyn
     return True
 
 
+async def _operator_has_address(
+    settings: Settings, factory: async_sessionmaker[AsyncSession]
+) -> bool:
+    """Whether the operator's household has its mail-in address yet. Logs why not.
+
+    Routing starts only then. Mail already arriving at the plus-address used
+    before households must not be polled in the gap between setting
+    ``LIBRARY_EMAIL_ADDRESS`` and ``library household email-token --adopt``:
+    no household holds that tag yet, so it would all be rejected. Until then
+    the poll leaves the mailbox untouched.
+    """
+    household_id = settings.email_household_id
+    async with factory() as session:
+        ready = await email_in.has_address(session, household_id)
+    if not ready:
+        logger.warning(
+            "email poll skipped: household %s has no mail-in address yet "
+            "(LIBRARY_EMAIL_HOUSEHOLD_ID). Give it one with `library household email-token "
+            "--household %s`, with `--adopt <tag>` to keep the plus-address mail goes to now; "
+            "messages wait in the mailbox until then.",
+            household_id,
+            household_id,
+        )
+    return ready
+
+
 async def poll_mailbox_async(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
@@ -2065,6 +2099,9 @@ async def poll_mailbox_async(
     warning at each poll. When no household has that id the poll logs why and
     returns an empty summary without connecting, so no message is moved; so it
     does while that household is being erased.
+
+    With it set, the poll likewise returns without connecting until
+    ``email_household_id`` has its address (``_operator_has_address``).
     """
     operator = settings.email_household_id
     dropbox = (
@@ -2081,6 +2118,8 @@ async def poll_mailbox_async(
         )
         if not await _legacy_household(settings, session_factory):
             return EmailPollSummary()
+    if dropbox is not None and not await _operator_has_address(settings, session_factory):
+        return EmailPollSummary()
 
     loop = asyncio.get_running_loop()
     default_owner = settings.email_default_owner

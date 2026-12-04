@@ -1,6 +1,6 @@
 # Email triage: reading the decision trace
 
-**Status:** active. **Last updated:** 2026-12-04 (§2: the trace line names the message by its uid, never its subject or sender, and the routing line before it; §3: mail routed to no household; the `sender_unknown` row: the reason names no sender). Earlier, 2026-12-03 (§4 and §6: the held queue and the recently skipped items show the household worked in only; the SQL queries name it).
+**Status:** active. **Last updated:** 2026-12-04 (§2: the trace line names the message by its uid, never its subject or sender, and the routing line before it names the token's row; §3: mail routed to no household; the `sender_unknown` row: the reason names no sender). Earlier, 2026-12-03 (§4 and §6: the held queue and the recently skipped items show the household worked in only; the SQL queries name it).
 **Last verified:** 2026-12-04 — method: partial, §2's format and examples, §3 and the `sender_unknown` row read against `_log_selection_trace`, `_route_message`, `_reject_message` and the allowlist hold in `email_ingest.py`, with `tests/test_email_plus_address.py` (no subject, sender or token in the log) passing. Earlier, 2026-12-03: partial, scoped to §4's held-queue paragraph and §6's skip-trace bullet, re-read against `api/held_emails.py`, `api/settings.py` and `email_ingest.py` (`_persist_held_email`, `_persist_skip_trace`) with `test_held_emails_api.py`, `test_settings_api.py` and the isolation harness run in both passes. The rest carries forward the 2026-08-12 verification (the trace-line format, every verdict and reason token, the four hold verdicts, the `held_emails` and `email_selection_traces` columns, the 20-row limit and every `LIBRARY_EMAIL_*` setting); no mailbox was polled.
 
 "What happened to the email I forwarded?" — the answer is always in the
@@ -38,7 +38,8 @@ message's subject and sender are its household's. Find the message itself in
 the mailbox, or its row in the household's held queue or recent skips. The
 same holds for every other `email:` log line. The routing line before it says
 which household the message went to:
-`email: message uid <uid> routed to household <id> (by Delivered-To, token hash <8 hex>)`.
+`email: message uid <uid> routed to household <id> (by Delivered-To, token <row id>)`,
+where the row id is `household_email_tokens.id`: never the token or a hash of it.
 
 Each `<item>` renders as `name:stage:verdict(reason)`; an item without a
 filename renders its kind, e.g. `<body>` or `<email>`. A processed invoice
@@ -67,16 +68,21 @@ a `held` item shows up in `items=N` and in the item list, not in the counters.
 
 ## 3. When there is no trace line
 
-Three kinds of message never reach the trace — grep for their own log lines
+Four kinds of message never reach the trace — grep for their own log lines
 instead:
 
 - **Mail routed to no household** (`LIBRARY_EMAIL_ADDRESS` set): an unknown,
-  expired or ambiguous token, the bare dropbox address, or a household being
-  erased. It is moved to `LIBRARY_EMAIL_REJECTED_FOLDER` before selection
+  expired or ambiguous token, only the bare dropbox address in every
+  recipient header, or a household being erased. It is moved to `LIBRARY_EMAIL_REJECTED_FOLDER` before selection
   runs: `grep 'routes to no household'` for the reason and the header that
   decided, `grep 'rejected ('` for the move. Look at the message in the
   Rejected folder; if it was meant for a household, have that household's
   member forward it to the address their household's Email-in route shows.
+- **No message at all, with `LIBRARY_EMAIL_ADDRESS` set**: the poll waits
+  until the operator's household has its address, and each poll logs
+  `email poll skipped: household N has no mail-in address yet`. Give it one
+  ([deployment.md](../deployment.md) §1.7.7); the mail waiting in the
+  mailbox is routed at the next poll.
 
 - **Allowlist-rejected mail while holds are off** (`LIBRARY_EMAIL_HOLD_ENABLED`
   or `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` false) — skipped before selection

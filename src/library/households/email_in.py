@@ -81,6 +81,7 @@ class TokenOwner:
 
     household_id: int
     closed: bool  # being erased
+    token_id: int  # the token's row, which the routing log names instead of the tag
 
 
 def _now() -> datetime:
@@ -94,6 +95,11 @@ async def _active(session: AsyncSession, household_id: int) -> HouseholdEmailTok
             HouseholdEmailToken.state == EmailTokenState.ACTIVE,
         )
     )
+
+
+async def has_address(session: AsyncSession, household_id: int) -> bool:
+    """Whether the household has an active token: an address mail reaches it at."""
+    return await _active(session, household_id) is not None
 
 
 async def _store_token(
@@ -133,20 +139,16 @@ async def rotate_token(
     """A new token for the household; the old one works for :data:`GRACE` more.
 
     ``adopt`` stores that tag instead of a new random one: how the operator's
-    household keeps the dropbox's plus-address it had before households. A
-    grace token past its end is deleted. The caller commits.
+    household keeps the dropbox's plus-address it had before households.
+    Tokens past their grace stay, routing nothing (:func:`owner_of`): held
+    mail routed by one is still the household's to ingest
+    (:func:`token_hashes`), and its tag stays the household's, so no other
+    household adopts it. The caller commits.
     """
     if settings.secret_key is None:
         raise secret_box.SecretKeyMissing()
     moment = now or _now()
     await lock_in_household(session, TOKEN_LOCK_KEY, household_id=household_id)
-    await session.execute(
-        delete(HouseholdEmailToken).where(
-            HouseholdEmailToken.household_id == household_id,
-            HouseholdEmailToken.state == EmailTokenState.GRACE,
-            HouseholdEmailToken.grace_until <= moment,
-        )
-    )
     await session.execute(
         update(HouseholdEmailToken)
         .where(
@@ -206,7 +208,7 @@ async def owner_of(
     moment = now or _now()
     row = (
         await session.execute(
-            select(HouseholdEmailToken.household_id, Household.erasing_at)
+            select(HouseholdEmailToken.household_id, Household.erasing_at, HouseholdEmailToken.id)
             .join(Household, Household.id == HouseholdEmailToken.household_id)
             .where(
                 HouseholdEmailToken.token_hash == email_routing.token_hash(tag),
@@ -217,7 +219,7 @@ async def owner_of(
     ).one_or_none()
     if row is None:
         return None
-    return TokenOwner(household_id=int(row[0]), closed=row[1] is not None)
+    return TokenOwner(household_id=int(row[0]), closed=row[1] is not None, token_id=int(row[2]))
 
 
 async def token_hashes(session: AsyncSession, household_id: int) -> frozenset[str]:

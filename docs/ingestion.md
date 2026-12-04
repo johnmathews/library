@@ -1,6 +1,6 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-04 ("Email-in": each household has its own address on the mailbox, a member's verified account email (not a viewer's) passes its allowlist, and a message is filed in the household whose token it was delivered to, or moved to the Rejected folder; each household's allowlist denies by default; `LIBRARY_EMAIL_DEFAULT_OWNER` and the env allowlist count for the operator's household alone; logs name a message by its uid; ingest anyway takes the copy delivered to its household; the unrouted fallback is deprecated). Earlier, 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-04 ("Email-in": each household has its own address on the mailbox, a header naming only the bare dropbox passes to the next, the poll waits for the operator's household's address, rotated-out tokens are kept, the routing log names the token's row, a member's verified account email (not a viewer's) passes its allowlist, and a message is filed in the household whose token it was delivered to, or moved to the Rejected folder; each household's allowlist denies by default; `LIBRARY_EMAIL_DEFAULT_OWNER` and the env allowlist count for the operator's household alone; logs name a message by its uid; ingest anyway takes the copy delivered to its household; the unrouted fallback is deprecated). Earlier, 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
 **Last verified:** 2026-12-04 — method: partial, the "Email-in" flow, the household, owner, allowlist and held-mail bullets and the provider example read against `email_ingest.py` (`_route_message`, `poll_mailbox`, `ingest_held_email_async`), `email_routing.py`, `households/email_in.py` (`member_addresses` included) and `config.py`, with `tests/test_email_plus_address.py`, `tests/test_email_routing.py`, `tests/test_email_ingest.py` and the held-mail tests run, each rule seen red first or by mutation. Earlier, 2026-12-03: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
@@ -1758,11 +1758,14 @@ Details and decisions:
   is the only thing that picks a household:
   - The recipients are read from the headers the receiving server wrote
     first, `Delivered-To`, then `X-Original-To`, and only then from `To:` and
-    `Cc:`, which the sender wrote. The first of those that names any address
-    on the dropbox decides. `From:` is never read for routing: anyone can
-    write any `From:`.
-  - Two different tokens in the deciding header make the message ambiguous.
-    Ambiguous mail, mail to the bare dropbox, an unknown token, a token past
+    `Cc:`, which the sender wrote. The first of those that names a
+    household's address on the dropbox decides. A header that names only the
+    bare dropbox does not: some servers write the delivered address there
+    with its `+tag` stripped, so the next header is read. `From:` is never
+    read for routing: anyone can write any `From:`.
+  - Two different tokens in the deciding header, or the bare dropbox beside a
+    token there, make the message ambiguous. Ambiguous mail, mail with only
+    the bare dropbox in every header, an unknown token, a token past
     its grace period, and mail for a household being erased or gone are all
     moved to `LIBRARY_EMAIL_REJECTED_FOLDER` (default `Library/Rejected`;
     create it in the mailbox). That happens before the allowlist and before any
@@ -1774,12 +1777,18 @@ Details and decisions:
     route. Rotating makes a new one, and the old one keeps routing for 7 days.
     The operator gives the operator's household the address it used before
     households with `library household email-token --household N --adopt
-    <tag>` ([admin.md](admin.md)).
+    <tag>` ([admin.md](admin.md)). Until the operator's household
+    (`LIBRARY_EMAIL_HOUSEHOLD_ID`) has its address, the poll does not run:
+    the mailbox is left untouched, so mail to an address about to be adopted
+    waits rather than being rejected ([deployment.md](deployment.md) §1.7.7).
+    A token rotated out stays stored after its grace ends, routing nothing,
+    so held mail it routed can still be ingested.
   - The same message delivered to two households' addresses arrives twice,
     once per address, and each copy is handled in its own household.
   - Logs name a message by its IMAP uid, with the reason it was rejected, the
-    header that decided, the household id and the first 8 characters of the
-    token's hash. They never contain the subject, the sender or the token.
+    header that decided, the household id and the id of the token's row. They
+    never contain the subject, the sender, the token or any hash of it: an
+    adopted tag is chosen by a person, so a hash of it could be guessed back.
   - Every message's documents, events, held row, skip trace, notifications
     and label pass belong to its household, and so do the jobs it queues. The
     poll itself runs on system sessions, like the other periodic tasks; each

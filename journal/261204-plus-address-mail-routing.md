@@ -42,14 +42,25 @@ more than one household, mail meant for one would land in another.
    household already uses as its token, on the server's command line only, so its address keeps
    working. The env allowlist counts for that household alone until it is imported.
 7. **Logs name a message by its IMAP uid.** One log serves every household, so subjects, senders
-   and tokens stay out of it: the routing line gives the household id and the first 8 characters
-   of the token's hash. The allowlist hold's reason no longer carries the sender either, because
+   and tokens stay out of it: the routing line gives the household id and the id of the token's
+   row. It first gave 8 characters of the token's hash; review pointed out that an adopted tag is
+   chosen by a person, so a short unsalted hash of it could be guessed back. The allowlist hold's reason no longer carries the sender either, because
    it is written into the logged decision trace.
 8. **Ingest anyway takes the right copy.** The same message delivered to two households sits in
    the Held folder twice. Ingest anyway takes only the copy delivered to one of the held row's
    household's tokens.
-9. **The consume folder refuses a household being erased or gone.** The file moves to `failed/`
-   with the reason instead of being retried forever.
+9. **Routing waits for the operator's address.** Were `LIBRARY_EMAIL_ADDRESS` set before `--adopt`
+   ran, every poll would reject the mail still sent to the old plus-address. The server's `.env`
+   is rendered by an ansible role, whose run may start the stack again, so "stop the worker
+   first" was not a step to rely on. The poll now leaves the mailbox untouched until that household has its address.
+10. **A header naming only the bare dropbox does not decide.** Some servers write the delivered
+    address with its `+tag` stripped into `Delivered-To`; stopping there would have rejected every
+    message. The next header is read instead. Beside a token in the same header, the bare address
+    still makes the message ambiguous.
+11. **Rotated-out tokens are kept.** Deleting them after their grace made held mail routed by
+    one impossible to ingest after a second rotation. They stay, routing nothing.
+12. **The consume folder refuses a household being erased or gone.** The file moves to `failed/`
+    with the reason instead of being retried forever.
 
 ## 3. What shipped with it
 

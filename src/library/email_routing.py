@@ -7,10 +7,13 @@ household. ``From:`` never does: anyone can write any ``From:``.
 
 The recipients are read from the headers the receiving server wrote first,
 ``Delivered-To``, then ``X-Original-To``, and only then from ``To:`` and
-``Cc:``, which the sender wrote. The first of those that names any address on
-the dropbox decides, so a message delivered to one household's address cannot
-pick another by naming it in ``To:``. Two different tokens there make the
-message ambiguous, and it is rejected rather than guessed.
+``Cc:``, which the sender wrote. The first of those that names a household's
+address on the dropbox decides, so a message delivered to one household's
+address cannot pick another by naming it in ``To:``. Two different tokens
+there, or the bare dropbox beside a token, make the message ambiguous, and it
+is rejected rather than guessed. A header naming only the bare dropbox does
+not decide: some servers write the delivered address with its ``+tag``
+stripped, so the next header is read. Bare in every header, it has no token.
 
 This module is the pure half: parsing addresses, making and hashing tokens.
 ``library.households.email_in`` keeps them in the database and resolves a
@@ -32,7 +35,8 @@ TOKEN_BYTES: int = 16
 TOKEN_LENGTH: int = 26
 
 #: The headers read for the recipients, in order; the first group that names
-#: an address on the dropbox decides. The first two are the receiving
+#: a household's address on the dropbox decides (one naming only the bare
+#: dropbox does not). The first two are the receiving
 #: server's, the last the sender's.
 RECIPIENT_HEADERS: tuple[tuple[str, ...], ...] = (
     ("Delivered-To",),
@@ -120,6 +124,7 @@ def _addresses(values: Iterable[str]) -> list[str]:
 
 def addressed_tag(headers: HeaderSource, dropbox: Dropbox) -> Addressed:
     """The tag the message was delivered to, read as the module docstring says."""
+    first_bare: str | None = None
     for group in RECIPIENT_HEADERS:
         values: list[str] = []
         for name in group:
@@ -128,10 +133,14 @@ def addressed_tag(headers: HeaderSource, dropbox: Dropbox) -> Addressed:
         if not tags:
             continue
         label = "+".join(group)
+        if tags == {""}:
+            # The bare dropbox alone: perhaps the server stripped the tag here.
+            first_bare = first_bare or label
+            continue
         if len(tags) > 1:
             return Addressed(None, Rejection.AMBIGUOUS, label)
         [tag] = tags
-        if tag == "":
-            return Addressed(None, Rejection.NO_TOKEN, label)
         return Addressed(tag, None, label)
+    if first_bare is not None:
+        return Addressed(None, Rejection.NO_TOKEN, first_bare)
     return Addressed(None, Rejection.NOT_ADDRESSED, None)

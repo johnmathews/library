@@ -40,6 +40,7 @@ HELD: str = "Library/Held"
 PROCESSED: str = "Library/Processed"
 TOKEN_A: str = "a" * 26
 TOKEN_B: str = "b" * 26
+TOKEN_C: str = "c" * 26
 SENDER_A: str = "member-a@example.org"
 SENDER_B: str = "member-b@example.org"
 SECRET_KEY: str = Fernet.generate_key().decode()
@@ -219,6 +220,33 @@ async def test_mail_to_each_address_is_filed_in_its_own_household(
     assert _uids(mailbox, PROCESSED) == ["1", "2"]
 
 
+async def test_the_routing_log_names_the_token_row_never_its_hash(
+    api_database_url: str,
+    two: tuple[int, int, Settings],
+    system_factory: async_sessionmaker[AsyncSession],
+    mail_data_dir: Path,
+    connector: InMemoryConnector,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An adopted tag is chosen by a person: a hash of it in the log could be guessed back."""
+    a, _, settings = two
+    [(row,)] = await _owner(
+        api_database_url,
+        "SELECT id FROM household_email_tokens WHERE household_id = :h AND state = 'active'",
+        h=a,
+    )
+    raw, _ = _mail(sender=SENDER_A, to=_address(TOKEN_A), delivered_to=_address(TOKEN_A))
+    unknown, _ = _mail(sender=SENDER_A, to=_address(TOKEN_C), delivered_to=_address(TOKEN_C))
+
+    with caplog.at_level(logging.INFO, logger="library.email_ingest"):
+        await _poll(settings, system_factory, _box(raw, unknown))
+
+    assert f"routed to household {a} (by Delivered-To, token {row})" in caplog.text
+    assert "routes to no household (unknown_token, by Delivered-To)" in caplog.text
+    for tag in (TOKEN_A, TOKEN_C):
+        assert token_hash(tag)[:8] not in caplog.text
+
+
 async def test_delivered_to_wins_over_to(
     api_database_url: str,
     two: tuple[int, int, Settings],
@@ -348,6 +376,38 @@ async def test_a_gone_household_s_old_address_is_rejected(
     assert await _filed_in(api_database_url, name) == []
 
 
+async def test_the_poll_waits_until_the_operator_s_household_has_its_address(
+    api_database_url: str,
+    two: tuple[int, int, Settings],
+    system_factory: async_sessionmaker[AsyncSession],
+    mail_data_dir: Path,
+    connector: InMemoryConnector,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Between setting LIBRARY_EMAIL_ADDRESS and ``--adopt``, mail to the old address waits.
+
+    Polled then, it would be rejected: no household has that tag yet.
+    """
+    a, _, _ = two
+    operator = await _new_household(api_database_url)
+    settings = _settings(operator)
+    raw, name = _mail(sender=SENDER_A, to=_address(TOKEN_A), delivered_to=_address(TOKEN_A))
+    mailbox = _box(raw)
+
+    with caplog.at_level(logging.WARNING, logger="library.email_ingest"):
+        waited = await _poll(settings, system_factory, mailbox)
+
+    assert waited == EmailPollSummary()
+    assert _uids(mailbox, "INBOX") == ["1"]
+    assert mailbox.moved == []
+    assert f"household {operator} has no mail-in address yet" in caplog.text
+    assert f"library household email-token --household {operator}" in caplog.text
+
+    await _set_up(api_database_url, operator, token=TOKEN_C, senders=[], settings=settings)
+    await _poll(settings, system_factory, mailbox)
+    assert await _filed_in(api_database_url, name) == [a]
+
+
 async def test_a_rotated_address_works_through_its_grace_period_and_not_after(
     api_database_url: str,
     two: tuple[int, int, Settings],
@@ -448,6 +508,51 @@ async def test_ingest_anyway_takes_only_the_copy_delivered_to_its_household(
     assert await _filed_in(api_database_url, copies[0][1]) == []
     assert _uids(mailbox, HELD) == ["1"]
     assert _uids(mailbox, PROCESSED) == ["2"]
+
+
+async def test_held_mail_can_be_ingested_after_its_address_is_rotated_out_twice(
+    api_database_url: str,
+    two: tuple[int, int, Settings],
+    system_factory: async_sessionmaker[AsyncSession],
+    mail_data_dir: Path,
+    connector: InMemoryConnector,
+) -> None:
+    """The held copy was routed by a token long gone: it is still the household's own."""
+    _, b, settings = two
+    message_id = f"<rotated-{uuid.uuid4().hex}@example.net>"
+    raw, name = _mail(
+        sender="stranger@example.net",
+        to=_address(TOKEN_B),
+        delivered_to=_address(TOKEN_B),
+        message_id=message_id,
+    )
+    mailbox = _box(raw)
+    await _poll(settings, system_factory, mailbox)
+    [(held,)] = await _owner(
+        api_database_url,
+        "SELECT id FROM held_emails WHERE household_id = :b AND message_id = :m",
+        b=b,
+        m=message_id,
+    )
+    engine = create_async_engine(api_database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as session:
+            await email_in.rotate_token(session, b, settings)
+            await session.commit()
+        past_grace = datetime.now(UTC) + email_in.GRACE + timedelta(minutes=1)
+        async with AsyncSession(engine) as session:
+            await email_in.rotate_token(session, b, settings, now=past_grace)
+            await session.commit()
+    finally:
+        await engine.dispose()
+
+    with household_context(b):
+        await ingest_held_email_async(
+            settings, system_factory, int(held), None, mailbox_factory=lambda: mailbox
+        )
+
+    assert await _filed_in(api_database_url, name) == [b]
+    assert _uids(mailbox, PROCESSED) == ["1"]
 
 
 async def test_the_default_owner_owns_unmatched_mail_in_the_operator_s_household_alone(

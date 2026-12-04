@@ -107,7 +107,48 @@ def test_the_bare_dropbox_has_no_token() -> None:
 
 
 def test_the_bare_address_beside_a_token_is_ambiguous() -> None:
+    """In one header the two disagree, so it is rejected rather than guessed."""
     message = _message(To=f"dropbox@example.com, dropbox+{TOKEN_A}@example.com")
+    assert addressed_tag(message, DROPBOX).rejection is Rejection.AMBIGUOUS
+
+
+def test_a_bare_delivered_to_falls_through_to_x_original_to() -> None:
+    """Some servers write the address with its +tag stripped into Delivered-To."""
+    message = _message(
+        Delivered_To="dropbox@example.com",
+        X_Original_To=f"dropbox+{TOKEN_A}@example.com",
+        To=f"dropbox+{TOKEN_B}@example.com",
+    )
+    routed = addressed_tag(message, DROPBOX)
+    assert (routed.tag, routed.rejection, routed.header) == (TOKEN_A, None, "X-Original-To")
+
+
+def test_bare_server_headers_fall_through_to_to() -> None:
+    message = _message(
+        Delivered_To="dropbox@example.com",
+        X_Original_To="dropbox@example.com",
+        To=f"dropbox+{TOKEN_B}@example.com",
+    )
+    routed = addressed_tag(message, DROPBOX)
+    assert (routed.tag, routed.rejection, routed.header) == (TOKEN_B, None, "To+Cc")
+
+
+def test_bare_everywhere_has_no_token_and_names_the_first_header() -> None:
+    message = _message(Delivered_To="dropbox@example.com", To="Library <dropbox@example.com>")
+    routed = addressed_tag(message, DROPBOX)
+    assert (routed.tag, routed.rejection, routed.header) == (
+        None,
+        Rejection.NO_TOKEN,
+        "Delivered-To",
+    )
+
+
+def test_a_bare_delivered_to_then_two_tokens_is_ambiguous() -> None:
+    message = _message(
+        Delivered_To="dropbox@example.com",
+        To=f"dropbox+{TOKEN_A}@example.com",
+        Cc=f"dropbox+{TOKEN_B}@example.com",
+    )
     assert addressed_tag(message, DROPBOX).rejection is Rejection.AMBIGUOUS
 
 
