@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterLink, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import ResetPasswordView from '../ResetPasswordView.vue'
 
@@ -70,6 +70,11 @@ describe('ResetPasswordView', () => {
     expect(JSON.parse(String(init.body))).toEqual({ token: 'tok-1', password: 'four random words here' })
     expect(w.find('h1').text()).toBe('Password changed')
     expect(w.get('[data-testid="sign-in-again"]').attributes('href')).toBe('/login')
+    // A plain link, not the router's: the reset revoked this browser's session
+    // too, and only a fresh page forgets the user the store still holds.
+    const signIn = w.get('[data-testid="sign-in-again"]')
+    expect(signIn.element.tagName).toBe('A')
+    expect(w.findAllComponents(RouterLink).some((link) => link.element === signIn.element)).toBe(false)
     // The spent token leaves the address bar.
     expect(router.currentRoute.value.hash).toBe('')
   })

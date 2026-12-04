@@ -66,7 +66,10 @@ async function onSubmit(): Promise<void> {
     <template v-if="state === 'done'">
       <h1 class="text-2xl font-[650] text-ink mb-2">Password changed</h1>
       <p class="text-ink-secondary mb-6">Every device was signed out. Sign in with the new password.</p>
-      <AppButton to="/login" class="w-full" data-testid="sign-in-again">Sign in</AppButton>
+      <!-- A plain link, so a fresh page: the reset revoked every session, and a
+           browser that was signed in still holds its user in the store, which
+           a router push would carry past /login to pages that answer 401. -->
+      <AppButton href="/login" class="w-full" data-testid="sign-in-again">Sign in</AppButton>
     </template>
     <template v-else-if="state === 'broken'">
       <h1 class="text-2xl font-[650] text-ink mb-2">This link does not work</h1>

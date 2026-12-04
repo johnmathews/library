@@ -114,7 +114,9 @@ test('a new person signs up, confirms their address from the mail, and lands in 
   await expect(page.getByTestId('account-email-state')).toHaveText('Confirmed')
 })
 
-test('a forgotten password is reset from the mailed link, and only the new one signs in', async ({ page }) => {
+test('a forgotten password is reset from the mailed link in a signed-in browser, and only the new one signs in', async ({
+  page,
+}) => {
   const person = newPerson('reset')
   await signUp(page, person)
   await confirmFromMail(page, person)
@@ -126,6 +128,11 @@ test('a forgotten password is reset from the mailed link, and only the new one s
   await page.getByRole('button', { name: 'Send the link' }).click()
   await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible()
 
+  // Signed in when the mail is opened: the reset signs out every session,
+  // this browser's included.
+  await signInAs(page, person.email, person.password)
+  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
+
   const link = await linkFromMail(person.email, 'Reset your Library password', '/reset-password')
   await page.goto(link)
   await expect(page.getByRole('heading', { name: 'Choose a new password' })).toBeVisible()
@@ -135,6 +142,12 @@ test('a forgotten password is reset from the mailed link, and only the new one s
   await expect(page.getByRole('heading', { name: 'Password changed' })).toBeVisible()
   // The spent token leaves the address bar.
   await expect(page).not.toHaveURL(/token=/)
+
+  // Sign in is a fresh page: the store forgets the revoked session, so it
+  // stays on the sign-in form instead of carrying on to the dashboard.
+  await page.getByTestId('sign-in-again').click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await expect(page).toHaveURL(/\/login$/)
 
   await expectSignInRefused(page, person.email, person.password)
   await signInAs(page, person.email, newPassword)
