@@ -116,3 +116,14 @@ The reviewer found two gaps, both latent (no code hits them today):
   handed the context's household. `src/` has none; a source scan
   (`tests/test_household_raw_inserts.py`) keeps every one into a household
   table naming `household_id`, and is shown red by a probe line.
+
+## A race in a dashboard spec
+
+CI's mobile shard went red on `dashboard-layouts.spec.ts` ("the table shows
+where it fits…") on both attempts. W37 does not cause it. `settledLayout` reads
+`data-layout`, then measures the table. When the first read lands in the one
+frame before the fit check switches to the list, the table is unmounted
+before it can be measured. `evaluate` then waits for a `doc-table` with no
+timeout, so its `.catch` never fires, and the poll times out. The spec now
+gives `evaluate` a 1 s timeout. A throwaway spec showed the hang without it
+and `-1` with it.
