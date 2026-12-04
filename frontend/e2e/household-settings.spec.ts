@@ -55,6 +55,11 @@ async function membersLoaded(page: Page): Promise<void> {
   ).toBeVisible()
 }
 
+/** The e2e stack sets mail-in up (compose.e2e.yml), so the tab has an address. */
+async function emailInLoaded(page: Page): Promise<void> {
+  await expect(page.getByTestId('email-in-address')).toHaveValue(/@example\.com$/)
+}
+
 async function emailTriageLoaded(page: Page): Promise<void> {
   await expect(
     page.getByTestId('email-triage-config').or(page.getByTestId('email-triage-unconfigured')),
@@ -68,12 +73,20 @@ test('a member sees the household\'s read-only tabs, and no Rename', async ({ pa
 
   await page.goto('/household')
   await membersLoaded(page)
-  expect((await tabLabels(page)).map((t) => t.trim())).toEqual(['Members', 'AI usage', 'Email triage'])
+  expect((await tabLabels(page)).map((t) => t.trim())).toEqual(['Members', 'Email-in', 'AI usage', 'Email triage'])
   await expect(page.getByTestId('household-rename')).toHaveCount(0)
   // Read-only, checked on the loaded list: no role select and no Remove on any row.
   await expect(page.locator('#household-panel-members select')).toHaveCount(0)
   await expect(page.locator('[data-testid^="member-remove-"]')).toHaveCount(0)
   await checkPage(page, 'household page, Members, as a member', chromium)
+
+  // Email-in: a member sees the address and the list, and changes neither.
+  await page.getByTestId('household-tab-email-in-btn').click()
+  await emailInLoaded(page)
+  await expect(page.getByTestId('email-in-senders-card')).toContainText('Only an admin or an owner can change these.')
+  await expect(page.getByTestId('email-in-rotate')).toHaveCount(0)
+  await expect(page.getByTestId('email-in-add-form')).toHaveCount(0)
+  await checkPage(page, 'household page, Email-in, as a member', chromium)
 
   await page.getByTestId('household-tab-ai-usage-btn').click()
   await expect(page.getByTestId('ai-usage-spent')).toBeVisible()
@@ -114,12 +127,14 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   await page.getByTestId('new-household-name').fill(householdName)
   await page.getByTestId('new-household-submit').click()
 
-  // A fresh household: the empty dashboard offers Upload and Invite someone.
+  // A fresh household: the empty dashboard offers Upload, Forward mail (mail-in
+  // is set up on this stack) and Invite someone.
   const empty = page.getByTestId('empty-library')
   await expect(empty).toBeVisible()
-  await expect(empty).toContainText('No documents yet. Here are two ways to start.')
   await expect(empty.getByTestId('start-upload')).toBeVisible()
+  await expect(empty.getByTestId('start-forward')).toBeVisible()
   await expect(empty.getByTestId('start-invite')).toBeVisible()
+  await expect(empty).toContainText('No documents yet. Here are three ways to start.')
   await checkPage(page, 'empty dashboard', chromium)
 
   // The owner is not the operator: no Admin link, and /admin sends them home.
@@ -139,6 +154,7 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   expect((await tabLabels(page)).map((t) => t.trim())).toEqual([
     'Members',
     'Invites',
+    'Email-in',
     'AI usage',
     'Email triage',
     'Taxonomy',
@@ -154,4 +170,34 @@ test('someone in no household creates one: an empty dashboard with ways in, a ho
   await expect(page.getByTestId('export-loading')).toHaveCount(0)
   await expect(page.getByTestId('export-start')).toBeEnabled()
   await checkPage(page, 'household page, Export and delete, as owner', chromium)
+
+  // Forward mail opens the household's Email-in tab, with its own address.
+  await page.goto('/')
+  await page.getByTestId('start-forward').getByRole('link').click()
+  await expect(page).toHaveURL(/\/household\?tab=email-in$/)
+  await emailInLoaded(page)
+  await expect(page.getByTestId('email-in-senders-empty')).toBeVisible()
+  await checkPage(page, 'household page, Email-in, as owner', chromium)
+
+  // A sender is added (case folded by the server), survives a reload, and goes.
+  const sender = `post-${token}@example.com`
+  await page.locator('#email-in-sender').fill(`Post-${token}@Example.com`)
+  await page.getByTestId('email-in-add').click()
+  await expect(page.getByTestId(`email-in-sender-row-${sender}`)).toBeVisible()
+  await expect(page.getByTestId('email-in-count')).toHaveText('1 of 100 senders')
+  await page.reload()
+  await expect(page.getByTestId(`email-in-sender-row-${sender}`)).toBeVisible()
+  await page.getByTestId(`email-in-remove-${sender}`).click()
+  await expect(page.getByTestId('email-in-senders-empty')).toBeVisible()
+
+  // A new address: the old one keeps working for a while, and the page says until when.
+  const before = await page.getByTestId('email-in-address').inputValue()
+  await page.getByTestId('email-in-rotate').click()
+  const dialog = page.getByTestId('email-in-rotate-dialog')
+  await expect(dialog).toContainText(`Get a new address for ${householdName}?`)
+  await dialog.getByTestId('confirm-accept').click()
+  await expect(page.getByTestId('email-in-address')).not.toHaveValue(before)
+  await emailInLoaded(page)
+  await expect(page.getByTestId('email-in-grace')).toContainText('The old address keeps working until')
+  await checkPage(page, 'household page, Email-in after a new address, as owner', chromium)
 })

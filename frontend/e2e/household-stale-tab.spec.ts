@@ -31,10 +31,6 @@ const PASSWORD = 'stale-tab-password-123'
 test('a write from a tab that still shows another household is refused, and the tab moves to the new one', async ({
   page,
 }, testInfo) => {
-  test.skip(
-    true,
-    'Waits for the rebase onto the backend that refuses a write naming another household (409 household_changed); remove this skip at that rebase.',
-  )
   const token = `${testInfo.project.name.replace(/[^a-z]/g, '')}${Date.now().toString(36)}`
   const username = `stale-${token}`
   const alphaName = `Alpha ${token}`
