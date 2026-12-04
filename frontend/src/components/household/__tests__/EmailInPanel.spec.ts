@@ -115,6 +115,21 @@ describe('EmailInPanel', () => {
     expect(w.get('[data-testid="email-in-senders-card"] a').attributes('href')).toBe('/held-emails')
   })
 
+  // C6: besides the list, every confirmed address of a member who can add
+  // documents passes, so neither sentence may say all other mail is held.
+  it('says the household’s own confirmed addresses pass too, with senders listed and with none', async () => {
+    const w = await mountAs('owner')
+    const intro = w.get('[data-testid="email-in-senders-card"] p').text()
+    expect(intro).toContain('so does mail from the confirmed email address of anyone in the household who can add documents')
+    expect(intro).toContain('Mail from anyone else waits under Held emails')
+
+    state = mailIn({ senders: [] })
+    wrapper!.unmount()
+    const empty = (await mountAs('owner')).get('[data-testid="email-in-senders-empty"]').text()
+    expect(empty).toContain('only mail from the household’s own confirmed addresses comes in')
+    expect(empty).not.toContain('all mail')
+  })
+
   it('copies the address, and selects it for copying by hand when the clipboard refuses', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })

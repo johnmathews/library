@@ -256,7 +256,8 @@ async function removeSender(email: string): Promise<void> {
       <section class="card p-5" aria-labelledby="email-in-senders-title" data-testid="email-in-senders-card">
         <h2 id="email-in-senders-title" class="mb-1 text-base font-[650] text-ink">Who may send mail in</h2>
         <p class="mb-3 text-sm text-ink-secondary">
-          Mail from anyone else waits under
+          Mail from these senders comes in, and so does mail from the confirmed email address of anyone in the
+          household who can add documents. Mail from anyone else waits under
           <RouterLink to="/held-emails" class="font-[650] text-brand hover:underline">Held emails</RouterLink>
           until someone lets it in.
         </p>
@@ -264,7 +265,8 @@ async function removeSender(email: string): Promise<void> {
           {{ listError }}
         </p>
         <p v-if="senders.length === 0" class="border-t border-line py-3 text-sm text-ink-secondary" data-testid="email-in-senders-empty">
-          No one is on the list yet, so all mail waits under Held emails.
+          No one is on the list yet, so only mail from the household’s own confirmed addresses comes in. The rest waits
+          under Held emails.
         </p>
         <ul v-else class="divide-y divide-line border-y border-line">
           <li

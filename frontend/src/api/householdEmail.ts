@@ -17,7 +17,11 @@ export interface MailIn {
   address: string | null
   /** After a rotation, until when the old address still delivers (ISO 8601, UTC); else null. */
   previous_address_until: string | null
-  /** Who may send mail in, lowercased and sorted. Mail from anyone else is held for review. */
+  /**
+   * Who may send mail in, lowercased and sorted. The confirmed addresses of the
+   * household's people who can add documents (not viewers) pass too, without
+   * being listed; mail from anyone else is held for review.
+   */
   senders: string[]
 }
 
