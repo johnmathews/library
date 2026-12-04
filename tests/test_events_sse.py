@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 
 import asyncpg
 import httpx
@@ -30,7 +31,9 @@ from starlette.testclient import TestClient
 
 from library import events_broker
 from library.api import events as events_api
-from library.api.events import document_event_stream, membership_check
+from library.api.events import credential_check, document_event_stream, membership_check
+from library.auth.deps import CSRF_COOKIE, CSRF_HEADER
+from library.db import dispose_engine
 from library.events_broker import MAX_STREAMS_PER_USER, EventsBroker
 from library.jobs import EVENTS_CHANNEL, job_app, procrastinate_conninfo
 from library.models import HouseholdMembership, HouseholdRole, User
@@ -343,7 +346,7 @@ async def test_an_evicted_stream_ends() -> None:
 async def test_a_stream_ends_once_its_user_is_no_longer_a_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(events_api, "MEMBERSHIP_RECHECK_SECONDS", 0.05)
+    monkeypatch.setattr(events_api, "STREAM_RECHECK_SECONDS", 0.05)
     broker = EventsBroker("postgresql://unused")
     member = True
     checks = 0
@@ -353,7 +356,7 @@ async def test_a_stream_ends_once_its_user_is_no_longer_a_member(
         checks += 1
         return member
 
-    stream = document_event_stream(broker, household_id=1, user_id=1, still_member=still_member)
+    stream = document_event_stream(broker, household_id=1, user_id=1, still_allowed=still_member)
     pending = asyncio.ensure_future(stream.__anext__())
     await asyncio.sleep(0.2)
     # The control: while a member, the stream lives through its checks and relays.
@@ -365,6 +368,44 @@ async def test_a_stream_ends_once_its_user_is_no_longer_a_member(
     member = False
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(stream.__anext__(), timeout=2.0)
+    assert broker.subscriber_count == 0
+
+
+async def test_a_busy_stream_is_still_checked_on_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Events that never pause for a whole interval must not put the check off."""
+    monkeypatch.setattr(events_api, "STREAM_RECHECK_SECONDS", 0.1)
+    broker = EventsBroker("postgresql://unused")
+    allowed = True
+    checks = 0
+
+    async def still_allowed() -> bool:
+        nonlocal checks
+        checks += 1
+        return allowed
+
+    stream = document_event_stream(broker, household_id=1, user_id=1, still_allowed=still_allowed)
+    received = 0
+
+    async def consume() -> None:
+        nonlocal received
+        async for _ in stream:
+            received += 1
+
+    consumer = asyncio.ensure_future(consume())
+    payload = json.dumps(_payload(1))
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 0.5
+    while loop.time() < end:  # an event every 20 ms: never a quiet 100 ms
+        broker._on_notify(None, 0, EVENTS_CHANNEL, payload)
+        await asyncio.sleep(0.02)
+    assert checks >= 3 and received >= 15 and not consumer.done()
+
+    allowed = False
+    while not consumer.done() and loop.time() < end + 2.0:
+        broker._on_notify(None, 0, EVENTS_CHANNEL, payload)
+        await asyncio.sleep(0.02)
+    assert consumer.done(), "the stream outlived a failed check while events flowed"
+    await consumer
     assert broker.subscriber_count == 0
 
 
@@ -477,6 +518,153 @@ def test_a_member_who_switches_household_streams_the_new_one_on_reconnect(
         200,
         {1: 0, second_household: 1},
     )
+
+
+async def _stream_ends_after(
+    app: FastAPI, headers: list[tuple[bytes, bytes]], act: Callable[[], Awaitable[None]]
+) -> bool:
+    """Open ``GET /api/events`` with ``headers``, run ``act`` once the stream is
+    registered, and answer whether the stream then ended on its own within 3 s.
+    Disconnects it otherwise."""
+    broker: EventsBroker = app.state.events_broker
+    closed = asyncio.Event()
+    statuses: list[int] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/events",
+        "raw_path": b"/api/events",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"accept", b"text/event-stream"), *headers],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    requested = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await closed.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(int(message["status"]))  # type: ignore[call-overload]
+
+    task = asyncio.ensure_future(app(scope, receive, send))  # type: ignore[arg-type]
+    try:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while broker.subscriber_count == 0 and not task.done():
+            assert asyncio.get_running_loop().time() < deadline, "the stream never opened"
+            await asyncio.sleep(0.01)
+        assert statuses == [200]
+        await act()
+        done, _ = await asyncio.wait({task}, timeout=3.0)
+        ended = task in done
+    finally:
+        closed.set()
+        await asyncio.wait_for(task, timeout=5.0)
+    assert broker.subscriber_count == 0
+    return ended
+
+
+#: What happens to the sign-in while its stream is open: ``(name, how the stream
+#: authenticates, the change)``. ``nothing`` is the control: the stream must live.
+SIGN_IN_ENDINGS = [
+    ("nothing", "cookie", None),
+    ("sign-out", "cookie", "logout"),
+    (
+        "session expired",
+        "cookie",
+        "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE user_id = :u",
+    ),
+    ("user disabled", "cookie", "UPDATE users SET is_active = false WHERE id = :u"),
+    ("token still good", "bearer", None),
+    ("token revoked", "bearer", "revoke-token"),
+]
+
+
+@pytest.mark.parametrize(
+    ("ending", "credential", "change"), SIGN_IN_ENDINGS, ids=[e[0] for e in SIGN_IN_ENDINGS]
+)
+def test_a_stream_ends_within_one_check_once_its_sign_in_ends(
+    api_app: FastAPI,
+    api_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    credential: str,
+    change: str | None,
+) -> None:
+    """Signing out, a revoked token, an expired session or a disabled user ends
+    an open stream at its next check (#269); a sign-in that stands does not."""
+    monkeypatch.setattr(events_api, "STREAM_RECHECK_SECONDS", 0.1)
+    monkeypatch.setattr(
+        api_app.state, "events_broker", EventsBroker("postgresql://unused"), raising=False
+    )
+    user = create_user(api_database_url)
+    client = TestClient(api_app)
+    response = client.post(
+        "/api/auth/login", json={"username": user.username, "password": user.password}
+    )
+    assert response.status_code == 200, response.text
+    cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+    csrf = client.cookies[CSRF_COOKIE]
+    token = client.post(
+        "/api/auth/tokens", json={"name": "sse"}, headers={CSRF_HEADER: csrf}
+    ).json()
+    headers = (
+        [(b"cookie", cookie.encode())]
+        if credential == "cookie"
+        else [(b"authorization", f"Bearer {token['token']}".encode())]
+    )
+
+    async def act() -> None:
+        if change is None:
+            return
+        if change in ("logout", "revoke-token"):
+            transport = ASGITransport(app=api_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+                answer = await (
+                    http.post("/api/auth/logout", headers={"cookie": cookie, CSRF_HEADER: csrf})
+                    if change == "logout"
+                    else http.delete(
+                        f"/api/auth/tokens/{token['id']}",
+                        headers={"cookie": cookie, CSRF_HEADER: csrf},
+                    )
+                )
+            assert answer.status_code == 204, answer.text
+            return
+        engine = create_async_engine(api_database_url, poolclass=NullPool)
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(text(change), {"u": user.id})
+        finally:
+            await engine.dispose()
+
+    async def run() -> bool:
+        try:
+            return await _stream_ends_after(api_app, headers, act)
+        finally:
+            # The stream's checks open sessions on the process-wide engines,
+            # whose pooled connections belong to this loop; leave none behind
+            # for a later test's loop.
+            await dispose_engine()
+
+    ended = asyncio.run(run())
+    assert ended is (change is not None), ending
+
+
+async def test_a_credential_of_another_kind_ends_the_stream() -> None:
+    """Fail closed: a credential the check cannot read is not trusted."""
+    assert await credential_check(None)() is False
+    assert await credential_check(object())() is False
 
 
 def _execute(database_url: str, statement: str, **params: object) -> None:

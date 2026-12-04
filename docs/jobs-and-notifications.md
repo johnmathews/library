@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: polled mail is routed by plus-address, not filed in household 1; `purge_signups` among the periodic tasks, now eight; an open event stream outlives sign-out (open); system-task visibility in the jobs list; history trimmed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `jobs.py` (fair priorities included), `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
+**Status:** active. **Last updated:** 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -111,7 +111,7 @@ restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
 ### 1.2.3 Periodic tasks and households
 
 Each document job runs in its document's household (see
-[ingestion.md](ingestion.md), "Households in jobs"). The seven periodic tasks
+[ingestion.md](ingestion.md), "Households in jobs"). The eight periodic tasks
 in `library.jobs` and `purge_signups` in `library.accounts.tasks` work across
 every household, or in none, so none of them runs in one:
 
@@ -156,6 +156,17 @@ every household, or in none, so none of them runs in one:
    seven days, and the signup attempts and spent challenges no limit needs any
    more, on a system session.
    It runs whether or not signup is on ([accounts.md §1.7](accounts.md)).
+7. `prune_finished_jobs` (daily, 04:29) deletes every job that finished
+   (succeeded, failed, cancelled or aborted) more than 30 days ago, with its
+   events, on a system session; waiting and running jobs stay however old.
+   The period is a constant (`library.job_retention.RETENTION`), not a
+   setting. A job's finish is its latest event, as in Procrastinate's own
+   `remove_old_jobs`, which is not used: it sorts every job's events in one
+   statement and leaves behind each periodic tick's record in
+   `procrastinate_periodic_defers`. This sweep works in batches of 5,000,
+   each committed, and then deletes the tick records whose job is gone and
+   whose tick is past the 30 days (they only stop two workers deferring the
+   same tick, and the deferrer looks back ten minutes).
 
 Two household jobs come from the household routes, not from documents:
 `export_household` (one export's zip file) and `erase_household` (one
@@ -183,11 +194,15 @@ not filter it, so the api does the filtering itself:
 2. **Switching household.** A stream keeps the household it was opened in.
    A member who switches household gets the new household's events from the
    next stream they open, since every connect resolves the household afresh.
-3. **Removed members.** Every 30 s each stream checks that its user is still
-   a member of its household, and ends when not. The browser then
-   reconnects, and the request is refused if the user belongs to no
-   household it could use. Signing out or revoking a session does not end
-   an open stream: only this check and the per-user cap below end one early.
+3. **Ended sign-ins and removed members.** Every 30 s each stream checks
+   that the sign-in it was opened with still signs its user in (the browser
+   session not signed out, revoked by a password change or expired; the API
+   token not revoked; the user not disabled), and that the user is still a
+   member of its household. It ends when either fails. The check is due by
+   the clock, so a stream whose household's events never pause is checked on
+   time too. The browser then reconnects, and the request is refused (401)
+   if it is no longer signed in, or if the user belongs to no household it
+   could use.
 4. **Streams per user.** A user holds at most 5 open streams. A sixth ends
    that user's oldest, so a fresh tab always connects while stale streams
    from closed tabs cannot pile up.
@@ -202,8 +217,8 @@ not filter it, so the api does the filtering itself:
    running; **Show system tasks** or a task filter shows the succeeded ones
    too. A document of another
    household, or one that does not exist, gives the same empty history.
-   Nothing prunes Procrastinate's jobs, and the periodic tasks alone add about
-   430 a day, so the table is not small. The list has no index on the
+   The periodic tasks alone add about 430 jobs a day, and finished jobs are
+   kept for 30 days (§1.2.3, item 7), so the table is not small. The list has no index on the
    household argument: it reads every job to collapse them per document
    either way, and on 172,000 jobs (150,000 system tasks, 4,400 documents) an
    expression index on `args->>'household_id'` made the planner choose a
@@ -408,10 +423,11 @@ Two groups do not retry:
 - **`generate_thumbnail`** — a deterministic render of one file. A failure means
   a bad file, not bad luck, so retrying repeats the same outcome. It is
   best-effort by design.
-- **The eight `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
+- **The nine `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
   `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`,
   `purge_expired_exports`, `resume_household_erasures`,
-  `sweep_llm_reservations`, and `purge_signups` in `library.accounts.tasks`) — the next scheduled
+  `sweep_llm_reservations`, `prune_finished_jobs`, and `purge_signups` in
+  `library.accounts.tasks`) — the next scheduled
   tick *is* the retry. `poll_email_inbox` additionally carries
   both `queueing_lock` and `lock`, so a retry would be a second recovery
   mechanism racing the schedule for no gain.
