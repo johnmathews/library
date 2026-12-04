@@ -826,13 +826,14 @@ def create_app() -> FastAPI:
     dist = get_settings().frontend_dist
     if (dist / "index.html").is_file():
         _mount_spa(app, dist)
+    # Around everything but the headers: nothing the api runs, the lifespan
+    # included, may use the system role (docs/adr/0002). The headers touch no
+    # database, and pass the lifespan straight through to this.
+    app.add_middleware(RefuseSystemRole)
     # Outermost, so every answer gets the headers, a 429 from above included.
     app.add_middleware(
         security_headers.SecurityHeaders,
         script_hashes=security_headers.spa_script_hashes(dist),
     )
-    # Outermost of all: nothing the api runs, the lifespan included, may use
-    # the system role.
-    app.add_middleware(RefuseSystemRole)
 
     return app
