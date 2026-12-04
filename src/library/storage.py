@@ -14,10 +14,11 @@ so removing one household's copy never touches another's
 
 **The legacy layout.** Before households had roots, files lived at
 ``{data_dir}/originals/...`` and ``{data_dir}/derived/...``, and all of them are
-household 1's. Reads for household 1 fall back there, one file at a time, when
-the new path has no file; :func:`remove` deletes both copies; writes always go
-to the new path. :func:`adopt_legacy` moves the legacy files into household 1's
-root, and back with ``reverse=True``.
+household 1's. :func:`adopt_legacy` moves them into household 1's root, and
+back with ``reverse=True``. Nothing reads or deletes there any more (migration
+0082's release): the api and the worker refuse to start while a file is left
+there (:func:`check_no_legacy_files`), rather than answer 404 for household 1's
+documents.
 
 Writes are atomic (temporary file in the target directory + ``os.replace``)
 and idempotent: storing already-present content is a no-op.
@@ -26,6 +27,7 @@ and idempotent: storing already-present content is a no-op.
 import contextlib
 import errno
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -36,6 +38,8 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 from library.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _SHA256_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
 
@@ -130,46 +134,22 @@ def original_path(sha256: str, *, household_id: int, data_dir: Path | None = Non
     return household_root(household_id, data_dir=data_dir) / "originals" / _shards(digest)
 
 
-def _legacy_original_path(digest: str, data_dir: Path | None) -> Path:
-    return _resolve_data_dir(data_dir) / "originals" / _shards(digest)
-
-
-def _legacy_derived_path(digest: str, data_dir: Path | None) -> Path:
-    return _resolve_data_dir(data_dir) / "derived" / _shards(digest)
-
-
 def _new_derived_path(digest: str, household_id: int, data_dir: Path | None) -> Path:
     return household_root(household_id, data_dir=data_dir) / "derived" / _shards(digest)
 
 
 def path_for(sha256: str, *, household_id: int, data_dir: Path | None = None) -> Path:
-    """Where to read an original: :func:`original_path`, whether or not it exists.
-
-    For household 1, the legacy path instead when only that one has the file.
-    """
-    new = original_path(sha256, household_id=household_id, data_dir=data_dir)
-    if household_id == LEGACY_HOUSEHOLD_ID and not new.is_file():
-        legacy = _legacy_original_path(sha256, data_dir)
-        if legacy.is_file():
-            return legacy
-    return new
+    """Where to read an original: :func:`original_path`, whether or not it exists."""
+    return original_path(sha256, household_id=household_id, data_dir=data_dir)
 
 
 def derived_path(sha256: str, *, household_id: int, data_dir: Path | None = None) -> Path:
     """The derived-artifacts directory to read from (whether or not it exists).
 
     Read paths (e.g. "does this document have a thumbnail?") use this to
-    avoid creating empty directories as a side effect. For household 1, the
-    legacy directory when only that one exists. To read one named artifact,
-    :func:`derived_file` falls back file by file instead.
+    avoid creating empty directories as a side effect.
     """
-    digest = _validate_sha256(sha256)
-    new = _new_derived_path(digest, household_id, data_dir)
-    if household_id == LEGACY_HOUSEHOLD_ID and not new.is_dir():
-        legacy = _legacy_derived_path(digest, data_dir)
-        if legacy.is_dir():
-            return legacy
-    return new
+    return _new_derived_path(_validate_sha256(sha256), household_id, data_dir)
 
 
 def derived_file(
@@ -177,19 +157,11 @@ def derived_file(
 ) -> Path:
     """One derived artifact to read, ``name`` in the document's derived directory.
 
-    The new path, whether or not it exists; for household 1, the legacy one
-    when only that has the file. File by file, so an artifact regenerated at
-    the new path does not hide another still at the legacy one.
+    Whether or not it exists.
     """
     if not name or name in (".", "..") or "/" in name or "\\" in name:
         raise ValueError(f"not an artifact name: {name!r}")
-    digest = _validate_sha256(sha256)
-    new = _new_derived_path(digest, household_id, data_dir) / name
-    if household_id == LEGACY_HOUSEHOLD_ID and not new.is_file():
-        legacy = _legacy_derived_path(digest, data_dir) / name
-        if legacy.is_file():
-            return legacy
-    return new
+    return _new_derived_path(_validate_sha256(sha256), household_id, data_dir) / name
 
 
 def derived_dir(sha256: str, *, household_id: int, data_dir: Path | None = None) -> Path:
@@ -232,19 +204,16 @@ def open_original(sha256: str, *, household_id: int, data_dir: Path | None = Non
 def remove(sha256: str, *, household_id: int, data_dir: Path | None = None) -> None:
     """Delete a document's stored original and every derived artifact.
 
-    Only under the document's household's root, plus, for household 1, the
-    legacy copies. Idempotent: absent files and directories are ignored, so a
-    partially-purged or never-materialised document deletes cleanly. Safe to
-    call per document because ``documents.sha256`` is unique within a
-    household: exactly one row references these paths, and another household
-    holding the same bytes has its own copy under its own root.
+    Only under the document's household's root. Idempotent: absent files and
+    directories are ignored, so a partially-purged or never-materialised
+    document deletes cleanly. Safe to call per document because
+    ``documents.sha256`` is unique within a household: exactly one row
+    references these paths, and another household holding the same bytes has
+    its own copy under its own root.
     """
     digest = _validate_sha256(sha256)
     original_path(digest, household_id=household_id, data_dir=data_dir).unlink(missing_ok=True)
     shutil.rmtree(_new_derived_path(digest, household_id, data_dir), ignore_errors=True)
-    if household_id == LEGACY_HOUSEHOLD_ID:
-        _legacy_original_path(digest, data_dir).unlink(missing_ok=True)
-        shutil.rmtree(_legacy_derived_path(digest, data_dir), ignore_errors=True)
 
 
 # --- Adopting the legacy layout ----------------------------------------------
@@ -335,6 +304,36 @@ def _prune_empty_directories(roots: list[Path]) -> None:
         for directory, _, _ in os.walk(root, topdown=False):
             with contextlib.suppress(OSError):  # not empty: it still holds a file
                 os.rmdir(directory)
+
+
+class LegacyStorageError(RuntimeError):
+    """A file is left in the legacy layout, which nothing reads any more."""
+
+
+def check_no_legacy_files(*, data_dir: Path | None = None) -> None:
+    """Raise :class:`LegacyStorageError` while a file is left in the legacy layout.
+
+    The api and the worker call it at startup. It stops at the first file, so
+    an adopted data directory costs two directory listings.
+    """
+    root = _resolve_data_dir(data_dir)
+    sources, _ = _sources_and_destination(root, reverse=False)
+    first = next(_files_under(sources), None)
+    if first is not None:
+        raise LegacyStorageError(
+            f"{root} still holds files in the layout from before households had storage "
+            f"roots ({first} among them), and nothing reads them there any more: run "
+            "`library storage adopt-legacy` once (docs/deployment.md §1.7.4), then start again"
+        )
+
+
+def refuse_legacy_storage(*, data_dir: Path | None = None) -> None:
+    """At startup: :func:`check_no_legacy_files`, its refusal logged as CRITICAL first."""
+    try:
+        check_no_legacy_files(data_dir=data_dir)
+    except LegacyStorageError as error:
+        logger.critical("%s", error)
+        raise
 
 
 def count_legacy(*, data_dir: Path | None = None, reverse: bool = False) -> int:

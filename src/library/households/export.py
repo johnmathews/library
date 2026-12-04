@@ -48,7 +48,6 @@ from library.models import (
 )
 from library.storage import (
     HOUSEHOLDS_DIR,
-    LEGACY_HOUSEHOLD_ID,
     TREES,
     _resolve_data_dir,
     exports_dir,
@@ -236,26 +235,16 @@ async def _read_tables(
 def _stored_files(household_id: int, data_dir: Path | None) -> Iterator[tuple[str, Path]]:
     """Each stored file of the household: its name in the zip, and where it is.
 
-    The trees of the household's root; for household 1 also the legacy trees,
-    where the root has no file of that path.
+    The trees of the household's root.
     """
     root = household_root(household_id, data_dir=data_dir)
-    seen: set[str] = set()
-    sources = [root]
-    if household_id == LEGACY_HOUSEHOLD_ID:
-        sources.append(_resolve_data_dir(data_dir))
-    for source in sources:
-        for tree in TREES:
-            base = source / tree
-            if not base.is_dir() or base.is_symlink():
-                continue
-            for path in sorted(base.rglob("*")):
-                if not path.is_file() or path.is_symlink():
-                    continue
-                name = f"files/{path.relative_to(source).as_posix()}"
-                if name not in seen:
-                    seen.add(name)
-                    yield name, path
+    for tree in TREES:
+        base = root / tree
+        if not base.is_dir() or base.is_symlink():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                yield f"files/{path.relative_to(root).as_posix()}", path
 
 
 def _json(content: Any) -> str:

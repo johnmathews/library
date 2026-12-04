@@ -1490,7 +1490,8 @@ def test_tenant_tables_match_the_catalog(migrated_database_url: str) -> None:
         nullable, data_type, default, references_households = by_table[table]
         assert (nullable, data_type, references_households) == ("NO", "bigint", True), table
         if table != "household_settings":
-            assert default == "1", table
+            # The household of the transaction, never a fixed one (0082).
+            assert default == "app_household_id()", table
     for table in ("api_tokens", "oauth_grants"):
         assert by_table[table][:3] == ("YES", "bigint", None)
     # The AI spend ledger (0057): no foreign key, so its rows outlive an erasure.
@@ -2300,3 +2301,419 @@ def test_0063_refuses_a_column_it_did_not_create(
 
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0062",)]
     assert fetch_all(url, _QUOTA_COLUMNS) == [(table, column, "text", "YES")]
+
+
+# --- The tenancy contract (0082) ---------------------------------------------
+
+#: The 28 single-column keys 0082 drops: ``(table, key)``. Written out, not read
+#: from the migration, so the migration is checked against a list of its own.
+_SUPERSEDED_KEYS: tuple[tuple[str, str], ...] = (
+    ("ask_turns", "fk_ask_turns_thread_id_ask_threads"),
+    ("document_chunks", "fk_document_chunks_comment_id_document_comments"),
+    ("document_chunks", "fk_document_chunks_document_id_documents"),
+    ("document_comments", "fk_document_comments_document_id_documents"),
+    ("document_labels", "fk_document_labels_document_id_documents"),
+    ("document_labels", "fk_document_labels_facet_id_facets"),
+    ("document_matters", "fk_document_matters_document_id_documents"),
+    ("document_matters", "fk_document_matters_matter_id_matters"),
+    ("document_pages", "fk_document_pages_document_id_documents"),
+    ("document_projects", "fk_document_projects_document_id_documents"),
+    ("document_projects", "fk_document_projects_project_id_projects"),
+    ("document_tags", "fk_document_tags_document_id_documents"),
+    ("document_tags", "fk_document_tags_tag_id_tags"),
+    ("documents", "fk_documents_kind_id_kinds"),
+    ("documents", "fk_documents_recipient_id_recipients"),
+    ("documents", "fk_documents_sender_id_senders"),
+    ("facet_value_aliases", "fk_facet_value_aliases_facet_value_id_facet_values"),
+    ("facet_value_suggestions", "fk_facet_value_suggestions_document_id_documents"),
+    ("facet_value_suggestions", "fk_facet_value_suggestions_facet_id_facets"),
+    ("facet_values", "fk_facet_values_facet_id_facets"),
+    ("facet_values", "fk_facet_values_parent_id_facet_values"),
+    ("ingestion_events", "fk_ingestion_events_document_id_documents"),
+    ("line_labels", "fk_line_labels_facet_id_facets"),
+    ("line_labels", "fk_line_labels_line_id_spend_lines"),
+    ("note_versions", "fk_note_versions_document_id_documents"),
+    ("payment_overrides", "fk_payment_overrides_doc_a_documents"),
+    ("payment_overrides", "fk_payment_overrides_doc_b_documents"),
+    ("spend_lines", "fk_spend_lines_document_id_documents"),
+)
+
+#: The 34 tables whose ``household_id`` defaults to 1 before 0082.
+_DEFAULT_1_TABLES: tuple[str, ...] = (
+    "ask_threads",
+    "ask_turns",
+    "charts",
+    "document_chunks",
+    "document_comments",
+    "document_labels",
+    "document_matters",
+    "document_pages",
+    "document_projects",
+    "document_tags",
+    "documents",
+    "email_selection_traces",
+    "facet_value_aliases",
+    "facet_value_suggestions",
+    "facet_values",
+    "facets",
+    "held_emails",
+    "household_email_senders",
+    "household_email_tokens",
+    "household_exports",
+    "household_invites",
+    "household_pdf_passwords",
+    "ingestion_events",
+    "kinds",
+    "line_labels",
+    "matters",
+    "note_versions",
+    "payment_overrides",
+    "projects",
+    "recipients",
+    "saved_views",
+    "senders",
+    "spend_lines",
+    "tags",
+)
+
+#: Every foreign key, with its definition.
+_ALL_FOREIGN_KEYS = """
+SELECT rel.relname, con.conname, pg_get_constraintdef(con.oid)
+FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
+WHERE con.contype = 'f' AND con.connamespace = CAST(current_schema() AS regnamespace)
+ORDER BY 1, 2
+"""
+
+#: Every ``household_id`` column's default, by table.
+_HOUSEHOLD_DEFAULTS = """
+SELECT table_name, column_default FROM information_schema.columns
+WHERE table_schema = current_schema() AND column_name = 'household_id'
+ORDER BY 1
+"""
+
+
+def _defaults(url: str) -> dict[str, object]:
+    return {str(table): default for table, default in fetch_all(url, _HOUSEHOLD_DEFAULTS)}
+
+
+def test_0082_round_trip_drops_the_single_column_keys_and_the_default_1(
+    admin_database_url: str,
+) -> None:
+    """0082 -> 0063 -> 0082, twice. The 28 keys go and come back exactly as they
+    were; every other key is untouched; the 34 defaults of 1 become the
+    transaction's household and go back to 1."""
+    url = create_database(admin_database_url, "library_contract_roundtrip")
+    config = alembic_config(url)
+    command.upgrade(config, "0063")
+    before = fetch_all(url, _ALL_FOREIGN_KEYS)
+    defaults_before = _defaults(url)
+    assert {table for table, default in defaults_before.items() if default == "1"} == set(
+        _DEFAULT_1_TABLES
+    )
+
+    for _ in range(2):
+        command.upgrade(config, "0082")
+        after = fetch_all(url, _ALL_FOREIGN_KEYS)
+        assert {(table, key) for table, key, _ in before} - {
+            (table, key) for table, key, _ in after
+        } == set(_SUPERSEDED_KEYS)
+        assert set(after) <= set(before)
+        defaults = _defaults(url)
+        assert {t for t, d in defaults.items() if d == "app_household_id()"} == set(
+            _DEFAULT_1_TABLES
+        )
+        assert "1" not in defaults.values()
+        # The tables with no default keep none.
+        assert {t: d for t, d in defaults.items() if t not in _DEFAULT_1_TABLES} == {
+            t: d for t, d in defaults_before.items() if t not in _DEFAULT_1_TABLES
+        }
+
+        command.downgrade(config, "0063")
+        assert fetch_all(url, _ALL_FOREIGN_KEYS) == before
+        assert _defaults(url) == defaults_before
+
+
+def test_0082_refuses_without_a_composite_twin(admin_database_url: str) -> None:
+    """Dropping a single-column key with no composite one beside it would leave
+    the reference checked nowhere: the upgrade refuses and changes nothing."""
+    url = create_database(admin_database_url, "library_contract_guard")
+    config = alembic_config(url)
+    command.upgrade(config, "0063")
+    twin = "fk_document_tags_household_id_tag_id_tags"
+    asyncio.run(_execute(url, [f"ALTER TABLE document_tags DROP CONSTRAINT {twin}"]))
+    before = fetch_all(url, _ALL_FOREIGN_KEYS)
+
+    with pytest.raises(RuntimeError, match=twin):
+        command.upgrade(config, "0082")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0063",)]
+    assert fetch_all(url, _ALL_FOREIGN_KEYS) == before
+    assert _defaults(url)["documents"] == "1"
+
+
+#: The columns an INSERT must fill: ``NOT NULL``, no default, not generated or
+#: an identity, with the SQL type to cast a placeholder to.
+_REQUIRED_COLUMNS = """
+SELECT a.attname, format_type(a.atttypid, a.atttypmod), t.typname, CAST(t.typcategory AS text)
+FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+WHERE a.attrelid = CAST(:table AS regclass) AND a.attnum > 0 AND NOT a.attisdropped
+  AND a.attnotnull AND a.attname <> 'household_id' AND a.attidentity = ''
+  AND a.attgenerated = '' AND NOT a.atthasdef
+ORDER BY a.attnum
+"""
+
+#: A placeholder by type category or name; foreign keys are off (replica).
+_PLACEHOLDERS: dict[str, str] = {
+    "N": "1",  # numeric
+    "S": "'x'",  # string
+    "B": "false",
+    "D": "now()",  # date and time
+    "A": "'{}'",  # array
+    "U": "'{}'",  # user-defined: json and jsonb (the only ones required here)
+    "E": "",  # an enum: its first label, filled in below
+}
+
+
+async def _context_free_inserts(url: str) -> dict[str, str]:
+    """For each 0082 table: what an INSERT naming no household does, with no
+    household set, then with household 2 set: ``refused``/``stamped`` or the error."""
+    outcome: dict[str, str] = {}
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SET session_replication_role = replica"))
+            for table in _DEFAULT_1_TABLES:
+                # CHECK constraints would judge the placeholders; dropped in this
+                # transaction, which is never committed.
+                checks = (
+                    await connection.execute(
+                        text(
+                            "SELECT conname FROM pg_constraint "
+                            "WHERE conrelid = CAST(:table AS regclass) AND contype = 'c'"
+                        ),
+                        {"table": table},
+                    )
+                ).scalars()
+                for check in list(checks):
+                    await connection.execute(
+                        text(f'ALTER TABLE "{table}" DROP CONSTRAINT "{check}"')
+                    )
+                columns = (
+                    await connection.execute(text(_REQUIRED_COLUMNS), {"table": table})
+                ).all()
+                values = []
+                for _, sql_type, type_name, category in columns:
+                    if category == "E":
+                        label = (
+                            await connection.execute(
+                                text(
+                                    "SELECT enumlabel FROM pg_enum WHERE enumtypid = "
+                                    "CAST(:t AS regtype) ORDER BY enumsortorder LIMIT 1"
+                                ),
+                                {"t": type_name},
+                            )
+                        ).scalar_one()
+                        values.append(f"'{label}'")
+                    elif type_name == "vector":
+                        values.append(f"CAST(array_fill(0, ARRAY[1024]) AS {sql_type})")
+                    else:
+                        values.append(f"CAST({_PLACEHOLDERS[category]} AS {sql_type})")
+                names = ", ".join(f'"{column[0]}"' for column in columns)
+                # Identifiers and placeholders from the catalog, not input.
+                insert = (
+                    f'INSERT INTO "{table}" ({names}) VALUES ({", ".join(values)}) '
+                    "RETURNING household_id"
+                    if columns
+                    else f'INSERT INTO "{table}" DEFAULT VALUES RETURNING household_id'
+                )
+                results = []
+                for household in (None, 2):
+                    savepoint = await connection.begin_nested()
+                    try:
+                        if household is not None:
+                            await connection.execute(
+                                text("SELECT set_config('app.household_id', :h, true)"),
+                                {"h": str(household)},
+                            )
+                        stamped = (await connection.execute(text(insert))).scalar_one()
+                        results.append(f"stamped {stamped}")
+                    except IntegrityError as error:
+                        # asyncpg's own error, under SQLAlchemy's adapter: its SQLSTATE
+                        # (23502 is not_null_violation) and column.
+                        cause = error.orig.__cause__ if error.orig is not None else None
+                        state = getattr(cause, "sqlstate", None)
+                        column = getattr(cause, "column_name", None)
+                        results.append(f"refused {state} {column}")
+                    finally:
+                        await savepoint.rollback()
+                outcome[table] = "; ".join(results)
+    finally:
+        await engine.dispose()
+    return outcome
+
+
+def test_0082_a_row_naming_no_household_lands_in_the_transactions_or_is_refused(
+    admin_database_url: str,
+) -> None:
+    """Acceptance 2, on every table that had ``DEFAULT 1``.
+
+    Each INSERT names every required column but ``household_id``. With no
+    household set it fails ``NOT NULL`` on ``household_id`` (at 0063 it went
+    into household 1); with household 2 set it is filed there. Run as the
+    owner with foreign keys and CHECK constraints off, in a transaction that is
+    rolled back, so nothing but the default decides.
+    """
+    url = create_database(admin_database_url, "library_contract_inserts")
+    config = alembic_config(url)
+    command.upgrade(config, "0063")
+    asyncio.run(_execute(url, ["INSERT INTO households (id, name) VALUES (2, 'second')"]))
+    assert set(asyncio.run(_context_free_inserts(url)).values()) == {"stamped 1; stamped 1"}
+
+    command.upgrade(config, "0082")
+    outcome = asyncio.run(_context_free_inserts(url))
+    assert outcome == dict.fromkeys(_DEFAULT_1_TABLES, "refused 23502 household_id; stamped 2")
+
+
+#: At 0063: household 2 with a document, a held email and an export, and the
+#: jobs a worker may have waiting when 0082 runs.
+_JOBS_AT_0063: tuple[str, ...] = (
+    "INSERT INTO households (id, name) VALUES (2, 'second')",
+    "INSERT INTO users (id, username, password_hash, display_name) "
+    "VALUES (951, 'probe-jobs', 'x', '')",
+    "INSERT INTO documents (id, household_id, sha256, mime_type, source) "
+    "VALUES (961, 2, 'probe-jobs-sha', 'application/pdf', 'upload')",
+    "INSERT INTO held_emails (id, household_id, verdict, imap_folder, owner_id) "
+    "VALUES (962, 2, 'llm_hold', 'INBOX', 951)",
+    "INSERT INTO household_exports (id, household_id, requested_by_user_id, expires_at) "
+    "OVERRIDING SYSTEM VALUE VALUES (963, 2, 951, now())",
+    # id, task, args, status: the household is read from the row it acts on.
+    "INSERT INTO procrastinate_jobs (id, queue_name, task_name, args, status) VALUES "
+    "(1, 'default', 'library.jobs.process_document', '{\"document_id\": 961}', 'todo'),"
+    "(2, 'default', 'library.jobs.embed_document', '{\"document_id\": 961}', 'doing'),"
+    "(3, 'default', 'library.jobs.ingest_held_email', "
+    "'{\"held_email_id\": 962, \"resolved_by_id\": null}', 'todo'),"
+    "(4, 'default', 'library.jobs.export_household', '{\"export_id\": 963}', 'todo'),"
+    # Its document is gone: nothing to read the household from.
+    "(5, 'default', 'library.jobs.extract_document', '{\"document_id\": 999999}', 'todo'),"
+    "(6, 'default', 'library.jobs.markdown_document', '{\"document_id\": 999999}', 'doing'),"
+    # Already names one: left as it is, even though it is not the document's.
+    "(7, 'default', 'library.jobs.generate_thumbnail', "
+    "'{\"document_id\": 961, \"household_id\": 1}', 'todo'),"
+    # Finished, or not a household task: left alone.
+    "(8, 'default', 'library.jobs.process_document', '{\"document_id\": 961}', 'succeeded'),"
+    "(9, 'default', 'library.jobs.sweep_stalled_jobs', '{\"timestamp\": 1}', 'todo'),"
+    "(10, 'default', 'library.accounts.tasks.send_account_email', '{\"user_id\": 951}', 'todo')",
+)
+
+_JOBS = "SELECT id, args, CAST(status AS text) FROM procrastinate_jobs ORDER BY id"
+
+
+def test_0082_names_the_household_of_every_waiting_job_or_cancels_it(
+    admin_database_url: str,
+) -> None:
+    """Condition for deploying without draining the queue: after 0082 a waiting
+    household job names its household, taken from its row, or, when its row is
+    gone, is cancelled rather than left to fail. The migration does not stop on
+    either; a running job keeps its status."""
+    url = create_database(admin_database_url, "library_contract_jobs")
+    config = alembic_config(url)
+    command.upgrade(config, "0063")
+    asyncio.run(_execute(url, list(_JOBS_AT_0063)))
+    before = {job_id: (args, status) for job_id, args, status in fetch_all(url, _JOBS)}
+
+    command.upgrade(config, "0082")
+
+    after = {job_id: (args, status) for job_id, args, status in fetch_all(url, _JOBS)}
+    assert after[1] == ({"document_id": 961, "household_id": 2}, "todo")
+    assert after[2] == ({"document_id": 961, "household_id": 2}, "doing")
+    assert after[3] == (
+        {"held_email_id": 962, "resolved_by_id": None, "household_id": 2},
+        "todo",
+    )
+    assert after[4] == ({"export_id": 963, "household_id": 2}, "todo")
+    assert after[5] == ({"document_id": 999999}, "cancelled")
+    assert after[6] == ({"document_id": 999999}, "doing")
+    for unchanged in (7, 8, 9, 10):
+        assert after[unchanged] == before[unchanged]
+    # Procrastinate records the cancellation as it does its own.
+    assert fetch_all(
+        url,
+        "SELECT CAST(type AS text) FROM procrastinate_events WHERE job_id = 5 ORDER BY id",
+    )[-1] == ("cancelled",)
+
+
+def test_0082_downgrade_is_one_way_once_two_households_hold_the_same_names(
+    admin_database_url: str,
+) -> None:
+    """The way back to before the instance-wide uniques closes once a second
+    household holds data with the same names as the first: going back past 0052
+    fails on ``uq_senders_name``, and, because the chain is one transaction,
+    nothing of it is applied, 0082's own downgrade included. Back to 0063 alone
+    still works."""
+    url = create_database(admin_database_url, "library_contract_one_way")
+    config = alembic_config(url)
+    command.upgrade(config, "0082")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'second')",
+                "INSERT INTO senders (household_id, name) VALUES (1, 'Example Utility')",
+                "INSERT INTO senders (household_id, name) VALUES (2, 'Example Utility')",
+            ],
+        )
+    )
+    keys = fetch_all(url, _ALL_FOREIGN_KEYS)
+    defaults = _defaults(url)
+
+    with pytest.raises(IntegrityError, match="uq_senders_name"):
+        command.downgrade(config, "0049")
+
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0082",)]
+    assert fetch_all(url, _ALL_FOREIGN_KEYS) == keys
+    assert _defaults(url) == defaults
+    assert fetch_all(url, "SELECT household_id, name FROM senders ORDER BY household_id") == [
+        (1, "Example Utility"),
+        (2, "Example Utility"),
+    ]
+
+    command.downgrade(config, "0063")
+    assert _defaults(url)["senders"] == "1"
+
+
+def test_at_head_no_instance_wide_unique_is_left_and_signup_may_start(
+    admin_database_url: str,
+) -> None:
+    """Acceptances 1 and 3 together: none of the 11 instance-wide uniques is in
+    the catalog at head, as a constraint or an index, so the signup startup
+    check finds nothing to refuse for; at 0049, before 0050, it finds all 11."""
+    from library.accounts.signup import GLOBAL_UNIQUES, catalog_refusals
+
+    async def refusals(url: str) -> list[str]:
+        engine = create_async_engine(url)
+        try:
+            async with engine.connect() as connection:
+                from sqlalchemy.ext.asyncio import AsyncSession
+
+                async with AsyncSession(bind=connection) as session:
+                    return await catalog_refusals(session)
+        finally:
+            await engine.dispose()
+
+    assert len(GLOBAL_UNIQUES) == 11
+    url = create_database(admin_database_url, "library_contract_uniques")
+    config = alembic_config(url)
+    command.upgrade(config, "0049")
+    assert len(asyncio.run(refusals(url))) == 11
+    command.upgrade(config, "head")
+    names = list(GLOBAL_UNIQUES)
+    assert (
+        fetch_all(
+            url,
+            "SELECT conname FROM pg_constraint WHERE conname = ANY(:n) "
+            "UNION SELECT relname FROM pg_class WHERE relname = ANY(:n)",
+            n=names,
+        )
+        == []
+    )
+    assert asyncio.run(refusals(url)) == []

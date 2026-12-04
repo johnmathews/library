@@ -33,7 +33,7 @@ from library.notifications import dispatch_loaded_document_notification
 from library.pdf_unlock import PdfLockedError, unlock_pdf
 from library.schemas import NotificationEvent
 from library.storage import derived_dir, store
-from library.tenancy import household_id_default, household_of
+from library.tenancy import household_of, require_household
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +287,7 @@ async def ingest_file(
     # another document, and saying otherwise would tell this household what
     # another holds. Explicit rather than left to row-level security: the
     # email poll runs on the system role, which sees every household.
-    household_id = household_id_default()
+    household_id = require_household()
 
     # Unlock a password-protected PDF before hashing/storing so the decrypted
     # file becomes the source of truth (dedup, OCR, thumbnails, viewer, and

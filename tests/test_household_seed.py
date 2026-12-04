@@ -305,8 +305,8 @@ async def test_a_founder_who_is_not_a_member_gets_no_recipient(
 async def test_the_founder_recipient_names_its_household_with_none_set(
     session: AsyncSession, bare_household: int
 ) -> None:
-    """With no household set and ``STRICT`` on, a row that did not name its
-    household would raise: the recipient lands in the household seeded."""
+    """With no household set, a row that did not name its household would be
+    refused: the recipient lands in the household seeded."""
     founder = await _founder(session, bare_household, display_name="")
 
     result = await seed_household(session, bare_household, founder_user_id=founder)

@@ -535,8 +535,8 @@ def _enrich_document(database_url: str, document_id: int) -> None:
                 )
                 await connection.execute(
                     text(
-                        "INSERT INTO ingestion_events (document_id, event, detail) "
-                        "VALUES (:id, 'failed', jsonb_build_object("
+                        "INSERT INTO ingestion_events (household_id, document_id, event, detail) "
+                        "VALUES (1, :id, 'failed', jsonb_build_object("
                         "'error', 'ocr exploded', 'status', 'ocr'))"
                     ),
                     {"id": document_id},

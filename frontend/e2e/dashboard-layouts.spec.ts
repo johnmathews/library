@@ -58,9 +58,12 @@ const results = (page: Page) => page.getByTestId('dashboard-results')
 async function settledLayout(page: Page): Promise<string> {
   const layout = await results(page).getAttribute('data-layout')
   if (layout !== 'table') return layout ?? ''
+  // The timeout lets the catch fire: without one, evaluate waits for a
+  // doc-table that the switch to the list has unmounted, until the poll
+  // itself times out.
   const overflow = await page
     .getByTestId('doc-table')
-    .evaluate((el) => el.scrollWidth - el.clientWidth)
+    .evaluate((el) => el.scrollWidth - el.clientWidth, undefined, { timeout: 1000 })
     .catch(() => -1) // switched to the list between the two reads
   return overflow === 0 ? 'table' : `table overflowing by ${overflow}px`
 }

@@ -32,8 +32,8 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 from procrastinate.testing import InMemoryConnector
-from sqlalchemy import select, text
-from sqlalchemy.exc import StatementError
+from sqlalchemy import event, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -41,12 +41,14 @@ from library import telemetry, tenancy
 from library.auth import service
 from library.auth.deps import HOUSEHOLD_HEADER, csrf_protect, current_household, current_user
 from library.config import get_settings
-from library.db import dispose_engine, get_session, get_sessionmaker
+from library.db import dispose_engine, get_session, get_sessionmaker, get_system_engine
+from library.households.seed import seed_household
 from library.jobs import job_app
 from library.models import (
     Document,
     DocumentSource,
     DocumentStatus,
+    Household,
     Tag,
     User,
 )
@@ -539,41 +541,184 @@ async def test_rows_written_in_a_household_session_land_in_that_household(
     assert tenancy.current_household.get() is None
 
 
-async def test_without_a_household_rows_fall_back_to_household_one(
-    household_sessions: None, api_database_url: str, monkeypatch: pytest.MonkeyPatch
+async def test_without_a_household_a_row_is_refused_not_filed_in_household_one(
+    household_sessions: None, api_database_url: str
 ) -> None:
-    # The fallback is what STRICT, on for the rest of the suite, turns off.
-    monkeypatch.setattr(tenancy, "STRICT", False)
-    marker = f"tenancy-fallback-{uuid.uuid4().hex[:8]}"
-    async with get_sessionmaker()() as session:
-        session.add(Tag(slug=marker, name=marker))
+    """The ``household_id`` default is the transaction's household (migration
+    0082): with none set it is ``NULL``, and the row is refused. Before, it
+    went into household 1."""
+    marker = f"tenancy-none-{uuid.uuid4().hex[:8]}"
+    token = tenancy.current_household.set(None)
+    try:
+        async with get_sessionmaker()() as session:
+            session.add(Tag(slug=marker, name=marker))
+            with pytest.raises(IntegrityError, match='null value in column "household_id"'):
+                await session.flush()
+    finally:
+        tenancy.current_household.reset(token)
+    assert (
+        await _fetch_all(api_database_url, "SELECT 1 FROM tags WHERE slug = :slug", slug=marker)
+        == []
+    )
+
+
+async def test_a_row_naming_no_household_lands_in_the_sessions(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """Household 2, so a default of 1 would show. A link row the ORM writes with
+    its two references only (``Document.tags``) lands there too."""
+    marker = f"tenancy-session-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(second_household) as session:
+        tag = Tag(slug=marker, name=marker)
+        document = _document(marker)
+        document.tags.append(tag)
+        session.add(document)
+        await session.flush()
+        # Read back in the same INSERT, so it is there without another query.
+        assert (tag.household_id, document.household_id) == (second_household, second_household)
+        await session.commit()
+    assert await _fetch_all(
+        api_database_url,
+        "SELECT household_id FROM document_tags WHERE tag_id = "
+        "(SELECT id FROM tags WHERE slug = :slug)",
+        slug=marker,
+    ) == [(second_household,)]
+
+
+async def test_a_system_session_writes_in_the_household_of_transaction_in_household(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """A system session has no household of its own. Inside
+    :func:`tenancy.transaction_in_household` the rows it writes without one take
+    that household, and after the block a row is refused again."""
+    marker = f"tenancy-system-{uuid.uuid4().hex[:8]}"
+    async with tenancy.system_session() as session:
+        async with tenancy.transaction_in_household(session, second_household):
+            session.add(Tag(slug=marker, name=marker))
+        session.add(Tag(slug=f"{marker}-after", name=marker))
+        with pytest.raises(IntegrityError, match='null value in column "household_id"'):
+            await session.flush()
+        await session.rollback()
+    async with tenancy.system_session() as session:
+        async with tenancy.transaction_in_household(session, second_household):
+            session.add(Tag(slug=marker, name=marker))
         await session.commit()
     assert await _fetch_all(
         api_database_url, "SELECT household_id FROM tags WHERE slug = :slug", slug=marker
-    ) == [(1,)]
+    ) == [(second_household,)]
 
 
-async def test_the_strict_switch_refuses_a_row_without_a_household(
-    household_sessions: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("created_households")
+async def test_a_savepoint_inside_transaction_in_household_keeps_the_blocks_household(
+    household_sessions: None, api_database_url: str
 ) -> None:
-    monkeypatch.setattr(tenancy, "STRICT", True)
-    marker = f"tenancy-strict-{uuid.uuid4().hex[:8]}"
-    async with get_sessionmaker()() as session:
-        session.add(Tag(slug=marker, name=marker))
-        with pytest.raises(StatementError) as raised:
-            await session.flush()
-    assert isinstance(raised.value.orig, tenancy.NoHouseholdError)
-    assert "no household" in str(raised.value.orig)
-
-
-async def test_the_strict_switch_lets_a_household_session_write(
-    household_sessions: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(tenancy, "STRICT", True)
-    marker = f"tenancy-strict-ok-{uuid.uuid4().hex[:8]}"
+    """A session bound to household 1 seeds a new household inside a savepoint
+    inside the block. ``after_begin`` fires for the savepoint too; it must hand
+    Postgres the block's household, not the session's, or row-level security
+    refuses the seed and a row naming no household lands in household 1."""
+    marker = f"tenancy-block-savepoint-{uuid.uuid4().hex[:8]}"
     async with tenancy.household_session(1) as session:
-        session.add(Tag(slug=marker, name=marker))
+        household = Household(name=marker)
+        session.add(household)
+        await session.flush()
+        household_id = household.id
+        async with tenancy.transaction_in_household(session, household_id):
+            async with session.begin_nested():
+                await seed_household(session, household_id)
+                session.add(Tag(slug=marker, name=marker))
+                await session.flush()
+            assert (await session.execute(_SETTING)).scalar_one() == str(household_id)
+        assert (await session.execute(_SETTING)).scalar_one() == "1"
         await session.commit()
+    assert await _fetch_all(
+        api_database_url, "SELECT household_id FROM tags WHERE slug = :slug", slug=marker
+    ) == [(household_id,)]
+    kinds = await _fetch_all(
+        api_database_url, "SELECT count(*) FROM kinds WHERE household_id = :h", h=household_id
+    )
+    assert kinds[0][0] > 0
+
+
+async def test_a_session_without_a_household_follows_the_context_within_a_transaction(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """The email poll's shape: a system session opened with no household, its
+    rows written inside ``household_context``. Each flush hands Postgres the
+    household the context names then, so the database default files each row
+    there, as the Python-side default did before migration 0082."""
+    marker = f"tenancy-follow-{uuid.uuid4().hex[:8]}"
+    async with tenancy.system_session() as session:
+        await session.execute(text("SELECT 1"))  # the transaction begins with no household
+        with tenancy.household_context(second_household):
+            session.add(Tag(slug=f"{marker}-2", name=marker))
+            await session.flush()
+        with tenancy.household_context(1):
+            session.add(Tag(slug=f"{marker}-1", name=marker))
+            await session.flush()
+        await session.commit()
+    assert await _fetch_all(
+        api_database_url,
+        "SELECT slug, household_id FROM tags WHERE name = :name ORDER BY slug",
+        name=marker,
+    ) == [(f"{marker}-1", 1), (f"{marker}-2", second_household)]
+
+
+async def test_a_household_setting_a_savepoint_rolled_back_is_set_again(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """Rolling a savepoint back undoes the setting made inside it, so the next
+    flush must make it again rather than trust what it made before."""
+    marker = f"tenancy-savepoint-{uuid.uuid4().hex[:8]}"
+    async with tenancy.system_session() as session:
+        await session.execute(text("SELECT 1"))
+        with tenancy.household_context(second_household):
+            savepoint = await session.begin_nested()
+            session.add(Tag(slug=f"{marker}-gone", name=marker))
+            await session.flush()
+            await savepoint.rollback()
+            session.add(Tag(slug=f"{marker}-kept", name=marker))
+            await session.flush()
+        await session.commit()
+    assert await _fetch_all(
+        api_database_url, "SELECT slug, household_id FROM tags WHERE name = :name", name=marker
+    ) == [(f"{marker}-kept", second_household)]
+
+
+async def test_a_household_is_handed_once_per_change_not_once_per_flush(
+    household_sessions: None, api_database_url: str, second_household: int
+) -> None:
+    """Every flush runs inside a subtransaction of SQLAlchemy's, which is no
+    savepoint, so its end leaves the setting alone: two flushes in one
+    household send it once, and a change of household sends it again."""
+    marker = f"tenancy-once-{uuid.uuid4().hex[:8]}"
+    statements: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if "set_config('app.household_id'" in statement:
+            statements.append(statement)
+
+    engine = get_system_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        async with tenancy.system_session() as session:
+            await session.execute(text("SELECT 1"))
+            with tenancy.household_context(second_household):
+                for n in range(2):
+                    session.add(Tag(slug=f"{marker}-2-{n}", name=marker))
+                    await session.flush()
+            with tenancy.household_context(1):
+                session.add(Tag(slug=f"{marker}-1", name=marker))
+                await session.flush()
+            await session.commit()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(statements) == 2
+    assert await _fetch_all(
+        api_database_url,
+        "SELECT household_id, count(*) FROM tags WHERE name = :name "
+        "GROUP BY household_id ORDER BY household_id",
+        name=marker,
+    ) == [(1, 1), (second_household, 2)]
 
 
 # -------------------------------------------------- sessions and the context

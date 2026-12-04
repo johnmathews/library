@@ -625,8 +625,8 @@ def _seed_skip_trace(
                 result = await conn.execute(
                     text(
                         "INSERT INTO email_selection_traces "
-                        "(message_id, subject, from_address, decisions) "
-                        "VALUES (:m, :s, :f, CAST(:d AS jsonb)) RETURNING id"
+                        "(household_id, message_id, subject, from_address, decisions) "
+                        "VALUES (1, :m, :s, :f, CAST(:d AS jsonb)) RETURNING id"
                     ),
                     {
                         "m": message_id,

@@ -300,15 +300,10 @@ async def test_deleting_a_lookup_nulls_only_that_column(
     """``ON DELETE SET NULL (col)``, not plain ``SET NULL``.
 
     A plain ``SET NULL`` on the composite key would null ``household_id`` too,
-    which is ``NOT NULL``, so the delete would fail. The old single-column key
-    also sets the column null and fires first, which hides that, so it is
-    dropped here to test the composite key alone, as the contract step will
-    leave it. The document is in household 2, so a household reset to the
-    default 1 would show.
+    which is ``NOT NULL``, so the delete would fail. The composite key is the
+    only one (migration 0082 dropped the single-column key). The document is in
+    household 2, so a household reset to 1 would show.
     """
-    await conn.execute(
-        text(f"ALTER TABLE documents DROP CONSTRAINT fk_documents_{column}_{parent}")
-    )
     other = await _household(conn)
     document_id = await _document(conn, other, "lookup-delete")
     ids = {
@@ -494,15 +489,34 @@ def _foreign_keys(url: str) -> list[tuple[Any, ...]]:
     return fetch_all(url, _FOREIGN_KEYS)
 
 
-def test_every_reference_between_household_tables_has_a_composite_key(tenancy_url: str) -> None:
-    """Read from the catalog both ways, not from a list: each single-column key
-    from one household table to another has a composite twin with the same
-    ``ON DELETE``, where ``SET NULL`` clears only the column, and nothing else
-    has a composite household key."""
+#: Each composite key's ``ON DELETE``: ``c`` CASCADE, ``r`` RESTRICT, ``n`` SET
+#: NULL (of the column alone). What the single-column key it replaced had.
+_SET_NULL_KEYS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("documents", "sender_id", "senders"),
+        ("documents", "recipient_id", "recipients"),
+        ("documents", "kind_id", "kinds"),
+    }
+)
+_RESTRICT_KEYS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("document_labels", "facet_id", "facets"),
+        ("facet_values", "facet_id", "facets"),
+        ("facet_values", "parent_id", "facet_values"),
+        ("line_labels", "facet_id", "facets"),
+    }
+)
+
+
+def test_every_reference_between_household_tables_is_a_composite_key(tenancy_url: str) -> None:
+    """Read from the catalog: every reference from one household table to
+    another is a composite key on ``(household_id, <column>)``, with the
+    ``ON DELETE`` its single-column key had, where ``SET NULL`` clears only the
+    column; no single-column key between household tables is left (0082)."""
     rows = _foreign_keys(tenancy_url)
     single = {
-        (str(table), str(cols[0]), str(referred)): (str(action), str(definition))
-        for _, table, referred, action, definition, cols, _ in rows
+        (str(table), str(cols[0]), str(referred))
+        for _, table, referred, _, _, cols, _ in rows
         if len(cols) == 1 and {table, referred} <= TENANT_TABLES and cols[0] != "household_id"
     }
     composite = {
@@ -513,13 +527,13 @@ def test_every_reference_between_household_tables_has_a_composite_key(tenancy_ur
         and list(refcols) == ["household_id", "id"]
     }
 
-    assert set(single) == set(COMPOSITE_KEYS)
+    assert single == set()
     assert set(composite) == set(COMPOSITE_KEYS)
-    for key, (action, _) in single.items():
-        name, composite_action, definition = composite[key]
+    for key, (name, action, definition) in composite.items():
         table, column, referred = key
         assert name == _fk_name(table, column, referred)
-        assert composite_action == action, key
+        expected = "n" if key in _SET_NULL_KEYS else "r" if key in _RESTRICT_KEYS else "c"
+        assert action == expected, key
         if action == "n":
             assert definition.endswith(f"ON DELETE SET NULL ({column})"), definition
 
@@ -536,9 +550,7 @@ def test_the_model_declares_the_same_composite_keys_and_uniques(tenancy_url: str
     """No autogenerate check compares the model with the database, so this one
     does, for what migration 0047 adds.
 
-    The database still has the old single-column keys between household
-    tables; the model does not declare them, because declaring both makes the
-    relationships ambiguous. The contract step drops them from the database.
+    Neither has a single-column key between household tables (0082).
     """
     model_keys: dict[str, tuple[Any, ...]] = {}
     model_uniques: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -749,8 +761,8 @@ async def test_tag_links_write_only_the_link_columns(
     orm_session: tuple[AsyncSession, list[str]],
 ) -> None:
     """Removing a tag deletes by the link's key alone, and adding one inserts
-    the two references plus ``household_id`` from the column's Python-side
-    default: the current household, here none, so household 1. The
+    the two references alone: ``household_id`` comes from the column's
+    database default, the transaction's household (here the test's, 1). The
     relationship itself never writes ``household_id``."""
     session, statements = orm_session
     old, new = Tag(slug="orm-old", name="old"), Tag(slug="orm-new", name="new")
@@ -771,7 +783,7 @@ async def test_tag_links_write_only_the_link_columns(
     delete = _only(statements, "DELETE FROM DOCUMENT_TAGS")
     assert re.findall(r"document_tags\.(\w+) =", delete) == ["document_id", "tag_id"]
     insert = _only(statements, "INSERT INTO DOCUMENT_TAGS")
-    assert _insert_columns(insert) == ["household_id", "document_id", "tag_id"]
+    assert _insert_columns(insert) == ["document_id", "tag_id"]
     links = (
         await session.execute(
             text("SELECT household_id, tag_id FROM document_tags WHERE document_id = :d"),
@@ -784,8 +796,8 @@ async def test_tag_links_write_only_the_link_columns(
 async def test_a_child_appended_to_a_document_takes_only_its_reference(
     orm_session: tuple[AsyncSession, list[str]],
 ) -> None:
-    """The relationship writes ``document_id``; ``household_id`` is written
-    once, by the column's Python-side default (``library.tenancy``)."""
+    """The relationship writes ``document_id``; ``household_id`` is left to the
+    column's database default and read back in the same ``INSERT``."""
     session, statements = orm_session
     document = Document(
         sha256="orm-events", mime_type="application/pdf", source=DocumentSource.UPLOAD
@@ -800,7 +812,8 @@ async def test_a_child_appended_to_a_document_takes_only_its_reference(
 
     insert = _only(statements, "INSERT INTO INGESTION_EVENTS")
     columns = _insert_columns(insert)
-    assert "document_id" in columns and columns.count("household_id") == 1
+    assert "document_id" in columns and "household_id" not in columns
+    assert "RETURNING" in insert and "household_id" in insert.split("RETURNING")[1]
 
 
 # --- The migration on a database with data -----------------------------------

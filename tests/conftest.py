@@ -231,22 +231,16 @@ TEST_HOUSEHOLD_ID: int = 1
 
 
 @pytest.fixture(autouse=True)
-def _strict_tenancy_in_household_1(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
-    """Every test runs with ``tenancy.STRICT`` on, and test-side code in household 1.
-
-    ``STRICT`` turns a row written with no ``household_id`` and no household
-    set into ``NoHouseholdError`` instead of a silent fallback to household 1.
-    On for the whole suite, so any path that forgets its household fails in
-    whichever test reaches it.
+def _test_side_code_in_household_1(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Test-side code works in household 1; the app under test in none.
 
     Test-side code (seed helpers, a test's own sessions, a production
     function a test calls directly) works in household 1 through the
     ``current_household`` context variable, as the suite's fixtures and seed
     data do. The app under test does not inherit it: ``build_test_app`` starts
-    every request with no household, as a deployment does, so ``STRICT`` judges
-    the request path on its own.
+    every request with no household, as a deployment does, so a request path
+    that sets none writes rows the ``household_id`` default (migration 0082)
+    refuses.
 
     A test of an entry point that must set its own household (the CLI, the
     consume folder, the email poll, a job) is marked
@@ -256,7 +250,6 @@ def _strict_tenancy_in_household_1(
     """
     from library import tenancy
 
-    monkeypatch.setattr(tenancy, "STRICT", True)
     household = None if request.node.get_closest_marker("no_test_household") else TEST_HOUSEHOLD_ID
     token = tenancy.current_household.set(household)
     try:
@@ -414,8 +407,8 @@ def system_database_url(api_database_url: str) -> str:
 #: every test that resolves a kind slug or a recipient, and they are not test
 #: state — they are part of a migrated schema.
 #:
-#: ``households`` holds household 1, which every tenant row's ``DEFAULT 1``
-#: points at. It must never be truncated: with ``CASCADE`` that would empty
+#: ``households`` holds household 1, which the migrations' seed rows are in.
+#: It must never be truncated: with ``CASCADE`` that would empty
 #: every table referencing it, the seeded kinds included.
 _SEEDED_TABLES: frozenset[str] = frozenset(
     {"kinds", "recipients", "fx_rates", "alembic_version", "households"}
@@ -493,7 +486,7 @@ class _NoInheritedHousehold:
 
     TestClient and ``httpx.ASGITransport`` run the app in a copy of the
     calling test's context, so without this the test's household (see
-    ``_strict_tenancy_in_household_1``) would reach every request and stand in
+    ``_test_side_code_in_household_1``) would reach every request and stand in
     for a route that sets none. A deployment's request starts with none.
     """
 

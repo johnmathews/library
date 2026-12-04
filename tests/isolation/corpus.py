@@ -35,8 +35,9 @@ not hold A's value in the same database, and the field was listed in
 Every such unique is gone (migrations 0050, 0051 and 0052), so the list is
 empty and every B value is A's exact value.
 
-Seeded once per session, as the owner, with ``tenancy.STRICT`` on and no
-``DEFAULT`` on any ``household_id`` column, so every row names its household.
+Seeded once per session, as the owner, with no household set: the
+``household_id`` default (migration 0082) refuses a row that does not name its
+household.
 """
 
 import hashlib
@@ -246,35 +247,6 @@ class TwinCorpus:
     actor_m_oauth: Actor
     #: A document id no row has, for "unknown id" comparisons.
     unknown_document_id: int
-
-
-async def drop_household_defaults(owner_url: str) -> list[str]:
-    """Drop the ``DEFAULT`` of every ``household_id`` column; the tables changed.
-
-    A row written without a household then fails ``NOT NULL`` instead of
-    landing in household 1, the decoy.
-    """
-    engine = create_async_engine(owner_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as connection:
-            tables = [
-                row[0]
-                for row in await connection.execute(
-                    text(
-                        "SELECT table_name FROM information_schema.columns "
-                        "WHERE table_schema = 'public' AND column_name = 'household_id' "
-                        "AND column_default IS NOT NULL ORDER BY table_name"
-                    )
-                )
-            ]
-            for table in tables:
-                # Identifiers from the catalog, not input: DDL takes no bind parameters.
-                await connection.execute(
-                    text(f'ALTER TABLE "{table}" ALTER COLUMN household_id DROP DEFAULT')
-                )
-        return tables
-    finally:
-        await engine.dispose()
 
 
 async def _actor(

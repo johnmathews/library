@@ -165,16 +165,18 @@ def _seed_document_with_chunk(
         with engine.begin() as connection:
             document_id = connection.execute(
                 text(
-                    "INSERT INTO documents (sha256, mime_type, status, source, ocr_text, title)"
-                    " VALUES (:sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
+                    "INSERT INTO documents (household_id,"
+                    " sha256, mime_type, status, source, ocr_text, title)"
+                    " VALUES (1, :sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
                     " RETURNING id"
                 ),
                 {"sha": sha, "ocr": ocr_text, "title": "Employment contract"},
             ).scalar_one()
             connection.execute(
                 text(
-                    "INSERT INTO document_chunks (document_id, chunk_index, text, embedding)"
-                    " VALUES (:doc, 1, :txt, CAST(:emb AS vector))"
+                    "INSERT INTO document_chunks (household_id,"
+                    " document_id, chunk_index, text, embedding)"
+                    " VALUES (1, :doc, 1, :txt, CAST(:emb AS vector))"
                 ),
                 {"doc": document_id, "txt": chunk_text, "emb": vector_literal},
             )
@@ -686,8 +688,9 @@ def test_ask_structured_answers_provider_question(
             doc_id = connection.execute(
                 text(
                     "INSERT INTO documents"
-                    " (sha256, mime_type, status, source, sender_id, kind_id, document_date)"
-                    " VALUES (:sha, 'application/pdf', 'indexed', 'upload', :sid, :kid, :d)"
+                    " (household_id,"
+                    " sha256, mime_type, status, source, sender_id, kind_id, document_date)"
+                    " VALUES (1, :sha, 'application/pdf', 'indexed', 'upload', :sid, :kid, :d)"
                     " RETURNING id"
                 ),
                 {
@@ -765,8 +768,9 @@ def test_ask_semantic_citation_carries_page_number(
             )
             document_id = connection.execute(
                 sa_text(
-                    "INSERT INTO documents (sha256, mime_type, status, source, ocr_text, title)"
-                    " VALUES (:sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
+                    "INSERT INTO documents (household_id,"
+                    " sha256, mime_type, status, source, ocr_text, title)"
+                    " VALUES (1, :sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
                     " RETURNING id"
                 ),
                 {"sha": sha, "ocr": "travel allowance clause", "title": "Contract 2025"},
@@ -774,8 +778,8 @@ def test_ask_semantic_citation_carries_page_number(
             connection.execute(
                 sa_text(
                     "INSERT INTO document_chunks"
-                    " (document_id, chunk_index, page_number, text, embedding)"
-                    " VALUES (:doc, 1, :page, :txt, CAST(:emb AS vector))"
+                    " (household_id, document_id, chunk_index, page_number, text, embedding)"
+                    " VALUES (1, :doc, 1, :page, :txt, CAST(:emb AS vector))"
                 ),
                 {
                     "doc": document_id,
@@ -1239,8 +1243,8 @@ def test_thread_get_foreign_user_is_404(
             ).scalar_one()
             foreign_thread_id: int = conn.execute(
                 text(
-                    "INSERT INTO ask_threads (user_id, title)"
-                    " VALUES (:uid, 'foreign thread') RETURNING id"
+                    "INSERT INTO ask_threads (household_id, user_id, title)"
+                    " VALUES (1, :uid, 'foreign thread') RETURNING id"
                 ),
                 {"uid": foreign_user_id},
             ).scalar_one()
@@ -1634,8 +1638,9 @@ def test_ask_cites_nothing_when_the_loop_produces_no_answer(
             doc_ids = [
                 connection.execute(
                     text(
-                        "INSERT INTO documents (sha256, mime_type, status, source, ocr_text, title)"
-                        " VALUES (:sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
+                        "INSERT INTO documents (household_id,"
+                        " sha256, mime_type, status, source, ocr_text, title)"
+                        " VALUES (1, :sha, 'application/pdf', 'indexed', 'upload', :ocr, :title)"
                         " RETURNING id"
                     ),
                     {
@@ -1871,9 +1876,10 @@ def test_ask_refuses_an_allocated_documents_amount_edit_without_a_500(
             document_id = connection.execute(
                 text(
                     "INSERT INTO documents"
-                    " (sha256, mime_type, status, source, title, amount_total, currency,"
+                    " (household_id,"
+                    " sha256, mime_type, status, source, title, amount_total, currency,"
                     "  document_date)"
-                    " VALUES (:sha, 'application/pdf', 'indexed', 'upload', 'Allocated',"
+                    " VALUES (1, :sha, 'application/pdf', 'indexed', 'upload', 'Allocated',"
                     "  CAST('100.00' AS numeric), 'EUR', :d) RETURNING id"
                 ),
                 {"sha": hashlib.sha256(b"ask-allocated").hexdigest(), "d": date(2025, 1, 1)},
@@ -1881,8 +1887,8 @@ def test_ask_refuses_an_allocated_documents_amount_edit_without_a_500(
             for amount in ("60.00", "40.00"):
                 connection.execute(
                     text(
-                        "INSERT INTO spend_lines (document_id, amount, origin)"
-                        " VALUES (:doc, CAST(:amount AS numeric), 'manual')"
+                        "INSERT INTO spend_lines (household_id, document_id, amount, origin)"
+                        " VALUES (1, :doc, CAST(:amount AS numeric), 'manual')"
                     ),
                     {"doc": document_id, "amount": amount},
                 )

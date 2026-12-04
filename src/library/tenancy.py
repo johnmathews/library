@@ -23,11 +23,11 @@ from ``async`` code: FastAPI runs a sync dependency in a worker thread with a
 copy of the context, and whatever that copy is given is lost when the
 dependency returns (``tests/test_tenancy_context.py``).
 
-Every ``household_id`` column takes :func:`household_id_default` as its
-Python-side default, the Core link tables included, because the ORM writes a
-link row with its two references and nothing else. With no household set it
-falls back to household 1, as the database default does. Every path that
-writes rows sets one; :data:`STRICT` turns the fallback into an error.
+Every ``household_id`` column defaults, in the database, to the household the
+transaction works in (``app_household_id()``, migration 0082), the Core link
+tables included, because the ORM writes a link row with its two references and
+nothing else. With no household set the default is ``NULL`` and the row is
+refused: nothing is filed into household 1 for want of a household.
 """
 
 import logging
@@ -37,25 +37,19 @@ from contextvars import ContextVar
 
 from sqlalchemy import Connection, event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import Session, SessionTransaction, class_mapper
+from sqlalchemy.orm import (
+    ORMExecuteState,
+    Session,
+    SessionTransaction,
+    SessionTransactionOrigin,
+    class_mapper,
+)
 from sqlalchemy.sql.base import ExecutableOption
 
 from library.db import get_sessionmaker, get_system_engine, get_system_sessionmaker
 
 #: The household the current request or job works in; ``None`` when there is none.
 current_household: ContextVar[int | None] = ContextVar("current_household", default=None)
-
-#: When true, writing a row with no ``household_id`` and no household set
-#: raises :class:`NoHouseholdError` instead of using household 1. Every path
-#: that writes rows sets a household (requests, jobs, the CLI, MCP tool calls,
-#: the consume folder, the email poll); it stays off by default, and the tests
-#: of each of those paths turn it on to prove it. Read on every insert, so a
-#: test can switch it with ``monkeypatch.setattr``.
-STRICT: bool = False
-
-#: The household rows land in when none is set and :data:`STRICT` is off: the
-#: one every existing row belongs to, as the column's database default says.
-FALLBACK_HOUSEHOLD_ID: int = 1
 
 #: The Postgres setting the household travels in. ``CAST``, not ``::text``:
 #: ``text()`` leaves a ``:param::type`` unbound.
@@ -81,11 +75,45 @@ class HouseholdErasingError(RuntimeError):
         self.household_id = household_id
 
 
+#: ``session.info`` key: the household of the :func:`transaction_in_household`
+#: block the session is in, if any. It outranks the session's own household,
+#: so a savepoint begun inside the block (``after_begin`` fires for it too)
+#: hands Postgres the block's household, not the session's.
+_IN_BLOCK = "tenancy.transaction_household"
+
+
 def _session_household(session: Session) -> int | None:
-    if session.info.get("system"):
-        return None
+    """The household ``session`` hands Postgres now.
+
+    The :func:`transaction_in_household` block's, else the session's own, else
+    the context's. A system session has no household of its own (row-level
+    security does not bind it), so it takes the context's: inside
+    :func:`household_context`, the rows it writes without a ``household_id``
+    take that household through the column's database default.
+    """
+    block: int | None = session.info.get(_IN_BLOCK)
+    if block is not None:
+        return block
     household_id: int | None = session.info.get("household_id")
     return household_id if household_id is not None else current_household.get()
+
+
+#: ``session.info`` key: the household setting this session last gave the open
+#: transaction (``""`` for none). Dropped when the transaction or a savepoint
+#: ends, because rolling either back undoes the setting. Kept when one of the
+#: subtransactions SQLAlchemy opens inside every flush ends: those are no
+#: savepoint, and leave the setting as it was.
+_SET_IN_TRANSACTION = "tenancy.household_setting"
+
+
+def _hand_household(session: Session, connection: Connection) -> None:
+    """Give the open transaction the session's household, unless it has it already."""
+    household_id = _session_household(session)
+    wanted = "" if household_id is None else str(household_id)
+    if session.info.get(_SET_IN_TRANSACTION) == wanted:
+        return
+    connection.execute(_SET_HOUSEHOLD, {"h": wanted})
+    session.info[_SET_IN_TRANSACTION] = wanted
 
 
 @event.listens_for(Session, "after_begin")
@@ -93,9 +121,37 @@ def _set_household_for_transaction(
     session: Session, transaction: SessionTransaction, connection: Connection
 ) -> None:
     """Hand the session's household to Postgres for the transaction just begun."""
-    household_id = _session_household(session)
-    if household_id is not None:
-        connection.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
+    session.info.pop(_SET_IN_TRANSACTION, None)
+    if _session_household(session) is not None:
+        _hand_household(session, connection)
+
+
+@event.listens_for(Session, "before_flush")
+def _set_household_before_flush(session: Session, *_: object) -> None:
+    """Follow the context in a session with no household of its own.
+
+    The household the rows of this flush take, through the database default,
+    is the one the context names now, as when the session began only if the
+    context has not changed since: a system session inside
+    :func:`household_context`, say. A session with its own household
+    (``session.info["household_id"]``) keeps it.
+    """
+    if session.info.get("household_id") is None and session.in_transaction():
+        _hand_household(session, session.connection())
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _set_household_before_insert(state: ORMExecuteState) -> None:
+    """As :func:`_set_household_before_flush`, for an ``INSERT`` run through the session."""
+    session = state.session
+    if state.is_insert and session.info.get("household_id") is None:
+        _hand_household(session, session.connection())
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_household_setting(session: Session, transaction: SessionTransaction) -> None:
+    if transaction.origin is not SessionTransactionOrigin.SUBTRANSACTION:
+        session.info.pop(_SET_IN_TRANSACTION, None)
 
 
 async def apply_household(session: AsyncSession, household_id: int) -> None:
@@ -149,26 +205,37 @@ async def transaction_in_household(session: AsyncSession, household_id: int) -> 
     row against ``household_id``, as for any other write. Sets the Postgres
     setting (opening a transaction if none is open) and
     :data:`current_household`, flushes before leaving, and puts both back.
-    ``session.info`` is untouched, so the session's later transactions work
-    where they did. A system session gets only the context variable: it has
-    no household setting to change.
+    ``session.info`` names the block's household while it runs, so a
+    savepoint begun inside it keeps the block's household; afterwards the
+    session's later transactions work where they did. A system session gets
+    the setting too, for the block:
+    row-level security does not apply to it, but the rows it writes there
+    without a ``household_id`` take their household from the setting, through
+    the column's database default.
 
     When the block raises, the setting is left as the block had it: the
     caller rolls the transaction back, which discards it (it was set with
     ``set_config(..., true)``), and a transaction that failed in the database
     could not run the statement that puts it back anyway.
     """
-    system = bool(session.info.get("system"))
-    previous: str | None = None
-    if not system:
-        await session.connection()
-        previous = (await session.execute(_READ_HOUSEHOLD)).scalar_one_or_none()
+    info = session.sync_session.info
+    await session.connection()
+    previous = (await session.execute(_READ_HOUSEHOLD)).scalar_one_or_none()
+    outer_block = info.get(_IN_BLOCK)
+    info[_IN_BLOCK] = household_id
+    try:
         await session.execute(_SET_HOUSEHOLD, {"h": str(household_id)})
-    with household_context(household_id):
-        yield
-        await session.flush()
-    if not system:
-        await session.execute(_SET_HOUSEHOLD, {"h": previous or ""})
+        info.pop(_SET_IN_TRANSACTION, None)
+        with household_context(household_id):
+            yield
+            await session.flush()
+    finally:
+        if outer_block is None:
+            info.pop(_IN_BLOCK, None)
+        else:
+            info[_IN_BLOCK] = outer_block
+    await session.execute(_SET_HOUSEHOLD, {"h": previous or ""})
+    info.pop(_SET_IN_TRANSACTION, None)
 
 
 @asynccontextmanager
@@ -187,9 +254,11 @@ async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
 async def system_session() -> AsyncIterator[AsyncSession]:
     """A session on the system role, for work across every household.
 
-    Marked ``session.info["system"]``, so it carries no household setting.
+    Marked ``session.info["system"]``: it has no household of its own.
     :data:`current_household` is ``None`` inside the block, so a row written
-    there must name its ``household_id``, and is restored after.
+    there must name its ``household_id`` (or be written inside
+    :func:`household_context` or :func:`transaction_in_household`, whose
+    household the session then hands Postgres), and is restored after.
     """
     with household_context(None):
         async with get_system_sessionmaker()(info={"system": True}) as session:
@@ -201,8 +270,9 @@ def system_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
     Each session is on the system role and marked ``session.info["system"]``,
     as :func:`system_session`'s is. It does not clear
-    :data:`current_household`: call it where none is set, as a periodic task
-    is.
+    :data:`current_household`: called inside :func:`household_context`, as the
+    email poll does for each message, its sessions hand that household to
+    Postgres, and the rows they write without a ``household_id`` take it.
     """
     return async_sessionmaker(get_system_engine(), expire_on_commit=False, info={"system": True})
 
@@ -302,23 +372,6 @@ async def get_in_household[T](
         statement = statement.with_for_update()
     result = await session.execute(statement)
     return result.scalar_one_or_none()
-
-
-def household_id_default() -> int:
-    """The Python-side default of every ``household_id`` column.
-
-    The current household. With none set, household 1, or
-    :class:`NoHouseholdError` when :data:`STRICT` is on.
-    """
-    household_id = current_household.get()
-    if household_id is not None:
-        return household_id
-    if STRICT:
-        raise NoHouseholdError(
-            "a row was written with no household_id and no household is set; "
-            "set household_id on the row or write it inside household_session()"
-        )
-    return FALLBACK_HOUSEHOLD_ID
 
 
 class HouseholdLogFilter(logging.Filter):

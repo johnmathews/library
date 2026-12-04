@@ -2,7 +2,8 @@
 
 Each household's files live under ``{data_dir}/households/<h>/``. Household 1's
 files from before that layout (``{data_dir}/originals``, ``{data_dir}/derived``)
-are read as a fallback and moved by ``adopt_legacy``.
+are moved by ``adopt_legacy``; nothing reads or deletes them there, and the api
+and the worker refuse to start while one is left.
 """
 
 import errno
@@ -15,7 +16,9 @@ from library import storage
 from library.storage import (
     AdoptReport,
     CrossDeviceError,
+    LegacyStorageError,
     adopt_legacy,
+    check_no_legacy_files,
     count_legacy,
     derived_dir,
     derived_file,
@@ -152,51 +155,41 @@ def test_derived_file_rejects_a_name_that_leaves_the_directory(tmp_path: Path) -
             derived_file(SHA, name, household_id=1, data_dir=tmp_path)
 
 
-# --- The legacy fallback for household 1 --------------------------------------
+# --- No household reads the legacy layout ------------------------------------
 
 
-def test_household_1_reads_the_legacy_original_when_the_new_one_is_missing(
-    tmp_path: Path,
-) -> None:
-    legacy = _write(_legacy_original(tmp_path), CONTENT)
-    assert path_for(SHA, household_id=1, data_dir=tmp_path) == legacy
-    with open_original(SHA, household_id=1, data_dir=tmp_path) as handle:
-        assert handle.read() == CONTENT
-
-
-def test_the_new_original_wins_over_the_legacy_one(tmp_path: Path) -> None:
-    _write(_legacy_original(tmp_path), b"legacy")
-    new = _write(_new_original(tmp_path, 1), b"new")
-    assert path_for(SHA, household_id=1, data_dir=tmp_path) == new
-
-
-def test_no_other_household_reads_the_legacy_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("household_id", [1, 2])
+def test_no_household_reads_the_legacy_files(tmp_path: Path, household_id: int) -> None:
+    """Household 1's included, since migration 0082's release: its files were
+    adopted into its root (``library storage adopt-legacy``)."""
     _write(_legacy_original(tmp_path), CONTENT)
     _write(_legacy_derived(tmp_path) / "thumb.webp", b"thumb")
-    assert path_for(SHA, household_id=2, data_dir=tmp_path) == _new_original(tmp_path, 2)
-    assert derived_file(SHA, "thumb.webp", household_id=2, data_dir=tmp_path) == (
-        _new_derived(tmp_path, 2) / "thumb.webp"
+    new_derived = _new_derived(tmp_path, household_id)
+    assert path_for(SHA, household_id=household_id, data_dir=tmp_path) == _new_original(
+        tmp_path, household_id
     )
-    assert derived_path(SHA, household_id=2, data_dir=tmp_path) == _new_derived(tmp_path, 2)
+    assert derived_file(SHA, "thumb.webp", household_id=household_id, data_dir=tmp_path) == (
+        new_derived / "thumb.webp"
+    )
+    assert derived_path(SHA, household_id=household_id, data_dir=tmp_path) == new_derived
     with pytest.raises(FileNotFoundError):
-        open_original(SHA, household_id=2, data_dir=tmp_path)
+        open_original(SHA, household_id=household_id, data_dir=tmp_path)
 
 
-def test_derived_files_fall_back_one_file_at_a_time(tmp_path: Path) -> None:
-    """A thumbnail regenerated at the new path does not hide the legacy searchable PDF."""
-    legacy_pdf = _write(_legacy_derived(tmp_path) / "searchable.pdf", b"pdf")
-    _write(_legacy_derived(tmp_path) / "thumb.webp", b"old thumb")
-    new_thumb = _write(_new_derived(tmp_path, 1) / "thumb.webp", b"new thumb")
-    assert derived_file(SHA, "searchable.pdf", household_id=1, data_dir=tmp_path) == legacy_pdf
-    assert derived_file(SHA, "thumb.webp", household_id=1, data_dir=tmp_path) == new_thumb
+def test_a_legacy_file_left_stops_startup_and_says_how_to_move_it(tmp_path: Path) -> None:
+    check_no_legacy_files(data_dir=tmp_path)  # nothing there at all
+    (tmp_path / "originals").mkdir()
+    (tmp_path / "derived").mkdir()
+    store(CONTENT, household_id=1, data_dir=tmp_path)
+    check_no_legacy_files(data_dir=tmp_path)  # empty trees, and a household root
 
+    legacy = _write(_legacy_derived(tmp_path) / "thumb.webp", b"thumb")
+    with pytest.raises(LegacyStorageError, match="library storage adopt-legacy") as raised:
+        check_no_legacy_files(data_dir=tmp_path)
+    assert str(legacy) in str(raised.value)
 
-def test_derived_path_falls_back_to_the_legacy_directory(tmp_path: Path) -> None:
-    legacy = _legacy_derived(tmp_path)
-    _write(legacy / "searchable.pdf", b"pdf")
-    assert derived_path(SHA, household_id=1, data_dir=tmp_path) == legacy
-    _write(_new_derived(tmp_path, 1) / "thumb.webp", b"thumb")
-    assert derived_path(SHA, household_id=1, data_dir=tmp_path) == _new_derived(tmp_path, 1)
+    adopt_legacy(data_dir=tmp_path)
+    check_no_legacy_files(data_dir=tmp_path)
 
 
 def test_writes_always_go_to_the_new_path(tmp_path: Path) -> None:
@@ -208,15 +201,14 @@ def test_writes_always_go_to_the_new_path(tmp_path: Path) -> None:
     assert derived_dir(SHA, household_id=1, data_dir=tmp_path) == _new_derived(tmp_path, 1)
 
 
-def test_remove_deletes_the_new_and_the_legacy_copies_of_household_1(tmp_path: Path) -> None:
-    _write(_legacy_original(tmp_path), CONTENT)
-    _write(_legacy_derived(tmp_path) / "thumb.webp", b"thumb")
+def test_remove_deletes_household_1s_copies_and_never_the_legacy_ones(tmp_path: Path) -> None:
+    legacy = _write(_legacy_original(tmp_path), CONTENT)
     store(CONTENT, household_id=1, data_dir=tmp_path)
     (derived_dir(SHA, household_id=1, data_dir=tmp_path) / "searchable.pdf").write_bytes(b"pdf")
 
     remove(SHA, household_id=1, data_dir=tmp_path)
 
-    assert _files(tmp_path) == {}
+    assert _files(tmp_path) == {legacy.relative_to(tmp_path).as_posix(): CONTENT}
 
 
 def test_remove_in_one_household_keeps_another_households_files(tmp_path: Path) -> None:

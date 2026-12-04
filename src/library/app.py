@@ -60,6 +60,7 @@ from library.llm.metering import HouseholdBudgetExhausted
 from library.mcp_rejected_log import McpRejectedLog
 from library.mcp_server import build_mcp_auth, create_mcp_http_app, oauth_provider_of
 from library.notes_service import NoteTooLargeError
+from library.storage import refuse_legacy_storage
 
 logger = logging.getLogger(__name__)
 
@@ -523,6 +524,7 @@ def create_app() -> FastAPI:
         _configure_telemetry_from_settings(settings)
         app.state.db_role = await check_db_roles_or_refuse(settings)
         await check_signup_or_refuse(settings)  # docs/accounts.md §1.7
+        refuse_legacy_storage()  # docs/deployment.md §1.7.4
         telemetry.observe_claude_credentials(_read_credential_status)
         # In this process, not the worker: the refresh-token rejection flag that
         # turns health unhealthy is process memory (library.llm.oauth).
