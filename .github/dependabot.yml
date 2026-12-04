@@ -8,6 +8,12 @@
 # security PRs have their own limit and still open. Without the groups, each
 # vulnerable package got its own PR, nobody merged them one by one, and 114
 # alerts piled up (journal 261107-dependabot-alerts). docs/deployment.md §1.7.3.
+#
+# CI's `dependency-audit` job reads the same two lockfiles and fails on any
+# known vulnerability, so an alert left open also turns CI red. A package held
+# on a vulnerable version on purpose (mcp today) is allowlisted there, with its
+# reason, and its alerts are dismissed with the same pointer (docs/testing.md
+# §1.6).
 version: 2
 updates:
   - package-ecosystem: "docker"
