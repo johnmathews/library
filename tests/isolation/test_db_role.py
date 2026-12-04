@@ -13,7 +13,7 @@ import pytest
 from library.jobs import procrastinate_conninfo
 from tests.isolation.corpus import TwinCorpus
 from tests.isolation.passes import IsolationPass
-from tests.isolation.recipes import World
+from tests.isolation.recipes import World, as_operator
 
 pytestmark = [pytest.mark.integration, pytest.mark.isolation]
 
@@ -80,3 +80,39 @@ def test_household_1_is_a_decoy_no_actor_belongs_to(
     assert sorted((int(h), int(u)) for h, u in members) == expected
     assert len(actors) == 3
     assert 1 not in {twin_corpus.a.household_id, twin_corpus.b.household_id}
+
+
+def test_the_api_holds_no_system_role_session(isolation_world: World) -> None:
+    """The api never uses ``library_system`` (docs/adr/0002), though this world
+    hands it the URL, as a host may: every request runs inside the refusal.
+
+    The operator's cross-household pages are the api's reads that most need
+    another household's rows. They answer B's totals to A's owner, made
+    operator for the call, through the ``SECURITY DEFINER`` functions of
+    migration 0083, with no refusal recorded. In the ``rls`` pass the app
+    role sees only the household it works in, so B's totals could come from
+    nowhere else.
+    """
+    from library import db
+    from library.app import RefuseSystemRole
+
+    assert isolation_world.app is not None
+    assert any(m.cls is RefuseSystemRole for m in isolation_world.app.user_middleware)
+    corpus = isolation_world.corpus
+    b = corpus.b.household_id
+    [(used_bytes, documents)] = isolation_world.owner_rows(
+        "SELECT CAST(coalesce(sum(size_bytes), 0) AS bigint), count(*) FROM documents "
+        "WHERE household_id = %(b)s",
+        {"b": b},
+    )
+    db.forget_system_role_refusals()
+    with as_operator(isolation_world, corpus.actor_a):
+        storage = isolation_world.request(corpus.actor_a, "GET", "/api/admin/storage")
+        spend = isolation_world.request(corpus.actor_a, "GET", "/api/admin/ai-usage")
+    assert db.system_role_refusals() == []
+    assert storage.status_code == 200, storage.text[:200]
+    entry = next(h for h in storage.json()["households"] if h["household_id"] == b)
+    assert (entry["used_bytes"], entry["documents"]) == (used_bytes, documents)
+    assert documents > 0
+    assert spend.status_code == 200, spend.text[:200]
+    assert b in {h["household_id"] for h in spend.json()["households"]}

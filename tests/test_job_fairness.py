@@ -17,14 +17,17 @@ from typing import Any
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from procrastinate import JobContext, PsycopgConnector
 from procrastinate.jobs import Job
 from procrastinate.periodic import PeriodicDeferrer
 from procrastinate.testing import InMemoryConnector
+from psycopg.types.json import Jsonb
 
 from library import jobs
 from library.jobs import job_app, procrastinate_conninfo
 from library.tenancy import household_context
+from tests.conftest import TEST_HOUSEHOLD_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.no_test_household]
 
@@ -305,3 +308,42 @@ async def test_a_follow_up_in_another_household_does_not_inherit(
             assert await jobs.job_priority(jobs.generate_thumbnail, household_id=1) == -7
     finally:
         jobs._running_job_priority.reset(token)
+
+
+# ------------------------------------------------- the api counts on its app role
+
+
+def test_an_uploads_job_is_ranked_on_the_app_role_without_the_system_role(
+    api_client: TestClient, api_database_url: str
+) -> None:
+    """An upload queues ``process_document`` at minus the household's waiting jobs.
+
+    The api counts that backlog on its app role (``procrastinate_jobs`` has no
+    row-level security). On the system role, which the api refuses
+    (docs/adr/0002), the count fails, ``job_priority`` swallows the refusal,
+    and the job keeps priority 0; the recorded refusal then fails the test
+    too (``tests/conftest.py``).
+    """
+    conninfo = procrastinate_conninfo(api_database_url)
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        for waiting in (1, 2, 3):
+            connection.execute(
+                "INSERT INTO procrastinate_jobs (queue_name, task_name, args) "
+                "VALUES ('default', 'library.jobs.process_document', %s)",
+                (Jsonb({"household_id": TEST_HOUSEHOLD_ID, "document_id": 900_000 + waiting}),),
+            )
+
+    response = api_client.post(
+        "/api/documents",
+        files={"file": ("fair.txt", b"a fair upload, ranked behind three", "text/plain")},
+    )
+
+    assert response.status_code == 201, response.text
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        queued = connection.execute(
+            "SELECT priority FROM procrastinate_jobs "
+            "WHERE task_name = 'library.jobs.process_document' "
+            "AND CAST(args ->> 'document_id' AS bigint) = %s",
+            (response.json()["id"],),
+        ).fetchall()
+    assert queued == [(-3,)]

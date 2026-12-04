@@ -30,11 +30,10 @@ from library.auth.passwords import hash_password
 from library.config import get_settings
 from library.db import (
     dispose_engine,
-    get_engine,
+    forget_engines,
+    forget_system_role_refusals,
     get_session,
-    get_sessionmaker,
-    get_system_engine,
-    get_system_sessionmaker,
+    system_role_refusals,
 )
 from library.extraction import apply as extraction_apply_module
 from library.facets.vocabulary import create_facet, create_value, set_document_label
@@ -154,6 +153,22 @@ def _rate_limiter_reset() -> Iterator[None]:
     limiter.reset()
     yield
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _api_never_uses_the_system_role() -> Iterator[None]:
+    """Fail any test in which the api asked for the system role (docs/adr/0002).
+
+    The api refuses it (``library.app.RefuseSystemRole``), but a caller with a
+    broad ``except`` can swallow the refusal and answer as if nothing
+    happened, so the record is checked rather than the response. A test that
+    provokes a refusal on purpose clears the record itself.
+    """
+    forget_system_role_refusals()
+    yield
+    refusals = system_role_refusals()
+    forget_system_role_refusals()
+    assert refusals == [], f"the api asked for the system role: {refusals}"
 
 
 @pytest.fixture(autouse=True)
@@ -576,9 +591,8 @@ def api_app(
     get_settings.cache_clear()
     # Forget any process-wide engine an earlier test built from other settings:
     # a task queued outside a configured runtime (a backlog count, W28) builds
-    # the system engine against the default URL, and the app would reuse it.
-    for cached in (get_system_sessionmaker, get_system_engine, get_sessionmaker, get_engine):
-        cached.cache_clear()
+    # an engine against the default URL, and the app would reuse it.
+    forget_engines()
     yield _api_app_instance
     get_settings.cache_clear()
 

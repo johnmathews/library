@@ -8,11 +8,13 @@ and exercise the grants by running the statements the app runs.
 
 import asyncio
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -350,3 +352,142 @@ def test_a_worker_connected_as_the_app_role_defers_and_runs_jobs(app_database_ur
     stay outside row-level security, so it needs plain DML on them and
     ``EXECUTE`` on their functions, which ``PUBLIC`` has."""
     assert asyncio.run(_run_one_job_as(app_database_url)) == [("succeeded",)]
+
+
+# ------------------------------------------- the api never uses the system role
+
+
+def test_inside_refusing_system_role_every_way_to_the_system_role_is_refused() -> None:
+    """Outside the block the factories work; inside, each raises and is recorded."""
+    from library import tenancy
+
+    db.get_system_engine()  # outside: allowed (builds a pool, opens nothing)
+    with db.refusing_system_role():
+        with pytest.raises(db.SystemRoleRefusedError):
+            db.get_system_engine()
+        with pytest.raises(db.SystemRoleRefusedError):
+            db.get_system_sessionmaker()
+        with pytest.raises(db.SystemRoleRefusedError):
+            tenancy.system_sessionmaker()
+
+        async def open_one() -> None:
+            async with tenancy.system_session():
+                pass
+
+        with pytest.raises(db.SystemRoleRefusedError):
+            asyncio.run(open_one())
+    db.get_system_engine()  # and allowed again after it
+    refusals = db.system_role_refusals()
+    db.forget_system_role_refusals()
+    assert len(refusals) == 4
+    assert all("test_db_roles.py" in where for where in refusals), refusals
+    db.forget_engines()
+
+
+@pytest.fixture
+def probe_app(
+    app_database_url: str,
+    system_database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[FastAPI]:
+    """The api, as a deployment runs it, with two routes that ask for the system role.
+
+    The system URL is given, as on a host that still passes it, so only the
+    refusal stands between the routes and a ``BYPASSRLS`` connection.
+    """
+    from fastapi import BackgroundTasks, Response
+
+    from library import tenancy
+    from tests.conftest import build_test_app
+
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
+    monkeypatch.setenv("LIBRARY_COOKIE_SECURE", "false")
+    monkeypatch.delenv("LIBRARY_PUBLIC_BASE_URL", raising=False)
+    get_settings.cache_clear()
+    db.forget_engines()
+    app = build_test_app(app_database_url)
+
+    async def in_the_request() -> dict[str, str]:
+        async with tenancy.system_session() as session:
+            role = (await session.execute(text("SELECT current_user"))).scalar_one()
+        return {"role": str(role)}
+
+    async def swallowed() -> None:
+        try:
+            async with tenancy.system_session() as session:
+                await session.execute(text("SELECT 1"))
+        except Exception:  # what a careless caller does
+            pass
+
+    async def in_a_background_task(background: BackgroundTasks) -> Response:
+        background.add_task(swallowed)
+        return Response(status_code=202)
+
+    app.add_api_route("/probe/system-role", in_the_request, methods=["GET"])
+    app.add_api_route("/probe/system-role-later", in_a_background_task, methods=["POST"])
+    yield app
+    get_settings.cache_clear()
+    db.forget_engines()
+
+
+def test_the_api_refuses_the_system_role_in_a_request_and_in_its_background_tasks(
+    probe_app: FastAPI,
+) -> None:
+    """A route that asks gets a 500, not a ``library_system`` connection; a
+    background task that swallows the refusal is still recorded."""
+    from fastapi.testclient import TestClient
+    from procrastinate.testing import InMemoryConnector
+
+    from library.jobs import job_app
+
+    with (
+        job_app.replace_connector(InMemoryConnector()),
+        TestClient(probe_app, raise_server_exceptions=False) as client,
+    ):
+        asked = client.get("/probe/system-role")
+        later = client.post("/probe/system-role-later")
+    refusals = db.system_role_refusals()
+    db.forget_system_role_refusals()
+    assert asked.status_code == 500, asked.text
+    assert SYSTEM_ROLE not in asked.text
+    assert later.status_code == 202
+    assert [where.rsplit(" ", 1)[-1] for where in refusals] == ["in_the_request", "swallowed"]
+
+
+def test_the_api_refuses_the_system_role_in_its_lifespan(
+    probe_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The startup checks run inside the refusal too."""
+    from fastapi.testclient import TestClient
+    from procrastinate.testing import InMemoryConnector
+
+    import library.app as app_module
+    from library import tenancy
+    from library.jobs import job_app
+
+    seen: list[str] = []
+
+    async def asks_at_startup(settings: object) -> None:
+        try:
+            async with tenancy.system_session():
+                seen.append("connected")
+        except db.SystemRoleRefusedError:
+            seen.append("refused")
+
+    monkeypatch.setattr(app_module, "check_signup_or_refuse", asks_at_startup)
+    with job_app.replace_connector(InMemoryConnector()), TestClient(probe_app):
+        pass
+    db.forget_system_role_refusals()
+    assert seen == ["refused"]
+
+
+def test_compose_gives_the_system_url_to_the_worker_and_not_the_api() -> None:
+    """The api's is blank, overriding any ``.env`` value; the worker's names ``library_system``."""
+    import yaml
+
+    services = yaml.safe_load((PROJECT_ROOT / "docker-compose.yml").read_text())["services"]
+    assert services["api"]["environment"]["LIBRARY_SYSTEM_DATABASE_URL"] == ""
+    assert "library_system" in services["worker"]["environment"]["LIBRARY_SYSTEM_DATABASE_URL"]

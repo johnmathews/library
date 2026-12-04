@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.8: browsers use the HTTPS origin, and production keeps the session cookie `Secure`; §1.7.6: a changed key leaves the mail-in tokens undecryptable, and how to store each household's address again). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.8's plain-HTTP entry read against `config.py` (`cookie_secure` defaults to true) and the owner's decision of 2026-12-04; §1.7.6's changed-key bullet read against `households/email_in.py` (`address_of`, `rotate_token`), `email_routing.token_hash` and `cli.py`'s `household email-token`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (§1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -53,10 +53,22 @@ the cluster:
 |------|---------|----------------|
 | `library` | `migrate`, `db-roles`, backups | Owns every table and runs migrations. It is the image's `POSTGRES_USER`, so it is the cluster's bootstrap superuser, and that cannot be reassigned |
 | `library_app` | `api`, `worker`, the CLI's household commands (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
-| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
+| `library_system` | `worker`, the CLI's operator commands (`LIBRARY_SYSTEM_DATABASE_URL`), never the `api` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
 
 Row-level security never applies to a superuser or a `BYPASSRLS` role, so
 any per-household policy needs the api and worker on `library_app`.
+
+The api never uses `library_system` ([ADR 0002](adr/0002-api-holds-no-system-role.md)).
+What it reads across households, the operator's AI-spend and storage pages,
+goes through `SECURITY DEFINER` functions on the app role
+([architecture.md §1.5.3](architecture.md)). It ignores
+`LIBRARY_SYSTEM_DATABASE_URL`, and logs a warning at startup when it is set
+and differs from `LIBRARY_DATABASE_URL`: take it out of the api's
+environment, and keep the `library_system` password out of it too, since a
+process holding the password can connect as that role itself. An env file
+that both containers load must therefore not carry it.
+`docker-compose.yml` sets the URL to an empty string for the `api` service,
+which also overrides any value in `.env`.
 
 **Who creates what.**
 
@@ -87,7 +99,7 @@ passwords: change one and the next `up` applies it.
 | Variable | Read by | Compose default | When unset |
 |----------|---------|-----------------|------------|
 | `LIBRARY_DATABASE_URL` | api, worker, CLI | `library_app:library_app@db` | The app default, `library:library@db` |
-| `LIBRARY_SYSTEM_DATABASE_URL` | api, worker, CLI | `library_system:library_system@db` | Falls back to `LIBRARY_DATABASE_URL` |
+| `LIBRARY_SYSTEM_DATABASE_URL` | worker, CLI (the api ignores it) | `library_system:library_system@db` for the worker, empty for the api | Falls back to `LIBRARY_DATABASE_URL` |
 | `LIBRARY_MIGRATE_DATABASE_URL` | `migrate` (`migrations/env.py`) | `library:library@db` | Falls back to `LIBRARY_DATABASE_URL` |
 | `DB_APP_ROLE_PASSWORD` | `db-roles` | `library_app` | Required by `db-roles` |
 | `DB_SYSTEM_ROLE_PASSWORD` | `db-roles` | `library_system` | Required by `db-roles` |
@@ -103,12 +115,12 @@ and worker. A deployment that wants the owner's password kept from them
 sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
 `environment:` instead.
 
-**Both URLs are required.** A deployment that sets only
-`LIBRARY_DATABASE_URL` runs the api, the worker and the system URL as that
-one role, and the api and the worker refuse to start that way: one role
-cannot both be bound by row-level security and bypass it (§1.1.3). Set
-`LIBRARY_DATABASE_URL` to `library_app` and `LIBRARY_SYSTEM_DATABASE_URL`
-to `library_system`. Migrations still fall back to `LIBRARY_DATABASE_URL`
+**The worker needs both URLs; the api needs only the first.** A worker
+given only `LIBRARY_DATABASE_URL` runs its system work as that one role, and
+refuses to start that way: one role cannot both be bound by row-level
+security and bypass it (§1.1.3). Set `LIBRARY_DATABASE_URL` to `library_app`
+for both, and `LIBRARY_SYSTEM_DATABASE_URL` to `library_system` for the
+worker and the CLI. Migrations still fall back to `LIBRARY_DATABASE_URL`
 when `LIBRARY_MIGRATE_DATABASE_URL` is unset, which works only if that is
 the owner. `/healthz` reports which kind of role the api connected as
 (§1.4.1).
@@ -117,13 +129,15 @@ the owner. `/healthz` reports which kind of role the api connected as
 
 Every household table has row-level security
 ([architecture.md §1.5.3](architecture.md)), and it binds only a role that is
-neither a superuser nor `BYPASSRLS`. So the api and the worker check both
-roles once, at startup, before serving a request or taking a job:
+neither a superuser nor `BYPASSRLS`. So the api and the worker check the
+roles once, at startup, before serving a request or taking a job. The worker
+checks both; the api checks only `LIBRARY_DATABASE_URL`, because it never
+uses the system role:
 
 | URL | Must be | If not |
 |-----|---------|---------|
 | `LIBRARY_DATABASE_URL` | not a superuser, not `BYPASSRLS` | every request would see every household's data |
-| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset) | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
+| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset), worker only | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
 
 If either is wrong, or the database cannot be reached within 5 seconds to
 ask, the process logs why and exits instead of starting. The message names
@@ -879,9 +893,11 @@ image; proxmox-setup owns how it is run. Concrete details:
       `ALTER ROLE library_system LOGIN PASSWORD '…'` (the same statements
       as `docker/db-roles.sql`, which an ansible task can run on every
       apply);
-   2. set `LIBRARY_DATABASE_URL` to `library_app` and
+   2. set `LIBRARY_DATABASE_URL` to `library_app` for
+      `library-webserver` and `library-worker`, and
       `LIBRARY_SYSTEM_DATABASE_URL` to `library_system` for
-      `library-webserver` and `library-worker`;
+      `library-worker` only: since migration 0083 the webserver ignores it
+      and warns when it is set ([ADR 0002](adr/0002-api-holds-no-system-role.md));
    3. set `LIBRARY_MIGRATE_DATABASE_URL` to the owner URL for
       `library-migrate`, which the WUD deploy script and
       `scripts/deploy.sh --deploy` both run;
@@ -1226,9 +1242,9 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
 - **api or worker exits at startup with `Library cannot start:`** — the
   database role check refused the configured roles (§1.1.3). The line names
   the variable: `LIBRARY_DATABASE_URL` connects as a superuser or a
-  `BYPASSRLS` role, or `LIBRARY_SYSTEM_DATABASE_URL` (or, when it is unset,
-  `LIBRARY_DATABASE_URL`) connects as a role without `BYPASSRLS`, or the
-  database did not answer within 5 seconds. Fix the URL in `.env`, or bring
+  `BYPASSRLS` role, or, for the worker, `LIBRARY_SYSTEM_DATABASE_URL` (or,
+  when it is unset, `LIBRARY_DATABASE_URL`) connects as a role without
+  `BYPASSRLS`, or the database did not answer within 5 seconds. Fix the URL in `.env`, or bring
   the database up, and the container starts on its next restart.
 - **`password authentication failed for user "library_app"` or `role
   "library_app" is not permitted to log in`** — the role has no login or a

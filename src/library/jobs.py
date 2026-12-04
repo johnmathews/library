@@ -104,6 +104,7 @@ from library.tenancy import (
     HouseholdErasingError,
     current_household,
     household_context,
+    no_household_session,
     system_session,
     system_sessionmaker,
 )
@@ -246,16 +247,18 @@ async def household_backlog(household_id: int, session: AsyncSession | None = No
     """How many of ``household_id``'s jobs are waiting, at most :data:`BACKLOG_CAP`.
 
     Read through ``session`` when given (a CLI command's own connection), else
-    on a system session. ``procrastinate_jobs`` has no row-level security. On
-    the caller's session the count runs in a savepoint, so a count that fails
-    rolls back only itself and leaves the caller's transaction usable.
+    on a session of the app role in no household: ``procrastinate_jobs`` has
+    no row-level security, and the api, which queues most jobs, may not use
+    the system role (docs/adr/0002). On the caller's session the count runs
+    in a savepoint, so a count that fails rolls back only itself and leaves
+    the caller's transaction usable.
     """
     parameters = {"household_id": household_id, "cap": BACKLOG_CAP}
     if session is not None:
         async with session.begin_nested():
             return int((await session.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
-    async with system_session() as system:
-        return int((await system.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
+    async with no_household_session() as own:
+        return int((await own.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
 
 
 async def job_priority(

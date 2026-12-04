@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.5 and §1.5.1 rewritten for households: authentication, the authorization model, route classes, operator and household roles, row-level security with app filters, and the tenancy contract of migration 0082, each claim citing its test; the opening line and §1.5.2 lose single-household wording). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.5 and §1.5.1 read against `auth/route_policy.py`, `auth/deps.py`, `tenancy.py`, `accounts/signup.py`, `config.py`, migration 0082 and `models.py`; the 44 tests they cite run and passing (117 cases). §1.5.2, §1.5.3 and the other sections carry their earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role; `no_household_session()`, `household_of`'s order, the operator totals of migration 0083 and the `RefuseSystemRole` guard). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.5.2's session paragraph and §1.5.3's last three paragraphs read against `db.py`, `tenancy.py`, `app.py`, `api/households.py`, `households/quota.py` and migration 0083, with `tests/test_definer_lookups.py`, `tests/test_db_roles.py`, `tests/test_tenancy_context.py` and both isolation passes run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted document archive for one or more households. This document
@@ -795,11 +795,18 @@ set would never reach the endpoint. A plain `Connection` used without a
 `Session` gets no listener and no setting.
 
 `household_session(h)` opens a session bound to one household, and
-`system_session()` opens one on the system role, marked so the listener
-leaves it alone. `household_context(h)` sets the context variable for a
+`no_household_session()` one on the app role in no household, for the tables
+with no policy (the account tables, Procrastinate's). `system_session()` opens
+one on the system role, marked so the listener leaves it alone; only the
+worker and the CLI may, and inside the api it raises (§1.5.3, "The api and
+the system role"). `household_context(h)` sets the context variable for a
 block of work without opening a session, and `system_sessionmaker()` is a
 factory of system sessions for code that opens its own.
 `require_household()` returns the current household or raises.
+`household_of(session)` names the household an app filter should use: a
+`transaction_in_household` block's first, then the session's own, then the
+context's, the same order the listener hands Postgres
+(`tests/test_tenancy_context.py`).
 
 **Loading a household's row by id.** Row-level security (§1.5.3) is the
 floor; the app filters by household on top of it, so that a query is
@@ -965,14 +972,14 @@ without a `Session` has no household, so it sees nothing on the app role.
 
 **Who is not filtered.** Superusers and `BYPASSRLS` roles. The owner
 `library` runs migrations, and `library_system` runs the work that spans
-households ([deployment.md §1.1.1](deployment.md)). Procrastinate's tables
+households in the worker and the CLI ([deployment.md §1.1.1](deployment.md)). Procrastinate's tables
 and the account tables (`users`, `sessions`, `households`,
 `household_memberships`, the token and OAuth tables) have no policy.
 
 **The boot check.** Row-level security binds nothing if the app connects as
 a superuser or a `BYPASSRLS` role, and the work that spans households finds
-nothing if the system role lacks `BYPASSRLS`. The api and the worker
-therefore refuse to start in either case
+nothing if the system role lacks `BYPASSRLS`. The api therefore refuses to
+start in the first case, and the worker in either
 ([deployment.md §1.1.3](deployment.md)).
 
 **Cost.** Every query on a household table carries one more condition,
@@ -1036,6 +1043,33 @@ role, expiry and whether it was accepted or withdrawn, never its email or
 inviter. Holding the token is what it takes to know the digest. Opening a
 system session inside a request was the other way, and was rejected: it
 would put a role that sees every household into the request path.
+
+**Operator totals.** The operator's pages list every household's AI spend
+this month and every household's storage, and set one household's cap or
+quota. Two more functions of the same build answer them (migration 0083):
+`llm_spend_by_household(since)` returns, for each household (and `NULL`,
+the evaluation commands') and surface, the calls not released, the settled
+cost and the open reservations since `since`; `document_storage_by_household()`
+returns each household's bytes of originals and its documents, the trash
+included. Each returns a household id and sums, never a row's own columns,
+and only operator routes call them (`api/households.py`,
+`households/quota.py`). `tests/test_definer_lookups.py` checks their owner,
+grants and search path, that their totals equal the owner's own aggregation
+over rows chosen to trip a wrong sum, and that the session calling them
+still sees no other household's row.
+
+**The api and the system role.** The api never uses `library_system`
+([ADR 0002](adr/0002-api-holds-no-system-role.md)). The `RefuseSystemRole`
+middleware runs every request, its background tasks and the lifespan inside
+`db.refusing_system_role()`, where `get_system_engine()` and
+`get_system_sessionmaker()` raise `SystemRoleRefusedError` and record the
+caller (`tests/test_db_roles.py`). A caller with a broad `except` could
+swallow the error, so `tests/conftest.py` fails any test after which the
+record is not empty, and the isolation suite checks it across the operator
+pages (`tests/isolation/test_db_role.py`). What the api reads across
+households goes through the functions above; what it reads in tables with no
+policy (signup, the account mails, the invite mail, the job backlog count)
+uses `no_household_session()`. The worker and the CLI keep the system role.
 
 **Writing into another household.** Accepting an invite, creating a
 household and adding a member write rows in a household the request is not

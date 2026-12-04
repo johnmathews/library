@@ -29,7 +29,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.accounts import limits as account_limits
@@ -73,7 +73,7 @@ from library.models import (
     User,
 )
 from library.secret_box import SecretKeyMissing
-from library.tenancy import HouseholdErasingError, system_session
+from library.tenancy import HouseholdErasingError
 
 account_router: APIRouter = APIRouter(tags=["households"])
 router: APIRouter = APIRouter(tags=["households"])
@@ -1063,6 +1063,37 @@ def _admin_entry(spend: metering.HouseholdSpend, name: str | None) -> AdminHouse
     )
 
 
+#: Every household's AI spend since ``:since``, by surface, through the
+#: function migration 0083 adds: the app role sees only its own household's
+#: ledger rows.
+_SPEND_BY_HOUSEHOLD = text(
+    "SELECT household_id, surface, settled_usd, reserved_usd "
+    "FROM public.llm_spend_by_household(:since)"
+)
+
+
+async def _operator_spend(
+    db: AsyncSession, household_id: int | None = None
+) -> tuple[dict[int, tuple[Decimal, Decimal]], Decimal]:
+    """Each household's settled and reserved spend this month, and the evaluation commands'.
+
+    For the operator's routes only (``auth/route_policy.py``):
+    ``llm_spend_by_household`` returns totals, never a ledger row. With
+    ``household_id``, only that household's totals are kept.
+    """
+    spent: dict[int, tuple[Decimal, Decimal]] = {}
+    eval_usd = Decimal(0)
+    rows = await db.execute(_SPEND_BY_HOUSEHOLD, {"since": metering.month_start()})
+    for owner, surface, settled, reserved in rows.all():
+        if surface == metering.Surface.EVAL.value:
+            eval_usd += settled
+        if owner is None or (household_id is not None and owner != household_id):
+            continue
+        paid, held = spent.get(int(owner), (Decimal(0), Decimal(0)))
+        spent[int(owner)] = (paid + settled, held + reserved)
+    return spent, eval_usd
+
+
 @router.get(
     "/household/ai-usage",
     response_model=HouseholdAiUsageOut,
@@ -1099,19 +1130,39 @@ async def get_household_ai_usage(
     response_model=AdminAiUsageOut,
     summary="Every household's AI spend this month",
 )
-async def get_admin_ai_usage() -> AdminAiUsageOut:
+async def get_admin_ai_usage(
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminAiUsageOut:
     """Each household's month, erased ones whose spend remains included, for the operator.
 
-    Read on the system role: the operator's request works in one household,
-    and this is every household's.
+    The operator's request works in one household, and this is every
+    household's, read through ``llm_spend_by_household`` (:func:`_operator_spend`).
     """
-    async with system_session() as session:
-        spend = await metering.instance_spend(session)
+    spent, eval_usd = await _operator_spend(db)
+    households = {
+        int(row.id): (row.name, row.monthly_ai_cap_usd)
+        for row in (
+            await db.execute(select(Household.id, Household.name, Household.monthly_ai_cap_usd))
+        ).all()
+    }
+    default = get_settings().household_monthly_ai_cap_usd
+    entries = []
+    for household_id in sorted(set(households) | set(spent)):
+        name, own = households.get(household_id, (None, None))
+        paid, held = spent.get(household_id, (Decimal(0), Decimal(0)))
+        entry = metering.HouseholdSpend(
+            household_id=household_id,
+            cap_usd=default if own is None else float(own),
+            cap_is_default=own is None,
+            settled_usd=float(paid),
+            reserved_usd=float(held),
+        )
+        entries.append(_admin_entry(entry, name))
     return AdminAiUsageOut(
         month=_month(),
-        default_cap_usd=get_settings().household_monthly_ai_cap_usd,
-        households=[_admin_entry(entry, name) for entry, name in spend.households],
-        eval_usd=_usd(spend.eval_usd),
+        default_cap_usd=default,
+        households=entries,
+        eval_usd=_usd(float(eval_usd)),
     )
 
 
@@ -1121,21 +1172,33 @@ async def get_admin_ai_usage() -> AdminAiUsageOut:
     summary="Set a household's monthly AI cap",
     responses={404: {"description": "No such household"}},
 )
-async def set_household_ai_cap(household_id: int, payload: AiCapIn) -> AdminHouseholdAiUsageOut:
+async def set_household_ai_cap(
+    household_id: int,
+    payload: AiCapIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminHouseholdAiUsageOut:
     """Set the household's cap, or put it back on the default with ``null``.
 
-    On the system role, like the operator's list: the household is usually
-    not the one the operator works in.
+    The household is usually not the one the operator works in: ``households``
+    has no row-level security, and its spend is read as the list's is.
     """
-    async with system_session() as session:
-        household = await session.get(Household, household_id)
-        if household is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
-        name = household.name
-        cap = payload.monthly_ai_cap_usd
-        household.monthly_ai_cap_usd = None if cap is None else Decimal(str(cap))
-        await session.commit()
-        spend = await metering.household_spend(session, household_id)
+    household = await db.get(Household, household_id)
+    if household is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
+    name = household.name
+    cap = payload.monthly_ai_cap_usd
+    household.monthly_ai_cap_usd = None if cap is None else Decimal(str(cap))
+    await db.commit()
+    spent, _ = await _operator_spend(db, household_id)
+    paid, held = spent.get(household_id, (Decimal(0), Decimal(0)))
+    cap_usd, cap_is_default = await metering.cap_usd(db, household_id)
+    spend = metering.HouseholdSpend(
+        household_id=household_id,
+        cap_usd=cap_usd,
+        cap_is_default=cap_is_default,
+        settled_usd=float(paid),
+        reserved_usd=float(held),
+    )
     return _admin_entry(spend, name)
 
 
@@ -1205,11 +1268,12 @@ async def get_household_storage(
     response_model=AdminStorageOut,
     summary="Every household's storage",
 )
-async def get_admin_storage() -> AdminStorageOut:
-    """Each household's storage and limits, for the operator, on the system role."""
+async def get_admin_storage(
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminStorageOut:
+    """Each household's storage and limits, for the operator (``quota.instance_storage``)."""
     settings = get_settings()
-    async with system_session() as session:
-        rows = await quota.instance_storage(session, settings)
+    rows = await quota.instance_storage(db, settings)
     return AdminStorageOut(
         default_max_bytes=settings.household_storage_quota_bytes,
         default_max_documents=settings.household_document_quota,
@@ -1223,21 +1287,24 @@ async def get_admin_storage() -> AdminStorageOut:
     summary="Set a household's storage quota",
     responses={404: {"description": "No such household"}},
 )
-async def set_household_storage_quota(household_id: int, payload: StorageQuotaIn) -> StorageOut:
+async def set_household_storage_quota(
+    household_id: int,
+    payload: StorageQuotaIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> StorageOut:
     """Set the household's limits, ``null`` for the default and ``0`` for none.
 
     Lowering a limit below what the household holds removes nothing: its next
-    new file is refused until it is back under.
+    new file is refused until it is back under. The household is usually not
+    the one the operator works in, so its use is read as the list's is.
     """
     settings = get_settings()
-    async with system_session() as session:
-        household = await session.get(Household, household_id)
-        if household is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
-        household.storage_quota_bytes = payload.storage_quota_bytes
-        household.document_quota = payload.document_quota
-        await session.commit()
-        use = await quota.storage_use(session, household_id)
-        limits = await quota.household_quota(session, household_id, settings)
-        name = household.name
-    return _storage_out(household_id, use, limits, name)
+    household = await db.get(Household, household_id)
+    if household is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="household not found")
+    household.storage_quota_bytes = payload.storage_quota_bytes
+    household.document_quota = payload.document_quota
+    await db.commit()
+    use = await quota.operator_storage_use(db, household_id)
+    limits = await quota.household_quota(db, household_id, settings)
+    return _storage_out(household_id, use, limits, household.name)

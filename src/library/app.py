@@ -209,6 +209,39 @@ class SlashlessMcpPath:
         await self.app(scope, receive, send)
 
 
+class RefuseSystemRole:
+    """ASGI middleware: the api never uses the system role (docs/adr/0002).
+
+    Every request, its background tasks and the MCP mount included, and the
+    lifespan run inside :func:`db.refusing_system_role`, where asking for the
+    ``BYPASSRLS`` role raises :class:`db.SystemRoleRefusedError` and is
+    recorded. Lookups across households go through ``SECURITY DEFINER``
+    functions on the app role instead; the worker and the CLI keep the
+    system role.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with db.refusing_system_role():
+            await self.app(scope, receive, send)
+
+
+def warn_if_system_url_given(settings: Settings) -> None:
+    """Warn that the api ignores ``LIBRARY_SYSTEM_DATABASE_URL`` when it is set.
+
+    Not a refusal: a host that still passes it would otherwise lose its api
+    on the deploy that stops using it. Take it out of the api's environment.
+    """
+    if settings.system_database_url != settings.database_url:
+        logger.warning(
+            "LIBRARY_SYSTEM_DATABASE_URL is set, and the api ignores it: only the worker and "
+            "the CLI use the system role. Remove it from the api's environment "
+            "(docs/deployment.md §1.1.1)."
+        )
+
+
 #: Room in an MCP request body beyond an upload's base64: the JSON-RPC envelope,
 #: the filename and the source note.
 MCP_BODY_HEADROOM_BYTES: int = 1024 * 1024
@@ -391,12 +424,13 @@ async def check_db_roles_or_refuse(settings: Settings) -> db.DbRole | None:
     """Run the database role check at startup; log its refusal before raising it.
 
     The api must not serve a request when row-level security would bind
-    nothing or the system role would see nothing (:func:`db.check_database_roles`,
-    docs/deployment.md §1.1.3). The refusal is logged on its own line, so it
-    reads plainly above the traceback uvicorn prints as it exits.
+    nothing (:func:`db.check_database_roles`, docs/deployment.md §1.1.3). Only
+    the app role is checked: the api does not use the system role. The
+    refusal is logged on its own line, so it reads plainly above the
+    traceback uvicorn prints as it exits.
     """
     try:
-        return await db.check_database_roles(settings)
+        return await db.check_database_roles(settings, system_role=False)
     except db.DatabaseRoleError as error:
         logger.critical("%s", error)
         raise
@@ -522,6 +556,7 @@ def create_app() -> FastAPI:
             settings.trusted_client_ip_header, settings.trusted_proxy_cidrs
         )
         _configure_telemetry_from_settings(settings)
+        warn_if_system_url_given(settings)
         app.state.db_role = await check_db_roles_or_refuse(settings)
         await check_signup_or_refuse(settings)  # docs/accounts.md §1.7
         refuse_legacy_storage()  # docs/deployment.md §1.7.4
@@ -794,5 +829,8 @@ def create_app() -> FastAPI:
         security_headers.SecurityHeaders,
         script_hashes=security_headers.spa_script_hashes(dist),
     )
+    # Outermost of all: nothing the api runs, the lifespan included, may use
+    # the system role.
+    app.add_middleware(RefuseSystemRole)
 
     return app
