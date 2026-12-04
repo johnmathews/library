@@ -175,11 +175,13 @@ def _run_system[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
 async def _refuse_a_filtered_system_role(role: DbRole, *, one_url: bool, skip: bool) -> None:
     """Stop an operator command whose system URL row-level security would filter.
 
-    The same check the api and the worker run at startup
-    (``db.system_role_problem``, docs/deployment.md §1.1.3): on a role without
-    ``BYPASSRLS`` the command would see no household's rows and silently do
-    nothing. ``LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`` turns the refusal into a
-    warning, as it does there.
+    The same check the worker runs at startup (``db.system_role_problem``,
+    docs/deployment.md §1.1.3): on a role without ``BYPASSRLS`` the command
+    would see no household's rows and silently do nothing. With no system URL
+    of its own (``one_url``), as in the api container, the refusal says to run
+    the command in the worker container, which has one.
+    ``LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK`` turns the refusal into a warning, as
+    it does there.
     """
     problem = system_role_problem(role, one_url=one_url)
     if problem is None:
@@ -191,7 +193,14 @@ async def _refuse_a_filtered_system_role(role: DbRole, *, one_url: bool, skip: b
             err=True,
         )
         return
-    typer.echo(f"error: Library cannot run this command: {problem}", err=True)
+    where = (
+        "This command works across households, so it needs the system role, which only "
+        "the worker container is given (the api never uses it, docs/adr/0002). Run it "
+        "there: `docker compose exec worker library ...`. "
+        if one_url
+        else ""
+    )
+    typer.echo(f"error: Library cannot run this command: {where}{problem}", err=True)
     raise typer.Exit(code=1)
 
 

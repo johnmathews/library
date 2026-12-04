@@ -10,16 +10,28 @@ Two process-wide engines, one per role (docs/deployment.md §1.1.1):
   is the same as ``database_url`` (the fallback when it is unset) the two are
   one engine, so a single-role deployment keeps a single pool.
 
-:func:`check_database_roles` is the api's and the worker's startup check on
-the two roles: row-level security must bind the first and not the second
+Only the worker and the CLI may use the system role. The api serves every
+request, and runs its lifespan, inside :func:`refusing_system_role`, and
+there :func:`get_system_engine` and :func:`get_system_sessionmaker` raise
+:class:`SystemRoleRefusedError` and record the attempt
+(:func:`system_role_refusals`), so a compromised webserver holds no
+connection that bypasses row-level security (docs/adr/0002).
+
+:func:`check_database_roles` is the startup check on the roles: row-level
+security must bind the app role and, for the worker, not the system role
 (docs/deployment.md §1.1.3).
 """
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+import traceback
+from collections import deque
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 from sqlalchemy import make_url, text
 from sqlalchemy.exc import ArgumentError
@@ -54,14 +66,79 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(get_engine(), expire_on_commit=False)
 
 
-@lru_cache
-def get_system_engine() -> AsyncEngine:
-    """The process-wide engine for the system role, built lazily.
+class SystemRoleRefusedError(RuntimeError):
+    """The api asked for the system role, which only the worker and the CLI may use."""
 
-    The app engine itself when ``system_database_url`` equals
-    ``database_url``. Otherwise a pool of its own, which opens no connection
-    until something uses it.
+
+#: True while the api serves a request or runs its lifespan (:func:`refusing_system_role`).
+_REFUSING: ContextVar[bool] = ContextVar("library.db.refusing_system_role", default=False)
+
+#: How many refused attempts :data:`_REFUSALS` keeps: enough for a test to
+#: see each one, bounded so a refusal in a loop cannot grow it for the
+#: process's life. Each one is logged at ERROR as well.
+REFUSALS_KEPT: int = 100
+
+#: Where each refused attempt came from, as ``path:line function``, oldest
+#: first; the newest :data:`REFUSALS_KEPT`.
+_REFUSALS: deque[str] = deque(maxlen=REFUSALS_KEPT)
+
+_SOURCE_ROOT = Path(__file__).resolve().parent
+
+
+@contextmanager
+def refusing_system_role() -> Iterator[None]:
+    """Inside the block, and in every task started from it, the system role is refused.
+
+    The api wraps each request (its background tasks included) and its
+    lifespan in this (``library.app.RefuseSystemRole``).
     """
+    token = _REFUSING.set(True)
+    try:
+        yield
+    finally:
+        _REFUSING.reset(token)
+
+
+def system_role_refusals() -> list[str]:
+    """Where each refused attempt to use the system role came from, oldest first.
+
+    Kept because a caller may swallow the error: the test suites assert this
+    stays empty.
+    """
+    return list(_REFUSALS)
+
+
+def forget_system_role_refusals() -> None:
+    _REFUSALS.clear()
+
+
+def _caller() -> str:
+    """The first frame outside this module and ``tenancy``: who asked for the system role."""
+    for frame in reversed(traceback.extract_stack()[:-1]):
+        path = Path(frame.filename)
+        if path.name in {"db.py", "tenancy.py"} and path.parent == _SOURCE_ROOT:
+            continue
+        if "contextlib" in path.name:
+            continue
+        where = path.relative_to(_SOURCE_ROOT.parent) if path.is_relative_to(_SOURCE_ROOT) else path
+        return f"{where}:{frame.lineno} {frame.name}"
+    return "unknown"
+
+
+def _refuse_in_the_api() -> None:
+    if not _REFUSING.get():
+        return
+    caller = _caller()
+    _REFUSALS.append(caller)
+    logger.error("the api asked for the system role (%s); only the worker and CLI may", caller)
+    raise SystemRoleRefusedError(
+        f"the api may not use the system role ({caller}): use the request's session, or a "
+        "SECURITY DEFINER function for a lookup across households (docs/architecture.md §1.5.3)"
+    )
+
+
+@lru_cache
+def _system_engine() -> AsyncEngine:
     settings = get_settings()
     if settings.system_database_url == settings.database_url:
         return get_engine()
@@ -69,9 +146,34 @@ def get_system_engine() -> AsyncEngine:
 
 
 @lru_cache
+def _system_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(_system_engine(), expire_on_commit=False)
+
+
+def get_system_engine() -> AsyncEngine:
+    """The process-wide engine for the system role, built lazily.
+
+    The app engine itself when ``system_database_url`` equals
+    ``database_url``. Otherwise a pool of its own, which opens no connection
+    until something uses it. Raises :class:`SystemRoleRefusedError` inside
+    :func:`refusing_system_role`.
+    """
+    _refuse_in_the_api()
+    return _system_engine()
+
+
 def get_system_sessionmaker() -> async_sessionmaker[AsyncSession]:
-    """The process-wide session factory bound to the system engine."""
-    return async_sessionmaker(get_system_engine(), expire_on_commit=False)
+    """The process-wide session factory bound to the system engine; refused as it is."""
+    _refuse_in_the_api()
+    return _system_sessionmaker()
+
+
+def forget_engines() -> None:
+    """Forget the process-wide engines and factories without closing their connections."""
+    _system_sessionmaker.cache_clear()
+    _system_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_engine.cache_clear()
 
 
 async def dispose_engine() -> None:
@@ -81,16 +183,14 @@ async def dispose_engine() -> None:
     lifespan calls this on the way out, so the next lifespan (a test client
     runs each app in a loop of its own) builds fresh engines in its own loop
     instead of reusing pooled connections from a loop that has gone away.
-    Safe to call when no engine was ever built.
+    Safe to call when no engine was ever built, and inside
+    :func:`refusing_system_role`: closing a pool opens nothing.
     """
-    if get_system_engine.cache_info().currsize:
-        await get_system_engine().dispose()
+    if _system_engine.cache_info().currsize:
+        await _system_engine().dispose()
     if get_engine.cache_info().currsize:
         await get_engine().dispose()
-    get_system_sessionmaker.cache_clear()
-    get_system_engine.cache_clear()
-    get_sessionmaker.cache_clear()
-    get_engine.cache_clear()
+    forget_engines()
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -136,11 +236,12 @@ class DatabaseRoleError(RuntimeError):
     """
 
 
-def role_problems(app: DbRole, system: DbRole, *, one_url: bool) -> list[str]:
-    """What is wrong with the two roles, each as a sentence an operator can act on.
+def role_problems(app: DbRole, system: DbRole | None, *, one_url: bool) -> list[str]:
+    """What is wrong with the roles, each as a sentence an operator can act on.
 
     Empty when the app role is neither a superuser nor ``BYPASSRLS`` and the
-    system role has ``BYPASSRLS``. ``one_url`` says the system URL is the app
+    system role has ``BYPASSRLS``. ``system`` is ``None`` for the api, which
+    does not use the system role. ``one_url`` says the system URL is the app
     URL, as it is when ``LIBRARY_SYSTEM_DATABASE_URL`` is unset.
     """
     problems: list[str] = []
@@ -152,7 +253,7 @@ def role_problems(app: DbRole, system: DbRole, *, one_url: bool) -> list[str]:
             "other household's documents. Point LIBRARY_DATABASE_URL at the library_app "
             f"role ({_DOCS})."
         )
-    system_problem = system_role_problem(system, one_url=one_url)
+    system_problem = None if system is None else system_role_problem(system, one_url=one_url)
     if system_problem is not None:
         problems.append(system_problem)
     return problems
@@ -189,8 +290,10 @@ async def _role_of(url: str) -> DbRole:
         await engine.dispose()
 
 
-async def _read_roles(settings: Settings) -> tuple[DbRole, DbRole]:
+async def _read_roles(settings: Settings, *, system_role: bool) -> tuple[DbRole, DbRole | None]:
     app = await _role_of(settings.database_url)
+    if not system_role:
+        return app, None
     if settings.system_database_url == settings.database_url:
         return app, app
     return app, await _role_of(settings.system_database_url)
@@ -210,7 +313,7 @@ def _describe(error: Exception, settings: Settings) -> str:
     return f"{type(error).__name__}: {first_line}" if first_line else type(error).__name__
 
 
-async def check_database_roles(settings: Settings) -> DbRole | None:
+async def check_database_roles(settings: Settings, *, system_role: bool = True) -> DbRole | None:
     """Refuse to start unless row-level security binds the app and not the system role.
 
     The api's lifespan and the worker run this once, before serving or taking
@@ -218,6 +321,8 @@ async def check_database_roles(settings: Settings) -> DbRole | None:
     ``database_url`` connects as a superuser or a ``BYPASSRLS`` role, when
     ``system_database_url`` connects as a role without ``BYPASSRLS``, or when
     the database cannot be asked within :data:`DB_ROLE_CHECK_TIMEOUT_S`.
+    The api passes ``system_role=False``: it never uses the system role, so
+    only the app role is checked and ``system_database_url`` is not read.
 
     Returns the app role, which ``/healthz`` reports as ``db_role``. With
     ``unsafe_skip_db_role_check`` on, each problem is logged as a warning
@@ -227,7 +332,9 @@ async def check_database_roles(settings: Settings) -> DbRole | None:
     can run in an event loop that ends before the process's real work starts.
     """
     try:
-        app, system = await asyncio.wait_for(_read_roles(settings), timeout=DB_ROLE_CHECK_TIMEOUT_S)
+        app, system = await asyncio.wait_for(
+            _read_roles(settings, system_role=system_role), timeout=DB_ROLE_CHECK_TIMEOUT_S
+        )
     except Exception as error:
         cause = (
             f"it did not answer within {DB_ROLE_CHECK_TIMEOUT_S:g} s"

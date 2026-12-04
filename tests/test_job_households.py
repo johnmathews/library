@@ -623,11 +623,25 @@ async def test_budget_backfill_runs_on_a_system_session_and_queues_each_document
         document_ids[document_id] = household_id
     _no_app_sessions(monkeypatch)
     seen = _spy_system_sessions(monkeypatch)
+    # Each job's backlog count (W28) runs on the app role in no household,
+    # never the system role (docs/adr/0002): record the role it ran as.
+    backlog_roles: list[str] = []
+    real_no_household_session = jobs.no_household_session
+
+    @asynccontextmanager
+    async def spy_no_household_session() -> AsyncIterator[AsyncSession]:
+        async with real_no_household_session() as session:
+            role = (await session.execute(text("SELECT current_user"))).scalar_one()
+            backlog_roles.append(str(role))
+            yield session
+
+    monkeypatch.setattr(jobs, "no_household_session", spy_no_household_session)
 
     await jobs.backfill_budget_skipped(timestamp=0)
 
-    # One read across households, then one backlog count per job queued (W28).
-    assert seen == [("library_system", True)] * (1 + 2 * len(document_ids))
+    # One read across households on the system role; each backlog count on the app role.
+    assert seen == [("library_system", True)]
+    assert backlog_roles == ["library_app"] * (2 * len(document_ids))
     queued = sorted(
         (job["task_name"], job["args"]["document_id"], job["args"]["household_id"])
         for job in job_connector.jobs.values()

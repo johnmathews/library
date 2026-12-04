@@ -495,6 +495,61 @@ def test_the_api_does_not_start_as_a_superuser(
         get_settings.cache_clear()
 
 
+def test_for_the_api_the_boot_check_reads_only_the_app_role(app_database_url: str) -> None:
+    """The same one-role settings the worker is refused on: the api does not use the
+    system role, so it is not asked about it."""
+    settings = _settings(app_database_url, app_database_url)
+    role = asyncio.run(db.check_database_roles(settings, system_role=False))
+    assert role == db.DbRole(super=False, bypassrls=False)
+
+
+def test_the_api_starts_with_only_the_app_role(
+    app_database_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``LIBRARY_SYSTEM_DATABASE_URL`` unset, as the api is deployed (docs/adr/0002)."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.delenv("LIBRARY_SYSTEM_DATABASE_URL", raising=False)
+    monkeypatch.delenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", raising=False)
+    get_settings.cache_clear()
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger="library.app"),
+            job_app.replace_connector(InMemoryConnector()),
+            TestClient(create_app()) as client,
+        ):
+            health = client.get("/healthz").json()
+    finally:
+        get_settings.cache_clear()
+    assert health["db_role"] == {"super": False, "bypassrls": False}
+    assert not any("LIBRARY_SYSTEM_DATABASE_URL" in r.getMessage() for r in caplog.records)
+
+
+def test_the_api_warns_that_it_ignores_a_system_url(
+    app_database_url: str,
+    system_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A host that still passes it keeps its api, and is told to take it out."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", system_database_url)
+    monkeypatch.delenv("LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK", raising=False)
+    get_settings.cache_clear()
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger="library.app"),
+            job_app.replace_connector(InMemoryConnector()),
+            TestClient(create_app()) as client,
+        ):
+            assert client.get("/healthz").status_code == 200
+    finally:
+        get_settings.cache_clear()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "LIBRARY_SYSTEM_DATABASE_URL is set, and the api ignores it" in w for w in warnings
+    ), warnings
+
+
 def test_the_worker_does_not_start_with_a_system_url_without_bypassrls(
     app_database_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

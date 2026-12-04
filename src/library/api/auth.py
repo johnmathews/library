@@ -68,7 +68,7 @@ from library.schemas import (
     UserOut,
     resolve_preferences,
 )
-from library.tenancy import system_session
+from library.tenancy import no_household_session
 
 login_router: APIRouter = APIRouter(tags=["auth"])
 router: APIRouter = APIRouter(tags=["auth"])
@@ -805,7 +805,7 @@ async def create_signup(
         raise _unprocessable("The terms have changed. Reload the page to read the new ones.")
     await _password_or_422(payload.password)
     client = client_key(request, settings.trusted_client_ip_header, settings.trusted_proxy_cidrs)
-    async with system_session() as session:
+    async with no_household_session() as session:
         try:
             await signup.spend(session, proof)
         except signup.ProofOfWorkError as error:  # a replay

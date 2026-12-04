@@ -450,6 +450,28 @@ def test_operator_commands_refuse_a_system_url_without_bypassrls(
     assert "warning: LIBRARY_UNSAFE_SKIP_DB_ROLE_CHECK is set" in warned.output
 
 
+def test_an_operator_command_with_no_system_url_says_to_run_it_in_the_worker(
+    cli_database_url: str, app_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The api container has no system URL (docs/adr/0002), so there the
+    system URL falls back to the app role's. An operator command run there
+    stops before it touches anything and names the container that can run it."""
+    monkeypatch.setenv("LIBRARY_DATABASE_URL", app_database_url)
+    monkeypatch.setenv("LIBRARY_SYSTEM_DATABASE_URL", "")
+    get_settings.cache_clear()
+    user = create_user(cli_database_url)
+
+    refused = runner.invoke(app, ["user", "disable", user.username])
+
+    assert refused.exit_code == 1
+    assert "only the worker container is given" in refused.output
+    assert "docker compose exec worker library" in refused.output
+    assert "LIBRARY_SYSTEM_DATABASE_URL is unset" in refused.output
+    assert fetch_all(cli_database_url, "SELECT is_active FROM users WHERE id = :u", u=user.id) == [
+        (True,)
+    ]
+
+
 def test_user_add_duplicate_username_fails(cli_database_url: str) -> None:
     existing = create_user(cli_database_url)
     result = runner.invoke(
