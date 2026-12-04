@@ -687,6 +687,16 @@ land. `tests/test_money_jit.py` forces every statement to qualify
 (`jit_above_cost = 0`) and checks that the owner's plan shows JIT and the
 app role's does not. The system role and the owner keep the server default.
 
+- **Scope.** The setting covers every statement `library_app` runs, not only
+  the money ones; nothing else it runs is large enough to gain from JIT.
+- **Running services.** A setting on the role applies when a connection opens,
+  so pooled connections pick it up when they reconnect (a restart after the
+  migration).
+- **Restores.** A plain `pg_dump` does not carry it (`pg_dump --create` and
+  `pg_dumpall` do), so a database restored from one into a new cluster runs
+  with JIT again: re-run `ALTER ROLE library_app IN DATABASE <name> SET jit =
+  off` there.
+
 ## 7. Human corrections: `payment_overrides`
 
 Automatic rules get an ambiguous case wrong sometimes — a coincidental
