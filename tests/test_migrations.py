@@ -9,6 +9,7 @@ from alembic import command
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from library import models
 from library.extraction.schema import KIND_SLUGS
@@ -97,22 +98,102 @@ def _table_names(database_url: str) -> set[str]:
     return {str(row) for row in rows}
 
 
+#: Who else is connected to the cycle's database, and what each is waiting on.
+_ACTIVITY = text(
+    """
+    SELECT pid, usename, application_name, backend_type, state,
+           wait_event_type, wait_event, pg_blocking_pids(pid) AS blocked_by,
+           xact_start, left(query, 300) AS query
+    FROM pg_stat_activity
+    WHERE datname = current_database() AND pid <> pg_backend_pid()
+    ORDER BY pid
+    """
+)
+
+#: The locks those sessions hold or wait for, with relation names resolved.
+_LOCKS = text(
+    """
+    SELECT l.pid, l.locktype, l.mode, l.granted, l.relation::regclass::text AS relation
+    FROM pg_locks AS l
+    WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND l.pid <> pg_backend_pid()
+    ORDER BY l.pid, l.granted
+    """
+)
+
+
+async def _activity_report(database_url: str) -> str:
+    """Every other session on ``database_url``'s database and its locks, one per line.
+
+    The cycle deadlocked once in about six full runs (#270): the downgrade's
+    ``DROP INDEX`` on ``fx_rates`` met a second connection to the per-test
+    database, whose source is unknown, since Alembic uses one. This names it
+    the next time.
+    """
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    try:
+        async with engine.connect() as connection:
+            sessions = (await connection.execute(_ACTIVITY)).mappings().all()
+            locks = (await connection.execute(_LOCKS)).mappings().all()
+    finally:
+        await engine.dispose()
+    lines = ["pg_stat_activity (other sessions on this database):"]
+    lines += [f"  {dict(row)}" for row in sessions] or ["  none"]
+    lines.append("pg_locks (held or awaited by those sessions):")
+    lines += [f"  {dict(row)}" for row in locks] or ["  none"]
+    return "\n".join(lines)
+
+
 def test_upgrade_downgrade_upgrade_cycle(admin_database_url: str) -> None:
-    """upgrade head -> downgrade base -> upgrade head runs clean on an empty database."""
+    """upgrade head -> downgrade base -> upgrade head runs clean on an empty database.
+
+    A failure carries a snapshot of the database's other sessions and locks
+    (:func:`_activity_report`), taken the moment it failed.
+    """
     url = create_database(admin_database_url, "library_migrations")
     config = alembic_config(url)
+    try:
+        command.upgrade(config, "head")
+        tables = _table_names(url)
+        assert tables >= EXPECTED_TABLES
+        assert tables >= PROCRASTINATE_TABLES
 
-    command.upgrade(config, "head")
-    tables = _table_names(url)
-    assert tables >= EXPECTED_TABLES
-    assert tables >= PROCRASTINATE_TABLES
+        command.downgrade(config, "base")
+        leftover = _table_names(url) - {"alembic_version"}
+        assert leftover == set(), f"downgrade base left tables behind: {leftover}"
 
-    command.downgrade(config, "base")
-    leftover = _table_names(url) - {"alembic_version"}
-    assert leftover == set(), f"downgrade base left tables behind: {leftover}"
+        command.upgrade(config, "head")
+        assert _table_names(url) >= EXPECTED_TABLES | PROCRASTINATE_TABLES
+    except Exception as error:
+        try:
+            error.add_note(asyncio.run(_activity_report(url)))
+        except Exception as report_error:  # the report must never mask the failure
+            error.add_note(f"activity report failed: {type(report_error).__name__}: {report_error}")
+        raise
 
-    command.upgrade(config, "head")
-    assert _table_names(url) >= EXPECTED_TABLES | PROCRASTINATE_TABLES
+
+def test_the_activity_report_names_another_session_and_its_lock(
+    admin_database_url: str,
+) -> None:
+    """The cycle's failure report shows a second connection and the lock it holds."""
+    url = create_database(admin_database_url, "library_migrations_report")
+
+    async def hold_a_lock_and_report() -> str:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.connect() as holder:
+                await holder.execute(text("CREATE TABLE held (n int)"))
+                await holder.commit()  # else the reporter cannot resolve its name
+                await holder.execute(text("LOCK TABLE held IN ACCESS EXCLUSIVE MODE"))
+                pid = (await holder.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                return f"{pid}\n" + await _activity_report(url)
+        finally:
+            await engine.dispose()
+
+    pid, report = asyncio.run(hold_a_lock_and_report()).split("\n", 1)
+    assert f"'pid': {pid}," in report.split("pg_locks")[0], report
+    assert f"'pid': {pid}, 'locktype': 'relation', 'mode': 'AccessExclusiveLock'" in report, report
+    assert "'relation': 'held'" in report, report
 
 
 def test_kinds_seeded(migrated_database_url: str) -> None:
