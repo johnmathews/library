@@ -285,9 +285,12 @@ async function handleSignOut() {
                   :aria-expanded="open"
                   @click.stop="toggle"
                 >
+                  <!-- The cluster this sits in never shrinks, so the name is
+                       capped and truncates: a long name must not squeeze the
+                       page's <h1> beside the hamburger to nothing on a phone. -->
                   <div class="flex items-center truncate">
                     <span
-                      class="truncate ml-2 text-sm font-medium text-ink-secondary group-hover:text-ink"
+                      class="truncate max-w-20 sm:max-w-48 ml-2 text-sm font-medium text-ink-secondary group-hover:text-ink"
                       >{{ displayName }}</span
                     >
                     <svg
