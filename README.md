@@ -1,7 +1,7 @@
 # Library
 
-A self-hosted personal/family document archive — a faster, more flexible
-take on paperless-ngx. Library ingests scans, photos and digital documents
+A self-hosted document archive for one or more households — a faster, more
+flexible take on paperless-ngx. Library ingests scans, photos and digital documents
 (PDF, JPG, PNG, HEIC, TIFF, text), digitises them with a routed OCR
 pipeline (Tesseract for scans, neural OCR for photos), enriches them with
 structured metadata via the Claude API (kind, sender, recipient, dates,
@@ -48,6 +48,13 @@ works today (see [`CHANGELOG.md`](CHANGELOG.md) for notable changes and
   credentials, owner-targeted, per-event toggles for success, errors,
   needs-review, duplicates and held emails). See
   [`docs/jobs-and-notifications.md`](docs/jobs-and-notifications.md).
+- **Households:** each account belongs to one or more households, as
+  owner, admin, member or viewer, and a household sees none of another's
+  documents or settings. Members invite members and switch households; each
+  household has its own mail-in address, monthly AI cap and storage quota,
+  and its owners can export or erase it. Public signup is built and off. See
+  [`docs/architecture.md`](docs/architecture.md) §1.5 and
+  [`docs/admin.md`](docs/admin.md).
 - **Interfaces:** cookie/bearer-authenticated REST API (OpenAPI at
   `/docs`) and an MCP server at `/mcp`, so LLM clients can search, read
   and ingest documents — see [`docs/mcp.md`](docs/mcp.md).
@@ -79,7 +86,8 @@ container.
 
 Follow [`docs/deployment.md`](docs/deployment.md) — clone, `cp
 .env.example .env`, `docker compose up -d --build`, create a user with
-`docker compose exec api library user add …`, log in on `:8000`. The
+`docker compose exec api library user add … --household 1`, log in on
+`:8000`. The
 guide covers the Proxmox-LXC walkthrough, reverse proxy, backups,
 upgrades, and troubleshooting.
 

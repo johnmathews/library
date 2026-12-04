@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-04 (new §1.2.5: fair scheduling across households, the job priorities and migration 0062's index; §1.2.4 item 5: the list cannot use that index). Earlier, 2026-12-03 (§1.2.3 and §1.6: the periodic task `sweep_llm_reservations`, and the budget backfill works per household. Earlier the same day: §1.2.3 and §1.6: the household export and erasure jobs, and the two periodic tasks that tidy after them). Earlier the same day (§1.1 and new §1.2.4: the Jobs view, the live event stream and its toasts are per household; §1.5.2: a push goes only to a current member of the household the document or the email is in). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.2.5 and §1.2.4 item 5's last sentence. Read `jobs.py` and migration 0062; ran `tests/test_job_fairness.py` (real Postgres and Procrastinate's own fetch function; each priority rule mutated away turned a test red) and the 0062 tests in `tests/test_migrations.py`. EXPLAIN ANALYZE of the Jobs list and of the fetch on 20,000 synthetic jobs, before and after 0062: neither plan uses the index. Earlier, 2026-12-03: partial, scoped to §1.2.3's items 1 and 5 and §1.6's list, read against `jobs.py`, `llm/metering.py` and `budget_backfill.py`, with `tests/test_jobs_pipeline.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1.2.3's export and erasure paragraph and §1.6's lists. Read the new tasks in `jobs.py`; ran `tests/test_jobs_pipeline.py` (the retry table), `tests/test_household_erasure.py` and `tests/test_household_export.py`. Earlier the same day: partial, scoped to §1.1's Jobs view paragraph, §1.2, §1.2.4 and §1.5.2. Read `events_broker.py`, `api/events.py`, `api/jobs.py`, `notifications.py`, `jobs.notify_document_event` and the poll's held-mail and notification paths in `email_ingest.py`; ran `tests/test_events_sse.py`, `tests/test_jobs_households.py`, `tests/test_notifications.py` and the isolation harness in both passes, seen red on the event stream and jobs routes before the change. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (households audit: polled mail is routed by plus-address, not filed in household 1; `purge_signups` among the periodic tasks, now eight; an open event stream outlives sign-out (open); system-task visibility in the jobs list; history trimmed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `jobs.py` (fair priorities included), `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -24,8 +24,7 @@ worker→api bridge see [architecture.md](architecture.md) §1.4.1.
    and no Started column: the columns are `document, task, status, finished,
    duration, cost, error`, with `started_at` used only to compute **duration**.
    The task name (humanised from the Procrastinate `task_name`, e.g. *Poll email
-   inbox*) makes document-less **system tasks** legible — previously their row
-   was an empty `—`. It refetches on **every** document event (not only terminal
+   inbox*) makes document-less **system tasks** legible. It refetches on **every** document event (not only terminal
    ones) and on every filter change. Three controls sit above the table: a
    **Show system tasks** checkbox (`include_system`), a **Task type** filter
    (options from `GET /api/jobs/task-names`) and a **Document** filter, which
@@ -113,7 +112,8 @@ restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
 
 Each document job runs in its document's household (see
 [ingestion.md](ingestion.md), "Households in jobs"). The seven periodic tasks
-work across every household, so none of them runs in one:
+in `library.jobs` and `purge_signups` in `library.accounts.tasks` work across
+every household, or in none, so none of them runs in one:
 
 1. `purge_deleted_documents` and `backfill_budget_skipped` read and write
    through `library.tenancy.system_session()`: a session on the system role
@@ -129,10 +129,12 @@ work across every household, so none of them runs in one:
    household is under its cap; facet labelling and the repair pass are not
    (llm-backends.md §9.3 says why).
 2. `poll_email_inbox` gives the mail poll a session factory on the system
-   role whose sessions carry no household. A document the poll files is
-   written with no household, so it lands in household 1, as the column's
-   database default does. Each `process_document` job it queues reads the
-   new document's household.
+   role. With `LIBRARY_EMAIL_ADDRESS` set, each message is routed to the
+   household whose plus-address it was delivered to, or moved to the Rejected
+   folder; with it unset (deprecated), every message is filed in
+   `LIBRARY_EMAIL_HOUSEHOLD_ID`'s household. Each message's writes run in its
+   household, and each `process_document` job it queues names that household
+   ([ingestion.md](ingestion.md), "Email-in").
 3. `sweep_stalled_jobs` opens no database session of its own. It asks
    Procrastinate for stalled `process_document` jobs and retries them, and a
    retried job keeps its arguments, its household among them.
@@ -150,6 +152,10 @@ work across every household, so none of them runs in one:
    been billed, so it keeps counting against the cap and the daily budgets. A
    late answer still settles it at its real cost
    ([llm-backends.md §9.2](llm-backends.md)).
+6. `purge_signups` (daily) deletes accounts from signup left unverified for
+   seven days, and the signup attempts and spent challenges no limit needs any
+   more, on a system session.
+   It runs whether or not signup is on ([accounts.md §1.7](accounts.md)).
 
 Two household jobs come from the household routes, not from documents:
 `export_household` (one export's zip file) and `erase_household` (one
@@ -170,9 +176,8 @@ not filter it, so the api does the filtering itself:
 
 1. **The event stream.** The broker keeps each open stream under the
    household its request worked in and gives an event only to the streams
-   of the household its payload names. A payload with no household, such as
-   one a worker from before this change sends while a deploy rolls over, or
-   one that is not JSON, goes to no stream: the broker drops it and logs a
+   of the household its payload names. A payload with no household, or one
+   that is not JSON, goes to no stream: the broker drops it and logs a
    warning that names neither the document nor its title. The browser's
    snapshot fetch covers the gap.
 2. **Switching household.** A stream keeps the household it was opened in.
@@ -181,7 +186,8 @@ not filter it, so the api does the filtering itself:
 3. **Removed members.** Every 30 s each stream checks that its user is still
    a member of its household, and ends when not. The browser then
    reconnects, and the request is refused if the user belongs to no
-   household it could use.
+   household it could use. Signing out or revoking a session does not end
+   an open stream: only this check and the per-user cap below end one early.
 4. **Streams per user.** A user holds at most 5 open streams. A sixth ends
    that user's oldest, so a fresh tab always connects while stale streams
    from closed tabs cannot pile up.
@@ -191,8 +197,10 @@ not filter it, so the api does the filtering itself:
    (`args->>'household_id'`). A document job queued before jobs carried a
    household is shown in its document's household. A system task (the email
    poll, the stalled-job sweep, the purge, the budget backfill) names no
-   household and no document; only the operator (`users.is_admin`) sees those,
-   with **Show system tasks** or a task filter. A document of another
+   household and no document; only the operator (`users.is_admin`) sees those.
+   The plain list shows the operator a system task that failed or is still
+   running; **Show system tasks** or a task filter shows the succeeded ones
+   too. A document of another
    household, or one that does not exist, gives the same empty history.
    Nothing prunes Procrastinate's jobs, and the periodic tasks alone add about
    430 a day, so the table is not small. The list has no index on the
@@ -294,8 +302,8 @@ a database compromise exposes them.
 Five opt-in event kinds: `document_success`, `processing_error`, `needs_review`
 (processed but extraction flagged it low-confidence), `duplicate`, and
 `email_held` (an inbound email was held for review instead of filed). A
-notification is sent to the **document's owner** (`uploader_id`) only — so for a
-family deployment, each person hears about their own documents — and only while
+notification is sent to the **document's owner** (`uploader_id`) only, so each
+person hears about their own documents, and only while
 the owner is still a **member of the document's household**: someone who has
 left it, or been removed, is told nothing about its documents again. The
 document-less pushes (attachments dropped, email held) follow the same rule for
@@ -368,11 +376,10 @@ links on — no other configuration is required, the linking code is always on.
 ## 1.6 Retry policy
 
 Procrastinate does **not** retry by default: an unhandled exception marks a job
-`failed` permanently. Every task therefore used to lose its work to a single
-network blip — an Anthropic rate limit, a restarting embedder, a Postgres
-failover — with no second attempt.
+`failed` permanently, so a single network blip (an Anthropic rate limit, a
+restarting embedder, a Postgres failover) would lose the work.
 
-Tasks that depend on a network service now carry `retry=TRANSIENT_RETRY`
+Tasks that depend on a network service carry `retry=TRANSIENT_RETRY`
 (`library.jobs`), and so do `export_household` and `erase_household`, which
 are idempotent and would otherwise lose their work to a dropped database
 connection: five attempts with exponential backoff (~4s, 8s, 16s, 32s, so
@@ -401,15 +408,15 @@ Two groups do not retry:
 - **`generate_thumbnail`** — a deterministic render of one file. A failure means
   a bad file, not bad luck, so retrying repeats the same outcome. It is
   best-effort by design.
-- **The seven `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
+- **The eight `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
   `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`,
   `purge_expired_exports`, `resume_household_erasures`,
-  `sweep_llm_reservations`) — the next scheduled
+  `sweep_llm_reservations`, and `purge_signups` in `library.accounts.tasks`) — the next scheduled
   tick *is* the retry. `poll_email_inbox` additionally carries
   both `queueing_lock` and `lock`, so a retry would be a second recovery
   mechanism racing the schedule for no gain.
 
-Every task in the module is pinned to an explicit decision by
+Every task in `library.jobs` is pinned to an explicit decision by
 `tests/test_jobs_pipeline.py::test_retry_policy_per_task`, and a new task with no
 entry fails `test_retry_policy_per_task_is_complete`. That matters because
 Procrastinate's silent default makes an *omitted* decision indistinguishable
@@ -421,15 +428,8 @@ A retry policy cannot help when the `defer_async` call itself fails — there is
 no job to retry. **Two** follow-up jobs are deferred best-effort after their
 document's own work has committed (thumbnail and matter classification), and a
 queue error there must never strand an already-processed document in `failed`.
-There were five until the legacy series stack was deleted; the other three were
-the series-insight refresh, series autocontinue and the semantic-group
-membership eval, and they went with it. The guard below is unchanged — it is a
-property of `_defer_best_effort`, not of any particular caller.
-
-Previously each of those logged a warning and moved on, which meant the
-observable result was a document that quietly never got its thumbnail or its
-matter classification, with nothing on the document to say why. They now also
-record a **`job_defer_failed`** ingestion event carrying the task name and the
+`_defer_best_effort` logs a warning and also records a **`job_defer_failed`**
+ingestion event carrying the task name and the
 error, so the loss appears on the document's own timeline and is queryable.
 Recording the event is itself guarded — noting a loss must not become a larger
 one by failing the document.

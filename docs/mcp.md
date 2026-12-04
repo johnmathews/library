@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-04 (the `user add` example in the token paragraph names its household). Earlier the same day (§1.4: the storage quota and the note body limit). Earlier the same day (§1.4: the `/mcp` body cap and its `413`, and the per-account limit on `ingest_document` and `create_note`). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From main, 2026-12-04: (§`library_stats`: its two maps come in a fixed order). Earlier, 2026-12-03 (§1.4: a connection works with the user's role in its household; a viewer's call to a tool not marked read-only is refused with a tool error, and the tool stays listed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, the `user add` example read against `cli.py`. Earlier the same day: partial, §1.4's storage-quota bullet read against `mcp_server.py`'s two `except` clauses and `notes_service.py`, with `test_mcp_writes_past_the_quota_fail_with_the_reason` passing. Earlier the same day: partial, §1.4's size-cap and per-account bullets read against `app.py` (`McpBodyCap`, `mcp_body_cap`), `config.py` and `mcp_server.py` (`_count_usage`), with `tests/test_mcp_body_cap.py` (at the cap and one byte over, declared and chunked, through the real app) and `tests/test_usage_limits.py` passing, and an off-by-one in each check seen red. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial. Re-verified after the public exposure hardening to `app.py` and `config.py` (the security headers, the operator-only API docs, the `/metrics` token; nothing on the `/mcp` mount changes, and `/mcp` answers carry the same headers), with `tests/test_mcp.py` passing. Earlier the same day: partial. Re-verified after the signup gate fixes to `auth/service.py` (`authenticate_user` refuses a pending signup; MCP signs in through OAuth, not this function), with `tests/test_mcp.py` passing. Earlier the same day: partial. Re-verified after the signup change to `config.py`, `app.py` and `auth/service.py` (a pending signup's email can be looked up for login, the signup settings, and the startup refusal, none of which reaches MCP), with `tests/test_mcp.py` and `tests/test_mcp_oauth.py` passing. Earlier the same day: partial. Re-verified after the account-email change to `auth/service.py` (login by verified email, one lockout budget per account, `revoke_all_credentials(keep_session_id=)` also deleting open account links) and `config.py` (the `LIBRARY_MAIL_*` settings): nothing in this file describes either, and `tests/test_mcp_oauth.py` and `tests/test_auth.py` pass. From main, 2026-12-04: partial, the `library_stats` row read against `library_stats` in `mcp_server.py`, with `tests/test_mcp.py`'s two stats tests and `tests/isolation/test_mcp_isolation.py` run. From main, 2026-12-03: partial, *Disconnecting* re-read against `SettingsView.vue` in the working tree (Settings gained an Account tab first; Connected apps is unchanged and still last, `SettingsView.spec.ts` passing). Earlier the same day: partial, §1.4's household and **Viewers** bullets read against `mcp_server.py` (`_household_for_call`, `HouseholdContext`, `viewer_refusal`) and `app.py` in the working tree, with `tests/test_mcp_households.py` (the four write tools refused to a viewer, the reads answered, the role read on every call) and the full backend suite run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (households audit: leaving or removal revokes that household's tokens and grants; a household being erased is refused at once; the consent page is the same for every role and a viewer's write calls are refused; household-scoped wording for context and money; the false sentence that accounts cannot join or leave a household removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `mcp_server.py` (`HouseholdContext`, `_household_for_call`), `auth/service.py` (`revoke_household_credentials`), `api/households.py`, `households/erase.py`, `app.py` (the body cap), `auth/usage_limits.py`, `auth/route_policy.py` and `frontend/src/views/OAuthConsentView.vue`; `tests/test_mcp_households.py` and `tests/test_households_api.py` read.
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -76,7 +76,7 @@ The URL to give every client is `https://<host>/mcp`. With OAuth on
 (`LIBRARY_PUBLIC_BASE_URL` set), a client that supports MCP OAuth needs
 nothing else: it registers itself, opens Library in the browser, and the
 user signs in **with their own Library account** and approves the client
-on Library's consent page (`/oauth/consent`). Each family member connects
+on Library's consent page (`/oauth/consent`). Each person connects
 their own claude.ai or ChatGPT account this way, and everything the
 client does is attributed to whoever approved it.
 
@@ -89,7 +89,9 @@ started from), the account it connects as, with a *Not you?* link that
 signs out and back in as someone else, the household it connects to, and
 what the app can do there: search and read every document of that
 household, download files, add documents, and change document details and
-add comments — everything it adds or changes recorded as that user.
+add comments — everything it adds or changes recorded as that user. The
+list is the same for every role; a viewer's write calls are refused when
+made (§1.4, *Viewers*).
 **Approve**
 returns to the app with the authorization code; **Deny** returns with
 `access_denied`. A request is valid for 10 minutes and works only in the
@@ -355,8 +357,9 @@ and a paraphrase finds the clause. Both tools call one service,
 to its system prompt (`ask/context.py`), for the connected user: their
 name, the recipient names linked to them, their own *About you* notes
 (Settings → Ask), and the kind, matter, project and tag slugs, the
-facets with their values, and the most frequent senders. Each household
-member gets their own identity and notes; the vocabulary is the same.
+facets with their values, and the most frequent senders. Each member gets
+their own identity and notes; the vocabulary is the household's, the same
+for every member.
 It returns the rendered text only: the model reads text, the block is
 already written and tested for a model, and the structured lists with
 ids and counts are what the `list_*` tools return. The server
@@ -455,7 +458,8 @@ its result unchanged.
   and Ask's `query_documents` (`filter_vocabulary.unknown_filter_values`);
   the search tools do not run it and return an empty result. An `aggregate` or
   `group_by` outside its enum is an argument-validation error.
-- The archive is shared, so every household member gets the same total.
+- A total counts the household's documents only, so every member of the
+  household gets the same total.
 
 **Editing: preview, then apply.** `update_document_metadata` never
 writes on the first call. Without `apply` it returns the current value
@@ -637,8 +641,13 @@ the returned content, and for a file over 2 MB.
 
   A connection is never moved to another household on its own: one whose
   household the user left stays refused, even when the user has exactly one
-  other household. Accounts cannot join a second household or leave one in
-  the app yet, so none of these happens in normal use. A token whose claims
+  other household. Leaving a household, or being removed from it, also
+  revokes the user's static tokens and OAuth grants tied to it, and those
+  tied to no household, so their next request gets `401`
+  (`auth.service.revoke_household_credentials`). A household being erased
+  ([admin.md §1.1.5](admin.md)) is no one's to work in from the moment it is
+  marked: a call tied to it gets the "no longer a member" error above, and
+  the erase job then revokes its tokens and grants. A token whose claims
   name no user is refused at the same point, with `No Library user is
   connected to this session; reconnect the app.`
 - **Viewers.** A user whose role in the call's household is `viewer`

@@ -1,7 +1,7 @@
 # Facet vocabulary
 
-**Status:** active. **Last updated:** 2026-12-03 (§5: `label-archive` stops at its household's monthly AI cap and says so. Earlier the same day, §5: `--household`'s default is the instance's first household, no longer its only one). Earlier the same day (§8: creating a facet or a value is a member's; renaming, aliasing, merging and deleting values a household admin's, and the vocabulary panel shows the server's refusal to anyone else). Earlier the same day (§5: re-checked the recipient merge against the new one-recipient-per-user-per-household unique (migration 0053); `merge_recipients` now unlinks the merged-away recipients before the survivor takes their user, and behaves as described). Earlier the same day (§2: the vocabulary is per household: each household has its own facets, values and aliases, a facet key is unique within its household, and a new household is seeded with the shipped vocabulary when it is created; §5: `label-archive` seeds the household it works in.) Earlier the same day (§5: `library label-archive` and `library recipients` take `--household`, default 1, and work in that household.) Earlier: 2026-11-21 (§8: the palette is the design system's five `category-*` roles, read at runtime by `chartColour()` in `utils/splitPalette.ts`, so it has five slots, not six — `docs/brand.md`.) Earlier: 2026-09-06 (§2.2: the facet editor autosaves each facet on selection — the **Save labels** button is gone — and a failed save now shows the server's own `detail`. It renders as a `flat` section of the document's metadata panel; the standalone card survives for the spending drill-through.) Earlier: 2026-09-02 (§6 gains a paragraph: the vocabulary is now reachable from Ask (#136) — both tools take a `facets` argument and the archive-context block carries the keys with their allowed values. It also states the scope difference that would otherwise be found the hard way: an Ask filter matches a **document's** labels, where a chart splits on `spend_facts` row labels and can therefore distinguish a split document's lines.) Earlier: 2026-09-01 (§3's key-derivation paragraph now records that `accept_suggestion` transliterates accents rather than dropping them — `Škoda` derives `skoda`, not `koda` — and states explicitly that this changes derivation only, never the accent-sensitive matching rule described earlier in the same section (#113). new §2.2 documents when the per-document editor's draft is kept and when it is replaced: a label fetch that resolves after the owner has already chosen a value no longer clobbers the selection, which used to leave Save disabled permanently with no error shown (#144). Earlier the same day: new §2.1 documents where a facet renders and in what order: the filter bar now offers a facet only once it has two or more values — a one-option select partitions nothing, since every document it can show carries the same value — while the per-document editor still renders every facet, empty ones disabled. Both pickers now sort a facet's values by label rather than by the stored `ordinal`, which is seed-insertion order; the sort is in the components, not in `load_vocabulary`, so the server's canonical order and the LLM labelling prompt are unchanged. Nothing is deleted to hide a facet — §2.1 says why, and §4's 409 is the reason.) Earlier (2026-08-30): (final fix wave: §8's alias-refusal quote corrected — it read "already an alias", a paraphrase that does not appear anywhere in the code; the string `FacetsPanel.vue`'s `saveAlias` actually renders is `Already covered by the alias '<x>' — aliases match case-insensitively.`, and §8 now quotes that verbatim.) Earlier the same day (facet vocabulary panel, Task 11: new §8 documents the `/vocabulary` panel — its three tabs, the target-specific merge preview, the verbatim delete-refusal reason, the validated six-slot palette with null-means-derived colour, and that a new facet carries no documents until `library label-archive` runs; §4's cost table gains a row pointing every operation at the panel; §6 gains a paragraph on `GET /api/facets/label-counts` and how it differs from `/api/facets/counts`. See [api.md](api.md) §1.23.6 for the wire contract. Earlier the same day (spending-view backend, Task 8: new §4.1 documents a value's optional stored `colour` (migration 0037) — null is the normal state and means the client derives a palette slot from the value's `key`; set or cleared through `PATCH /api/facets/{facet_key}/values/{value_key}`, independently of `label`, told apart by presence in the request body rather than by value; a new row in §4's cost table; §6 updated to say `GET /api/facets` carries `colour` and the value-PATCH route edits it. See [charts.md](charts.md) §4 and §11 for the split axis this exists for, and [api.md](api.md) §1.23/§1.8.4.0 for the full wire contract on both the facet-value and sender routes.)) Earlier (2026-08-29): the `category` facet grew 4 values — `vehicle-purchase`, `dining`, `employment`, `equipment-certification` — after a full labelling run over 258 real documents left 8 uncategorised and the model's own suggestion queue named all four; §3's description of value/alias matching corrected to say casefolded (case-insensitive), not exact-match, since `parse_label_response` now casefolds — and corrected again same day after a review caught the first correction overclaiming accent-insensitivity too: casefold does not strip diacritics, so `Škoda` and `Skoda` still do not match one another.) Earlier (2026-08-28): (initial version: the closed-set facet vocabulary that replaces free-form tags for the axes charts and search need — `category`, `scope`, `cost_type`, plus `vehicle`/`property`/`person`, which ship empty. Design: [superpowers/specs/2026-08-28-charts-redesign-design.md](superpowers/specs/2026-08-28-charts-redesign-design.md) §6–7.5, plan: [superpowers/plans/2026-08-28-charts-facet-vocabulary.md](superpowers/plans/2026-08-28-charts-facet-vocabulary.md)).
-**Last verified:** 2026-12-03 — method: partial, scoped to §5's AI cap paragraph: read `facets/backfill.py` (`run_backfill`) and `cli.py`'s `label-archive`, with `tests/test_facet_backfill.py` passing. Earlier the same day: partial, scoped to §5's `--household` sentence. Read `cli.py`'s `HOUSEHOLD_HELP`; ran `tests/test_entry_point_households.py`. Earlier the same day: partial, scoped to §8's per-role paragraph (read `auth/route_policy.py` and `frontend/src/views/vocabulary/FacetsPanel.vue`; ran `tests/test_route_policy.py` and the full backend suite). The rest carries its earlier verifications forward, including the 2026-11-21 verification (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (households audit: facet values are each household's, seeded at creation; members create, household admins curate; single-owner wording and history removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `facets/`, `api/facets.py`, `auth/route_policy.py`, `households/service.py`, `households/seed.py` and `taxonomy.py`; every route level in §8 checked against `ROUTE_POLICY`.
 **Covers:** src/library/facets/, src/library/api/facets.py, frontend/src/components/facets/
 
 ## 1. What a facet is, and why it is not a tag
@@ -11,7 +11,8 @@ A **facet** is one closed dimension of classification — `category`, `scope`,
 **tag** is an open, free-form string a document can carry any number of, with
 no dimension attached.
 
-The archive shipped with 771 distinct tags, 454 of them used exactly once.
+Household 1's archive held 771 distinct tags when facets were designed, 454 of
+them used exactly once.
 Four things drove that: several spellings of the same concept living as
 separate tags, encoding/spelling variants of the same word, unrelated axes
 (place, person, year, scope, vendor) sharing one flat namespace, and tags that
@@ -44,8 +45,8 @@ seeds the shipped vocabulary below and the default document kinds. The
 `label-archive` CLI command also runs it, for its household, before it
 labels anything. Seeding is additive and idempotent: it only ever creates a
 facet or value that is missing in that household, so it is safe to run again
-after adding a facet by hand, and it never touches a value an owner has since
-renamed.
+after adding a facet by hand, and it never touches a value a household admin
+has since renamed.
 
 | facet | values |
 | --- | --- |
@@ -59,8 +60,8 @@ renamed.
 `vehicle`, `property` and `person` are created as facets with **zero
 values**. A value in any of those three would have to name a real vehicle
 registration, a real address, or a real person — and this repository is
-public. Those values are created at runtime (`POST /api/facets/{key}/values`,
-or `library`'s administration surface), once, on a live instance, and never
+public. Each household's members create those values at runtime (`POST
+/api/facets/{key}/values`, or the vocabulary panel, §8), and they are never
 committed here. Several `category` values carry aliases (e.g. `accountancy`
 also matches "accounting", "bookkeeping", "fiscal services") so the closed-set
 match in §3 recognises a document's own wording without a human pre-cleaning
@@ -82,12 +83,11 @@ they answer opposite questions.
 | surface | shows | rule |
 | --- | --- | --- |
 | `FacetFilterBar.vue` — the document list's filter row | facets with **two or more** values | a filter you cannot use to compare anything is noise |
-| `FacetEditor.vue` — a document's Facets card | **every** facet, empty ones disabled with a "No values yet" hint | the owner must see a facet exists before asking for a value in it |
+| `FacetEditor.vue` — a document's Facets card | **every** facet, empty ones disabled with a "No values yet" hint | the user must see a facet exists before asking for a value in it |
 
 The filter bar's threshold is two, not one. An empty select is obviously
 useless, but a one-option select is barely better: every document it can show
-carries the same value, so choosing it partitions nothing the owner wanted
-partitioned. On a real archive this is not hypothetical — `property` and
+carries the same value, so choosing it partitions nothing. On a real archive this is not hypothetical — `property` and
 `vehicle` each sit at one or two values for long stretches, and `property` in
 particular tends to hold a single address for years. The rule is keyed on the
 value **count**, never on a facet key, so a facet that grows a second value
@@ -109,20 +109,20 @@ sent as an explicit `null` rather than omitted (§1.23: the `PUT` applies exactl
 the keys it is given, so an omission leaves the old label in place), and only
 the touched facet is sent.
 
-It still holds the owner's in-progress selection in a local draft, because the
+It still holds the user's in-progress selection in a local draft, because the
 write is not instantaneous. Two independent things can replace the label map it
 was handed, and the draft must survive one of them and follow the other:
 
 | event | draft |
 | --- | --- |
-| the document's labels arrive (or re-arrive) from the server | **kept**, if the owner has already touched it |
+| the document's labels arrive (or re-arrive) from the server | **kept**, if the user has already touched it |
 | a save round-trips, or the page switches to another document | **replaced** — the server is the truth again |
 
 Keeping it matters because `DocumentDetailView.vue` feeds this component from
 two unordered fetches: the vocabulary from `fetchFacets` on mount, and the
 document's own labels from `fetchDocumentLabels` in the route watcher. The
 selects become usable as soon as the *vocabulary* lands, so on a slow backend
-the owner can pick a value before the *labels* have arrived. A draft that
+the user can pick a value before the *labels* have arrived. A draft that
 re-hydrated unconditionally then reset itself to the server's (usually empty)
 map and the selection vanished with nothing on screen explaining why. Autosave
 narrows that window — the `PUT` now leaves as the value is picked — but does not
@@ -226,7 +226,7 @@ a client's request body — see [api.md](api.md)).
 | create a facet or a value | free to create; a labelling pass is needed before any document actually carries it |
 | split one value into two | **not an operation** — there is no `split` call. It is `create_value` for the new value, followed by re-labelling the affected documents (`library label-archive --relabel`, or `--only <id>` per document) so the model re-decides which of the two each one belongs to |
 | delete a value | blocked (`409`) while any document still carries it |
-| do any of the above from the UI | the vocabulary panel, `/vocabulary` (§8) — every operation in this table now has a client; before this, only the CLI and raw HTTP could reach it |
+| do any of the above from the UI | the vocabulary panel, `/vocabulary` (§8) |
 
 Rename and alias are free because nothing in the schema stores a value's
 text anywhere except `facet_values.label` itself — every label row and every
@@ -237,7 +237,7 @@ plus folding the merged-away value's aliases onto the survivor, so it costs
 one query regardless of how many documents carry the value — `POST
 /api/facets/{key}/values/{value}/merge` also accepts `dry_run: true`, which
 runs the same count the real merge would move and returns it without writing
-anything, so an owner can preview a merge before committing to it. Merging a
+anything, so a household admin can preview a merge before committing to it. Merging a
 value into itself is refused with a `409` (real run and dry run alike): the
 fold is a copy-then-delete, so with both sides equal it would delete the
 value and every alias it had.
@@ -253,7 +253,7 @@ Every value carries an optional `colour` (migration 0037): a stored six-digit
 default waiting to be filled in — it means the client derives a stable
 palette slot from the value's `key` instead of reading a stored one, which is
 what lets a chart's legend be coloured consistently before anyone has picked
-a colour by hand. Setting one is how an owner overrides that derived slot for
+a colour by hand. Setting one is how a household admin overrides that derived slot for
 a value they want to stand out or match an external convention (e.g. a
 vehicle's own brand colour, once `vehicle` carries values).
 
@@ -391,11 +391,9 @@ suggestion queue from §3. What each control may do follows the household
 role, as `/api/facets/*` does ([admin.md §1.1.3](admin.md)): a member creates
 facets and values, accepts and dismisses suggestions and sets colours on
 senders; renaming, aliasing, merging, deleting and recolouring a value need a
-household admin. The panel shows every control to everyone for now, and a
+household admin. The panel shows every control to every role, and a
 control the role cannot use answers with the server's `403`, which names the
-role needed. Before this it had none — the CRUD routes, the
-suggestion-queue routes and the colour routes all shipped and deployed with
-nothing to call them but a script or `/docs`.
+role needed.
 
 Three tabs, local state (no sub-routes):
 
@@ -427,7 +425,7 @@ client can't already derive.
 **A blocked delete renders the server's reason verbatim.** `DELETE
 .../values/{value}`'s `409` `detail` — `"{facet}={value} is on N documents"`
 (§1.23.6's `label-counts` number) — is shown as-is, not replaced with a
-generic message; that string is the only thing that tells the owner how many
+generic message; that string is the only thing that tells the user how many
 documents to relabel before the value can go. Adding an alias the value
 already has is checked client-side first (case-insensitively, matching the
 labeller's own casefolded resolution — §3) and reported as `Already covered
