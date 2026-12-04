@@ -20,7 +20,7 @@
     "@vueuse/core": "^12.5.0",
     "altcha": "^2.3.0",
     "chart.js": "^4.5.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "marked": "^18.0.5",
     "pdfjs-dist": "^6.2.108",
     "pinia": "^3.0.4",
