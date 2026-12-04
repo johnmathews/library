@@ -18,11 +18,11 @@ archive context, which names a user's own recipients in the household, and
 then search, the Ask engine and routes and saved views, then the MCP
 tools, and then held mail, the email poll and the email-triage settings, the
 jobs list, the event stream and pushes, then the household routes,
-memberships and invites, and then household export and erasure.
+memberships and invites, then household export and erasure, and then the
+job pipeline in ``jobs.py``, whose tasks load their document inside the
+household the job runs in.
 ``money/backfill.py`` is not guarded: the amount backfill is an operator
 command that works across every household on the system role.
-``jobs.py`` is not guarded yet: its pipeline tasks load their document by
-key, inside the household the job runs in, with row-level security beneath.
 """
 
 import ast
@@ -93,6 +93,7 @@ GUARDED: tuple[str, ...] = (
     "src/library/households/invites.py",
     "src/library/households/erase.py",
     "src/library/households/export.py",
+    "src/library/jobs.py",
 )
 
 #: The session methods that load by primary key without a household predicate.

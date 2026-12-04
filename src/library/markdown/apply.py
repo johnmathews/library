@@ -49,7 +49,7 @@ def document_markdown_text(page_markdowns: Sequence[str]) -> str | None:
 
 
 async def todays_markdown_spend_usd(session: AsyncSession) -> float:
-    """Today's (UTC) markdown spend in every household, from the AI spend ledger."""
+    """Today's markdown spend in every household (the day starts at midnight in Amsterdam)."""
     return await instance_spend_today_usd(session, (Surface.MARKDOWN,))
 
 

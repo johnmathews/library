@@ -31,6 +31,9 @@ sees its ``usage``. The HTTP client's response hook reads ``usage`` from the
 response body first (:func:`_capture_usage`), and a call that raises after a
 response was captured is settled, not released.
 
+**The calendar.** The household's month and the instance's day start at
+midnight in Amsterdam (:data:`SPEND_TIME_ZONE`), for every household.
+
 **The subscription** is metered the same way, for the API-equivalent cost of
 its tokens (docs/llm-backends.md §3.3).
 
@@ -56,6 +59,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final, cast
+from zoneinfo import ZoneInfo
 
 import anyio
 import httpx
@@ -152,16 +156,15 @@ class HouseholdBudgetExhausted(Exception):
 
     @property
     def resets_on(self) -> datetime:
-        """The first day of next month (UTC), when the household's month starts again."""
-        start = month_start()
-        return (start + timedelta(days=32)).replace(day=1)
+        """Midnight in Amsterdam on the 1st of next month, when the household's month restarts."""
+        return next_month_start()
 
     def notice(self) -> str:
         """One line for an operator's log or terminal: the cap, the spend and the reset."""
         return (
             f"household {self.household_id} has used its AI budget for this month "
             f"(${self.spent_usd:.2f} of ${self.cap_usd:.2f}); it starts again on "
-            f"{self.resets_on:%Y-%m-%d} (UTC), or the operator can raise it with "
+            f"{self.resets_on:%Y-%m-%d} (Amsterdam time), or the operator can raise it with "
             f"PATCH /api/admin/households/{self.household_id}/ai-cap"
         )
 
@@ -300,10 +303,28 @@ def agent_estimate_usd(meter: Meter, model: str, *parts: Any, turns: int = 1) ->
 # -------------------------------------------------------------------- ledger
 
 
+#: The instance's calendar for AI spend: the household cap's month here, and the
+#: daily budgets' day in ``llm_spend_today`` (migration 0092), start at midnight
+#: in this zone, for every household.
+SPEND_TIME_ZONE: Final[ZoneInfo] = ZoneInfo("Europe/Amsterdam")
+
+
 def month_start(now: datetime | None = None) -> datetime:
-    """The start of the calendar month (UTC) ``now`` is in."""
-    moment = now or datetime.now(UTC)
-    return moment.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    """Midnight in Amsterdam on the 1st of the month ``now`` is in there, time-zone aware.
+
+    In Amsterdam's own zone, so ``%Y-%m`` names the Amsterdam month, and a
+    comparison with a ``timestamptz`` column compares instants. Midnight on the
+    1st is never in a clock change, which Amsterdam makes at 02:00 and 03:00.
+    """
+    moment = (now or datetime.now(UTC)).astimezone(SPEND_TIME_ZONE)
+    return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def next_month_start(now: datetime | None = None) -> datetime:
+    """Midnight in Amsterdam on the 1st of the month after the one ``now`` is in there."""
+    # Arithmetic on an aware datetime is on the wall clock, so the result is
+    # midnight there whatever the offset; day 28 plus 4 is always next month.
+    return (month_start(now).replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
 #: What a row counts against the cap: a settled call's cost, an open reservation's estimate.
@@ -579,10 +600,11 @@ _TODAY = text("SELECT llm_spend_today(CAST(:surfaces AS text[]))")
 
 
 async def instance_spend_today_usd(session: AsyncSession, surfaces: Iterable[Surface]) -> float:
-    """Today's (UTC) spend on ``surfaces`` in every household, settled plus reserved.
+    """Today's spend on ``surfaces`` in every household, settled plus reserved.
 
-    For the instance's daily budgets. Reads through ``llm_spend_today``, so a
-    household's session gets the instance's total without seeing any rows.
+    For the instance's daily budgets, whose day starts at midnight in Amsterdam
+    (:data:`SPEND_TIME_ZONE`, migration 0092). Reads through ``llm_spend_today``,
+    so a household's session gets the instance's total without seeing any rows.
     """
     total = await session.scalar(_TODAY, {"surfaces": [surface.value for surface in surfaces]})
     return float(total or 0)
