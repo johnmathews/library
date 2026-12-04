@@ -25,6 +25,7 @@ security must bind the app role and, for the worker, not the system role
 import asyncio
 import logging
 import traceback
+from collections import deque
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -72,8 +73,14 @@ class SystemRoleRefusedError(RuntimeError):
 #: True while the api serves a request or runs its lifespan (:func:`refusing_system_role`).
 _REFUSING: ContextVar[bool] = ContextVar("library.db.refusing_system_role", default=False)
 
-#: Where each refused attempt came from, as ``path:line function``, oldest first.
-_REFUSALS: list[str] = []
+#: How many refused attempts :data:`_REFUSALS` keeps: enough for a test to
+#: see each one, bounded so a refusal in a loop cannot grow it for the
+#: process's life. Each one is logged at ERROR as well.
+REFUSALS_KEPT: int = 100
+
+#: Where each refused attempt came from, as ``path:line function``, oldest
+#: first; the newest :data:`REFUSALS_KEPT`.
+_REFUSALS: deque[str] = deque(maxlen=REFUSALS_KEPT)
 
 _SOURCE_ROOT = Path(__file__).resolve().parent
 

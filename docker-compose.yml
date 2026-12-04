@@ -119,7 +119,7 @@ services:
     environment:
       LIBRARY_DATABASE_URL: ${LIBRARY_DATABASE_URL:-postgresql+asyncpg://library_app:library_app@db:5432/library}
       # Empty on purpose, overriding any value .env carries: the api never
-      # uses the system role (docs/adr/0011). Only the worker gets it.
+      # uses the system role (docs/adr/0002). Only the worker gets it.
       LIBRARY_SYSTEM_DATABASE_URL: ""
       LIBRARY_DATA_DIR: /data
       LIBRARY_EMBEDDING_SERVICE_URL: ${LIBRARY_EMBEDDING_SERVICE_URL:-http://embedder:80}

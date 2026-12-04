@@ -384,6 +384,17 @@ def test_inside_refusing_system_role_every_way_to_the_system_role_is_refused() -
     db.forget_engines()
 
 
+def test_the_record_of_refusals_is_bounded() -> None:
+    """A refusal in a loop keeps only the newest ``REFUSALS_KEPT``; each is still logged."""
+    with db.refusing_system_role():
+        for _ in range(db.REFUSALS_KEPT + 5):
+            with pytest.raises(db.SystemRoleRefusedError):
+                db.get_system_engine()
+    refusals = db.system_role_refusals()
+    db.forget_system_role_refusals()
+    assert len(refusals) == db.REFUSALS_KEPT
+
+
 @pytest.fixture
 def probe_app(
     app_database_url: str,
