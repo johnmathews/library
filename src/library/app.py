@@ -710,6 +710,8 @@ def create_app() -> FastAPI:
     # Also without a household: listing and creating your households, and
     # opening or accepting an invite to one you are not in yet.
     api_router.include_router(households.account_router)
+    # And your own preferences, which are per person, not per household.
+    api_router.include_router(settings.preferences_router)
     app.include_router(api_router)
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).
