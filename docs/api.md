@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-04 (the `user add` example in the CLI accounts list names its household). Earlier the same day (new §1.26.9: each household's storage and quota, three routes; §1.2 and §1.17: the `403 household_storage_full`, and §1.17: a note body over the upload limit is `413`; the route tables' three rows). Earlier the same day (new §1.2.1: per-account limits on uploads, notes, Ask, chart drafts, new households and invite links; §1.2 and §1.11 point to it). Earlier the same day (new §1.26.8: the mail-in address and allowed senders, three routes, and members' verified emails pass; §1.10.6: the email-triage `allowlist` is the household's own when mail is routed; the route table's three rows). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: intro: the OpenAPI docs are the operator's, with no OAuth redirect page. Earlier the same day: §1.26.3: invites are mailed and capped (`429`), and accepting needs the invitee's verified email. Earlier the same day: new §1.9.9: signup and the legal pages; §1.9.8: verify-email's password, `403` and per-link limit; §1.9.1: `email` and `email_verified` on the user. Earlier the same day: §1.9.1: a username and its email share one lockout budget; new §1.9.8: an account's email, verification, forgot and reset password, and changing your password; §1.9.1: login takes a verified email; the summary table's five new rows. Earlier the same day: §1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. From main, 2026-12-03: (§1.26.7: a refused list's `422` leaves out the passwords sent, and two saves at once take turns. Earlier the same day: new §1.26.7: each household's PDF passwords, write-only, with the count route. Earlier the same day: §1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, the `user add` example read against `cli.py`. Earlier the same day: partial, §1.26.9, §1.2's and §1.17's quota and size paragraphs and the three route rows read against `households/quota.py`, `api/households.py`, `ingest.py`, `notes_service.py`, `app.py`'s two handlers and `auth/route_policy.py`, with `tests/test_storage_quota.py` and `tests/test_route_policy.py` passing and each check's mutation seen red. Earlier the same day: partial, §1.2.1 and its two pointers read against `auth/usage_limits.py`, `config.py`, `mcp_server.py` and the seven routes' dependencies, with `tests/test_usage_limits.py` passing and mutations of the counter, the per-user key and three route wirings each turning a test red. Earlier the same day: partial, §1.26.8, §1.10.6's `allowlist` paragraph and the three route-table rows read against `api/households.py`, `api/settings.py`, `households/email_in.py` (`member_addresses` included) and `auth/route_policy.py`, with `tests/test_household_email_api.py`, `tests/test_email_plus_address.py`, `tests/test_settings_api.py` and `tests/test_route_policy.py` passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, the intro's docs paragraph read against `security_headers.py`'s `docs_router`, with `tests/test_security_headers.py` passing. Earlier the same day: partial, §1.26.3 read against `api/households.py`, `accounts/limits.py` and `households/invites.py`, with the invite tests in `tests/accounts/test_signup_seams.py` and `tests/test_household_invites.py` passing. Earlier the same day: partial, §1.9.9, §1.9.8's verify-email table, §1.9.1's user fields and the five new summary rows read against `api/auth.py`, `legal.py`, `schemas.py` and `auth/route_policy.py`, with `tests/accounts/` and `tests/test_route_policy.py` passing. From main, 2026-12-03: partial, §1.26.7's `422` row and the two-saves line read against the `RequestValidationError` handler in `app.py` and `replace_passwords`, with `tests/test_pdf_passwords.py` run, each new test seen red first. Earlier the same day: partial, §1.26.7 and its two rows in the route table read against `api/households.py` and `households/pdf_passwords.py`, with `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-04 (households audit: §1.9.5 gains one table of what is per user, per household and per instance, linked from §1.10; the routes open without sign-in named; §1.1 lists the missing settings and LLM-backend routes and the household-admin routes; signup is built and off; household scoping in §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.1, §1.9, §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26 read against `auth/route_policy.py`, `auth/deps.py`, `auth/service.py`, `app.py`, `api/auth.py`, `api/settings.py`, `api/households.py`, `api/admin/`, `api/jobs.py`, `models.py` (`TENANT_TABLES` and every table the new table names), `households/`, `email_ingest.py` and `notifications.py`; §1.1's levels compared with `ROUTE_POLICY` by a script. Field-level detail elsewhere carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -17,9 +17,11 @@ Decimal money values (`amount_total`) are serialized as JSON **strings**
 (e.g. `"123.45"`) to preserve precision.
 
 **Every `/api` endpoint requires authentication** (session cookie or
-bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
-(container healthcheck, no database access). Unauthenticated requests get
-`401` with the generic body `{"detail": "not authenticated"}`.
+bearer token — see 1.9) except those marked "no auth required" in §1.1:
+login, the four anonymous email and password routes, the three signup routes
+and the two legal pages. `/healthz` is open (container healthcheck, no
+database access). Unauthenticated requests get `401` with the generic body
+`{"detail": "not authenticated"}`.
 
 ## 1.1 Endpoint summary
 
@@ -90,7 +92,7 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | DELETE | `/api/documents/{id}` | Soft-delete |
 | GET    | `/api/documents/deleted` | List soft-deleted documents (Recently Deleted) |
 | POST   | `/api/documents/{id}/restore` | Restore a soft-deleted document |
-| DELETE | `/api/documents/{id}/permanent` | Permanently (hard) delete a soft-deleted document |
+| DELETE | `/api/documents/{id}/permanent` | Permanently (hard) delete a soft-deleted document (household admin) |
 | POST   | `/api/documents/{id}/extract` | Queue metadata re-extraction |
 | POST   | `/api/documents/{id}/verify` | Mark document metadata as verified |
 | GET    | `/api/documents/{id}/original` | Download the original file |
@@ -125,10 +127,10 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/facets/label-counts` | Documents actually carrying each facet value — the number the vocabulary panel shows and `delete` enforces (§1.23.6) |
 | POST   | `/api/facets` | Create a facet |
 | POST   | `/api/facets/{facet_key}/values` | Add a value to a facet |
-| PATCH  | `/api/facets/{facet_key}/values/{value_key}` | Edit a value's label and/or stored chart colour |
-| POST   | `/api/facets/{facet_key}/values/{value_key}/aliases` | Add an alias to a value |
-| POST   | `/api/facets/{facet_key}/values/{value_key}/merge` | Fold one value into another; `dry_run` previews without writing |
-| DELETE | `/api/facets/{facet_key}/values/{value_key}` | Delete an unused value (`409` if in use) |
+| PATCH  | `/api/facets/{facet_key}/values/{value_key}` | Edit a value's label and/or stored chart colour (household admin) |
+| POST   | `/api/facets/{facet_key}/values/{value_key}/aliases` | Add an alias to a value (household admin) |
+| POST   | `/api/facets/{facet_key}/values/{value_key}/merge` | Fold one value into another; `dry_run` previews without writing (household admin) |
+| DELETE | `/api/facets/{facet_key}/values/{value_key}` | Delete an unused value (`409` if in use) (household admin) |
 | GET    | `/api/documents/{id}/labels` | This document's facet labels |
 | PUT    | `/api/documents/{id}/labels` | Set or clear facet labels (`422` on an out-of-vocabulary value) |
 | GET    | `/api/facet-suggestions` | Pending values the labeller wanted but could not use |
@@ -152,8 +154,13 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | PUT    | `/api/settings/appearance` | Update your page-canvas tone, tile preview, action dock position, phone columns, and mobile hide-description flag |
 | PUT    | `/api/settings/kind-colors` | Update your per-kind tile border colours |
 | PUT    | `/api/settings/notifications` | Update your Pushover notifications + email forwarding addresses |
+| PUT    | `/api/settings/ask-profile` | Update your "About you" notes for Ask (§1.10.11) |
 | GET    | `/api/settings/email-triage` | Effective email-in triage configuration (read-only, secret-free; the allowlist count is the household's when mail is routed) |
-| GET    | `/api/settings/email-triage/recent-skips` | Last 20 emails with a skipped item (read-only skip audit) |
+| GET    | `/api/settings/email-triage/recent-skips` | Last 20 of the household's emails with a skipped item (read-only skip audit) |
+| GET    | `/api/settings/llm-backends` | Each LLM surface's backend in this household (§1.10.8) |
+| PUT    | `/api/settings/llm-backends/{surface}` | Set a surface's backend for the instance (operator; §1.10.9) |
+| DELETE | `/api/settings/llm-backends/{surface}` | Drop that override (operator; §1.10.10) |
+| GET    | `/api/admin/llm-backends` | The instance's LLM backends (operator; §1.10.8) |
 | GET    | `/api/admin/system` | System & infra context: version, config, deployment, DB stats (operator) |
 | GET    | `/api/admin/architecture` | Architecture docs as markdown (operator) |
 | GET    | `/api/admin/coverage` | Latest CI-generated test coverage (operator) |
@@ -171,7 +178,7 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | DELETE | `/api/admin/kinds/{slug}` | Delete a kind, reassigning its documents (household admin) |
 | GET    | `/api/admin/currencies` | Distinct currency codes with counts (household admin) |
 | POST   | `/api/admin/currencies/normalize` | Rename a currency code across the household's documents (household admin) |
-| GET    | `/api/admin/fx-rates` | FX rates per in-use currency (base = USD) (any member) |
+| GET    | `/api/admin/fx-rates` | FX rates per currency the household uses (base = USD) (viewer and above) |
 | POST   | `/api/admin/fx-rates` | Seed an FX rate (live fetch or manual) (operator) |
 | GET    | `/api/saved-views` | List the caller's saved views |
 | POST   | `/api/saved-views` | Create a saved view |
@@ -179,6 +186,13 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | DELETE | `/api/saved-views/{id}` | Delete a saved view |
 | POST   | `/api/saved-views/reorder` | Reorder the caller's saved views |
 
+The chart routes (`/api/spending` and `/api/documents/{id}/spend-lines`) are
+listed in [charts.md §11](charts.md); §1.25 has two of them. Where a row
+names no role, a read needs a viewer and a write a member of the household,
+except: `/api/auth/*`, `/api/oauth/*`, `/api/households` and `/api/invites/*`
+need only a sign-in; your own preferences under `/api/settings` need any role
+(§1.10); and Ask, its threads, saved views and leaving the household take a
+viewer. [admin.md §1.1.3](admin.md) lists every route's access.
 Soft-deleted documents return **404** from every per-document read endpoint and
 never appear in lists or search. They surface only via
 `GET /api/documents/deleted` until restored (`POST /api/documents/{id}/restore`)
@@ -354,8 +368,6 @@ dashboard-field catalog in §1.10.2.
 > the known markers back to highlighting). Never inject a snippet into the
 > DOM as HTML.
 
-Without `q`, ordering is `document_date DESC NULLS LAST, created_at DESC`.
-
 ## 1.4 Detail — `GET /api/documents/{id}`
 
 Everything in the list item (which already carries `document_date`, `due_date`,
@@ -406,7 +418,7 @@ The document's per-page markdown rendering, assembled from the stored
 `page_count` is the length of `pages`. A document with no stored pages
 returns `{"page_count": 0, "pages": []}` (still `200`). Unknown or
 soft-deleted documents return `404` — unless `?include_deleted=true` is passed
-(see §1.4.1), which renders a soft-deleted document's text for the read-only
+(see §1.4), which renders a soft-deleted document's text for the read-only
 Recently-Deleted detail view.
 
 ## 1.5 Edit metadata — `PATCH /api/documents/{id}`
@@ -430,7 +442,7 @@ JSON body; only the fields present in the body change. Editable fields:
 Every edited field is appended to `extra["user_edited_fields"]` (mapped to
 storage names: `kind_slug`→`kind_id`, `sender`→`sender_id`,
 `recipient`→`recipient_id`). Re-extraction
-(W6) honours this list and never overwrites user-edited fields. An
+honours this list and never overwrites user-edited fields. An
 ingestion event `user_edited` is recorded with detail
 `{"fields": [...], "edited_by": "user", "user_id": <id>}` — the changed field
 names, the surface, and the id of the signed-in user who made the edit (it
@@ -613,7 +625,7 @@ result window.
 
 ## 1.8.2 Re-extraction — `POST /api/documents/{id}/extract`
 
-Queues the W6 metadata-extraction task for one document and returns
+Queues the metadata-extraction task for one document and returns
 **`202`** with `{"queued": true, "job_id": <procrastinate job id>}` —
 the work happens in the background worker. Works on documents in any
 state (including already `indexed`); the run honours
@@ -644,7 +656,7 @@ MCP `list_*` tools return (one shared service, `library.taxonomy`).
 Counts exclude soft-deleted documents; zero-count entries are included.
 
 - `GET /api/kinds` → `[{slug, name, document_count}, …]`, ordered by
-  slug. The seeded set plus any kinds created via `POST /api/kinds`.
+  slug. The household's seeded set plus any kinds created via `POST /api/kinds`.
 - `GET /api/senders` → `[{id, name, document_count, colour}, …]`, ordered by
   name. `colour` is a stored six-digit `#rrggbb` override for this sender as a
   chart split value, or `null` if the client should derive a palette slot from
@@ -658,7 +670,7 @@ Counts exclude soft-deleted documents; zero-count entries are included.
 
 The only sender edit exposed here; a sender's name is derived from ingested
 documents and renaming one is a taxonomy operation with its own merge
-semantics (`PATCH /api/admin/senders/{id}`, admin-only — §1.18.4). Body
+semantics (`PATCH /api/admin/senders/{id}`, household admin, §1.18.4). Body
 `{"colour": "#rrggbb"}` or `{"colour": null}`; an absent `colour` leaves it
 untouched. `404` unknown sender; `422` a `colour` that is not a six-digit hex.
 Returns the sender as `GET /api/senders` would: `{id, name, document_count,
@@ -750,8 +762,9 @@ who runs the instance, instead. One table says what each route needs
 there is no per-user resource ownership: a member can change any of the
 household's documents, notes, comments, tags and projects. Endpoints do not
 check the caller against a resource's creator, and `uploader_id`/`author_id`
-are provenance, not access control. Ask conversations and saved views are the
-exception: each belongs to its user.
+are provenance, not access control. Ask conversations, saved views and
+exports are the exception: each belongs to its user. §1.9.5 lists what is
+per user, per household and per instance.
 
 Passwords are hashed with **Argon2id** (pwdlib). A new password must be 15
 to 64 characters long, with no rules about which characters it contains. It
@@ -765,8 +778,9 @@ through. `LIBRARY_PASSWORD_BREACH_CHECK=false` turns it off. `POST
 says why. The CLI prints the same reason as a warning and saves the password
 anyway, because the operator at the host has the last word.
 
-Accounts are managed from the host with the bundled CLI — there is no
-signup endpoint:
+The operator manages accounts from the host with the bundled CLI, or with
+`POST /api/admin/users` (§1.18). Public signup (§1.9.9) is built and off by
+default (`LIBRARY_SIGNUP_ENABLED=false`), and it is off in production:
 
 ```console
 library user add anna --display-name "Anna" --household 1   # prompts for password
@@ -1012,9 +1026,12 @@ first.
 
 ### 1.9.5 Household
 
-Every `/api` route except `/api/auth/*`, `/api/oauth/*`, `/api/households`
-and `/api/invites/*` works in one household, chosen after authentication
-(the operator's routes work in one when there is one, §1.9.6):
+Every `/api` route except `/api/auth/*`, `/api/oauth/*`, `/api/households`,
+`/api/invites/*` and the routes that need no sign-in works in one household,
+chosen after authentication (the operator's routes work in one when there is
+one, §1.9.6). `/api/settings` is among them: a user's preferences are their
+own, yet reading or saving them needs a household to work in. The household
+is chosen this way:
 
 - a browser session uses the household it has selected, when the user is
   still a member of it, and otherwise the user's only household;
@@ -1045,7 +1062,8 @@ Two errors, both with a `detail` that says what to do:
   working in the household you want."}`.
 
 `/api/auth/*` keeps working in both cases, so the user can still see who
-they are and sign out.
+they are and sign out; only creating an API token (§1.9.3) needs a
+household.
 
 **A write from a page that shows another household.** A browser session
 works in one household, so when one tab switches it, another tab still
@@ -1079,6 +1097,38 @@ A household that is being erased (§1.26.5) is no longer one the user
 belongs to, from the moment an owner asks: it leaves `GET /api/households`,
 a session working in it falls back as if the user had left it, switching to
 it is refused (`403`), and a token bound to it gets the `403` above.
+
+**What belongs to whom.** A user's state is the same in every household they
+belong to, unless the table ties it to one household. Each household has its
+own household state, and row-level security keeps it there (the tables in
+`TENANT_TABLES`, `models.py`). Instance state is one for all.
+
+| State | Scope | Where it lives |
+|-------|-------|----------------|
+| Account: username, display name, email, password | user | `users` |
+| The operator flag | user; acts on the instance | `users.is_admin` |
+| Preferences: dashboard fields, appearance, kind colours (keyed by kind slug), notifications and forwarding addresses, Ask "About you" | user | `users.preferences` (§1.10) |
+| Sessions, and the household each one works in | user | `sessions`, `sessions.active_household_id` |
+| Known devices for the login lockout | user | `user_devices` |
+| API tokens | user, each bound to one household | `api_tokens.household_id` |
+| MCP connections (OAuth grants and their tokens) | user, each bound to one household | `oauth_grants.household_id` |
+| Membership and role | user in one household | `household_memberships` |
+| Ask conversations, saved views | user, within one household | `ask_threads`, `saved_views` |
+| Exports | the exporting owner, within one household | `household_exports` |
+| Documents, notes and their versions, pages, comments, payment overrides, spend lines | household | `documents` and the tables beside it |
+| Vocabulary: kinds, senders, recipients, tags, projects, matters, facets and their values | household | one table each |
+| Saved spending questions | household | `charts` |
+| Held mail and email skip traces | household | `held_emails`, `email_selection_traces` |
+| Mail-in address and allowed senders | household | `household_email_tokens`, `household_email_senders` |
+| PDF passwords | household | `household_pdf_passwords` |
+| Invites | household | `household_invites` |
+| AI spend, the monthly AI cap, whether Ask may use the subscription | household | `llm_spend`, `households.monthly_ai_cap_usd`, `households.allow_subscription` |
+| Storage quota | household | `households.storage_quota_bytes`, `households.document_quota` |
+| Jobs | the household a job names; system tasks the instance's | Procrastinate's `args->>'household_id'` (§1.8) |
+| Per-account limits | counted per user and per household | the api process's memory (§1.2.1) |
+| LLM backend per surface | instance | `instance_settings` (§1.10.8) |
+| FX rates | instance | `fx_rates` (§1.18.7) |
+| Email triage settings, default AI cap, default quotas, the limits' sizes | instance | environment (`config.py`) |
 
 ### 1.9.6 Roles and their refusals
 
@@ -1225,12 +1275,19 @@ and `LIBRARY_SIGNUP_TERMS_VERSION`.
 Per-user preferences: which metadata fields appear on the dashboard tiles, the
 page-canvas tone behind them, how each tile previews the document's first page,
 where the document-detail page's floating action dock sits on screen, the
-per-kind tile border colours, and Pushover notification settings (incl.
-email forwarding addresses). Auth and CSRF rules are identical to the rest of
-`/api` (§1.9). All preferences live in one JSONB `preferences` blob on the user
-row; writes are split per concern (fields vs appearance vs kind-colours vs
-notifications) so each Settings tab saves independently, and every write
-preserves the sibling keys.
+per-kind tile border colours, Pushover notification settings (incl.
+email forwarding addresses) and the Ask "About you" notes. They are the user's
+own and the same in every household; the table in §1.9.5 says what is per
+user, per household and per instance. Every route here still works in a
+household (§1.9.5), so a user in none gets its `403`. Auth and CSRF rules are
+identical to the rest of `/api` (§1.9). All preferences live in one JSONB
+`preferences` blob on the user row; writes are split per concern (fields vs
+appearance vs kind-colours vs notifications vs Ask profile) so each Settings
+tab saves independently, and every write preserves the sibling keys.
+
+The section also covers two reads that are not preferences: the email triage
+configuration, whose allowlist is the household's (§1.10.6), and the LLM
+backends, which the operator sets for the instance (§1.10.8).
 
 ### 1.10.1 `GET /api/settings`
 
@@ -1360,7 +1417,9 @@ subscribed, otherwise `document_success`); a failure sends `processing_error`;
 and an ingest-time `duplicate` sends from the ingest path — each only if the
 owner subscribed to that event. See
 [jobs-and-notifications.md](jobs-and-notifications.md) §1.5 for the full rule.
-Documents with no owner (consume-folder, paperless import) notify no one.
+Only a member of the document's household is told: an uploader who has left
+it hears nothing more of its documents. Documents with no owner
+(consume-folder, paperless import) notify no one.
 
 **Request body:**
 
@@ -1394,8 +1453,10 @@ silently dropping every future push. When `enabled` is `false`, no Pushover call
 is made.
 
 **`email_forward_addresses`** are lowercased, de-duplicated, and trimmed.
-Email-in attributes an incoming message to the user whose list contains the
-sender's address (see [ingestion.md](ingestion.md), "Email-in").
+Email-in attributes an incoming message to the member of the household it is
+filed in whose list contains the sender's address (see
+[ingestion.md](ingestion.md), "Email-in"). They only attribute: they never let
+a sender past the household's allowlist (§1.26.8).
 
 The GET / login / `/api/auth/me` read model embeds a `notifications` object,
 e.g. `{"enabled": false, "pushover_app_token_set": false,
@@ -1404,8 +1465,8 @@ e.g. `{"enabled": false, "pushover_app_token_set": false,
 
 ### 1.10.6 `GET /api/settings/email-triage`
 
-The **effective email-in triage configuration** — instance-wide (not
-per-user) and **read-only**; it backs the Settings → Email triage tab so the
+The **effective email-in triage configuration** — instance-wide apart from
+the allowlist (below), and **read-only**; it backs the Settings → Email triage tab so the
 hold/label pipeline's logic is visible rather than hidden. Computed from the
 live environment on every request. The semantics of each gate live in
 [ingestion.md](ingestion.md) ("Email item selection", "Held for review");
@@ -1431,10 +1492,12 @@ changing any value is environment-only (server `.env` + worker restart — see
 `email_in_configured` boolean), never the Anthropic key (only `label.active` =
 enabled **and** a key is present, so the UI can distinguish "disabled by flag"
 from "no API key"), and never the allowlisted addresses (only
-`allowlist.count` — any authenticated user can read this endpoint). With
-`LIBRARY_EMAIL_ADDRESS` set, `allowlist` counts the household worked in's own
-list and its members' verified account emails, not viewers' (with
-`LIBRARY_EMAIL_ALLOWED_SENDERS` added in the operator's household alone): `configured` is always `true`, because the list is always in force,
+`allowlist.count` — any member of the household, a viewer included, can read
+this endpoint). With `LIBRARY_EMAIL_ADDRESS` set, `allowlist` counts the
+household worked in's own list and its members' verified account emails, not
+viewers' (with `LIBRARY_EMAIL_ALLOWED_SENDERS` added in household
+`LIBRARY_EMAIL_HOUSEHOLD_ID` alone): `configured` is always `true`, because the
+list is always in force,
 and a `count` of 0 lets no one in. Without it, `allowlist` reports the
 instance-wide `LIBRARY_EMAIL_ALLOWED_SENDERS`, and `configured: false` means
 any sender is accepted.
@@ -1457,7 +1520,8 @@ logs. Backed by the `email_selection_traces` table (one row per email with any
 filtered/dropped item; see [runbooks/email-triage.md](runbooks/email-triage.md)
 §6). A sibling of the config snapshot above — these are DB rows that change per
 poll, not configuration. Backs the "Recently skipped items" card on the same
-Settings tab. Read-only; any member, and only the household's own emails.
+Settings tab. Read-only; any member of the household, a viewer included, and
+only the household's own emails.
 
 ```json
 {
@@ -1746,23 +1810,18 @@ The raw replay `messages` blob is not returned to the client.
 A turn's `backend` is null when it predates migration 0043 and the history
 cannot prove which backend answered it ([ask.md §1.4](ask.md)).
 
-`404` if the thread does not exist or belongs to another user.
+`404` if the thread does not exist, or is another user's or another
+household's.
 
 ### `DELETE /api/ask/threads/{id}`
 
 Delete a conversation. Cascades to all its turns. Returns `204` on success;
-`404` if the thread does not exist or belongs to another user.
+`404` as above.
 
-> **Sections 1.13–1.15 are gone, and the numbering deliberately does not
-> close up.** They documented `GET /api/documents/{id}/series`, the
-> `/api/charts` series surface and the `/api/series/.../members` override
-> routes — the legacy series stack, deleted on 2026-08-31 (see
-> [charts.md](charts.md) for what replaced it). Renumbering §1.16 onwards would
-> silently invalidate the 28 citations of those later sections spread across
-> nine documents and `AdminMetadataPanel.vue`, and nothing in the toolchain
-> checks a section-number citation — `check_docs.py` verifies stamps and index
-> reachability, not anchors. A stable gap costs this paragraph; renumbering
-> would cost 29 edits with link-rot as the failure mode.
+> **There are no sections 1.13–1.15.** They documented the legacy series
+> routes, since removed ([charts.md](charts.md) has what replaced them). The
+> numbering keeps the gap so that citations of §1.16 onwards in other
+> documents stay correct.
 
 ## 1.16 Projects — `/api/projects`
 
@@ -1781,14 +1840,15 @@ documents and include zero-count projects.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/projects` | All projects ordered by name. `?include_archived=true` to include archived ones (hidden by default). Open to all authenticated users. |
+| GET | `/api/projects` | All projects ordered by name. `?include_archived=true` to include archived ones (hidden by default). Any member of the household, a viewer included. |
 | POST | `/api/projects` | Any member, not a viewer (`403` otherwise, §1.9.6). Body `{name, slug?, description?}`. `201`; `409` if the slug already exists. |
-| GET | `/api/projects/{slug}` | One project; `404` if unknown. Open to all authenticated users. |
+| GET | `/api/projects/{slug}` | One project; `404` if unknown. Any member of the household, a viewer included. |
 | PATCH | `/api/projects/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Body `{name?, description?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
 | DELETE | `/api/projects/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Hard-delete; `204`. Memberships cascade away (`document_projects`), the **documents themselves are kept**. `404` if unknown. |
 
-Projects are a global, shared taxonomy, so mutating them is restricted to
-admins (reads stay open). See [admin.md](admin.md).
+Projects belong to a household and are shared by its members: any member
+may create one, and renaming, archiving or deleting one needs a household
+admin. See [admin.md](admin.md).
 
 **Project object** (every endpoint returns this shape; `GET /api/projects`
 returns an array of them):
@@ -1858,12 +1918,12 @@ notes in [admin.md](admin.md).
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/admin/system` | App version + git sha, redacted operational config, deployment topology, and live DB stats (documents by status, users, job-queue depth, total extraction spend). |
+| GET | `/api/admin/system` | App version + git sha, redacted operational config, deployment topology, and live DB stats (documents by status, users, job-queue depth, total extraction spend). Documents are counted in the household the operator works in, and none when in none; users and jobs across the instance. |
 | GET | `/api/admin/architecture` | `docs/architecture.md` + `docs/ingestion.md` as `{docs: [{name, title, markdown}]}` (rendered client-side). |
 | GET | `/api/admin/coverage` | Backend/frontend coverage vs gate from the CI-baked summary: `{available, backend, frontend, test_types, generated_at, git_sha}`, where `test_types` lists the CI test types the summary recorded; `available: false` when no summary is baked in. |
 | GET | `/api/admin/users` | Every user: `[{id, username, display_name, is_admin, is_active, created_at}]`. |
-| POST | `/api/admin/users` | Body `{username, password, display_name?, is_admin?}` and the household the user joins: `new_household_name` (a new household they own), or `household_id` with an optional `role` (default owner when `is_admin`, else member), or neither for the household this request works in. `201`: the user, plus `household_id` and `household_role`; their recipient is made in that household. `409` if the username exists; `422` for both household fields, an unknown `household_id`, a `role` other than owner with `new_household_name`, or neither when the operator works in no household. |
-| PATCH | `/api/admin/users/{id}` | Body `{is_admin?, is_active?}`. `is_admin` is the operator flag. Make or unmake the operator, activate/deactivate. `404` unknown; `409` if it would remove the **last active operator**. Deactivating also revokes the user's sessions and tokens. |
+| POST | `/api/admin/users` | Body `{username, password, display_name?, is_admin?}` and the household the user joins: `new_household_name` (a new household they own), or `household_id` with an optional `role` (default owner when `is_admin`, else member), or neither for the household this request works in. `201`: the user, plus `household_id` and `household_role`; their recipient is made in that household. `409` if the username exists or the household is being erased; `422` for a password that fails the policy (§1.9), both household fields, an unknown `household_id`, a `role` other than owner with `new_household_name`, or neither when the operator works in no household. |
+| PATCH | `/api/admin/users/{id}` | Body `{is_admin?, is_active?}`. `is_admin` is the operator flag. Make or unmake the operator, activate/deactivate. `404` unknown; `409` if it would remove the **last active operator**. Deactivating also revokes the user's sessions, API tokens and connected apps, and forgets their known devices. |
 | DELETE | `/api/admin/users/{id}` | Permanently delete a user. `204`; `404` unknown; `409` if it would remove the **last active operator**; `400` for your own account. The last-operator check runs first, so a sole operator deleting themselves gets the clearer `409`. Sessions and API tokens cascade away; the linked recipient is only **unlinked** (`recipients.user_id` is `ON DELETE SET NULL`), so documents addressed to that person stay addressed. |
 | PATCH | `/api/admin/recipients/{id}` | Rename or merge a recipient. See §1.18.1. |
 | DELETE | `/api/admin/recipients/{id}` | Delete a recipient, reassigning its documents. See §1.18.2. |
@@ -1878,7 +1938,8 @@ The system `config` view exposes only a curated, secret-free subset of settings
 ### 1.18.1 `PATCH /api/admin/recipients/{id}` — rename / merge
 
 Body `{name, merge?}` (`name` trimmed, ≤255 chars; `merge` default `false`).
-Recipients are a shared taxonomy, so this is admin-only.
+Recipients are the household's shared vocabulary, so this needs a household
+admin.
 
 - **`200`** → `{id, name}`. The name was updated in place. The collision check is
   **case-insensitive but excludes the recipient itself**, so a pure casing change
@@ -1988,15 +2049,7 @@ documents are neither counted nor renamed.
   seeded).
 
   Errors: **`422`** a code is not `^[A-Z]{3}$`; **`400`** `from_code` and
-  `to_code` are the same. **There is no `409`.** Until 2026-08-31 the rename also
-  rewrote `authored_series`, `authored_series_suggestions` and the
-  `series_insights` cache, and **refused** with a `409` plus a `conflicts` list
-  when it would collide in `series_membership_overrides` or
-  `series_meta_overrides` — those held user-authored pins and titles, and a
-  currency was part of series identity. The **code** that read those tables went
-  with the legacy series stack, so `counts` now carries only `documents` and the
-  conflict case cannot arise. The tables themselves were dropped a little later,
-  by migration 0038 — see [architecture.md](architecture.md) §1.9.
+  `to_code` are the same. There is no `409`.
 
 ### 1.18.7 FX rates — `GET /api/admin/fx-rates`, `POST /api/admin/fx-rates`
 
@@ -2006,7 +2059,8 @@ USD, so `rate_to_base` is the value of one unit in USD; a single row suffices �
 seed those rows; the normalise flow above only *flags* a missing rate.
 
 - **`GET /api/admin/fx-rates`** → `[{code, document_count, is_base, has_rate, rate_to_base, as_of}, …]`:
-  one entry per in-use currency. `is_base` is USD (always convertible at 1.0,
+  one entry per currency the household's documents use, with their count.
+  The rates themselves are the instance's, shared by every household. `is_base` is USD (always convertible at 1.0,
   never seeded); `has_rate` says whether a row exists, with the latest
   `rate_to_base`/`as_of` when it does (else both `null`).
 - **`POST /api/admin/fx-rates`** `{currency, source, rate_to_base?, as_of?}` →
@@ -2101,7 +2155,8 @@ the HTTP surface (`library.api.held_emails`). Auth + CSRF apply as elsewhere
 (§1.9). Backs the web app's `/held-emails` view. Every route works in the
 household of the request: the list counts and shows its held emails only, and
 another household's held email answers `404` on read, ingest and dismiss,
-exactly like an id no row has. Any member may ingest or dismiss.
+exactly like an id no row has. A viewer reads; ingesting and dismissing need
+a member.
 
 | Method | Path | Notes |
 |--------|------|-------|
@@ -2137,9 +2192,9 @@ documents and include zero-count matters.
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/matters` | All matters ordered by name, each with its document count. `?include_archived=true` to include archived ones (hidden by default). Open to all authenticated users. |
+| GET | `/api/matters` | All matters ordered by name, each with its document count. `?include_archived=true` to include archived ones (hidden by default). Any member of the household, a viewer included. |
 | POST | `/api/matters` | Any member, not a viewer (`403` otherwise, §1.9.6). Body `{name, slug?, hint?}`. `201`; `409` if the slug already exists. |
-| GET | `/api/matters/{slug}` | One matter with its document count; `404` if unknown. Open to all authenticated users. |
+| GET | `/api/matters/{slug}` | One matter with its document count; `404` if unknown. Any member of the household, a viewer included. |
 | PATCH | `/api/matters/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Body `{name?, hint?, archived?}`; only present fields change. The slug is **immutable**. `archived: true/false` toggles `archived_at`. `404` if unknown. |
 | DELETE | `/api/matters/{slug}` | **Household admin** (`403` otherwise, §1.9.6). Hard-delete; `204`. Memberships cascade away (`document_matters`), the **documents themselves are kept**. `404` if unknown. |
 
@@ -2293,7 +2348,7 @@ Counted over `spend_facts` (see [charts.md](charts.md) §2), not
 `document_labels`, and that choice does the filtering for free: the view
 requires `amount_total IS NOT NULL` and its join to `payments` excludes
 soft-deleted documents, so neither an amountless nor a deleted document's
-label can put a moneyless proposal in front of the owner — a value with no
+label can put a moneyless proposal in front of the user — a value with no
 qualifying document is simply absent from the response, not present with
 `documents: 0`. `is_canonical` is the one filter that is not free and so is
 explicit in the query: a merged twin (two documents recognised as one real
@@ -2325,8 +2380,8 @@ is what makes it deletable.
 
 **Why this is a separate route rather than a field on §1.23.5's
 `/api/facets/counts`, and not just a smaller aggregate over the same
-table.** The vocabulary panel's whole premise is that the number it shows an
-owner is the number an operation will act on, and every write path it offers
+table.** The vocabulary panel's whole premise is that the number it shows is
+the number an operation will act on, and every write path it offers
 — rename, alias, merge, delete — acts on `document_labels`, not
 `spend_facts`. The two counts diverge in three directions, all of them in the
 direction that makes a panel built on the money count lie:
@@ -2334,7 +2389,7 @@ direction that makes a panel built on the money count lie:
 1. `spend_facts`'s `eligible` CTE requires `amount_total IS NOT NULL`, so a
    value carried only by documents with no amount has **no row at all** in
    `/api/facets/counts` — it renders as unused, and deleting it then answers
-   `409` naming a count the owner had no way to see.
+   `409` naming a count the user had no way to see.
 2. `spend_facts` joins to `payments`, which excludes soft-deleted documents,
    and §1.23.5's route filters to `is_canonical`; a value carried by a
    soft-deleted or non-canonical document is excluded from the money count
@@ -2456,7 +2511,7 @@ groups:
 | GET | `/api/household/exports/{id}/download` | owner | | `200` `application/zip`, as an attachment. `404` as above, `409` not ready, `410` expired |
 | DELETE | `/api/household` | owner | `{name}`, the household's exact name | `202` `{id, erasing_at}`: the erasure has started (§1.26.5). `422` when the name does not match, `409` for household 1 while legacy files remain |
 | POST | `/api/invites/preview` | anyone signed in | `{token}` | `{household_name, role, expires_at}`: nothing else of the household. `404` unknown token, `410` used, withdrawn or expired |
-| POST | `/api/invites/accept` | anyone signed in | `{token}` | `{id, name, role, active}`: you joined, with the invite's role and your recipient there. `404`, `410` as above, `409` already a member |
+| POST | `/api/invites/accept` | anyone signed in | `{token}` | `{id, name, role, active}`: you joined, with the invite's role and your recipient there. `403` the invite is for another email, or yours is not verified yet (§1.26.3); `404`, `410` as above, also when the household is being erased; `409` already a member |
 
 Every body refuses fields it does not know (`422`). Each `detail` says what
 to do next. "Owner" routes need the `owner` role in the household the request

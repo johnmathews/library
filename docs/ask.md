@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.4's cost paragraph: each model call of a turn, and its title, is metered into the AI spend ledger and counted against the household's monthly cap; over it Ask answers `429`. Earlier the same day: §1.8: a viewer's Ask is not offered `update_document_metadata`, its prompt does not describe it, and a call to it anyway is answered as an unknown tool). Earlier the same day (§1.2: both retrieval legs search only the household asked in, the archive context names only its vocabulary, and a query of more than 4,000 terms and operators is a tool error that says so; §1.6: a conversation belongs to the household it was started in as well as to its user). Earlier the same day (the archive context names only the user's own recipients in the household asked in; the unknown-filter check looks for a kind, tag, project, matter, facet or facet value only in the household asked in; `eval-disclosure` and `eval-recall` take `--household`, default 1, and seed into and question that household). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial. Re-verified after the `cli.py` change (`user passwd` revokes credentials, `user set-email`): no Ask command changed, and `tests/test_cli.py` passes. Earlier the same day: partial, scoped to the cost-gating paragraph, read against `api/ask.py`, `ask/engine.py` and `llm/metering.py`, with `tests/test_api_ask.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to §1.8's "Only for those who may edit" bullet. Read `ask/engine.py` (`run_ask`, `WRITE_TOOL_GUIDE`, the dispatcher) and `api/ask.py`; ran `tests/test_api_ask.py` (a viewer's and a member's Ask), `tests/test_ask_backend.py` and the full backend suite. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (households audit: Ask's backend and credentials follow the household, the subscription only for households the operator allowed; a turn the monthly cap stops part-way is saved with an answer that says why; the per-account Ask limit; the backend is the operator's, in Admin). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `llm/backends.py`, `llm/metering.py`, `api/ask.py`, `ask/engine.py` (the cap handling), `api/settings.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `search.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060; the part-way cap tests in `tests/test_api_ask.py` read.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -856,9 +856,12 @@ All settings use the `LIBRARY_` env prefix (see `.env.example` /
 | `LIBRARY_ASK_GET_DOCUMENT_MAX_CHARS` | `8000` | Cap on the text `get_document` returns for one document; longer text is truncated with `text_truncated: true`. |
 | `LIBRARY_ASK_HISTORY_TURNS` | `3` | Prior turns re-fed into the loop for follow-ups; `0` disables history (each turn answered cold, still recorded). |
 
-Ask needs working credentials for its resolved backend: an Anthropic API key
-(`LIBRARY_ANTHROPIC_API_KEY`) on the `api` backend, or a usable Claude login on
-the `subscription` backend, which is the default ([llm-backends.md](llm-backends.md)).
+Ask needs working credentials for the backend its household resolves to: an
+Anthropic API key (`LIBRARY_ANTHROPIC_API_KEY`) on the `api` backend, or a
+usable Claude login on the `subscription` backend. The subscription is the
+instance default, but only a household the operator allowed uses it
+(household 1); every other household runs on the API key
+([llm-backends.md §2.1](llm-backends.md)).
 When they are missing or expired, `POST /api/ask` returns `503` with a `detail`
 naming the cause and the fix, and the UI shows that `detail` verbatim. A 503
 with no JSON body (a proxy or a restart) gets a generic "unavailable right now".
@@ -891,31 +894,53 @@ null. The thread API returns `backend` on each turn.
 Cost is recorded **and gated**. Every model call of a turn (surface `ask`)
 and the title call (surface `ask_title`) is a row of the AI spend ledger and
 counts against the household's monthly cap, on either backend
-([llm-backends.md §9](llm-backends.md)). Once the cap is used up, `POST
-/api/ask` answers `429` with `code: household_ai_budget_exhausted` and saves
-no `ask_turns` row. A turn refused before its first call made none; a turn
-refused part-way through its tool loop keeps the spend of the calls it
-already made in the ledger, and its partial answer is not saved. A title call
-refused by the cap keeps the placeholder title, and the log line names the
-cap. A subscription turn is stopped after 20 minutes. Ask has no instance
-daily budget of its own. Embedding is local and effectively free.
+([llm-backends.md §9](llm-backends.md)). What the user sees when the cap is
+reached:
+
+- **Before the turn's first call:** `POST /api/ask` answers `429` with
+  `code: household_ai_budget_exhausted` and a `detail` naming the month's
+  spend and the cap. No call is made and no `ask_turns` row is saved.
+- **Part-way through the tool loop:** the turn stands. Its answer opens
+  `I had to stop before I could finish this answer.` and goes on with the
+  cap's message. It is saved with the cost of the calls it made, cites
+  nothing, and gets no title call. A subscription turn is reserved as one
+  call before it starts, so the cap stops it only before it begins.
+- **At the title call:** the thread keeps its placeholder title, and the log
+  line names the cap.
+
+Separately, each person and each household may send a limited number of
+questions an hour (60 and 150 by default; [api.md §1.2.1](api.md)). Over
+either, `POST /api/ask` answers `429` with `Retry-After` before any model
+call.
+
+A subscription turn is stopped after 20 minutes. Ask has no instance daily
+budget of its own. Embedding is local and effectively free.
 
 ### Which backend answers
 
-The transport for the tool loop *and* the thread-title call is an
-admin-editable instance setting (**Settings -> LLM backend**), resolved per
-request so a change needs no restart; `LIBRARY_ASK_LLM_BACKEND` supplies the
-default and ships as `subscription`. `api` uses the metered Messages API,
-`subscription` runs the same loop through the Claude Code CLI against a Claude
-subscription.
+The transport for the tool loop *and* the thread-title call is resolved per
+request, so a change needs no restart:
+
+1. The instance's backend: an instance setting only the operator edits
+   (**Admin → LLM backend**), else `LIBRARY_ASK_LLM_BACKEND`, which ships as
+   `subscription`.
+2. The household: the subscription is the operator's own Claude login, so
+   only a household the operator allowed (`households.allow_subscription`,
+   household 1 from migration 0058) uses it. Every other household answers on
+   `api`, the instance's API key, whatever the instance's backend says
+   ([llm-backends.md §2.1](llm-backends.md)).
+
+`api` uses the metered Messages API; `subscription` runs the same loop through
+the Claude Code CLI against the operator's Claude subscription.
 Ask is the surface where that trade pays: `ask_model` is the priciest
 configured model and calls are human-paced. The CLI is locked down to offer
 only library's own tools, which keeps the claude.ai account's connectors out of
 reach and keeps its fixed cost per call to a few hundred tokens
 ([`llm-backends.md` §3](llm-backends.md)). Under a subscription `cost_usd` is
 notional ("what this would have cost"), and the real resource being spent is
-quota. On `subscription`, Ask needs
-no Anthropic API key at all and does not 503 without one. Full mechanism,
+quota. In a household on `subscription`, Ask needs no Anthropic API key at
+all and does not 503 without one; in every other household it 503s without
+one. Full mechanism,
 provisioning steps and the credential runbook: [`llm-backends.md`](llm-backends.md).
 
 ## 1.5 Operations
@@ -1363,7 +1388,9 @@ have Ask treat that annotation as ground truth.
 2. History bounding is a sliding turn window only — no rolling summarization of
    long threads.
 3. RRF fusion only — no cross-encoder re-ranking.
-4. Ask is in-app only; it is not exposed as an MCP tool yet.
+4. Ask is in-app only. The MCP server offers its retrieval tools
+   (`semantic_search`, `money_query` and the rest, [mcp.md §1.3](mcp.md)),
+   not the Ask loop itself.
 5. CPU embedding: the one-time backfill of a large archive is slow.
 6. Coverage reporting is honest about *documents*, not about *periods*.
    `sum_amount`'s date filters bound `document_date`, which is the issue date;

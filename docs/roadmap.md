@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-09-02 (§1.1's single item is **half done**. `structured_query.sum_amount` was moved onto `spend_facts` and Ask's tool schemas gained a `facets` property (#136), so the item is rewritten around what is left — rebuilding `compare_to_series` — rather than deleted, and it now says plainly which half shipped and why the comparison was the half deferred: it needs a distribution, a basis for "usual" and a coverage block spanning both sides, none of which `sum_amount` has a shape for. Ask has had no comparative *tool* since 2026-08-31; such questions still get an answer the model assembles from rows itself.) Earlier: 2026-09-01 (§1.4 gains the chart rule editor, issue #135 — deliberately as *shipped* rather than added to §1.1 and deleted in the same change. Its entry closes with what is now editable and what stays fixed at creation, which is the sentence whose absence let #135 go untracked, and names `charts.md` §13 as the canonical limits register while saying plainly that no gate enforces it.) Earlier: 2026-08-31 (the legacy series stack was deleted. §1.1 was "nothing is currently queued" and now carries one item: point Ask's money aggregate at `spend_facts` and give it facet filters, which is also the natural home for rebuilding `compare_to_series`. In §1.4, the `/charts` view and Smart Groups entries are marked shipped-then-removed with the reason, the `smart-groups.md` link repointed to `archive/`, and the dead `api.md §1.14` / `ask.md §1.7` citations dropped; the admin-CRUD entry loses "series-aware". **Fix round 1:** §1.1's payment-identity clause said "an unmerged invoice/receipt pair"; merging does not help either, so the qualifier is gone. Earlier: 2026-08-12 (documentation verification sweep: recorded Recently Deleted, Saved Views and document comments as shipped; narrowed the `ON DELETE SET NULL` claim to `documents`' own FKs). Earlier: 2026-07-25. **Supersedes:** none.
-**Last verified:** 2026-09-02 — method: partial, scoped to §1.1. The shipped half was verified by execution rather than by reading: the ten new cases in `tests/test_structured_query.py` were run against the pre-#136 aggregate and eight failed, then run again after the change and all passed, with the full backend suite green (2117 passed, 7 skipped). The **deferred** half was checked as an absence, which is the claim that could rot silently: `grep -rn 'compare_to_series' src/` returns nothing, so "Ask has no comparative TOOL" is a fact about the tree, not a memory of the deletion. The grep supports only that narrower claim, which is why the prose now makes it: a first draft of this entry said Ask "has answered no comparative question", which the grep does not support and `ask.md` §1.1 contradicts — the model still assembles one from rows. Every other item on this page was NOT re-checked and carries forward the verification below. Earlier: 2026-09-01 — method: partial, scoped to the new §1.4 entry only. Its editable/fixed sentence rests on two separate observations, because one cannot carry both halves. **Backend:** `update_chart` in `src/library/api/spending.py` was read — it persists `default_grain` and `display_currency` as well as `rule`, `default_split`, `name` and `ordinal`, and `test_editing_and_deleting_a_chart` round-trips a patched grain. **Frontend:** every `updateChart` call site in `frontend/src` was listed — three, sending `{rule, default_split}`, `{name}` and `{ordinal}` — so no UI sends grain or currency, and the toolbar's controls for them were read and are session view state. An earlier draft of this stamp cited only the call sites and drew the backend conclusion from them, which they cannot support. The `question_text` claim is pinned by `test_patching_a_rule_leaves_question_text_untouched`. §1.1 and the older §1.4 entries were not re-checked and carry forward the verification below. Earlier: 2026-08-31 — method: partial, scoped to §1.1 and the three §1.4 entries touched. The new §1.1 item's three claims were checked in source, not asserted: `grep -n 'amount_kind\|spend_facts' src/library/structured_query.py` returns nothing, and `_FILTER_PROPERTIES` in `src/library/ask/engine.py` exposes eight properties, none of them a facet. Confirmed `docs/archive/smart-groups.md` resolves on disk after the `git mv` and that `docs/smart-groups.md` no longer exists, and re-read `src/library/currencies.py` for the "single `UPDATE documents`, no conflict case" wording. **Fix round 1:** confirmed `is_canonical` appears nowhere in `src/library/structured_query.py` or `src/library/search.py`, which is what makes the unqualified "counted twice whether or not it has been merged" true rather than merely likely. The deferred items in §1.2 and the decision in §1.3 were not re-checked and carry forward the 2026-08-12 verification, whose method was: checked every deferred item against the code that would implement it (greps for `rerank`, `ALLOWED_MIME_TYPES`, matter aggregation, the classifier), every shipped item against its module, migration or e2e spec, and the one cited commit against `git log`; then swept `git log --since=2026-07-20` and the recent migrations for shipped work the document did not record.
+**Status:** active. **Last updated:** 2026-12-04 (§1.1: switching public signup on, the public demo household and the small household follow-ups; §1.4: households shipped; §1.2: scale wording per household). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-04 — method: partial, §1.1 items 2–4 and the §1.4 households entry read against `config.py` (`signup_enabled`, `csp_enforce`, the ALTCHA, SMTP and legal-path settings), `accounts/signup.py`, `api/admin/users.py`, `frontend/src/api/admin.ts`, `households/email_in.py` and `frontend/e2e/csp.spec.ts`; issue #252 read. §1.1 item 1, §1.2, §1.3 and the older §1.4 entries carry their earlier verifications forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -28,6 +28,42 @@ they don't get lost between sessions. Most recent context lives in
    remains is the comparative tool itself — a distribution, a basis for
    "usual", and a coverage block spanning both sides of the comparison, which
    `sum_amount` has no shape for.
+2. **Switch public signup on.** Signup is built and off in production
+   (`LIBRARY_SIGNUP_ENABLED=false`; [accounts.md §1.7](accounts.md)). Turning
+   it on needs, in this order:
+   - the terms and privacy notice, written by the owner, mounted into the api
+     and named by `LIBRARY_TERMS_PATH` and `LIBRARY_PRIVACY_PATH`;
+   - an SMTP provider for account mail
+     ([deployment.md §1.5.3](deployment.md));
+   - the ALTCHA secret, `LIBRARY_ALTCHA_HMAC_SECRET`
+     ([deployment.md §1.5.4](deployment.md));
+   - the Content-Security-Policy enforced, `LIBRARY_CSP_ENFORCE=true`, once
+     `frontend/e2e/csp.spec.ts` passes under the enforced policy and the
+     CDN's script features are confirmed off for the app's host
+     ([deployment.md §1.5.5](deployment.md));
+   - the flag set through the deployment's configuration management, then
+     the isolation probe run live against two throwaway signups
+     ([deployment.md §1.5.6](deployment.md)).
+3. **A public read-only demo household** (issue #252). A household whose
+   visitors are viewers. Until it exists, the public host shows the sign-in
+   page.
+4. **Small household follow-ups**, each open:
+   - Admin → Users adds a new account to the household the operator works
+     in, with no way to pick another. The API (`POST /api/admin/users`) and
+     `library user add` already take one.
+   - After a secret-key change the Email-in tab shows an empty address with
+     no explanation ([deployment.md §1.7.6](deployment.md) has the fix on the
+     host).
+   - "AI spend today" counts the UTC day, not the household's.
+   - The web app has no page for a household's PDF passwords or its storage
+     use and quota, nor for the operator's view of every household's
+     storage; the API has all three. A viewer still sees most write
+     controls, and the server refuses the write with `403`.
+   - Nothing prunes finished Procrastinate jobs, and logging out does not end
+     an open event stream
+     ([jobs-and-notifications.md](jobs-and-notifications.md)).
+   - Whether a browser on the plain-HTTP LAN origin can keep a session now
+     that cookies are `Secure` is an open question.
 
 
 The **admin role + admin views** shipped in the 2026-06-28 cycle: a boolean
@@ -62,7 +98,7 @@ refinement cycle:
    LLM-judge) over retrieved candidates before they reach Claude.
    **Not needed today** — hybrid retrieval (vector + FTS, RRF-fused) plus
    multi-passage-per-doc (`LIBRARY_RETRIEVE_CHUNKS_PER_DOC`) is sufficient at
-   personal scale (`top_k ≤ 10`, single user). **Trigger to revisit:** if Ask
+   one household's scale (`top_k ≤ 10`). **Trigger to revisit:** if Ask
    answers are visibly missing or misranking relevant passages that *are* in
    the corpus — i.e. retrieval quality, not generation, is the bottleneck.
    Cheapest first step then is an LLM-judge rerank reusing the existing
@@ -86,7 +122,7 @@ refinement cycle:
    documents by nearest-neighbour over the existing bge-m3 embeddings against
    per-matter centroids (built from each matter's `hint` and its member docs),
    reserving the LLM for ambiguous cases. **Not needed today** — the
-   per-document classifier cost is negligible at personal scale and the
+   per-document classifier cost is negligible at one household's scale and the
    vocabulary is small. (The classifier runs on `matter_classifier_model` =
    `claude-sonnet-4-6`, deliberately **not** Haiku: the judgement — "car-related
    but not car *insurance*" — rewards nuance, and the call is infrequent.)
@@ -112,6 +148,19 @@ editable taxonomy.
 
 Recorded here so they read as **done**, not queued:
 
+- **Households** (2026-12-02 to 2026-12-04, issue #253). Each person has an
+  account, and each account is a member of one or more households, as owner,
+  admin, member or viewer. A household sees none of another's data: Postgres
+  row-level security is the floor, app filters sit on top, and an isolation
+  suite proves both ([architecture.md §1.5.1](architecture.md)). Members
+  invite members and switch households; owners export and erase theirs
+  ([admin.md §1.1](admin.md)). Each household has its own mail-in
+  plus-address ([ingestion.md](ingestion.md)), a monthly AI cap on the
+  metered API ([llm-backends.md](llm-backends.md)), a storage quota and a
+  fair share of the job queue
+  ([jobs-and-notifications.md](jobs-and-notifications.md)). Public signup is
+  built and off (§1.1 item 2). The journal entry is
+  [261204-households.md](../journal/261204-households.md).
 - **The chart rule editor** (2026-09-01, issue #135): a saved chart's rule is
   editable from the workspace as clause rows over the facet vocabulary, with
   `POST /api/spending/preview` answering the edited rule before it is applied

@@ -1,14 +1,15 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-04 (the storage table and the legacy layout: nothing reads it any more; "Households in jobs": a job that names no household fails closed). Earlier the same day ("Held for review": the fifth trigger, `quota_exceeded`). Earlier the same day ("Email-in": each household has its own address on the mailbox, a header naming only the bare dropbox passes to the next, the poll waits for the operator's household's address, rotated-out tokens are kept, the routing log names the token's row, a member's verified account email (not a viewer's) passes its allowlist, and a message is filed in the household whose token it was delivered to, or moved to the Rejected folder; each household's allowlist denies by default; `LIBRARY_EMAIL_DEFAULT_OWNER` and the env allowlist count for the operator's household alone; logs name a message by its uid; ingest anyway takes the copy delivered to its household; the unrouted fallback is deprecated). Earlier, 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, the storage table, the legacy-layout paragraph and the jobs bullet read against `storage.py`, `jobs.py` and migration 0082, with `tests/test_storage.py`, `tests/test_job_households.py` and `tests/test_legacy_storage_startup.py` passing. Earlier the same day: partial, "Held for review"'s `quota_exceeded` row and the paragraph after the table read against `email_ingest.py` (`poll_mailbox`'s `storage` check, `storage_on_loop`, `_storage_refusal`), with the email tests of `tests/test_storage_quota.py` passing. Earlier the same day: partial, the "Email-in" flow, the household, owner, allowlist and held-mail bullets and the provider example read against `email_ingest.py` (`_route_message`, `poll_mailbox`, `ingest_held_email_async`), `email_routing.py`, `households/email_in.py` (`member_addresses` included) and `config.py`, with `tests/test_email_plus_address.py`, `tests/test_email_routing.py`, `tests/test_email_ingest.py` and the held-mail tests run, each rule seen red first or by mutation. Earlier, 2026-12-03: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
 storage layout, MIME handling, HEIC conversion, the upload API, the
-Procrastinate job queue, the OCR stage (W4), the Claude metadata
-extraction stage (W6), the consume folder watcher (W12), email-in
-ingestion (W14), and in-app note authoring.
+Procrastinate job queue, the OCR stage, the Claude metadata
+extraction stage, the consume folder watcher, email-in
+ingestion, and in-app note authoring. Every document belongs to one
+household, and each step below works inside that household.
 
 > **Authentication.** Every endpoint below requires a session cookie or
 > bearer API token — see [api.md §1.9](api.md).
@@ -20,18 +21,25 @@ row, then an asynchronous **worker pipeline** that processes it.
 
 ### Upload request — `POST /api/documents` (multipart)
 
+The file is filed in the request's household. Uploading needs the member
+role or higher there (a viewer gets `403`). Uploads and notes share a rate
+limit: `LIBRARY_INGEST_PER_USER_PER_HOUR` per person (default 300) and
+`LIBRARY_INGEST_PER_HOUSEHOLD_PER_HOUR` per household (default 600); over
+either, `429` with `Retry-After`.
+
 The request handler runs these steps in order:
 
 1. **Size check** — reject over `LIBRARY_MAX_UPLOAD_BYTES` (default 100 MB) with `413`.
 2. **MIME detection** — sniff content, fall back to the client-declared type; `415` if unsupported.
-3. **PDF unlock** — if the content is an encrypted PDF, try to decrypt it (see [PDF unlock](#pdf-unlock-librarypdf_unlock)); a success replaces `content` with the decrypted bytes before hashing.
+3. **PDF unlock** — if the content is an encrypted PDF, try the household's passwords (see [PDF unlock](#pdf-unlock-librarypdf_unlock)); a success replaces `content` with the decrypted bytes before hashing.
 4. **Hash** — compute `sha256(content)`.
 5. **Duplicate check** — a non-deleted document **in the same household** with the same `sha256`? If so, log a `duplicate_upload` event and return `200 {duplicate: true}`. Another household's document with the same bytes is not a duplicate: it is never looked at.
-6. **Store original** — atomic, idempotent write to the household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
-7. **HEIC/HEIF** — if needed, convert to JPEG at `/data/households/<h>/derived/ab/cd/<sha256>/converted.jpg`.
-8. **Insert row** — `documents` row with `status=received` + a `received` ingestion event (whose detail records `pdf_unlocked`).
-9. **Commit & defer** — commit, then defer `process_document(document_id, household_id)`: the job carries the document's household (see [Households in jobs](#households-in-jobs)).
-10. **Respond** — `201 {id, sha256, status, duplicate: false}`.
+6. **Quota check** — a new file that would take the household past its storage quota ([admin.md §1.1.7](admin.md)) is refused with `403` and `code: "household_storage_full"`; nothing is stored. A duplicate stores nothing and is never refused.
+7. **Store original** — atomic, idempotent write to the household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
+8. **HEIC/HEIF** — if needed, convert to JPEG at `/data/households/<h>/derived/ab/cd/<sha256>/converted.jpg`.
+9. **Insert row** — `documents` row with `status=received` + a `received` ingestion event (whose detail records `pdf_unlocked`).
+10. **Commit & defer** — commit, then defer `process_document(document_id, household_id)`: the job carries the document's household (see [Households in jobs](#households-in-jobs)).
+11. **Respond** — `201 {id, sha256, status, duplicate: false}`.
 
 ### Worker pipeline — `process_document(document_id)`
 
@@ -83,7 +91,7 @@ comes from settings.
 | `original_path(sha256, *, household_id) -> Path` | Where the original is written (validates the digest format; does not touch disk). |
 | `path_for(sha256, *, household_id) -> Path` | Where to read the original: `original_path`, whether or not it exists. |
 | `open_original(sha256, *, household_id) -> BinaryIO` | Open an original for reading; `FileNotFoundError` if absent. |
-| `derived_dir(sha256, *, household_id) -> Path` | Create (if needed) and return the derived-artifacts directory, at the new path: the pipeline writes there. |
+| `derived_dir(sha256, *, household_id) -> Path` | Create (if needed) and return the derived-artifacts directory the pipeline writes to. |
 | `derived_path(sha256, *, household_id) -> Path` | The derived directory to read from, without creating it. |
 | `derived_file(sha256, name, *, household_id) -> Path` | One derived artifact to read, whether or not it exists. |
 | `remove(sha256, *, household_id) -> None` | Delete the original and every derived artifact, under the household's root only. Idempotent. |
@@ -243,11 +251,17 @@ in the app. Adding the right password to the household's list and running
 ## Ingestion service (`library.ingest`)
 
 `ingest_file(session, *, content, filename, mime=None, source,
-uploader_id=None) -> IngestResult(document, duplicate)` is the single
-entry point used by the upload endpoint (and, later, by the consume
-folder, email, and MCP channels — hence `source`).
+uploader_id=None, extra_event_detail=None, extra_document=None,
+defer_processing=True) -> IngestResult(document, duplicate)` is the single
+entry point used by the upload endpoint, the consume folder, email-in, the
+MCP `ingest_document` tool and the paperless importer (hence `source`). It
+takes no household argument: it files into the current household
+(`tenancy.require_household()`), which the request, the consume watcher or
+the email poll sets before calling it.
 
-Steps: detect/validate MIME → hash → dedup check → store original →
+Steps: detect/validate MIME → unlock an encrypted PDF with the household's
+passwords → hash → dedup check → quota check (`StorageFullError`, see
+"Upload request") → store original →
 write the derived artifact for transform-at-ingest types (`converted.jpg`
 for HEIC, `converted.md` for `.docx`) → create `Document`
 (`status=received`, `source`, `original_filename`, `mime_type`) →
@@ -302,16 +316,27 @@ Decisions:
 Every job that works on one household's data carries that household in its
 arguments: the document jobs (`process_document`, `generate_thumbnail`,
 `extract_document`, `markdown_document`, `embed_document`,
-`classify_document_matters`) as `{"document_id": …, "household_id": …}`, and
-`ingest_held_email` as `{"held_email_id": …, "household_id": …}`.
+`classify_document_matters`) as `{"document_id": …, "household_id": …}`,
+`ingest_held_email` as `{"held_email_id": …, "household_id": …}`, and
+`export_household` as `{"export_id": …, "household_id": …}`.
 
 - **Queueing.** Code queues a document job through
-  `library.jobs.defer_for_document(task, document_id=…)`, never
-  `task.defer_async` directly. The household is the one the caller passes,
+  `library.jobs.defer_for_document(task, document_id=…)`, and any other
+  household job through `defer_in_household`, never `task.defer_async`
+  directly. The household is the one the caller passes,
   else the current household (a request's), else the document's own, read
   from the database. Jobs a job queues (the thumbnail and matter
   classification after OCR and extraction) carry the household of the job
   that queued them.
+- **Fair scheduling.** A household's new job gets the priority minus the
+  number of that household's jobs already waiting, so a household with
+  nothing waiting goes ahead of another's backlog. A follow-up job keeps the
+  priority of the job that queued it. The periodic tasks and the erasure have
+  fixed priorities above every backlog
+  ([jobs-and-notifications.md §1.2.5](jobs-and-notifications.md)).
+- **A household being erased.** A job for a household being erased raises
+  `HouseholdErasingError` before any work; only the erasure itself runs
+  there.
 - **Running.** Before any work the job reads the document's household with
   one query on the system role. The job then runs in that household: rows it
   writes (events, pages, chunks) take it, and every transaction hands it to
@@ -420,13 +445,14 @@ folder's do.
   via `LIBRARY_STALLED_WORKER_PRUNE_SECONDS`, otherwise a redeploy could delete
   the crashed worker's row before the sweep runs and hide the job permanently.
 
-### `generate_thumbnail(document_id)` — first-page thumbnail (W7)
+### `generate_thumbnail(document_id)` — first-page thumbnail
 
 Deferred by the pipeline immediately after the OCR stage succeeds (it
 needs nothing from extraction, so it runs in parallel with that stage).
 Renders page 1 — pypdfium2 for PDFs, Pillow for images, HEIC via the
 derived `converted.jpg` — to a ~480 px wide WebP at
-`derived/<sha>/thumb.webp` and records a `thumbnail_generated` (or
+`thumb.webp` in the document's derived directory
+(`households/<h>/derived/ab/cd/<sha256>/`) and records a `thumbnail_generated` (or
 `thumbnail_skipped`, e.g. for `text/plain`/`text/markdown`) event. The file's existence
 is the only thumbnail marker; `GET /api/documents/{id}/thumbnail` serves
 it (see [api.md](api.md)).
@@ -465,7 +491,7 @@ documents the engine call shape for future implementations.
 
 ### Scan detection (`library.ocr.analysis`)
 
-The W5 benchmark ([260610-ocr-benchmark.md](benchmarks/260610-ocr-benchmark.md))
+The OCR benchmark ([260610-ocr-benchmark.md](benchmarks/260610-ocr-benchmark.md))
 found that iOS Notes scan exports — the primary input type — carry an
 embedded Apple-OCR text layer of mediocre quality, so "has a text layer"
 alone cannot decide the route. `analyze_pdf` makes one pass over the PDF
@@ -607,7 +633,7 @@ If the Tesseract path's mean word confidence is below
 `LIBRARY_OCR_CONFIDENCE_THRESHOLD` (default 65.0) — or no words were
 found at all — the router rasterizes the PDF pages at 300 dpi and
 retries them through the photo path. Tesseract word confidence and
-RapidOCR box confidence are **not comparable** (the W5 benchmark measured
+RapidOCR box confidence are **not comparable** (the OCR benchmark measured
 RapidOCR near-constant at 97–99 regardless of quality), so the winner is
 decided by text yield, never by cross-engine confidence: the retry is
 kept iff it produced at least 0.8× Tesseract's character count
@@ -634,7 +660,7 @@ and re-raises (so the standard `failed` handling also applies).
 The `extract` pipeline stage turns the document — normally its OCR text;
 for thin scans or unusable OCR, the original file itself (see "Input
 selection") — into structured metadata
-with Claude (decision 3 in the improvement plan): kind, sender, recipient,
+with Claude: kind, sender, recipient,
 title, summary, dates, total amount + currency, language, suggested tags. The
 guiding invariant is that **extraction is best-effort**: whatever
 happens here — API failure, unusable input, budget exhausted, feature
@@ -774,7 +800,8 @@ change can identify documents extracted with an older prompt.
 
 On success:
 
-- **Sender** is upserted by case-insensitive name match (create if new).
+- **Sender** is upserted by case-insensitive name match among the
+  household's senders (create if new).
 - **Recipient** resolution follows a **priority ladder**: the recipient named in
   the document itself is the overriding signal, and the contextual fallbacks only
   fire when the document names nobody. All tiers are **fill-only** and skipped
@@ -827,9 +854,9 @@ On success:
   for a user who is not a member. A new household seeded with a founding member
   (`seed_household(..., founder_user_id=...)`) starts with that member's
   recipient.
-- **Kind** is resolved by slug to the seeded `kinds` row.
-- **Tags** are get-or-created by slug and merged into the document's
-  tag set (never removed).
+- **Kind** is resolved by slug to the household's seeded `kinds` row.
+- **Tags** are get-or-created by slug among the household's tags and merged
+  into the document's tag set (never removed).
 - Scalar fields (`title`, `summary`, dates, `amount_total`, `currency`,
   `language`) are set; `None` extraction values never null out existing
   data, and `language` is only set when not `unknown`.
@@ -858,7 +885,7 @@ what the document timeline renders as its "Left unchanged" line.
 **User edits win.** Re-extraction overwrites previous *extraction*
 values but never user-edited ones: any field name listed in
 `extra["user_edited_fields"]` (populated by the metadata-editing
-surfaces of W7/W11) is skipped, and `fields_set` records which fields
+surfaces) is skipped, and `fields_set` records which fields
 the extractor actually wrote.
 
 ### Re-running extraction
@@ -1162,8 +1189,10 @@ at startup rather than silently recording cost 0 and defeating the budget gate.
 ## Matter classification (`library.matter_classifier`)
 
 A **business matter** is an evergreen subject category (car insurance, health
-insurance, subscriptions) a document may belong to any number of — the vocabulary
-is admin-curated (see [admin.md](admin.md) §1.2.7 and [api.md](api.md) §1.22).
+insurance, subscriptions) a document may belong to any number of. Each household
+has its own vocabulary: members add matters and the household's admins curate
+them (see [admin.md](admin.md) §1.2.7 and [api.md](api.md) §1.22). The pass
+offers the model only the document's household's matters.
 Documents are filed into matters by a **separate, standalone LLM pass**, not by
 the main extraction call.
 
@@ -1214,8 +1243,9 @@ extraction/email-label passes:
 - **Fail-open + budget-gated.** A disabled/blown budget, an empty vocabulary, a
   missing API key, an API error, or an unparseable response all return with no
   write. Spend is capped by `matter_classification_daily_budget_usd` (default
-  \$3), summed from today's `matter_classification_completed` events exactly like
-  extraction.
+  \$3), summed from today's `matter_classifier` rows of the AI spend ledger
+  across every household, like extraction. A household over its monthly AI cap
+  records `matter_classification_skipped` and makes no call.
 
 Provenance is stamped onto `extra["matter_classification"]` (model,
 `prompt_version`, `mode`, `cost_usd`, the matched / newly-attached / removed
@@ -1360,6 +1390,7 @@ the document continues to `embed` and reaches `indexed`:
 | No `LIBRARY_ANTHROPIC_API_KEY` | `markdown_skipped` `{reason: "missing_api_key"}` |
 | Pages already generated at the current `PROMPT_VERSION` (pipeline resume) | `markdown_skipped` `{reason: "already_generated", prompt_version}` |
 | Daily budget spent | `markdown_skipped` `{reason: "budget", spent_usd, budget_usd}` |
+| The household's monthly AI cap is used up | `markdown_skipped` `{reason: "household_budget", spent_usd, cap_usd}` |
 | Renderer returns no images (oversized, corrupt) | `markdown_skipped` `{reason: "input_unusable", mime \| error}` |
 | Born-digital `text/markdown`/`text/plain` with content | `markdown_completed` `{engine: "passthrough", model: null, pages: 1, cost_usd: 0.0}` |
 | Born-digital text with empty body | `markdown_skipped` `{reason: "no_text"}` |
@@ -1406,6 +1437,7 @@ in this order; no API call is made on any skip path):
 | `already_repaired` | `extra["extraction_repair"]["prompt_version"]` equals the current `REPAIR_PROMPT_VERSION` — the idempotency guard; backfills and markdown re-runs never re-spend on the same document |
 | `no_gaps` | Re-running `validate()` yields none of the repairable findings `missing_date` / `missing_sender` / `generic_sender` |
 | `budget` | Today's **extraction** spend is at/over `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` (checked last so a clean document is never mislabelled a budget skip) |
+| `household_budget` | The household's monthly AI cap refused the call (`{reason, spent_usd, cap_usd}`) |
 
 **Fill-only apply semantics (the safety property).** Scalars
 (`document_date`, `amount_total`, `currency`) are written **only when
@@ -1427,12 +1459,11 @@ records `extraction_repair_completed` with the same detail plus the `gaps`
 that triggered it. Validation and `derive_review_status` are then re-run
 (via `revalidate_document`), so a fully repaired document leaves
 `needs_review` while a still-incomplete one stays flagged. Repair spend counts
-toward the **extraction** daily budget, not the markdown one:
-`todays_spend_usd` sums `extraction_completed` **and**
-`extraction_repair_completed` costs (`EXTRACTION_SPEND_EVENTS` in
-`extraction/apply.py`), so both the extraction gate and the repair gate see
-the combined total — the same principle as held-email labels counting toward
-the email budget.
+toward the **extraction** daily budget, not the markdown one: both gates sum
+today's AI spend ledger rows on the `extraction` **and** `extraction_repair`
+surfaces (`EXTRACTION_SPEND_SURFACES` in `extraction/apply.py`), so each sees
+the combined total. The call also counts against the household's monthly AI
+cap.
 
 ### Page-aware embedding
 
@@ -1475,16 +1506,19 @@ Returns the assembled per-page markdown ordered by page number:
 an empty `pages` list (not 404) when the document has no markdown layer.
 Backs the detail-view markdown tab.
 
-## Consume folder (`library.consume`, W12)
+## Consume folder (`library.consume`)
 
 A watched drop directory: anything placed there is ingested through the
-same `ingest_file` service as an upload (`source=consume`). This is the primary
+same `ingest_file` service as an upload (`source=consume`), in the household
+`LIBRARY_CONSUME_HOUSEHOLD_ID` names (see "Household" below). This is the primary
 scanner flow — iOS Notes scan exports land in a Syncthing-synced folder that is
 (or is mounted at) the consume dir. A consumed file has no inherent uploader, so
 set `LIBRARY_IMPORT_DEFAULT_OWNER` to a username to attribute scans to an owner —
 that lets the owner-as-recipient fallback (rung 3) fire when a scan states no
 recipient of its own. Unset = the document stays unowned and relies on the
-recipient named in the document itself.
+recipient named in the document itself. The owner must be a member of the
+consume folder's household: otherwise the watcher logs a warning and files the
+document with no uploader.
 
 The watcher runs **inside the worker process**: when
 `LIBRARY_CONSUME_DIR` is set, `python -m library.worker` starts a
@@ -1509,7 +1543,8 @@ file appears in {LIBRARY_CONSUME_DIR}
   │    └─ duplicate    ─► "duplicate_upload" event on the existing row
   ├─ success (incl. duplicate) ─► move to {LIBRARY_CONSUMED_DIR}/YYYY/MM/
   │   (or unlink when LIBRARY_CONSUME_ON_SUCCESS=delete)
-  └─ rejected (unsupported MIME, oversize, soft-deleted duplicate)
+  └─ rejected (unsupported MIME, oversize, soft-deleted duplicate,
+      household storage full, household gone or being erased)
       ─► move to {LIBRARY_FAILED_DIR}/ + warning log
 ```
 
@@ -1553,9 +1588,10 @@ Details and decisions:
   finished file appears atomically as a single `added` event.
 - **Duplicates are consumed.** A file whose content already exists gets
   a `duplicate_upload` event on the existing document and is archived
-  like a success — the document is in the library, so the drop is done.
+  like a success — the document is in the household, so the drop is done.
 - **Failures.** Unsupported MIME, content over
-  `LIBRARY_MAX_UPLOAD_BYTES`, or a soft-deleted-duplicate collision
+  `LIBRARY_MAX_UPLOAD_BYTES`, a soft-deleted-duplicate collision, or a
+  household at its storage quota
   move the file to `{LIBRARY_FAILED_DIR}/` with a warning log. No
   ingestion event is written — these paths never create a document row,
   and `ingestion_events.document_id` is non-nullable, so the failed dir
@@ -1574,7 +1610,11 @@ Details and decisions:
   LIBRARY_CONSUME_HOUSEHOLD_ID is N, and there is no household N. Set it to
   the id of an existing household and restart the worker.`, logged by the
   worker, which carries on processing jobs. Files dropped meanwhile wait in
-  the folder for the next start.
+  the folder for the next start. The watcher also checks the household
+  before each file: when it is gone or being erased, the file is moved to
+  `{LIBRARY_FAILED_DIR}/` with the warning `consume: <path> not filed:
+  household N is being erased; moved to <target>` (or `is gone`), and
+  nothing is filed.
 
 ### Archive layout
 
@@ -1634,7 +1674,7 @@ is rejected by MIME sniffing and lands in `{LIBRARY_FAILED_DIR}/`.
   local bind mount synced by a Syncthing *on the same host* does not
   need polling.
 
-## Email-in (`library.email_ingest`, W14)
+## Email-in (`library.email_ingest`)
 
 A periodic Procrastinate task (`library.jobs.poll_email_inbox`) polls an
 IMAP mailbox and ingests every supported attachment through the same
@@ -1666,9 +1706,10 @@ poll_email_inbox fires (every LIBRARY_EMAIL_POLL_MINUTES minutes;
        │   dropbox, or a household being erased ─► moved to
        │   LIBRARY_EMAIL_REJECTED_FOLDER, before any model call. Unset
        │   (deprecated): every message goes to LIBRARY_EMAIL_HOUSEHOLD_ID
-       ├─ sender not on the household's allowlist (routed: its own list,
-       │   empty lets no one in; unrouted: LIBRARY_EMAIL_ALLOWED_SENDERS,
-       │   empty lets anyone in)
+       ├─ sender not on the household's allowlist (routed: its own list, its
+       │   members' verified account emails and, for the operator's household
+       │   alone, LIBRARY_EMAIL_ALLOWED_SENDERS; it denies by default;
+       │   unrouted: LIBRARY_EMAIL_ALLOWED_SENDERS, empty lets anyone in)
        │   ─► HELD for review (verdict sender_unknown) when
        │   LIBRARY_EMAIL_HOLD_ENABLED + LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS
        │   (both default true); with either off ─► skipped, left in place
@@ -1678,6 +1719,9 @@ poll_email_inbox fires (every LIBRARY_EMAIL_POLL_MINUTES minutes;
        │   calendar/vCard/PKCS7/TNEF parts ─► a quiet `filtered` drop); in the
        │   allowed set and within LIBRARY_MAX_UPLOAD_BYTES ─► an ingestable
        │   candidate; otherwise a recorded drop (oversize / unsupported_type)
+       ├─ the message's files (its attachments, else its body) would take the
+       │   household past its storage quota ─► HELD (verdict quota_exceeded),
+       │   before the label pass, whatever the hold switches say
        ├─ (optional) LLM label pass: one Anthropic call per email judges the
        │   surviving attachments AND the body, each keep|probably_noise, plus
        │   the WHOLE email (email_verdict file|hold); probably_noise ─► ingest
@@ -1740,9 +1784,11 @@ Details and decisions:
 - **Idempotency is folder-based.** The move to the processed folder is
   what stops a message being scanned twice — not the IMAP seen flag,
   which a human reading the same mailbox would clobber. Content dedup
-  in `ingest_file` (sha256) backs this up: if the same attachment
-  arrives in a different mail, the existing document gets a
-  `duplicate_upload` event and the new mail is still filed away.
+  in `ingest_file` (sha256, within the message's household) backs this up:
+  if the same attachment arrives in a different mail for the same
+  household, the existing document gets a `duplicate_upload` event and the
+  new mail is still filed away. The same attachment sent to another
+  household becomes that household's own document.
 - **Sender hint for extraction/audit.** The recorded
   `received`/`duplicate_upload` event carries `email_from`,
   `email_subject`, and `email_message_id` alongside the standard keys
@@ -1766,8 +1812,8 @@ Details and decisions:
     token there, make the message ambiguous. Ambiguous mail, mail with only
     the bare dropbox in every header, an unknown token, a token past
     its grace period, and mail for a household being erased or gone are all
-    moved to `LIBRARY_EMAIL_REJECTED_FOLDER` (default `Library/Rejected`;
-    create it in the mailbox). That happens before the allowlist and before any
+    moved to `LIBRARY_EMAIL_REJECTED_FOLDER` (default `Library/Rejected`,
+    created on first use). That happens before the allowlist and before any
     model call. Nothing is filed in another household, and nothing is dropped:
     the message stays in that folder.
   - A token is stored twice: as its sha256, which incoming mail is looked up
@@ -1781,7 +1827,10 @@ Details and decisions:
     the mailbox is left untouched, so mail to an address about to be adopted
     waits rather than being rejected ([deployment.md](deployment.md) §1.7.7).
     A token rotated out stays stored after its grace ends, routing nothing,
-    so held mail it routed can still be ingested.
+    so held mail it routed can still be ingested. Routing reads only the
+    hash. Issuing or showing an address needs `LIBRARY_SECRET_KEY`; after the
+    key changes, the stored addresses cannot be decrypted and
+    `GET /api/household/email` returns no address until an admin rotates it.
   - The same message delivered to two households' addresses arrives twice,
     once per address, and each copy is handled in its own household.
   - Logs name a message by its IMAP uid, with the reason it was rejected, the
@@ -1980,20 +2029,15 @@ The pass is **fail-open**, schema-enforced: a disabled feature, an exhausted
 daily budget (`LIBRARY_EMAIL_LABEL_DAILY_BUDGET_USD`, default \$2), an API
 error, or a malformed/incomplete/index-mismatched response all keep every item
 **and force `email_verdict="file"`** — degrading to exactly the pre-verdict
-ingest behaviour; a label failure can never hold an email. A billed call's
-spend lands in one of two places, and the budget gate sums **both** (same
-UTC-day window): an email that *filed* records an `email_label_completed`
-event on the first document it **produced — new or duplicate** (so an
-all-duplicate re-send still counts), while an email that was *held* produced
-no document, so its billing rides in the held row's
-`held_emails.trace["label_usage"]` — which counts toward the gate all the
-same, so a stream of held newsletters cannot run the pass past the cap. One
-known residual under-count: a poll retry after a failed Held-folder move
-re-bills the label call, but the skip-if-exists row insert records nothing for
-that second call — the gap is bounded by the gate itself (each such retry
-costs at most one call while the day's budget lasts). An email that neither
-filed nor was held has its rare spend visible only in the `email-label` log
-line.
+ingest behaviour; a label failure can never hold an email. A household over
+its monthly AI cap gets no call and the same fail-open result (skip reason
+`household_budget`). The budget gate sums today's `email_label` rows of the
+AI spend ledger across every household; every billed call is a ledger row,
+whether its email was filed, held or neither, so a stream of held newsletters
+counts like any other. For the audit trail, an email that *filed* also records
+an `email_label_completed` event on the first document it **produced — new or
+duplicate**, and a *held* email keeps its usage in
+`held_emails.trace["label_usage"]`.
 
 #### Held for review
 
@@ -2054,7 +2098,10 @@ message is read as usual and each file is weighed again as it is filed.
   flip — the record is kept as an audit trail and the bytes stay in the Held
   folder forever, so a wrong dismiss never loses a real document. Both are
   exposed in the web app's `/held-emails` view and documented in
-  [api.md](api.md) §1.21.
+  [api.md](api.md) §1.21. Each household sees only its own held mail: every
+  member, viewers included, can read the queue, a member or higher can ingest
+  or dismiss, and another household's held email answers `404`. The ingest job
+  carries the row's household.
 - **Push.** A fresh hold fires a best-effort `email_held` Pushover event to
   the resolved owner — **opt-in** like every notification event (see
   [jobs-and-notifications.md](jobs-and-notifications.md) §1.5.2), deep-linked
@@ -2062,7 +2109,7 @@ message is read as usual and each file is weighed again as it is filed.
 
 Two behaviour changes versus the pre-hold pipeline, both reverted by the
 master switch: **unknown senders are held** instead of left in the inbox
-(when an allowlist is configured and the trigger is on), and a drops-only
+(when the trigger is on), and a drops-only
 email that is held does **not** fire the attachments-dropped push — the held
 queue and the `email_held` push are its surface (the dropped push fires only
 after a successful Processed move, which a held message never makes).
@@ -2095,7 +2142,7 @@ characters **or** whose original upload was under **20 000 bytes** (constants
 `JUNK_OCR_CHARS_MAX` / `JUNK_IMAGE_BYTES_MAX` in `cli.py`, not settings). A
 real photographed/scanned page fails both tests: dense OCR output and a file
 comfortably over 20 kB. Size is read from the first `received` ingestion
-event's `detail["size"]` (documents have no size column); some
+event's `detail["size"]`; some
 paperless-imported documents lack it, in which case only the OCR branch can
 match them.
 
@@ -2149,11 +2196,11 @@ reported rather than merged.
 | Gmail | `imap.gmail.com` | Requires 2-Step Verification + an **app password** (myaccount.google.com → Security → App passwords); the account password will not work. IMAP must be enabled in Gmail settings. Folder names are labels — `Library/Processed` shows up as a nested label. |
 | Fastmail | `imap.fastmail.com` | App password required (Settings → Privacy & Security → Integrations). |
 | Outlook.com | `outlook.office365.com` | App password with 2FA; plain passwords are being phased out for IMAP. |
-| Self-hosted (Dovecot etc.) | your host | Any account works; consider a dedicated `library@` address so the allowlist and folder layout stay clean. |
+| Self-hosted (Dovecot etc.) | your host | Any account works; consider a dedicated `library@` address so the folder layout stays clean. |
 
-A dedicated mailbox (or a plus-address like `john+library@…` filtered
-into its own folder set as `LIBRARY_EMAIL_FOLDER`) keeps the poller away
-from personal mail. Example:
+Use a dedicated mailbox: the households' plus-addresses
+(`local+<token>@domain`) all land in it, and the poller moves every message
+it reads. Example:
 
 ```sh
 LIBRARY_EMAIL_HOST=imap.gmail.com
@@ -2189,7 +2236,7 @@ Notes are authored through `notes_service.create_note` (behind the `/api/notes`
 router and the MCP `create_note` tool), **not** `ingest_file`, so the
 content-dedup check never runs for them. A note's `sha256` is a **salted digest**
 — `sha256(body + uuid4())` — computed once at creation and fixed for the note's
-life. The body is written **directly** to `path_for(sha256)` (bypassing
+life. The body is written **directly** to its original path (bypassing
 `storage.store`, which would re-hash the content and file it under a different
 name). Two consequences:
 
@@ -2197,6 +2244,13 @@ name). Two consequences:
   coexist as distinct documents instead of colliding on the unique `sha256`.
 - Because the sha is fixed, an **in-place edit overwrites the same file** rather
   than creating a new content-addressed original.
+
+The file sits under the note's household's root
+(`original_path(sha256, household_id=…)`). Notes count toward the household's
+storage quota: a new note is weighed with its body, and an edit only when the
+body grows; over the quota the request is refused with `StorageFullError`
+(`403`, `household_storage_full`) before anything is written. Creating a note
+counts toward the uploads' rate limit (see "Upload request").
 
 ### In-place edit, version history, re-processing
 
@@ -2242,14 +2296,19 @@ Multipart upload, field name `file`.
 | Status | Meaning | Body |
 | --- | --- | --- |
 | 201 | New document ingested | `{id, sha256, status, duplicate: false}` |
-| 200 | Duplicate of an existing document | `{id, sha256, status, duplicate: true}` — **200, not 201**, because no resource was created; the body points at the existing one |
-| 409 | Same content as a soft-deleted document | error detail |
+| 200 | Duplicate of an existing document in the household | `{id, sha256, status, duplicate: true}` — **200, not 201**, because no resource was created; the body points at the existing one |
+| 403 | A viewer; or the household's storage quota is full | error detail; the quota refusal adds `code: "household_storage_full"` |
+| 409 | Same content as a soft-deleted document in the household | error detail |
 | 413 | Larger than `LIBRARY_MAX_UPLOAD_BYTES` (default 104857600) | error detail |
 | 415 | MIME type not in the allowed set | error detail |
+| 429 | Over the uploads-and-notes rate limit | error detail, `Retry-After` |
 
 ### `GET /api/jobs?limit=N`
 
-Reads the `procrastinate_jobs` table directly. By default it **collapses to
+Reads the `procrastinate_jobs` table directly and lists the request's
+household's jobs; system jobs, which name no household, are listed for the
+operator alone ([jobs-and-notifications.md §1.2.4](jobs-and-notifications.md)).
+By default it **collapses to
 one row per document** (not a flat "most recent jobs" list) and hides
 document-less system jobs unless they are failed or running; `include_system=1`
 shows them, `document_id=N` switches to that document's uncollapsed history,
@@ -2269,7 +2328,7 @@ Append-only audit trail in `ingestion_events`:
 | `received` | ingest | `{filename, size, mime_type, source, pdf_unlocked}`; email adds `{email_from, email_subject, email_message_id}`; a note records `{source: "note", size}` |
 | `duplicate_upload` | ingest | `{filename, source}`; email adds the same `email_*` keys |
 | `email_selection` | email poller | Per-item decision trace, persisted on each new document the email produced: `{email_from, email_subject, email_message_id, email_to?, items}` where each item is `{kind, filename, mime, size, stage, verdict, reason}` (see "Email item selection"). A *held* email produced no document, so its trace is snapshotted on the `held_emails` row instead — no ingestion event |
-| `email_label_completed` | email poller | `{cost_usd, model, input_tokens, output_tokens, prompt_version, items}` — one per billed LLM label pass whose email filed, written on the first produced document (new or duplicate); the label budget gate sums these **plus** the `trace["label_usage"]` costs on today's `held_emails` rows |
+| `email_label_completed` | email poller | `{cost_usd, model, input_tokens, output_tokens, prompt_version, items}` — one per billed LLM label pass whose email filed, written on the first produced document (new or duplicate); the label budget gate reads the AI spend ledger, not these events |
 | `note_edited` | notes router | `{fields}` — the note fields changed by a `PATCH /api/notes/{id}` |
 | `note_restored` | notes router | `{restored_version_no, restored_at}` |
 | `status_changed` | pipeline | `{from, to}` |
@@ -2283,9 +2342,10 @@ Append-only audit trail in `ingestion_events`:
 | `markdown_skipped` | markdown stage | `{reason, ...}` — `disabled`, `missing_api_key`, `already_generated`, `budget`, `household_budget`, `input_unusable`, `no_text` |
 | `markdown_failed` | markdown stage | `{error, prompt_version}` |
 | `extraction_repair_completed` | markdown stage (repair pass) | `{model, prompt_version, input: "markdown", confidence, input_tokens, output_tokens, cost_usd, fields_filled, gaps}` — counts toward the **extraction** daily budget (see "Fill-only extraction repair") |
-| `extraction_repair_skipped` | markdown stage (repair pass) | `{reason, ...}` — `disabled`, `missing_api_key`, `no_markdown`, `no_extraction`, `already_repaired`, `no_gaps`, `budget`, `error` |
+| `extraction_repair_skipped` | markdown stage (repair pass) | `{reason, ...}` — `disabled`, `missing_api_key`, `no_markdown`, `no_extraction`, `already_repaired`, `no_gaps`, `budget`, `household_budget`, `error` |
 | `matter_changed` | documents service | `{matters}` — the new full matter-slug list after a manual `PATCH /api/documents/{id}` edit of `matters` (also locks the field in `user_edited_fields`) |
 | `matter_classification_completed` | matter classifier | the best-effort classification pass that runs after extract |
+| `matter_classification_skipped` | matter classifier | `{reason: "household_budget", spent_usd, cap_usd}`: the household's monthly AI cap refused the call |
 | `ocr_empty` | OCR stage | the stage produced no text |
 | `embedded` / `embedding_skipped` / `embedding_failed` | embed stage | the embed stage's three outcomes |
 | `thumbnail_generated` / `thumbnail_skipped` | thumbnail task | best-effort, never retried |
@@ -2315,8 +2375,7 @@ repository, so a change here and a baseline update there are independent pushes.
 Land the baseline update in the corpus repo *first*, then push the library change
 — otherwise CI fetches a corpus without the new baselines and the golden tests
 fail with "no recorded snapshot", which reads like a missing recording rather than
-a race. That happened once during this unit's own development, with 90 seconds
-between the two pushes.
+a race. That happened once, with 90 seconds between the two pushes.
 
 The baselines belong there for the same reason the documents do, which is easy to
 get wrong: the extraction snapshots carry **every document's full OCR text**
@@ -2393,8 +2452,12 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 
 | Env var | Default | Used for |
 | --- | --- | --- |
-| `LIBRARY_DATA_DIR` | `/data` | Root of `originals/` and `derived/` |
+| `LIBRARY_DATA_DIR` | `/data` | Root of every household's files, `households/<h>/originals/` and `households/<h>/derived/` |
 | `LIBRARY_MAX_UPLOAD_BYTES` | `104857600` (100 MB) | Upload size cap |
+| `LIBRARY_INGEST_PER_USER_PER_HOUR` | `300` | Uploads and new notes one person may make an hour; over it, `429` |
+| `LIBRARY_INGEST_PER_HOUSEHOLD_PER_HOUR` | `600` | Uploads and new notes one household may take an hour; over it, `429` |
+| `LIBRARY_HOUSEHOLD_STORAGE_QUOTA_BYTES` | `5000000000` (5 GB) | Bytes of originals a household may hold, the trash included, unless the household has its own limit; `0` is no limit. Household 1 has no limit ([admin.md §1.1.7](admin.md)) |
+| `LIBRARY_HOUSEHOLD_DOCUMENT_QUOTA` | `10000` | Documents a household may hold, the trash and notes included, on the same terms |
 | `LIBRARY_PDF_UNLOCK_PASSWORDS` | *(empty)* | Comma-separated passwords tried, after household 1's own, on household 1's encrypted PDFs, for one more release; move them with `library household import-pdf-passwords --household 1` |
 | `LIBRARY_SECRET_KEY` | *(unset)* | The Fernet key that encrypts each household's PDF passwords; make one with `library secret-key`. Unset: no household can store a password ([deployment.md §1.7.6](deployment.md)) |
 | `LIBRARY_DATABASE_URL` | (see `config.py`) | Database + job queue (translated for psycopg) |
@@ -2406,7 +2469,8 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_EXTRACTION_MODEL` | `claude-haiku-4-5` | Primary extraction model |
 | `LIBRARY_EXTRACTION_ESCALATION_MODEL` | `claude-sonnet-4-6` | Retry model on low confidence / parse failure |
 | `LIBRARY_EXTRACTION_VISION_MIN_CHARS_PER_PAGE` | `800` | Thin-scan density trigger: when OCR ran (`ocr_confidence` set) and the OCR text averages fewer chars/page than this, the primary extraction call sends the original file (vision) instead of the text; `0` disables |
-| `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` | `5.0` | Estimated daily API spend cap; over budget → skip with `reason: "budget"` |
+| `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` | `5.0` | The instance's daily extraction spend cap, across every household (extraction and repair together, from the AI spend ledger); over budget → skip with `reason: "budget"` |
+| `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` | `5.0` | Each household's AI spend cap per calendar month (UTC), unless the household has its own; over it → skip with `reason: "household_budget"` ([llm-backends.md §9.3](llm-backends.md)) |
 | `LIBRARY_EXTRACTION_VALIDATION_OCR_FLOOR` | `50.0` | OCR-confidence threshold for the `ocr_confidence_gate` validation rule |
 | `LIBRARY_EXTRACTION_JUDGE_MODEL` | `claude-sonnet-4-6` | Model used by `library eval-extractions` to judge extraction quality |
 | `LIBRARY_EXTRACTION_JUDGE_INLINE` | `false` | Reserved; per-extraction judging hook (batch-only this phase) |
@@ -2417,7 +2481,7 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_MARKDOWN_PAGE_BATCH` | `10` | Pages per vision call (batched with page-number offset) |
 | `LIBRARY_MARKDOWN_IMAGE_LONG_SIDE_PX` | `1600` | Long-side cap for rendered page images sent to the model |
 | `LIBRARY_MATTER_CLASSIFIER_MODEL` | `claude-sonnet-4-6` | Model for the standalone matter-classification pass (see "Matter classification"); sonnet for classification nuance |
-| `LIBRARY_MATTER_CLASSIFICATION_DAILY_BUDGET_USD` | `3.0` | Daily spend cap for the matter classifier (summed from `matter_classification_completed` events); over budget → skip, matters unchanged. Headroom for iterative `--reclassify` tuning sweeps. The pass also self-skips when no matters are defined or no `LIBRARY_ANTHROPIC_API_KEY` is set |
+| `LIBRARY_MATTER_CLASSIFICATION_DAILY_BUDGET_USD` | `3.0` | Daily spend cap for the matter classifier (its `matter_classifier` rows in the AI spend ledger, across every household); over budget → skip, matters unchanged. Headroom for iterative `--reclassify` tuning sweeps. The pass also self-skips when no matters are defined or no `LIBRARY_ANTHROPIC_API_KEY` is set |
 | `LIBRARY_WORKER_CONCURRENCY` | `1` | Documents the worker processes at once; raise only with RAM headroom |
 | `LIBRARY_STALLED_JOB_SWEEP_MINUTES` | `5` | Cadence of the crash-recovery sweep; `0` disables it |
 | `LIBRARY_STALLED_JOB_HEARTBEAT_SECONDS` | `60.0` | Worker-heartbeat age before an in-flight job is deemed stalled and re-enqueued |
@@ -2430,8 +2494,8 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_CONSUME_POLL_INTERVAL_S` | `2.0` | Poll cadence when force-polling |
 | `LIBRARY_CONSUME_STABILITY_S` | `3.0` | A file's size+mtime must be unchanged this long before ingest |
 | `LIBRARY_CONSUME_ON_SUCCESS` | `archive` | `archive` → move to `{LIBRARY_CONSUMED_DIR}/YYYY/MM/`; `delete` → unlink |
-| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | Household every consumed file is filed in; the watcher refuses to start when no household has this id |
-| `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns consume-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Unset = unowned |
+| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | Household every consumed file is filed in; the watcher refuses to start when no household has this id, and parks a file in the failed dir while the household is being erased |
+| `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns consume-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Must be a member of the household filed into. Unset = unowned |
 | `LIBRARY_EMAIL_HOST` | unset | IMAP host; unset disables the email poller |
 | `LIBRARY_EMAIL_PORT` | `993` | IMAP TLS port |
 | `LIBRARY_EMAIL_IMAP_TIMEOUT_SECONDS` | `60.0` | IMAP socket timeout; bounds connect and every subsequent command so a wedged server aborts the poll instead of hanging it |
@@ -2440,9 +2504,11 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_EMAIL_FOLDER` | `INBOX` | Folder polled for new mail |
 | `LIBRARY_EMAIL_PROCESSED_FOLDER` | `Library/Processed` | Where handled messages are moved (created if missing) |
 | `LIBRARY_EMAIL_POLL_MINUTES` | `10` | Poll cadence (cron step; clamped to 1–59) |
-| `LIBRARY_EMAIL_ALLOWED_SENDERS` | empty | Comma-separated sender allowlist; empty accepts anyone |
-| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | Household every polled message is filed in; the poll skips, leaving the mailbox untouched, when no household has this id |
-| `LIBRARY_EMAIL_DEFAULT_OWNER` | unset | Username owning email documents whose sender matches no user's forwarding addresses; unset leaves them unowned |
+| `LIBRARY_EMAIL_ADDRESS` | unset | The mailbox's plain address, `local@domain` (no `+tag`). Set: each household gets `local+<token>@domain` and mail is routed by token. Unset (deprecated): every message is filed in `LIBRARY_EMAIL_HOUSEHOLD_ID` |
+| `LIBRARY_EMAIL_REJECTED_FOLDER` | `Library/Rejected` | Where mail with no usable household token goes, before any model call; created if missing |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The operator's household. With `LIBRARY_EMAIL_ADDRESS` set: the household the env allowlist and default owner apply to, and the poll waits until it has its address. Unset address: the household every message is filed in; the poll skips, leaving the mailbox untouched, when no household has this id or it is being erased |
+| `LIBRARY_EMAIL_ALLOWED_SENDERS` | empty | Deprecated. With `LIBRARY_EMAIL_ADDRESS` set: extra allowed senders for the operator's household alone (move them with `library household import-email-senders`). Unset address: the instance's comma-separated allowlist, empty accepts anyone |
+| `LIBRARY_EMAIL_DEFAULT_OWNER` | unset | Username owning email documents in the operator's household whose sender matches no member's forwarding addresses; must be a member of it. Unset leaves them unowned |
 | `LIBRARY_EMAIL_FILTER_NOISE_ENABLED` | `true` | Deterministic noise gate for email attachments (signature logos, tiny images, decoration images, calendar/vCard/PKCS7/TNEF parts) — also gates the `llm_noise_corroborated` skip; `false` ingests every attachment as before |
 | `LIBRARY_EMAIL_FILTER_TINY_IMAGE_MAX_BYTES` | `4096` | Byte-size fallback for the tiny-image filter, used only when an image cannot be decoded |
 | `LIBRARY_EMAIL_FILTER_TINY_IMAGE_MAX_EDGE_PX` | `64` | Images whose longest edge is ≤ this are filtered as icons/tracking pixels |
@@ -2450,9 +2516,9 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_EMAIL_FILTER_DECORATION_MAX_EDGE_PX` | `384` | Decoration **shape** signal: longest edge at/under this (a ≥ 4:1 banner with a ≤ 128 px short edge also fires it) |
 | `LIBRARY_EMAIL_LABEL_ENABLED` | `false` | Optional per-email LLM label pass; flags probable noise `needs_review` (drops only when ≥ 1 decoration signal corroborates — the `llm_noise_corroborated` skip). Spends money and needs `LIBRARY_ANTHROPIC_API_KEY` |
 | `LIBRARY_EMAIL_LABEL_MODEL` | `claude-haiku-4-5` | Model used by the label pass |
-| `LIBRARY_EMAIL_LABEL_DAILY_BUDGET_USD` | `2.0` | Daily spend cap for the label pass (summed from `email_label_completed` events plus held rows' `trace["label_usage"]` costs); over budget → skip, all attachments kept |
+| `LIBRARY_EMAIL_LABEL_DAILY_BUDGET_USD` | `2.0` | Daily spend cap for the label pass (its `email_label` rows in the AI spend ledger, across every household); over budget → skip, all attachments kept |
 | `LIBRARY_EMAIL_LABEL_BODY_SNIPPET_CHARS` | `1000` | Length of the cleaned body excerpt sent to the labeller |
 | `LIBRARY_EMAIL_HOLD_ENABLED` | `true` | Master switch for hold-for-review (see "Held for review"); `false` is the rollback lever — every trigger reverts to the pre-hold behaviour exactly |
 | `LIBRARY_EMAIL_HELD_FOLDER` | `Library/Held` | Where held messages are moved (created if missing); dismissed mail stays here forever, so the bytes remain recoverable |
 | `LIBRARY_EMAIL_HOLD_BELOW_SUBSTANCE` | `true` | Hold a body-only email that fails the substance gate instead of quietly filing it to Processed |
-| `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` | `true` | Hold allowlist-rejected mail instead of leaving it in the inbox (meaningful only when `LIBRARY_EMAIL_ALLOWED_SENDERS` is set) |
+| `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` | `true` | Hold allowlist-rejected mail instead of leaving it in the inbox |

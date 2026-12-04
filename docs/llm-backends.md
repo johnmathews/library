@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-03 (§9.3: household 1 starts with a $50 cap of its own. Earlier the same day: §2.1 and §4.1: the backend tab is the operator's, in Admin, and a household reads only which backend answers it; an empty API key counts as none. Earlier the same day: new §2.1: only a household the operator allowed uses the subscription, household 1 by migration 0058; §8 says why; §9.3: an Ask turn the cap stops part-way stands, with an answer that says so). Earlier the same day (§9 added: every model call goes through one metering wrapper that writes the AI spend ledger `llm_spend`, and each household has a monthly cap). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the household 1 sentence of §9.3 read against migration 0060, with its three tests in `tests/test_migrations.py` run. Earlier the same day: partial, scoped to §2.1, §4.1, §8 and the Ask bullets of §9.3, read against `resolve_backend` and `subscription_allowed` in `llm/backends.py`, `_run_api_turn` in `ask/engine.py`, `api/ask.py`, `api/settings.py`, the `household subscription` command and migration 0058, with `tests/test_subscription_gate.py`, the mid-turn cap tests of `tests/test_api_ask.py` and the 0058 tests of `tests/test_migrations.py` run, each seen red first. Before that the same day, partial, scoped to §9, written with the ledger and read against `src/library/llm/metering.py`; its claims are pinned by `tests/test_llm_metering.py`, `tests/test_every_llm_call_site_metered.py`, `tests/test_ai_usage_api.py`, `tests/test_extraction_extractor.py`, `tests/test_extraction_apply.py`, `tests/test_money_backfill.py`, `tests/test_facet_backfill.py`, `tests/test_budget_backfill.py` and the isolation probes `llm.cap` and `GET /api/household/ai-usage` (`tests/isolation/recipes_households.py`). §1–§8 are as verified on 2026-11-07.
+**Status:** active. **Last updated:** 2026-12-04 (households audit: the backend is the operator's setting; subscription credentials serve only the allowed households, every other one needs the API key; the per-account limit's 429 told apart from the cap's). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `llm/backends.py`, `llm/metering.py`, `api/settings.py`, `api/households.py`, `auth/route_policy.py`, `auth/usage_limits.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060. §9.3's background-work bullets carry their 2026-12-03 verification forward.
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -72,10 +72,11 @@ single-purpose switch.
 Whichever backend answers, the call is metered the same way and counts
 against the household's monthly cap (§9).
 
-That value is a **default**, not the control. An admin changes the live value in
-**Admin → LLM backend** (§4), which takes effect on the next request without
-a restart. Nothing may read `settings.ask_llm_backend` to decide a live request
-— call `library.llm.backends.resolve_backend` instead.
+That value is a **default**, not the control. The operator changes the
+instance's live value in **Admin → LLM backend** (§4.1), which takes effect on
+the next request without a restart, and §2.1 still decides per household.
+Nothing may read `settings.ask_llm_backend` to decide a live request — call
+`library.llm.backends.resolve_backend` instead.
 
 The other nine LLM call sites — extraction, the extraction judge, extraction
 repair, markdown generation, email labelling, facet labelling, matter
@@ -168,9 +169,11 @@ that higher figure and are not re-priced, because their split was never stored.
 ## 4. Provisioning
 
 `ask` ships defaulting to `subscription`, so a deploy needs these credentials
-in place to answer questions. The app still *starts* without them — see §6 for
-why that is deliberate — but Ask will fail until they exist, and Settings will
-refuse to switch a surface onto a backend that cannot authenticate.
+in place for the households allowed the subscription (§2.1; household 1) to
+answer questions. Every other household's Ask needs `LIBRARY_ANTHROPIC_API_KEY`.
+The app still *starts* without them — see §6 for why that is deliberate — but
+Ask fails until they exist, and Admin → LLM backend refuses to switch a
+surface onto a backend that cannot authenticate.
 
 1. **Authenticate on the host** — on the LXC, not your laptop:
 
@@ -240,9 +243,10 @@ refuse to switch a surface onto a backend that cannot authenticate.
 
 ### 4.1 Changing a backend later (Admin → LLM backend)
 
-The live value is an admin-editable instance setting, stored in
+The live value is an instance setting only the operator edits, stored in
 `instance_settings` and resolved per request — so a change applies to the next
-question with no restart and no redeploy.
+question with no restart and no redeploy. A household not allowed the
+subscription (§2.1) answers on `api` whatever it says.
 
 **Admin → LLM backend** shows, for each switchable surface, the backend in
 force, whether it overrides the deployed default, and what that default is. It
@@ -260,7 +264,7 @@ it), without the credential status or the instance's setting.
   `LIBRARY_*_LLM_BACKEND` again.
 
 The environment variables remain the *defaults* — what a surface uses when no
-override is stored, which is every deployment until an admin changes something.
+override is stored, which is every deployment until the operator changes something.
 Editing `.env` does not override a stored value; clear the override instead.
 
 ## 5. Token refresh, and the failure that needs a human
@@ -397,14 +401,15 @@ start a container whose credentials are provisioned a moment later — during th
 The guard therefore lives in two places that still work:
 
 - **Write time.** `set_backend` refuses a backend that cannot authenticate, so
-  the API returns `409` and the UI shows the reason. The admin making the change
-  hears about it, instead of the next person to ask a question.
+  the API returns `409` and the UI shows the reason. The operator making the
+  change hears about it, instead of the next person to ask a question.
 - **`/healthz`.** Reports `claude_credentials` whenever a surface uses OAuth, so
   a refresh token revoked *after* the switch was flipped is still visible.
 
-`ask` also drops its "no Anthropic API key" 503 when the resolved backend is
-`subscription` — a subscription deployment needs no API key for ask at all,
-titles included.
+`ask` also drops its "no Anthropic API key" 503 when the household's resolved
+backend is `subscription`: an allowed household's Ask needs no API key at all,
+titles included. Every other household resolves to `api` and gets the 503
+without a key (§2.1).
 
 ## 7. Implementation notes
 
@@ -616,6 +621,13 @@ Over the cap:
     "code": "household_ai_budget_exhausted"
   }
   ```
+
+A second `429` is separate from the cap: `POST /api/ask` and `POST
+/api/spending/draft` also count requests per person and per household
+(`LIBRARY_AI_REQUESTS_PER_USER_PER_HOUR`, default 60, and
+`LIBRARY_AI_REQUESTS_PER_HOUSEHOLD_PER_HOUR`, default 150;
+`auth/usage_limits.py`, docs/api.md §1.2.1). Over either, the request is
+refused with `Retry-After` before any model call, and nothing is reserved.
 
 ### 9.4 The instance's daily budgets
 

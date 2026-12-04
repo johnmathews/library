@@ -1,10 +1,10 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.5.3: a savepoint inside `transaction_in_household` keeps the block's household, and a raw `INSERT` names its own). Earlier the same day (§1.3: the `household_id` default is the transaction's household, the single-column keys and the instance-wide uniques are gone, a session with no household of its own hands Postgres the context's, the legacy layout is no longer read; §1.5.2: `user add` needs its household; §1.6: the `storage.py` row). Earlier the same day (§1.6: the `households/` row names `quota.py`). Earlier the same day (§1.6: the `auth/` row names `usage_limits.py`). Earlier the same day (§1.3: `household_email_tokens` and `household_email_senders`; §1.5.3: 35 tables under the policy; §1.6: `email_routing.py`, `households/email_in.py`, and the email and secret-box rows; the consume folder and email bullet). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: §1.6: `accounts/` holds `signup.py`. Earlier the same day: §1.6: the new `accounts/` row. From main, 2026-12-03: (§1.3: `household_pdf_passwords`; §1.3.3: export leaves the PDF passwords out; §1.5.3: 33 tables under the policy; §1.6: `secret_box.py` and `households/pdf_passwords.py`. Earlier the same day: §1.3.3: the AI spend ledger survives erasure; §1.5.3: the ledger is under the household policy, outside `TENANT_TABLES`; §1.6: `llm/` holds the metering wrapper. Earlier the same day: new §1.3.3: exporting and erasing a household, the erasing state and the table-coverage guard; §1.5.3: `household_exports` is a household's table; §1.6: `households/` holds export and erasure). Earlier the same day (§1.3: users join households through `library user add`, the admin API, invites and `library household add-member`, and invites are a household's rows; §1.5.3: the invite lookup function, and writing into another household within one transaction; §1.6: `households/` holds memberships and invites). Earlier the same day (the roles paragraph; §1.5.2: `current_household_access`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.5.3's "Writing into another household" paragraph read against `tenancy.py`, with `tests/test_tenancy_context.py` and `tests/test_household_raw_inserts.py` passing. Earlier the same day: partial, §1.3's tenancy paragraphs and legacy-layout paragraph, §1.5.2's CLI bullet and §1.6's `storage.py` row read against migration 0082, `models.py`, `tenancy.py`, `storage.py` and `cli.py`, with `tests/test_migrations.py` (0082), `tests/test_tenancy_context.py`, `tests/test_tenancy_schema.py`, `tests/test_storage.py` and `tests/test_cli.py` passing. Earlier the same day: partial, §1.6's `households/` row read against `households/quota.py`. Earlier the same day: partial, §1.6's `auth/` row read against `auth/usage_limits.py`. Earlier the same day: partial, the new §1.3 bullet, §1.5.3's table count, the consume-and-email bullet and the four §1.6 rows read against `models.py`, migration 0061, `email_ingest.py`, `email_routing.py`, `households/email_in.py` and `secret_box.py`, with `tests/test_migrations.py` (0061 and the tenant-table catalog) passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.6's `accounts/` row read against the package's modules, `signup.py` included, with `tests/test_check_docs.py` passing. From main, 2026-12-03: partial, the `household_pdf_passwords` bullet, §1.3.3's export sentence, §1.5.3's table count and the two §1.6 rows read against `models.py`, migration 0059, `households/export.py`, `households/pdf_passwords.py` and `secret_box.py`, with `tests/test_migrations.py` (0059 and the tenant-table catalog) and `tests/test_household_export.py` passing. Earlier the same day: partial, §1.3.3's "Which tables" paragraph, §1.5.3's ledger paragraph and §1.6's `llm/` row read against `households/erase.py`, `models.py`, `llm/metering.py` and migration 0057, with `tests/test_household_erasure.py`, `tests/test_rls.py` and the 0057 tests in `tests/test_migrations.py` passing. Earlier the same day: partial, §1.3.3, §1.5.3's table count and §1.6's `households/` row read against `households/erase.py`, `households/export.py`, `auth/deps.py`, `jobs.py`, `storage.py`, `models.py` and migration 0056 in the working tree, with `test_household_erasure.py` (the catalog guard included), `test_household_export.py`, `test_account_deletion.py`, the 0056 tests in `test_migrations.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.3's household rows, §1.5.3's invite paragraphs and §1.6's `households/` row re-read against `households/service.py`, `households/invites.py`, `tenancy.py`, `cli.py` and migration 0055 in the working tree, with `test_households_api.py`, `test_household_invites.py`, the 0055 tests in `test_migrations.py` and the isolation harness run in both passes. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (§1.5 and §1.5.1 rewritten for households: authentication, the authorization model, route classes, operator and household roles, row-level security with app filters, and the tenancy contract of migration 0082, each claim citing its test; the opening line and §1.5.2 lose single-household wording). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.5 and §1.5.1 read against `auth/route_policy.py`, `auth/deps.py`, `tenancy.py`, `accounts/signup.py`, `config.py`, migration 0082 and `models.py`; the 44 tests they cite run and passing (117 cases). §1.5.2, §1.5.3 and the other sections carry their earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
-Library is a self-hosted personal/family document archive. This document
+Library is a self-hosted document archive for one or more households. This document
 describes the system design. The original decision record (with research and
 rejected alternatives) is archived at
 [archive/260610-project-inception-decisions.md](archive/260610-project-inception-decisions.md)
@@ -567,46 +567,173 @@ WebSocket. See [api.md](api.md) §1.8.5 and
 
 ## 1.5 Authentication
 
-Named family accounts over one shared library. Browser: Argon2 password
-hashing (pwdlib), Postgres-backed sessions in an httpOnly cookie.
-Automation (REST/MCP): per-integration opaque bearer tokens, stored
-hashed, individually revocable. MCP additionally accepts OAuth access
-tokens when `LIBRARY_PUBLIC_BASE_URL` is `https` (or `http` on
-`localhost`/`127.0.0.1`): Library is then its own OAuth 2.1 authorization
-server for claude.ai, ChatGPT and Claude Code, and a client is connected
-by a user approving it on the web app's consent page (`/oauth/consent`)
-from a signed-in browser session — the session that started the flow.
-Each user sees and disconnects their own apps under Settings → Connected
-apps; disabling a user revokes all of them. See [mcp.md](mcp.md) and
-[api.md §1.9.4](api.md). Failed logins and the OAuth endpoints (`/mcp/token`,
-`/mcp/register`, `/mcp/authorize`, `/mcp/revoke`) are rate-limited in-process,
-per client: the socket peer, or the header named by
-`LIBRARY_TRUSTED_CLIENT_IP_HEADER` when the peer is a proxy inside
-`LIBRARY_TRUSTED_PROXY_CIDRS`. Login failures from a browser the user has
-signed in on before count separately from everyone else's, so a stranger cannot
-lock the owner out; see [api.md §1.9.1](api.md), [mcp.md §1.4](mcp.md) and
-[deployment.md §1.5.1](deployment.md).
+Each person has an account of their own, and each account is a member of one
+or more households (§1.5.1). Each claim below names the test that holds it.
 
-Two kinds of authority layer on top, kept apart: the **operator**
-(`users.is_admin`, `is_operator` in the API) runs the instance, and a
-**household role** (`household_memberships.role`: `viewer`, `member`,
-`admin`, `owner`) says what a user may do in the household a request works
-in. One table, `auth/route_policy.py`, says what each route needs, and one
-dependency on the `/api` router, `enforce_route_policy`, checks it. See
-[admin.md §1.1](admin.md).
+- **Browser.** A user signs in with a username or a verified email
+  (`tests/accounts/test_account_email.py::test_a_verified_email_signs_in_and_an_unverified_one_does_not`).
+  Passwords are Argon2 hashes (pwdlib). The session lives in Postgres, its
+  token stored hashed (`tests/test_auth.py::test_session_token_stored_hashed`),
+  in an httpOnly cookie
+  (`tests/test_auth.py::test_login_sets_cookies_and_returns_user`). A write
+  from a cookie session needs the CSRF header
+  (`tests/test_auth.py::test_cookie_post_without_csrf_header_403`). Email
+  verification, password reset and password change are in
+  [accounts.md](accounts.md).
+- **Automation (REST and MCP).** Opaque bearer tokens, one per integration,
+  stored hashed and revocable one by one
+  (`tests/test_auth.py::test_revoked_token_401`). Each is tied to one
+  household (§1.5.2).
+- **OAuth for MCP.** When `LIBRARY_PUBLIC_BASE_URL` is `https` (or `http`
+  on `localhost`), Library is its own OAuth 2.1 authorization server for
+  claude.ai, ChatGPT and Claude Code
+  (`tests/test_mcp_oauth.py::test_full_flow_with_sdk_oauth_client`). A user
+  approves a client on the consent page (`/oauth/consent`), and the grant
+  names the household it works in. See [mcp.md](mcp.md).
+- **Rate limits.** Failed logins and the OAuth endpoints are limited
+  in-process, per client
+  (`tests/test_ratelimit.py::test_login_throttled_per_client_key`,
+  `tests/test_ratelimit.py::test_token_endpoint_throttled`). The client is
+  the socket peer, or the header `LIBRARY_TRUSTED_CLIENT_IP_HEADER` names
+  when the peer is inside `LIBRARY_TRUSTED_PROXY_CIDRS`
+  (`tests/test_ratelimit.py::test_spoofed_header_from_a_peer_outside_the_proxy_networks_is_ignored`).
+  A browser the user signed in on before has its own budget, so a stranger
+  cannot lock the owner out
+  (`tests/test_ratelimit.py::test_known_device_signs_in_after_strangers_lock_the_username`).
+  See [deployment.md §1.5.1](deployment.md).
+- **Signup is built and off.** `LIBRARY_SIGNUP_ENABLED` defaults to false,
+  and while it is off every signup route answers `404`
+  (`tests/accounts/test_signup.py::test_every_signup_route_is_404_while_the_flag_is_off`).
+  With it on, the api refuses to start while any precondition is missing
+  (`tests/accounts/test_signup_seams.py::test_the_app_refuses_to_start_with_signup_on_and_a_precondition_missing`):
+  outbound mail, the ALTCHA secret, the terms and privacy pages, `Secure`
+  cookies, the trusted proxy, and no instance-wide unique left in the
+  database
+  (`tests/accounts/test_signup_seams.py::test_a_global_unique_still_in_the_catalog_is_a_reason_to_refuse`).
+  Production runs with it off. [accounts.md §1.7](accounts.md) has the
+  list, and [roadmap.md](roadmap.md) what switching it on still needs.
 
 ### 1.5.1 Authorization model
 
-Authorization is changing from one shared library to one library per
-household. The old "no per-user ownership" decision is archived at
-[archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md);
-the decisions that replace it are in
+The decisions are in
 [adr/0001-open-signup-multi-household.md](adr/0001-open-signup-multi-household.md).
-Each user works in one household at a time and sees only that household's
-documents and settings, with what their membership role allows: owner,
-admin, member or viewer. The operator flag (`users.is_admin`, `is_operator`
-in the API) covers the instance, not any household's data.
-`auth/route_policy.py` gives every route its access level.
+The model they replace, one shared library with no per-user ownership, is
+archived at
+[archive/261202-shared-library-authorization-model.md](archive/261202-shared-library-authorization-model.md).
+
+**The household worked in.** Every request to a household's data works in
+exactly one household, picked per request (§1.5.2). A user in no household
+gets `403` and can still sign out
+(`tests/test_tenancy_context.py::test_a_user_with_no_household_is_refused_but_can_still_sign_out`).
+A user in several households whose session has chosen none gets `409`
+(`tests/test_tenancy_context.py::test_a_user_in_several_households_must_choose_one`).
+A browser write from a page that still shows another household is refused
+with `409` before any work
+(`tests/isolation/test_expected_household.py::test_every_household_write_from_a_page_showing_another_household_is_refused`).
+
+**Two kinds of authority, kept apart.**
+
+- **The operator** runs the instance: `users.is_admin`, `is_operator` in
+  the API. The flag is not a household role and gives none
+  (`tests/test_route_policy.py::test_the_operator_flag_is_not_a_household_role`,
+  `tests/isolation/test_self_and_operator.py::test_household_admin_role_is_not_the_operator_flag`).
+  An operator in no household reaches the operator routes and no
+  household's data
+  (`tests/test_households_api.py::test_an_operator_in_no_household_reaches_operator_routes_and_no_household_data`).
+- **A household role**, `household_memberships.role`, is the caller's role
+  in the household the request works in, ordered viewer < member < admin <
+  owner (`tests/test_route_policy.py::test_household_roles_are_ordered`).
+
+**Route classes.** `auth/route_policy.py` gives every route one access
+level in `ROUTE_POLICY`, keyed by method and path template
+(`tests/test_route_policy.py::test_route_policy_covers_every_route`). One
+dependency on the `/api` router, `enforce_route_policy`, checks it, and a
+route the table does not list is refused
+(`tests/test_route_policy.py::test_a_route_the_policy_does_not_list_is_refused`).
+Every route answers every role as the table says
+(`tests/test_route_policy.py::test_every_route_answers_every_role_as_the_policy_says`).
+
+| Access | Who | For example |
+| --- | --- | --- |
+| `PUBLIC` | anyone | `/healthz`, sign-in, the signup routes, the legal pages |
+| `SELF` | any signed-in user, in no household | their own sessions, tokens and preferences; listing, creating and switching households; accepting an invite |
+| `VIEWER` | any member, a viewer included | reading documents and money; their own Ask threads and saved views; the mail-in address |
+| `MEMBER` | member, admin or owner | uploading and editing; naming new vocabulary; AI spend and storage |
+| `HOUSEHOLD_ADMIN` | admin or owner | renaming, merging and deleting vocabulary; permanent delete; members and invites; PDF passwords; a new mail-in address |
+| `HOUSEHOLD_OWNER` | owner | exporting and erasing the household |
+| `OPERATOR` | the operator | the instance: users, AI caps, storage quotas, LLM backends, FX seeding |
+
+[admin.md §1.1.3](admin.md) lists every route's level
+(`tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy`).
+The MCP mount is one `VIEWER` entry. Its tools check the role themselves,
+and a viewer is refused every write tool
+(`tests/test_mcp_households.py::test_a_viewer_reads_and_is_refused_every_write_tool`).
+
+**Isolation: row-level security as the floor, app filters on top.**
+
+- **The floor.** Postgres row-level security on every household table
+  compares `household_id` with `app_household_id()`, the household the
+  transaction was handed
+  (`tests/test_rls.py::test_every_tenant_table_is_forced_with_the_household_policy`).
+  With no household a session sees nothing
+  (`tests/test_rls.py::test_with_no_household_the_app_role_sees_nothing`),
+  and it cannot write into another household
+  (`tests/test_rls.py::test_the_app_role_cannot_write_into_another_household`).
+  It reaches raw SQL, Core statements and the money views, which no app
+  filter can (§1.5.3).
+- **The app filters.** App code loads a household's row by id through
+  `tenancy.get_in_household`, which reads another household's row like an
+  id no row has
+  (`tests/test_get_in_household.py::test_another_households_row_reads_like_an_unknown_id`),
+  and never through `session.get`
+  (`tests/test_household_loads_guard.py::test_no_session_get_on_a_household_table`).
+  Lists, aggregates and lookups by name carry an explicit `household_id`
+  predicate (§1.5.2).
+- **The proof.** The isolation suite runs twice in CI: as `library_app`,
+  under row-level security, and as `library_system`, which bypasses it, so
+  the app filters must isolate on their own
+  ([testing.md §1.5](testing.md)). Both passes ledger nothing
+  (`tests/isolation/test_route_classification.py::test_the_ledger_size_equals_its_baseline`,
+  with a baseline of 0). `scripts/isolation_probe.py` checks the same from
+  outside, over HTTP, against two households of a running server
+  (`tests/test_isolation_probe.py::test_the_probe_passes_against_two_separate_households`,
+  `tests/test_isolation_probe.py::test_the_probe_fails_on_a_leak_and_names_the_check`);
+  see [deployment.md §1.5.6](deployment.md).
+
+**The tenancy contract (migration 0082).** The households migration ran as
+expand, code, contract. Migration 0082 is the contract step, and leaves
+these rules:
+
+- A household table points at another only through a composite key,
+  `(household_id, x_id)` referencing the parent's `(household_id, id)`, so
+  no row can point into another household
+  (`tests/test_tenancy_schema.py::test_every_reference_between_household_tables_is_a_composite_key`,
+  `tests/test_tenancy_schema.py::test_a_link_row_cannot_join_two_households`).
+  The single-column keys are gone
+  (`tests/test_migrations.py::test_0082_round_trip_drops_the_single_column_keys_and_the_default_1`).
+- `household_id` defaults to `app_household_id()`. A row that names no
+  household lands in the transaction's household, and with none it is
+  refused, never filed in household 1
+  (`tests/test_migrations.py::test_0082_a_row_naming_no_household_lands_in_the_transactions_or_is_refused`,
+  `tests/test_tenancy_context.py::test_without_a_household_a_row_is_refused_not_filed_in_household_one`).
+- Names, slugs and file hashes are unique per household, not across the
+  instance
+  (`tests/test_tenancy_schema.py::test_two_households_can_share_a_name_but_one_household_cannot_repeat_it`,
+  `tests/test_migrations.py::test_at_head_no_instance_wide_unique_is_left_and_signup_may_start`).
+- Every job that works on one household's data names its household, and the
+  worker fails one that does not
+  (`tests/test_job_households.py::test_every_task_on_one_households_data_takes_a_household`,
+  `tests/test_job_households.py::test_the_worker_fails_a_job_that_names_no_household_and_runs_the_next`).
+  The migration gave each waiting job its household, or cancelled it when
+  its row was gone
+  (`tests/test_migrations.py::test_0082_names_the_household_of_every_waiting_job_or_cancels_it`).
+- Downgrading to 0063 puts back the single-column keys and `DEFAULT 1` at
+  any time. Going back past 0052 recreates the instance-wide uniques, so it
+  fails once two households hold the same name, and, being one transaction,
+  changes nothing
+  (`tests/test_migrations.py::test_0082_downgrade_is_one_way_once_two_households_hold_the_same_names`).
+  Past that point, restore the pre-upgrade dump
+  ([deployment.md §1.7.9](deployment.md)).
 
 ### 1.5.2 Household context
 
@@ -639,8 +766,7 @@ The same dependency reads the user's role in the chosen household, for
 the route policy (`current_household_access`); it is worked out once per
 request. A user with no household gets `403`. A user in several households whose
 session has not chosen one gets `409`. [api.md §1.9](api.md) gives the
-messages. Every user is in exactly one household today, so neither happens
-yet. A successful JSON response carries the household's id in the
+messages. A successful JSON response carries the household's id in the
 `X-Library-Household` header, so the web app can tell when another tab
 switched household. Errors, files and event streams do not carry it.
 

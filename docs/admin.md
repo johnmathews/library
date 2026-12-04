@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.1: `user add` needs one of its three household options; §1.1.5: reset removes files from the household's root only). Earlier the same day (new §1.1.7: storage and each household's quota; §1.1.3: the three storage routes in the generated lists). Earlier the same day (§1.1.3: the three mail-in routes in the generated lists; the `household email-token` and `import-email-senders` lines; §1.1.5: an export leaves out the mail-in token and includes the allowed senders, a reset keeps both and erasure deletes both). Earlier the same day (rebased onto main's households part 2: §1.1.3's operator row is main's 13 routes plus the three API docs pages). From the signup lane, 2026-12-03: §1.1.3: the API docs move from the public row to the operator row, and `/docs/oauth2-redirect` is gone. Earlier the same day: §1.1.4: the invite caps. Earlier the same day: §1.1.3: the signup and legal routes in the public row. Earlier the same day: §1.1.3: the account email and password routes in the table; §1.1.4: invites are mailed, and accepting needs the invitee's verified email. From main, 2026-12-03: (§1.1.3: `GET` and `PUT /api/household/pdf-passwords` in the table; §1.1.5: an export leaves out the PDF passwords, a reset keeps them and erasure deletes them; the `library household import-pdf-passwords` line. Earlier the same day: §1.3: `/admin` is the operator's and `/household` the household's, whose Taxonomy tab was the Metadata tab; §1.1.3: `GET /api/admin/llm-backends` in the table. Earlier the same day: the `library household subscription` line: only a household the operator allows runs Ask on the subscription (llm-backends.md §2.1). Earlier the same day: §1.1.3: the AI spend routes in the table; §1.1.5: the ledger's rows are kept on erasure; new §1.1.6: the operator's view of AI spend and each household's monthly cap. Earlier the same day: new §1.1.5: exporting and erasing a household, resetting one from the host, and deleting your own account; §1.1.2 and §1.1.3: owner-only routes). Earlier the same day (§1.1.1: an operator in no household reaches the operator's routes, and `library user add` names the household the user joins; §1.1.2: owners and admins manage members; §1.1.4: members, invites, switching and the last owner; §1.1.3: the household routes in the table; §1.2.4: the new user's recipient is made in the household they join). Earlier the same day (the operator and the household roles are two separate things, one route table, and what each role gates). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.1's `user add` lines and §1.1.5's reset paragraph read against `cli.py` and `storage.remove`, with `tests/test_cli.py` passing. Earlier the same day: partial, §1.1.7 and §1.1.3's three storage routes read against `households/quota.py`, `ingest.py`, `notes_service.py`, `email_ingest.py`, `api/households.py`, `auth/route_policy.py`, `cli.py` and migration 0063, with `tests/test_storage_quota.py`, `tests/test_route_policy.py` and the 0063 tests in `tests/test_migrations.py` passing, and 18 mutations each turning a test red. Earlier the same day: partial, §1.1.3's viewer and household_admin lines, the two new command lines and §1.1.5's export, erasure and reset paragraphs read against `auth/route_policy.py`, `cli.py`, `households/export.py` and `households/erase.py`, with `tests/test_route_policy.py`, `tests/test_email_token_cli.py`, `tests/test_household_export.py` and `tests/test_household_erasure.py` passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.1.3's public and operator rows checked against `auth/route_policy.py` by `tests/test_route_policy.py`, passing. Earlier the same day: partial, §1.1.4's invite bullet read against `api/households.py` and `accounts/limits.py`, with the invite tests in `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.1.3's public row read against `auth/route_policy.py`, with `tests/test_route_policy.py` passing. Earlier the same day: partial, §1.1.3's public and self rows and §1.1.4's invite bullet read against `auth/route_policy.py`, `households/invites.py` and `api/households.py` in the working tree, with `tests/test_route_policy.py`, `tests/test_household_invites.py` and `tests/accounts/` passing. Earlier the same day: partial, §1.1.3, §1.1.5's "Kept" paragraph and §1.1.6 read against `auth/route_policy.py`, `api/households.py`, `households/erase.py` and `llm/metering.py`, with `tests/test_route_policy.py`, `tests/test_ai_usage_api.py` and `tests/test_household_erasure.py` passing. From main, 2026-12-03: partial, scoped to the household_admin line of §1.1.3, §1.1.5's export, erasure and reset paragraphs and the import-pdf-passwords line, read against `auth/route_policy.py`, `households/export.py`, `households/erase.py` and `cli.py`, with `tests/test_route_policy.py`, `tests/test_household_export.py`, `tests/test_household_erasure.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.3 read against `AdminView.vue`, `HouseholdSettingsView.vue` and `router/index.ts` at commit `137ee43` (the frontend's household pages, not yet on main), and §1.1.3's new row against `auth/route_policy.py`, with `tests/test_route_policy.py` run. Before that the same day, partial, the `household subscription` line read against `household_subscription` in `cli.py`, with `tests/test_subscription_gate.py` run. Before that the same day, partial, §1.1.3, §1.1.5's "Kept" paragraph and §1.1.6 read against `auth/route_policy.py`, `api/households.py`, `households/erase.py` and `llm/metering.py`, with `tests/test_route_policy.py`, `tests/test_ai_usage_api.py` and `tests/test_household_erasure.py` passing. Earlier the same day: partial, §1.1.2, §1.1.3 and §1.1.5 read against `households/erase.py`, `households/export.py`, `api/households.py`, `api/auth.py`, `auth/route_policy.py`, `auth/deps.py` and `cli.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the isolation harness run in both passes. Earlier the same day: partial, §1.1 and §1.2.4 read against `auth/deps.py`, `auth/route_policy.py`, `api/households.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py` and `cli.py` in the working tree, with `test_route_policy.py` (every route for every role), `test_households_api.py`, `test_household_invites.py`, `test_admin_api.py`, `test_cli.py` and the isolation harness run on them. §1.1.3 is checked against the table by `test_route_policy.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-04 (households audit: create-user's household is the one named or the operator's own, never household 1 by default; the missing operator routes in §1.2.2; signup's routes answer 404 while off; the Email-in tab in §1.3; operator wording in §1.2.4). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
 
 Library has two kinds of authority, and they do not mix:
@@ -22,11 +22,9 @@ anyone the operator. Everything else is an ordinary signed-in user.
 The operator flag is the column `users.is_admin` (BOOLEAN, default `false`;
 migration `0014`). The code and the API call it `is_operator`
 (`User.is_operator`, and `is_operator` on `GET /api/auth/me`). The column
-keeps its old name because renaming it buys nothing and touches the CLI's
-`set-admin`, the user admin API and the frontend's Users panel at once, and
-a rename has to wait for the contract migration anyway, while the old image
-can still run. `is_admin` stays on `GET /api/auth/me`, with the same value,
-for one release, for clients that read it.
+keeps its old name: renaming it would touch the CLI's `set-admin`, the user
+admin API and the frontend's Users panel at once. `GET /api/auth/me` also
+still returns `is_admin`, with the same value, for clients that read it.
 
 An operator reaches a household's data only as a member of it, with that
 membership's role. The operator routes need no household: an operator who
@@ -34,7 +32,7 @@ belongs to none reaches them, and sees no household's rows there (row-level
 security shows a request in no household none). An operator who is in a
 household works in it on those routes too, as on every other.
 
-The operator is set from the host (there is no self-service signup):
+The operator flag is set from the host only; signup never sets it:
 
 ```bash
 # make an existing user the operator
@@ -62,7 +60,11 @@ With `--household-of` or `--household` the role is `--role` (`viewer`,
 `member`, `admin` or `owner`), by default `owner` with `--admin` and
 `member` without. Whoever founds a household owns it. `--household-of` a user
 in several households is refused: pass `--household`. `POST
-/api/admin/users` takes the same choice ([api.md §1.18](api.md)).
+/api/admin/users` takes `new_household_name` or `household_id`, and with
+neither uses the household the operator's request works in; with no such
+household it refuses (`422`) ([api.md §1.18](api.md)). The Admin page's
+create-user form sends neither, so its new user joins the household the
+operator is working in.
 
 Two more commands manage households from the host:
 
@@ -120,8 +122,8 @@ the token's, or the user's only one), and its role there is what counts.
 
 A user created as the operator (`library user add --admin`, or
 `POST /api/admin/users` with `is_admin`) becomes an owner of the existing
-household they join (household 1 unless another is named); anyone else a
-member, unless a role is given. Whoever founds a new household owns it. So
+household they join; anyone else a member, unless a role is given.
+Whoever founds a new household owns it. So
 the operator of an existing instance, an owner of household 1, keeps every
 capability.
 
@@ -161,6 +163,9 @@ enforces:
 - **household_owner** (5): `POST /api/household/export`, `GET /api/household/exports`, `GET /api/household/exports/{export_id}`, `GET /api/household/exports/{export_id}/download`, `DELETE /api/household`
 - **operator** (18): `GET /openapi.json`, `GET /docs`, `GET /redoc`, `PUT /api/settings/llm-backends/{surface}`, `DELETE /api/settings/llm-backends/{surface}`, `GET /api/admin/llm-backends`, `GET /api/admin/system`, `GET /api/admin/architecture`, `GET /api/admin/coverage`, `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{user_id}`, `DELETE /api/admin/users/{user_id}`, `GET /api/admin/ai-usage`, `PATCH /api/admin/households/{household_id}/ai-cap`, `GET /api/admin/storage`, `PATCH /api/admin/households/{household_id}/storage-quota`, `POST /api/admin/fx-rates`
 <!-- route-policy:end -->
+
+The three `/api/auth/signup` routes answer `404` while `LIBRARY_SIGNUP_ENABLED`
+is off, its default ([accounts.md §1.7](accounts.md)).
 
 ### 1.1.4 Members, invites and the last owner
 
@@ -383,7 +388,7 @@ member. The prefix is historical: not everything under it is the operator's.
 | `GET /api/admin/architecture` | operator | `docs/architecture.md` + `docs/ingestion.md` as markdown (rendered client-side) |
 | `GET /api/admin/coverage` | operator | backend + frontend coverage % vs gate, plus per-file detail (file counts, lowest-covered files), from the CI-baked summary (§1.4) |
 | `GET /api/admin/users` | operator | every user (role + active state, no secrets) |
-| `POST /api/admin/users` | operator | create a user (optionally the operator); also links a recipient (§1.2.4) and adds them to household 1, as an owner when created as the operator, else as a member. The password must pass the policy in [api.md §1.9](api.md) (15 to 64 characters, not a common or breached password); one that fails gets a `422` whose `detail` says why, and the Users panel shows it |
+| `POST /api/admin/users` | operator | create a user (optionally the operator) in one household: a new one they own, an existing one by id, or else the one the request works in (§1.1.1); also links a recipient there (§1.2.4). In an existing household the role defaults to owner when created as the operator, else member. The password must pass the policy in [api.md §1.9](api.md) (15 to 64 characters, not a common or breached password); one that fails gets a `422` whose `detail` says why, and the Users panel shows it |
 | `PATCH /api/admin/users/{id}` | operator | make or unmake the operator, and activate/deactivate |
 | `DELETE /api/admin/users/{id}` | operator | delete a user (guarded: not yourself, not the last operator) (§1.2.4) |
 | `POST /api/admin/recipients` | member | create a recipient (dedupes case-insensitively) (§1.2.3) |
@@ -397,6 +402,9 @@ member. The prefix is historical: not everything under it is the operator's.
 | `POST /api/admin/fx-rates` | operator | seed an FX rate (live fetch or manual entry) so conversion resolves (§1.2.6) |
 | `GET /api/admin/ai-usage` | operator | every household's AI spend this month and its cap (§1.1.6) |
 | `PATCH /api/admin/households/{id}/ai-cap` | operator | set one household's monthly AI cap, or `null` for the default (§1.1.6) |
+| `GET /api/admin/storage` | operator | every household's storage use and limits (§1.1.7) |
+| `PATCH /api/admin/households/{id}/storage-quota` | operator | set one household's storage limits, `null` for the default and `0` for none (§1.1.7) |
+| `GET /api/admin/llm-backends` | operator | the instance's LLM backend per surface, for the Admin view ([llm-backends.md §4.1](llm-backends.md)) |
 
 The system config view only exposes a curated, secret-free subset of settings —
 never API keys, passwords, or internal URLs. All reference-entity mutations
@@ -502,11 +510,11 @@ user in two households has a recipient in each.
 
 **Delete a user** — `DELETE /api/admin/users/{id}`:
 
-- Deleting **yourself** is rejected (`400`) — an admin cannot remove their own
-  account out from under their session.
-- Deleting the **last active admin** is rejected (`409`), mirroring the
-  last-admin `PATCH` guard, so the deployment can never be left without an
-  admin. The guard is serialised by the same advisory lock as role changes.
+- Deleting **yourself** is rejected (`400`): the operator cannot remove their
+  own account out from under their session.
+- Deleting the **last active operator** is rejected (`409`), mirroring the
+  last-operator `PATCH` guard, so the instance is never left without an
+  operator. The guard is serialised by the same advisory lock as flag changes.
 - A user's linked recipient **survives** the delete — the `ON DELETE SET NULL`
   FK just unlinks it (`user_id` → NULL), so documents addressed to that person
   stay addressed. Deletion of the user row itself is irreversible (sessions and
@@ -530,16 +538,7 @@ household admin (§1.1.2).
   target has no rate row the result flags `fx_rate_missing` so the admin knows FX
   conversion for it is unavailable until a rate is seeded.
 
-There is no longer a conflict case. The rename used to also rewrite
-`authored_series`, `authored_series_suggestions` and the `series_insights` cache,
-and to **refuse with a `409`** when it would collide in the two user-authored
-override tables — a currency was part of series identity, so a rename could
-destroy a hand-pinned membership or title. The **code** that read and rewrote
-those tables went with the legacy series stack, so the only remaining writer is
-`documents` and the operation cannot conflict: the `409` and its conflict list
-are gone from both the route and the UI. The tables themselves were dropped by
-migration 0038 shortly afterwards, see [architecture.md](architecture.md) §1.9 —
-so there is now nothing for a rename to collide in even in principle.
+`documents` is the only table the rename writes, so it never conflicts.
 
 Codes are validated as `^[A-Z]{3}$` (upper-cased first); a no-op rename (same
 code) is a `400`, and a malformed code a `422`. The admin UI still shows a
@@ -659,7 +658,7 @@ Two pages, split by who they are for:
   works in no household still reaches it.
 - **`/household` is the household's** (`HouseholdSettingsView.vue`), for the
   household the session works in. Each role sees the tabs it may use:
-  **Members** and **AI usage** and **Email triage** from member up,
+  **Members**, **Email-in**, **AI usage** and **Email triage** from member up,
   **Invites** and **Taxonomy** from admin up, **Export and delete** for an
   owner. **Taxonomy** is what `/admin` called Metadata: three
   `TaxonomyCrudPanel`s (senders, recipients and kinds, §1.2.3) plus the
