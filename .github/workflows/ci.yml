@@ -778,6 +778,27 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/metrics)" = 401
           curl -fsS -H 'Authorization: Bearer smoke-metrics-token' http://localhost:8000/metrics \
             | grep -E '^library_mcp_calls_total\{outcome="ok",tool="library_stats"\} 1\.0$'
+      # Two households made the way the operator makes them, with the CLI,
+      # then the household isolation probe (docs/deployment.md §1.5.6): each
+      # account files a marker note, and neither may reach the other's by id,
+      # by search, over the event stream or through an MCP token. The worker
+      # runs here, so the event check reads the real pipeline's events. After
+      # the /metrics step, which counts MCP calls.
+      - name: Two households, made with the CLI
+        run: |
+          for side in a b; do
+            echo "probe-password-$side-123" | docker compose exec -T \
+              -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
+              library user add "probe-$side" --display-name "Probe $side" \
+              --new-household "Probe $side" --password-stdin
+          done
+      - name: The household isolation probe
+        env:
+          ISOLATION_PROBE_PASSWORD_A: probe-password-a-123
+          ISOLATION_PROBE_PASSWORD_B: probe-password-b-123
+        run: |
+          python3 scripts/isolation_probe.py --base-url http://localhost:8000 \
+            --host library.example.com --user-a probe-a --user-b probe-b
       - name: Logs on failure
         if: failure()
         run: docker compose logs
