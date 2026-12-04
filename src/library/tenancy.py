@@ -291,14 +291,17 @@ def require_household() -> int:
 def household_of(session: AsyncSession | Session) -> int:
     """The household ``session`` works in, for an app query's own household predicate.
 
-    The session's own (``session.info["household_id"]``, set by
-    :func:`apply_household`), else :data:`current_household`: the household
-    the ``after_begin`` listener hands Postgres, so an app filter and
-    row-level security agree. With neither it raises
-    :class:`NoHouseholdError` rather than let a query run unfiltered.
+    The :func:`transaction_in_household` block's, else the session's own
+    (``session.info["household_id"]``, set by :func:`apply_household`), else
+    :data:`current_household`: the same order :func:`_session_household` hands
+    Postgres, so an app filter and row-level security agree. With none it
+    raises :class:`NoHouseholdError` rather than let a query run unfiltered.
     """
-    household_id: int | None = session.info.get("household_id")
-    return household_id if household_id is not None else require_household()
+    for key in (_IN_BLOCK, "household_id"):
+        household_id: int | None = session.info.get(key)
+        if household_id is not None:
+            return household_id
+    return require_household()
 
 
 #: ``pg_advisory_xact_lock(key, household)``: the two-key form, so a lock is
@@ -343,9 +346,9 @@ async def get_in_household[T](
     household's row comes back as ``None``, exactly like an id no row has,
     so a route's 404 does not tell the two apart.
 
-    The household is the session's own (``session.info["household_id"]``,
-    set by :func:`apply_household`), else :data:`current_household`. With
-    neither it raises :class:`NoHouseholdError` rather than load unfiltered.
+    The household is :func:`household_of`'s: a :func:`transaction_in_household`
+    block's, else the session's own, else :data:`current_household`. With
+    none it raises :class:`NoHouseholdError` rather than load unfiltered.
 
     Unlike ``session.get`` it always queries, even when the row is already
     in the session's identity map. ``options`` (loader options such as
