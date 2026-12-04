@@ -1,6 +1,6 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-04 (the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
 **Last verified:** 2026-12-04 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
@@ -157,7 +157,12 @@ The operator's CLI commands that work across households (`library user ...`,
 `library household ...` and the others that run on the system role) run on
 the system URL, and check it the same way before they touch anything: on a role
 without `BYPASSRLS` they stop with the same message, instead of finding no
-household and doing nothing.
+household and doing nothing. Run them in the worker container
+(`docker compose exec worker library ...`), the only one given the system URL.
+In the api container they stop with a message that names the worker. The
+evaluation commands (`eval-extractions`, `eval-disclosure`, `eval-recall`)
+run there too: they record their AI spend, which belongs to no household, on
+the system role.
 
 **Before upgrading an instance that still runs as the owner**, give it the
 two roles first (§1.1.1, and §1.7.2 point 6 for the live instance): set
@@ -222,7 +227,7 @@ instead, also default 1.
      Set an organisation spend limit for the key in the Anthropic Console too,
      as a backstop to the caps below.
    - `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` — each household's AI spend cap
-     per calendar month (UTC), for a household whose own cap the operator has
+     per calendar month (in Amsterdam time), for a household whose own cap the operator has
      not set (`PATCH /api/admin/households/{id}/ai-cap`). Household 1 gets its
      own cap of $50 at the upgrade (migration 0060), unless it already has one. Every model call
      counts, on either LLM backend
@@ -1203,7 +1208,8 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
 - **Extraction skipped** — the document's audit trail says why:
   `missing_api_key` (set `LIBRARY_ANTHROPIC_API_KEY`), `disabled`
   (`LIBRARY_EXTRACTION_ENABLED`), `budget` (raise
-  `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next UTC day),
+  `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next day, at midnight in
+  Amsterdam),
   `household_budget` (the household's monthly AI cap is used up: raise it with
   `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
   daily budget backfill re-queues the document once the household is under

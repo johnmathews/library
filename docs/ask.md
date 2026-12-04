@@ -1,6 +1,6 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: Ask's backend and credentials follow the household, the subscription only for households the operator allowed; a turn the monthly cap stops part-way is saved with an answer that says why; the per-account Ask limit; the backend is the operator's, in Admin). Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-04 (`library eval-recall` runs in the worker container on a deployed stack, and the CLI line in the embeddings backfill moves there too; households audit: Ask's backend and credentials follow the household, the subscription only for households the operator allowed; a turn the monthly cap stops part-way is saved with an answer that says why; the per-account Ask limit; the backend is the operator's, in Admin). Earlier entries are in this file's history.
 **Last verified:** 2026-12-04 — method: full read against `llm/backends.py`, `llm/metering.py`, `api/ask.py`, `ask/engine.py` (the cap handling), `api/settings.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `search.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060; the part-way cap tests in `tests/test_api_ask.py` read.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
@@ -609,6 +609,11 @@ uv run library eval-recall --only <case-name>    # one case
 uv run library eval-recall --write-baseline      # records recall-baseline.json
 uv run library eval-recall --household 2         # seed and search household 2 (default 1)
 ```
+
+On a deployed stack, run it in the worker container
+(`docker compose exec worker library eval-recall`), as every evaluation command: the
+api container has no system URL, and `--ask` records its AI spend on the system
+role ([deployment.md §1.1.3](deployment.md)).
 
 **Two layers, different dependencies.** Layer 1 calls
 `library.search.semantic_search` directly and needs only a reachable bge-m3
