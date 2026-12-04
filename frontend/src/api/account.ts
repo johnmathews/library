@@ -1,0 +1,103 @@
+/**
+ * A person's own account, signed out and signed in: signup, confirming an
+ * address, a forgotten password, changing the password, deleting the
+ * account, and the terms and privacy pages (docs/api.md §1.9).
+ *
+ * Every call to those routes lives here, so a change to the contract
+ * touches this one file. Errors are `ApiError` with the server's sentence
+ * in `detail`; a `429`'s `detail` names the wait.
+ */
+import { ApiError, apiFetch } from './client'
+
+/** What the signup form needs to know; null while signup is turned off. */
+export interface SignupConfig {
+  terms_version: string
+  /** The API route of the text (`/api/legal/terms`), not a page: link to `LEGAL_PAGES`. */
+  terms_url: string
+  privacy_url: string
+  password_min_length: number
+  password_max_length: number
+}
+
+export interface SignupForm {
+  email: string
+  password: string
+  display_name: string
+  accept_terms: boolean
+  terms_version: string
+  /** The ALTCHA widget's base64 payload. */
+  altcha: string
+}
+
+export interface LegalText {
+  version: string
+  markdown: string
+}
+
+/** What the server takes as a password (docs/api.md §1.9), for form hints. */
+export const PASSWORD_HINT = '15 to 64 characters. A few unrelated words work well.'
+
+/** The app's own pages that show the terms and the privacy notice (LegalView). */
+export const LEGAL_PAGES = { terms: '/terms', privacy: '/privacy' } as const
+
+/** The proof-of-work challenge, given as is to the ALTCHA widget's `challengeurl`. */
+export const SIGNUP_CHALLENGE_URL = '/api/auth/signup/challenge'
+
+/** Signup's settings, or null when signup is off (`404`: no signup link anywhere). */
+export async function getSignupConfig(): Promise<SignupConfig | null> {
+  try {
+    return await apiFetch<SignupConfig>('/api/auth/signup/config')
+  } catch (error: unknown) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
+/** `202` whether or not the address has an account: the mail says which. */
+export function signUp(form: SignupForm): Promise<void> {
+  return apiFetch<void>('/api/auth/signup', { method: 'POST', body: { ...form } })
+}
+
+/**
+ * Confirm an address from a mail's link. An account made by signing up also
+ * needs the password chosen then: without it the answer is `403` and the
+ * link keeps working.
+ */
+export function verifyEmail(token: string, password?: string): Promise<void> {
+  const body = password === undefined ? { token } : { token, password }
+  return apiFetch<void>('/api/auth/verify-email', { method: 'POST', body })
+}
+
+export function resendVerification(email: string): Promise<void> {
+  return apiFetch<void>('/api/auth/verify-email/resend', { method: 'POST', body: { email } })
+}
+
+export function forgotPassword(email: string): Promise<void> {
+  return apiFetch<void>('/api/auth/forgot-password', { method: 'POST', body: { email } })
+}
+
+/** Every session is signed out: sign in again afterwards. */
+export function resetPassword(token: string, password: string): Promise<void> {
+  return apiFetch<void>('/api/auth/reset-password', { method: 'POST', body: { token, password } })
+}
+
+/** This session stays signed in; every other one is signed out. */
+export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  return apiFetch<void>('/api/auth/password', {
+    method: 'POST',
+    body: { current_password: currentPassword, new_password: newPassword },
+  })
+}
+
+/** Deletes the signed-in person's account for good (docs/api.md §1.9.7). */
+export function deleteAccount(password: string): Promise<void> {
+  return apiFetch<void>('/api/auth/me', { method: 'DELETE', body: { password } })
+}
+
+/**
+ * The operator's text and its version. `404` until the operator has
+ * published it. `markdown` is shown with raw HTML off.
+ */
+export function getLegal(kind: 'terms' | 'privacy'): Promise<LegalText> {
+  return apiFetch<LegalText>(`/api/legal/${kind}`)
+}

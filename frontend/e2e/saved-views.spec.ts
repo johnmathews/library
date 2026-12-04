@@ -9,12 +9,10 @@
  * dashboard link is checked by attachment + href and navigated via goto rather
  * than by clicking a possibly-offscreen element (docs/frontend responsive note).
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 requireStack()
 
@@ -23,15 +21,6 @@ interface SavedView {
   name: string
   pinned: boolean
   filter_state: Record<string, string | string[]>
-}
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
 }
 
 test('save a pinned view, use it as a sidebar dashboard, and manage it', async ({

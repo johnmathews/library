@@ -194,6 +194,25 @@ describe('TaxonomyCrudPanel', () => {
     expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
   })
 
+  it('shows a stale tab\'s 409 as a row error, never as a merge prompt', async () => {
+    const { descriptor, rename } = makeSenderDescriptor()
+    rename.mockRejectedValueOnce(
+      new ApiError(409, 'Another tab switched to a different household.', {
+        detail: 'Reload the page.',
+        code: 'household_changed',
+      }),
+    )
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('[data-testid="sender-row-20"]').find('[data-testid="sender-rename"]').trigger('click')
+    await wrapper.find('#sender-rename-input-20').setValue('Globex')
+    await wrapper.find('[data-testid="sender-rename-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="sender-merge-warning"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="sender-error-20"]').text()).toContain('Another tab switched')
+  })
+
   it('surfaces a 409 rename as a row error (hasMerge=false) with no merge prompt', async () => {
     const { descriptor, rename } = makeKindDescriptor()
     rename.mockRejectedValue(

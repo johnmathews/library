@@ -106,6 +106,8 @@ describe('DocumentListView', () => {
   /** What the held-emails count probe (GET /api/held-emails, limit=1) responds
    *  with; defaults to zero so the button is hidden unless a test opts in. */
   let heldCountResponse: () => Response
+  /** The household's mail-in (GET /api/household/email); off unless a test opts in. */
+  let mailInResponse: () => Response
 
   beforeEach(async () => {
     // Isolate persisted UI prefs (e.g. `library:doc-sort-v1`) between tests so a
@@ -119,11 +121,13 @@ describe('DocumentListView', () => {
     listResponse = () => jsonResponse(listBody([]))
     reviewCountResponse = () => jsonResponse(listBody([], 0))
     heldCountResponse = () => jsonResponse({ items: [], total: 0, limit: 1, offset: 0 })
+    mailInResponse = () => jsonResponse({ enabled: false, address: null, previous_address_until: null, senders: [] })
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
     fetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
       const url = String(input)
       if (url === '/api/kinds') return Promise.resolve(jsonResponse(KINDS))
+      if (url === '/api/household/email') return Promise.resolve(mailInResponse())
       if (url === '/api/senders') return Promise.resolve(jsonResponse(SENDERS))
       if (url === '/api/recipients') return Promise.resolve(jsonResponse(RECIPIENTS))
       if (url === '/api/tags') return Promise.resolve(jsonResponse(TAGS))
@@ -902,12 +906,81 @@ describe('DocumentListView', () => {
     expect(w.find('.app-doc-card__thumbnail-fallback').exists()).toBe(true)
   })
 
-  it('shows the empty-library state without filters', async () => {
+  function inHouseholdAs(role: 'viewer' | 'member' | 'admin' | 'owner'): void {
+    const auth = useAuthStore()
+    auth.user = { ...auth.user!, active_household: { id: 1, name: 'Home', role } }
+  }
+
+  it('offers an owner of an empty household two ways to start: upload, and invite someone', async () => {
+    inHouseholdAs('owner')
     const w = await mountView()
-    expect(w.find('[data-testid="empty-library"]').text()).toContain(
-      'no documents in your library yet',
-    )
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('No documents yet. Here are two ways to start.')
+    expect(empty.find('[data-testid="start-upload"] a').attributes('href')).toBe('/upload')
+    expect(empty.find('[data-testid="start-invite"] a').attributes('href')).toBe('/household?tab=invites')
     expect(w.find('[data-testid="empty-results"]').exists()).toBe(false)
+  })
+
+  const MAIL_ON = { enabled: true, address: 'dropbox+abc@example.com', previous_address_until: null, senders: [] }
+
+  it('adds Forward mail between the two once the server has mail-in on, leading to the Email-in tab', async () => {
+    mailInResponse = () => jsonResponse(MAIL_ON)
+    inHouseholdAs('owner')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('No documents yet. Here are three ways to start.')
+    const ids = empty.findAll('[data-testid^="start-"]').map((c) => c.attributes('data-testid'))
+    expect(ids).toEqual(['start-upload', 'start-forward', 'start-invite'])
+    const card = empty.get('[data-testid="start-forward"]')
+    expect(card.text()).toContain('Send letters and bills to Home’s own address. They file themselves.')
+    expect(card.get('a').text()).toBe('Get the address')
+    expect(card.get('a').attributes('href')).toBe('/household?tab=email-in')
+  })
+
+  it('offers a member Forward mail too, who can see the address', async () => {
+    mailInResponse = () => jsonResponse(MAIL_ON)
+    inHouseholdAs('member')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.find('[data-testid="start-forward"]').exists()).toBe(true)
+    expect(empty.text()).toContain('Here are two ways to start.')
+  })
+
+  it('leaves Forward mail out when mail-in is off or its answer fails', async () => {
+    inHouseholdAs('owner')
+    for (const answer of [
+      () => jsonResponse({ enabled: false, address: null, previous_address_until: null, senders: [] }),
+      () => jsonResponse({ detail: 'boom' }, 500),
+    ]) {
+      mailInResponse = answer
+      const w = await mountView()
+      expect(w.find('[data-testid="start-forward"]').exists()).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('never asks about mail-in for a viewer, who is offered nothing', async () => {
+    mailInResponse = () => jsonResponse(MAIL_ON)
+    inHouseholdAs('viewer')
+    await mountView()
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/household/email')
+  })
+
+  it('offers a member only the upload card: inviting is for admins', async () => {
+    inHouseholdAs('member')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('No documents yet. Here is how to start.')
+    expect(empty.find('[data-testid="start-upload"]').exists()).toBe(true)
+    expect(empty.find('[data-testid="start-invite"]').exists()).toBe(false)
+  })
+
+  it('tells a viewer the household is empty, and offers nothing they cannot do', async () => {
+    inHouseholdAs('viewer')
+    const w = await mountView()
+    const empty = w.find('[data-testid="empty-library"]')
+    expect(empty.text()).toContain('There are no documents in this household yet.')
+    expect(empty.findAll('[data-testid^="start-"]')).toHaveLength(0)
   })
 
   it('shows the no-results state when a search returns nothing', async () => {

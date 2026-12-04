@@ -31,22 +31,11 @@ import {
   scrollAppContentToBottom,
   viewportOf,
 } from './fixtures/layout'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 const DOCK = '[data-testid="action-dock"]'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 /**
  * Seed a note long enough that the detail view actually scrolls, and return its

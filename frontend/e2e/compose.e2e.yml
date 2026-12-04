@@ -7,8 +7,73 @@
 # The password breach check is off: e2e must not depend on, or send anything
 # to, Have I Been Pwned (the `library user add` that seeds the e2e users runs
 # in this container).
+#
+# Public signup is on, as a local test stack may run it (docs/deployment.md
+# §1.5.4): mail goes to the Mailpit sink below, whose API the specs read the
+# links from (localhost:8025); the legal pages are the placeholders beside this
+# file; insecure cookies are allowed only because the public base URL is
+# localhost. The daily signup limits are raised, since every spec signs up
+# from one client to example.com.
+#
+# Account mail is sent by the worker, so the api and the worker share the
+# signup and mail settings (the x-accounts anchor). Mail-in's host is on the
+# api only, so the Email-in tab has an address to show while nothing polls.
+#
+# The Content-Security-Policy is enforced, so e2e/csp.spec.ts, which loads the
+# app from the api directly, sees what production sees.
+x-accounts: &accounts
+  LIBRARY_COOKIE_SECURE: "false"
+  LIBRARY_PASSWORD_BREACH_CHECK: "false"
+  # A Fernet key (32 bytes, URL-safe base64): the bytes spell
+  # "e2e-test-key--not-a-secret-12345". For this test stack only.
+  LIBRARY_SECRET_KEY: "ZTJlLXRlc3Qta2V5LS1ub3QtYS1zZWNyZXQtMTIzNDU="
+  LIBRARY_PUBLIC_BASE_URL: http://localhost:4173
+  # Signs the signup check's challenges; a placeholder for this stack only.
+  LIBRARY_ALTCHA_HMAC_SECRET: e2e-altcha-placeholder-not-a-secret-0001
+  LIBRARY_SIGNUP_ENABLED: "true"
+  LIBRARY_SIGNUP_ALLOW_INSECURE_COOKIES: "true"
+  LIBRARY_SIGNUP_TERMS_VERSION: "2026-12-01"
+  LIBRARY_SIGNUP_DAILY_PER_CLIENT: "1000"
+  LIBRARY_SIGNUP_DAILY_PER_DOMAIN: "1000"
+  LIBRARY_SIGNUP_DAILY_GLOBAL: "1000"
+  LIBRARY_TERMS_PATH: /legal/terms.md
+  LIBRARY_PRIVACY_PATH: /legal/privacy.md
+  LIBRARY_TRUSTED_CLIENT_IP_HEADER: X-Forwarded-For
+  # Every peer is trusted to name its client, so each account spec can be a
+  # client of its own (X-Forwarded-For) and the per-client signup limits count
+  # it alone, as they count one person in production. A test stack only.
+  LIBRARY_TRUSTED_PROXY_CIDRS: 0.0.0.0/0,::/0
+  LIBRARY_MAIL_TRANSPORT: smtp
+  LIBRARY_MAIL_FROM: Library <library@example.com>
+  LIBRARY_MAIL_SMTP_HOST: mailpit
+  LIBRARY_MAIL_SMTP_PORT: "1025"
+  LIBRARY_MAIL_SMTP_SECURITY: none
+
 services:
   api:
     environment:
-      LIBRARY_COOKIE_SECURE: "false"
-      LIBRARY_PASSWORD_BREACH_CHECK: "false"
+      <<: *accounts
+      LIBRARY_EMAIL_HOST: imap.example.com
+      LIBRARY_EMAIL_ADDRESS: dropbox@example.com
+      LIBRARY_CSP_ENFORCE: "true"
+    volumes:
+      - ./frontend/e2e/legal:/legal:ro
+    depends_on:
+      mailpit:
+        condition: service_started
+
+  worker:
+    environment:
+      <<: *accounts
+    volumes:
+      - ./frontend/e2e/legal:/legal:ro
+    depends_on:
+      mailpit:
+        condition: service_started
+
+  # The mail sink: SMTP on 1025 for the worker, its HTTP API on 8025 for the specs.
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    ports:
+      - "8025:8025"
+    restart: "no"

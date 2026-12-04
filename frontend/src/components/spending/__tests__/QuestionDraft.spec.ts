@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { createPinia } from 'pinia'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 
 vi.mock('vue-chartjs', () => ({
@@ -230,6 +231,20 @@ describe('QuestionDraft', () => {
       'Could not understand that question.',
     )
     expect(wrapper.find('[data-testid="question-draft-result"]').exists()).toBe(false)
+  })
+
+  it('says the household\'s AI budget is used, in a banner', async () => {
+    const detail = 'This household has used its AI budget for this month ($5.02 of $5.00). It starts again on the 1st; the operator can raise it.'
+    draftQuestion.mockRejectedValueOnce(new ApiError(429, detail, { detail, code: 'household_ai_budget_exhausted' }))
+    const wrapper = mount(QuestionDraft, {
+      props: { currency: 'USD' },
+      global: { plugins: [createPinia()], stubs: { RouterLink: true } },
+    })
+    await askInput(wrapper).setValue('what did we spend on energy?')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="ai-budget-banner"]').text()).toContain(detail)
+    expect(wrapper.find('[data-testid="question-draft-error"]').exists()).toBe(false)
   })
 
   it('falls back to a generic drafting error for a non-API failure', async () => {

@@ -10,23 +10,12 @@
  * entirely when E2E_BASE_URL is unset. Only the OCR/text-layer pipeline is
  * needed (status reaches `indexed`); Claude extraction is not required.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('upload surfaces the navbar indicator, a toast, and a /jobs row', async ({
   page,

@@ -18,9 +18,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { requireStack } from './fixtures/require-stack'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { signIn } from './fixtures/auth'
 
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
 const FIXTURE = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'fixtures',
@@ -28,15 +27,6 @@ const FIXTURE = path.join(
 )
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 /**
  * Upload the 2-page fixture via the API (session + CSRF cookie, same as

@@ -19,9 +19,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 import { rectOf, viewportOf } from './fixtures/layout'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
 
 const TRANSCRIPT = '[data-testid="ask-transcript"]'
 const VIEW_MODE = '[data-testid="ask-view-mode"]'
@@ -36,15 +34,6 @@ const TABLE_ANSWER = [
 ].join('\n')
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 async function stubAsk(page: Page, answer: string): Promise<void> {
   await page.route('**/api/ask', async (route, request) => {

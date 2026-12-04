@@ -248,6 +248,23 @@ describe('UploadView', () => {
     expect(summary.text()).toContain('notes.csv: this file type is not supported')
   })
 
+  it('says the tab is out of date, not "matches a deleted document", when another tab switched household', async () => {
+    // Inside the quiet time after a reload, the refusal reaches the page.
+    sessionStorage.setItem('library:household-reload-at', String(Date.now()))
+    const w = mountView()
+    await selectFiles(w, [makeFile('scan.pdf')])
+    await w.find('form').trigger('submit')
+    await flushPromises()
+
+    FakeXHR.instances[0]!.respond(409, { detail: 'Reload the page.', code: 'household_changed' })
+    await flushPromises()
+
+    const summary = w.find('[data-testid="error-summary"]').text()
+    expect(summary).toContain('scan.pdf: Another tab switched to a different household')
+    expect(summary).not.toContain('deleted document')
+    sessionStorage.clear()
+  })
+
   it('puts a 413 rejection in the error summary', async () => {
     const w = mountView()
     await selectFiles(w, [makeFile('huge.pdf')])

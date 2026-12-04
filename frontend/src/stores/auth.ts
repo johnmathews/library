@@ -1,6 +1,9 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { ApiError, apiFetch } from '@/api/client'
+import { ApiError, apiFetch, holdHouseholdChecks, setExpectedHousehold } from '@/api/client'
+import { chooseActiveHousehold, listHouseholds, type Membership } from '@/api/households'
+import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
+import { forgetInviteToken } from '@/utils/inviteToken'
 import {
   DEFAULT_ASK_PROFILE,
   DEFAULT_BACKGROUND_TONE,
@@ -48,10 +51,15 @@ export interface User {
   is_admin: boolean
   /** Null when there is no household to work in. */
   active_household?: ActiveHousehold | null
+  /** The account's address, null without one (docs/api.md §1.9; optional for an older server). */
+  email?: string | null
+  /** Whether the address is confirmed; false without one. */
+  email_verified?: boolean
   preferences: UserPreferences
 }
 
-function atLeast(role: HouseholdRole | null, minimum: HouseholdRole): boolean {
+/** Whether `role` is `minimum` or above (viewer < member < admin < owner). */
+export function atLeast(role: HouseholdRole | null, minimum: HouseholdRole): boolean {
   return role !== null && ROLE_ORDER.indexOf(role) >= ROLE_ORDER.indexOf(minimum)
 }
 
@@ -75,8 +83,6 @@ export const useAuthStore = defineStore('auth', () => {
   const isHouseholdAdmin = computed(() => atLeast(householdRole.value, 'admin'))
   // A member or above: may change the household's documents (not a viewer).
   const canWrite = computed(() => atLeast(householdRole.value, 'member'))
-  // Either authority: gates the /admin area and its sidebar link.
-  const canAdminister = computed(() => isOperator.value || isHouseholdAdmin.value)
 
   const dashboardFields = computed<DashboardField[]>(
     () => user.value?.preferences?.dashboard_fields ?? [],
@@ -134,6 +140,27 @@ export const useAuthStore = defineStore('auth', () => {
 
   let mePromise: Promise<User | null> | null = null
 
+  let membershipsPromise: Promise<Membership[]> | null = null
+
+  /**
+   * The user's households, asked for once per page load (the guard's check
+   * for a person who has not chosen one). A failure answers `[]` and asks
+   * again next time. The user menu asks afresh each time it opens.
+   */
+  function membershipsOnce(): Promise<Membership[]> {
+    membershipsPromise ??= listHouseholds().catch(() => {
+      membershipsPromise = null
+      return []
+    })
+    return membershipsPromise
+  }
+
+  /** Hold the user, and tell the API client which household the page works in. */
+  function setUser(next: User | null): void {
+    user.value = next
+    setExpectedHousehold(next?.active_household?.id ?? null)
+  }
+
   /**
    * Resolve the current user, calling GET /api/auth/me at most once
    * (subsequent calls reuse the cached result until login/logout).
@@ -141,12 +168,12 @@ export const useAuthStore = defineStore('auth', () => {
   function ensureLoaded(): Promise<User | null> {
     mePromise ??= apiFetch<User>('/api/auth/me')
       .then((me) => {
-        user.value = me
+        setUser(me)
         return me
       })
       .catch((error: unknown) => {
         if (error instanceof ApiError && error.status === 401) {
-          user.value = null
+          setUser(null)
           return null
         }
         mePromise = null // network or server error: retry next navigation
@@ -160,15 +187,43 @@ export const useAuthStore = defineStore('auth', () => {
       method: 'POST',
       body: { username, password },
     })
-    user.value = me
+    setUser(me)
     mePromise = Promise.resolve(me)
     return me
   }
 
-  async function logout(): Promise<void> {
+  /**
+   * Sign out, then load `to` as a fresh page (D13): the stores' closures still
+   * hold this person's data, and only a page load drops it. `to` must be a
+   * path on this site; anything else lands on `/` (`safeRedirect`).
+   */
+  async function logout(to = '/login'): Promise<void> {
+    // An invite token kept through sign-in is this person's: the next person
+    // to sign in in this tab must not join with it (utils/inviteToken).
+    forgetInviteToken()
     await apiFetch<void>('/api/auth/logout', { method: 'POST' })
-    user.value = null
+    setUser(null)
     mePromise = Promise.resolve(null)
+    hardNavigate(safeRedirect(to))
+  }
+
+  /**
+   * Work in another household, then load `to` as a fresh page (D13), so
+   * nothing of the previous household stays in memory or on screen. Rejects
+   * with the API's error (403: not a member) and stays on the page. `to` must
+   * be a path on this site; anything else lands on `/`.
+   */
+  async function switchHousehold(householdId: number, to = '/'): Promise<void> {
+    // Answers from the new household may arrive before this one does; they
+    // must neither show nor start a reload of their own.
+    // After a success the page is leaving, which holds every answer anyway.
+    const release = holdHouseholdChecks()
+    try {
+      await chooseActiveHousehold(householdId)
+      hardNavigate(safeRedirect(to))
+    } finally {
+      release()
+    }
   }
 
   return {
@@ -178,7 +233,6 @@ export const useAuthStore = defineStore('auth', () => {
     householdRole,
     isHouseholdAdmin,
     canWrite,
-    canAdminister,
     dashboardFields,
     backgroundTone,
     tilePreview,
@@ -192,5 +246,7 @@ export const useAuthStore = defineStore('auth', () => {
     ensureLoaded,
     login,
     logout,
+    switchHousehold,
+    membershipsOnce,
   }
 })

@@ -601,6 +601,44 @@ watch(
               </li>
             </RouterLink>
 
+            <!-- Household link: every member of the household being worked in (W35) -->
+            <RouterLink v-if="auth.user?.active_household" v-slot="{ href, navigate, isActive }" to="/household" custom>
+              <li
+                class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
+                :class="
+                  isActive ? 'bg-brand-tint' : 'hover:bg-tile'
+                "
+              >
+                <a
+                  :href="href"
+                  class="block truncate transition"
+                  data-testid="sidebar-household-link"
+                  :class="
+                    isActive
+                      ? 'text-brand-on-tint font-semibold' : 'text-ink'
+                  "
+                  @click="navigate"
+                >
+                  <div class="flex items-center">
+                    <svg
+                      class="shrink-0 fill-current"
+                      :class="isActive ? 'text-brand-on-tint' : 'text-ink-secondary'"
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                    >
+                      <path d="M8.6.3a1 1 0 0 0-1.2 0l-7 5.5A1 1 0 0 0 1 7.5h1V15a1 1 0 0 0 1 1h3.5v-4.5h3V16H13a1 1 0 0 0 1-1V7.5h1a1 1 0 0 0 .6-1.8l-7-5.4Z" />
+                    </svg>
+                    <span
+                      class="text-sm font-medium ml-3 lg:opacity-0 lg:sidebar-expanded:opacity-100 duration-200"
+                      >Household</span
+                    >
+                  </div>
+                </a>
+              </li>
+            </RouterLink>
+
             <!-- Settings link -->
             <RouterLink v-slot="{ href, navigate, isActive }" to="/settings" custom>
               <li
@@ -641,8 +679,8 @@ watch(
               </li>
             </RouterLink>
 
-            <!-- Admin link (admins only) -->
-            <RouterLink v-if="auth.canAdminister" v-slot="{ href, navigate, isActive }" to="/admin" custom>
+            <!-- Admin link: the operator only (W35) -->
+            <RouterLink v-if="auth.isOperator" v-slot="{ href, navigate, isActive }" to="/admin" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
                 :class="

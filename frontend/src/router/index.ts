@@ -1,11 +1,15 @@
 import {
   createRouter,
   createWebHistory,
+  stringifyQuery,
   type RouteLocationNormalized,
   type RouteRecordRaw,
 } from 'vue-router'
 import DocumentListView from '../views/DocumentListView.vue'
+import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { safeRedirect } from '@/utils/hardNavigate'
+import { keepInviteToken, tokenFromHash } from '@/utils/inviteToken'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -121,7 +125,16 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('../views/AdminView.vue'),
-    meta: { adminOnly: true },
+    // The operator's: it runs the server, not a household (W35). An operator
+    // in no household still reaches it.
+    meta: { operatorOnly: true },
+  },
+  {
+    // The household this session works in: members, invites, AI usage, email
+    // triage, taxonomy, export and delete. Each role sees the tabs it may use.
+    path: '/household',
+    name: 'household',
+    component: () => import('../views/HouseholdSettingsView.vue'),
   },
   {
     // OAuth consent for MCP clients (claude.ai, ChatGPT, Claude Code), reached
@@ -131,7 +144,34 @@ export const routes: RouteRecordRaw[] = [
     path: '/oauth/consent',
     name: 'oauth-consent',
     component: () => import('../views/OAuthConsentView.vue'),
-    meta: { bare: true },
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // A user in several households whose session has not chosen one: every
+    // household route answers 409 until they do (docs/api.md §1.9.5). The
+    // guard sends them here with `?redirect=`; picking one reloads there.
+    path: '/households/choose',
+    name: 'choose-household',
+    component: () => import('../views/ChooseHouseholdView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // A signed-in person in no household: create one, or wait for an invite.
+    // The guard sends them here; someone in a household is sent on.
+    path: '/households/new',
+    name: 'new-household',
+    component: () => import('../views/NewHouseholdView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
+  },
+  {
+    // An invite link, `/invite#token=...` (docs/api.md §1.26.3): the token is
+    // in the fragment, which no server sees. Signed out, the guard keeps the
+    // token in this tab's sessionStorage through sign-in, never in the URL.
+    // Open to a person in no household: it is how they join one.
+    path: '/invite',
+    name: 'invite',
+    component: () => import('../views/InviteView.vue'),
+    meta: { bare: true, ownHouseholdChoice: true },
   },
   {
     path: '/login',
@@ -139,7 +179,52 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('../views/LoginView.vue'),
     meta: { public: true },
   },
+  // The account pages (docs/api.md §1.9). Public, on the sign-in card. A mail's
+  // link carries its token in the fragment (#token=...), which no server
+  // sees; the guard never moves it. Signup shows only while the server has
+  // it on (`GET /api/auth/signup/config`).
+  {
+    path: '/signup',
+    name: 'signup',
+    component: () => import('../views/SignupView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/verify-email',
+    name: 'verify-email',
+    component: () => import('../views/VerifyEmailView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/forgot-password',
+    name: 'forgot-password',
+    component: () => import('../views/ForgotPasswordView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/reset-password',
+    name: 'reset-password',
+    component: () => import('../views/ResetPasswordView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/terms',
+    name: 'terms',
+    component: () => import('../views/LegalView.vue'),
+    props: { kind: 'terms' },
+    meta: { public: true },
+  },
+  {
+    path: '/privacy',
+    name: 'privacy',
+    component: () => import('../views/LegalView.vue'),
+    props: { kind: 'privacy' },
+    meta: { public: true },
+  },
 ]
+
+/** Public pages a signed-in person has no business on. */
+const SIGNED_OUT_ONLY = new Set(['login', 'signup', 'forgot-password'])
 
 /**
  * Authentication guard: every non-public route requires a session. The
@@ -152,20 +237,67 @@ export async function authGuard(to: RouteLocationNormalized) {
   const user = await auth.ensureLoaded()
 
   if (to.meta.public) {
-    // A signed-in user has no business on the login page.
-    if (to.name === 'login' && user) return { name: 'documents' }
+    // A signed-in person has no business signing in, up, or resetting.
+    if (user && SIGNED_OUT_ONLY.has(String(to.name))) return { name: 'documents' }
     return true
   }
   if (!user) {
+    // An invite's token must stay out of the query string (utils/inviteToken).
+    if (to.name === 'invite') {
+      const token = tokenFromHash(to.hash)
+      if (token) keepInviteToken(token)
+      return { name: 'login', query: { redirect: '/invite' } }
+    }
     return { name: 'login', query: { redirect: to.fullPath } }
   }
-  // Admin routes are for the operator and for an admin or owner of the
-  // household being worked in (docs/admin.md §1.3); everyone else is bounced
-  // back to the documents dashboard.
-  if (to.meta.adminOnly && !auth.canAdminister) {
+
+  if (to.query.household !== undefined) {
+    return followHouseholdLink(to, user.active_household?.id ?? null)
+  }
+  if (to.name === 'choose-household' && user.active_household) {
+    return safeRedirect(to.query.redirect)
+  }
+  if (to.name === 'new-household' && user.active_household) {
     return { name: 'documents' }
   }
+  const operatorRoute = Boolean(to.meta.operatorOnly)
+  if (operatorRoute && !auth.isOperator) {
+    return { name: 'documents' }
+  }
+  // `null`, not absent: an older server that does not name a household
+  // leaves the field out, and nothing changes for it.
+  // The operator's own pages work in no household, so they skip this.
+  if (user.active_household === null && !to.meta.ownHouseholdChoice && !operatorRoute) {
+    const households = await auth.membershipsOnce()
+    if (households.length) {
+      return { name: 'choose-household', query: { redirect: to.fullPath } }
+    }
+    return { name: 'new-household' }
+  }
   return true
+}
+
+/**
+ * A `?household=<id>` link: switch to that household, then load the same page
+ * without the parameter as a fresh page (D13). The household already in use,
+ * a malformed id or one the user is not a member of only drops the parameter.
+ */
+async function followHouseholdLink(to: RouteLocationNormalized, activeId: number | null) {
+  const { household: raw, ...rest } = to.query
+  const query = stringifyQuery(rest)
+  // `safeRedirect`: a path such as `//example.com` would leave the site.
+  const target = safeRedirect(`${to.path}${query ? `?${query}` : ''}${to.hash}`)
+  const id = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : null
+  if (id === null || id === activeId) {
+    return { path: to.path, query: rest, hash: to.hash, replace: true }
+  }
+  try {
+    await useAuthStore().switchHousehold(id, target)
+    return false // the page is reloading
+  } catch (error: unknown) {
+    if (!(error instanceof ApiError)) throw error
+    return { path: to.path, query: rest, hash: to.hash, replace: true }
+  }
 }
 
 const router = createRouter({

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
 import AskView from '../AskView.vue'
 import {
   askQuestion,
@@ -167,6 +168,24 @@ describe('AskView', () => {
     expect(w.get('[data-testid="ask-model-chip"]').text()).toBe('Opus 4.8 · Subscription')
   })
 
+  it('shows a member the household\'s backend, with the host\'s details blank', async () => {
+    // A member's read (docs/api.md §1.10.8): the credential status and the
+    // instance backend are null, and the household answers on the API even
+    // where the instance uses the subscription.
+    const memberView = backends()
+    memberView.surfaces[0] = { ...memberView.surfaces[0]!, backend: 'api', instance_backend: null }
+    vi.mocked(getLLMBackends).mockResolvedValue({
+      ...memberView,
+      credentials_status: null,
+      credentials_detail: null,
+      subscription_allowed: false,
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="ask-model-chip"]').text()).toBe('Opus 4.8 · API')
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('still works when the model cannot be loaded — the chip is simply absent', async () => {
     vi.mocked(getLLMBackends).mockRejectedValue(new ApiError(500, 'boom'))
     const w = mountView()
@@ -273,6 +292,22 @@ describe('AskView', () => {
     expect(summary.text()).toContain('could not authenticate')
     expect(summary.text()).not.toContain('API key')
     expect(w.findAll('[data-testid="ask-turn"]')).toHaveLength(0)
+  })
+
+  it('says the household\'s AI budget is used, in a banner rather than as a form error', async () => {
+    setActivePinia(createPinia())
+    const detail = 'This household has used its AI budget for this month ($5.02 of $5.00). It starts again on the 1st; the operator can raise it.'
+    askQuestionMock.mockRejectedValue(new ApiError(429, detail, { detail, code: 'household_ai_budget_exhausted' }))
+    const w = mountView()
+    await typeAndSubmit(w, 'which invoices are due?')
+
+    expect(w.get('[data-testid="ai-budget-banner"]').text()).toContain(detail)
+    expect(w.find('[data-testid="error-summary"]').exists()).toBe(false)
+
+    // The next question clears it.
+    askQuestionMock.mockResolvedValueOnce(sampleResponse())
+    await typeAndSubmit(w, 'and now?')
+    expect(w.find('[data-testid="ai-budget-banner"]').exists()).toBe(false)
   })
 
   it('shows a generic unavailable message for a 503 with no JSON body', async () => {

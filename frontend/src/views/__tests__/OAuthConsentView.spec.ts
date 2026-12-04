@@ -5,6 +5,12 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import OAuthConsentView from '../OAuthConsentView.vue'
 import { useAuthStore } from '@/stores/auth'
 
+const hardNavigateMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: hardNavigateMock,
+}))
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -68,6 +74,7 @@ describe('OAuthConsentView', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
+    hardNavigateMock.mockReset()
     assign = vi.fn()
     vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, assign } as Location)
     document.cookie = 'library_csrftoken=csrf-1'
@@ -333,6 +340,36 @@ describe('OAuthConsentView', () => {
       expect(assign).not.toHaveBeenCalled()
     })
 
+    it('with several, lists them as the user menu does: by name, each with its role', async () => {
+      stubApi({
+        'GET /api/oauth/requests/req-1': () =>
+          jsonResponse({ ...SEVERAL, households: [{ id: 1, name: 'Home' }, { id: 2, name: 'Garden club' }] }),
+        'GET /api/households': () =>
+          jsonResponse([
+            { id: 2, name: 'Garden club', role: 'admin', active: false },
+            { id: 1, name: 'Home', role: 'owner', active: true },
+          ]),
+      })
+      const w = await mountAt()
+
+      const labels = w.findAll('[data-testid="consent-household-choice"] label')
+      expect(labels.map((label) => label.text())).toEqual(['Garden club', 'Home'])
+      const choice = w.get('[data-testid="consent-household-choice"]').text()
+      expect(choice).toMatch(/Garden club\s*Admin\s*Home\s*Owner/)
+    })
+
+    it('with several and no roles to be had, still lists them by name', async () => {
+      stubApi({
+        'GET /api/oauth/requests/req-1': () =>
+          jsonResponse({ ...SEVERAL, households: [{ id: 1, name: 'Home' }, { id: 2, name: 'Garden club' }] }),
+        'GET /api/households': () => jsonResponse({ detail: 'boom' }, 500),
+      })
+      const w = await mountAt()
+
+      const labels = w.findAll('[data-testid="consent-household-choice"] label')
+      expect(labels.map((label) => label.text())).toEqual(['Garden club', 'Home'])
+    })
+
     it('with several, approving sends the household chosen', async () => {
       stubApi({
         'GET /api/oauth/requests/req-1': () => jsonResponse(SEVERAL),
@@ -382,7 +419,7 @@ describe('OAuthConsentView', () => {
     })
   })
 
-  it('"Not you?" signs out and returns to login with the consent URL as the redirect', async () => {
+  it('"Not you?" signs out and loads the sign-in page fresh, with the consent URL as the redirect', async () => {
     stubApi({
       'GET /api/oauth/requests/req-1': () => jsonResponse(REQUEST),
       'POST /api/auth/logout': () => new Response(null, { status: 204 }),
@@ -393,7 +430,9 @@ describe('OAuthConsentView', () => {
     await flushPromises()
 
     expect(calls('POST /api/auth/logout')).toBe(1)
-    expect(router.currentRoute.value.name).toBe('login')
-    expect(router.currentRoute.value.query.redirect).toBe('/oauth/consent?request=req-1')
+    expect(hardNavigateMock).toHaveBeenCalledTimes(1)
+    const landing = router.resolve(hardNavigateMock.mock.calls[0]![0] as string)
+    expect(landing.name).toBe('login')
+    expect(landing.query.redirect).toBe('/oauth/consent?request=req-1')
   })
 })

@@ -45,6 +45,8 @@ import { ruleSummary, splitSummary } from '@/spending/ruleText'
 import { AppButton, AppInput } from '@/components/app'
 import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
+import AiBudgetBanner from '@/components/household/AiBudgetBanner.vue'
+import { budgetExhausted } from '@/api/households'
 
 const props = defineProps<{ currency: string }>()
 const emit = defineEmits<{ saved: [chart: Chart] }>()
@@ -53,6 +55,8 @@ const question = ref('')
 const draft = ref<Draft | null>(null)
 const drafting = ref(false)
 const draftError = ref<string | null>(null)
+/** The household's AI budget is used up (429): a banner, not a form error. */
+const budgetMessage = ref<string | null>(null)
 
 const saving = ref(false)
 const saveError = ref<string | null>(null)
@@ -90,6 +94,7 @@ async function submit(): Promise<void> {
   if (!text || drafting.value) return
   drafting.value = true
   draftError.value = null
+  budgetMessage.value = null
   draft.value = null
   // A save failure attached to the PREVIOUS draft must not survive onto a
   // new, unrelated one — otherwise a stale banner reappears beside a draft
@@ -98,7 +103,8 @@ async function submit(): Promise<void> {
   try {
     draft.value = await draftQuestion({ question: text, display_currency: props.currency })
   } catch (err) {
-    draftError.value = err instanceof ApiError ? err.detail : 'Could not draft this question.'
+    if (budgetExhausted(err)) budgetMessage.value = (err as ApiError).detail
+    else draftError.value = err instanceof ApiError ? err.detail : 'Could not draft this question.'
   } finally {
     drafting.value = false
   }
@@ -145,6 +151,7 @@ async function save(): Promise<void> {
       </AppButton>
     </form>
 
+    <AiBudgetBanner v-if="budgetMessage" :message="budgetMessage" />
     <p v-if="draftError" class="text-sm text-error-ink" data-testid="question-draft-error">
       {{ draftError }}
     </p>

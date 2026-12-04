@@ -1,0 +1,464 @@
+<title>How a household’s members see and run its mail-in address</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  One question: how the household's admins edit the senders it accepts mail from (A a list with
+  Remove and an Add field, B one address per line in a box with Save). Then, for review, what every
+  answer shares: the address card with Copy and Get a new address (with its confirm), the grace
+  period after a new address, a member's read-only view, the "not set up on this server" state, and
+  the decided Forward mail start card leading here. Styles: the account-pages mockup's copies of the
+  cards (Button, Card, TextField, AppShell, Banner, Dialog, DataTable). Every value is a token.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) 64px;
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option > .option-head h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option > p { margin: 0; max-width: 80ch; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .stage-label { margin: var(--space-4, 16px) 0 0; }
+  .stage-note { color: var(--ink-secondary); margin: 0; }
+  /* The same stage in light and in dark, side by side; stacked on a phone. Each pane is a
+     data-theme subtree, so the system's own tokens switch inside it. */
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4, 16px); }
+  .panes.stack { grid-template-columns: 1fr; }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 12px); padding: var(--space-4, 16px); overflow: hidden; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 8px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* A stage at real size, scaled down only when its pane is narrower (the script sets it). */
+  .fit { overflow: hidden; }
+  .fit-in { width: max-content; transform-origin: 0 0; }
+
+  /* ---------- From the cards (AppShell, Button, Card, Choice, Dialog, TextField) ---------- */
+  .stage { font-size: 14px; line-height: 21px; color: var(--ink); }
+  .lb-i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .stage :focus-visible, .stage .is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+  /* Buttons */
+  .lb-btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; cursor: pointer; text-decoration: none; box-sizing: border-box; }
+  .lb-btn:hover, .lb-btn.is-hover { background: var(--tile); }
+  .lb-btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .lb-btn.primary:hover, .lb-btn.primary.is-hover { filter: brightness(1.1); }
+  .lb-btn.ghost { border-color: transparent; background: transparent; color: var(--brand); }
+  .lb-btn.icon { width: 34px; padding: 0; justify-content: center; }
+  .lb-btn.round { border-radius: var(--radius-full); }
+  .lb-btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+
+  /* Card */
+  .lb-card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: var(--space-5) 22px; display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .lb-card h2, .lb-h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .lb-sub { margin: -10px 0 0; color: var(--ink-secondary); font-size: 13px; line-height: 18px; }
+  .lb-lead { margin: 0; color: var(--ink-secondary); font-size: 15px; line-height: 22px; }
+  @media (max-width: 640px) { .lb-card { padding: var(--space-4); } }
+
+  /* App icon: the brand-fill square with the mark in on-brand. */
+  .lb-icon { display: block; flex: none; }
+  .lb-icon .sq { fill: var(--brand-fill); }
+  .lb-icon .mark { color: var(--on-brand); }
+  .lb-icon .knock { fill: var(--brand-fill); stroke: var(--brand-fill); }
+  .lb-icon .ring { fill: var(--brand-fill); stroke: currentColor; }
+  .lb-logo { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
+  .lb-logo .name { font-size: 18px; line-height: 24px; font-weight: 650; letter-spacing: -0.015em; }
+
+  /* Shell: the header (desktop) and the phone bar */
+  .lb-top { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 32px; border-bottom: 1px solid var(--line); position: relative; }
+  .lb-top .t { margin: 0 auto 0 0; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -0.015em; }
+  .lb-content { padding: 24px 32px; display: grid; gap: 16px; }
+
+  /* Choice */
+  .lb-set { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+  .lb-set legend { padding: 0; margin-bottom: 4px; font-size: 13px; line-height: 18px; font-weight: 600; }
+  .lb-opt { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .lb-box { width: 16px; height: 16px; box-sizing: border-box; flex: none; border: 1.5px solid var(--control-border); background: var(--panel); border-radius: 4px; display: grid; place-items: center; color: var(--on-brand); }
+  .lb-box.radio { border-radius: 50%; }
+  .lb-box.on { background: var(--brand-fill); border-color: var(--brand-fill); }
+  .lb-box.radio.on::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--on-brand); }
+
+  /* Dialog */
+  .lb-scrim { background: var(--tile); padding: var(--space-6) var(--space-4); display: grid; grid-template-columns: minmax(0, 420px); justify-content: center; border-radius: var(--radius-md); }
+  .lb-dialog { width: 100%; box-sizing: border-box; background: var(--panel); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: var(--space-6); display: grid; gap: 10px; }
+  .lb-dialog h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .lb-dialog p { margin: 0; color: var(--ink-secondary); }
+  .lb-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  @media (max-width: 640px) { .lb-dialog { padding: var(--space-5); } }
+
+  /* Fields */
+  .lb-field { display: grid; gap: 6px; min-width: 0; }
+  .lb-label { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+  .lb-hint { font-size: 13px; line-height: 18px; color: var(--ink-secondary); margin: 0; }
+  .lb-input { font: 400 14px/20px var(--font-sans); height: 36px; padding: 0 12px; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  .lb-input::placeholder { color: var(--ink-secondary); opacity: 1; }
+  @media (pointer: coarse) { .lb-input { font-size: 16px; } }
+
+  /* A text link, as on the consent page ("Not you? Sign in as someone else"). */
+  .lb-link { color: var(--brand); font-weight: 500; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  .lb-link:hover { text-decoration: underline; }
+
+  /* ---------- The screens around the change, as the product draws them ---------- */
+  .desk { width: 1064px; background: var(--canvas); position: relative; min-height: 440px; }
+  .hdr-r { display: flex; align-items: center; gap: 12px; position: relative; }
+  .hbtn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--radius-full); background: var(--panel); color: var(--ink-secondary); }
+  .tbtn { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-full); color: var(--ink-secondary); }
+  .ubtn { display: inline-flex; align-items: center; gap: 4px; font: 500 14px/20px var(--font-sans); color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; }
+  .ubtn .chev { width: 12px; height: 12px; color: var(--ink-secondary); }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+  .dtile { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); overflow: hidden; }
+  .dtile .th { height: 120px; background: var(--tile); }
+  .dtile .tx { padding: 14px 16px 16px; display: grid; gap: 4px; }
+  .dtile .tt { font-size: 15px; line-height: 20px; font-weight: 600; }
+  .dtile .ln { font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+
+  .phone { width: 375px; height: 640px; border-radius: 28px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); background: var(--canvas); position: relative; }
+  .pbar { display: flex; align-items: center; justify-content: space-between; height: 64px; padding: 0 16px; background: var(--panel); box-shadow: var(--shadow-card); position: relative; z-index: 1; }
+  .pbar .l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .pbar .t { font-size: 18px; line-height: 24px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pbar .menu { width: 24px; height: 24px; color: var(--ink-secondary); }
+  .pmain { padding: 14px 16px 20px; display: grid; gap: 12px; }
+  .phone .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .phone .dtile .th { height: 96px; }
+  .phone .dtile .tx { padding: 10px 10px 12px; }
+  .phone .dtile .tt { font-size: 14px; line-height: 18px; }
+  .phone .lb-content { padding: 14px 16px 20px; }
+
+  /* The dialog with a form opens as a drawer from the bottom on a phone (Dialog README). */
+  .phone-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--ink) 40%, transparent); z-index: 2; }
+  /* "Over a dark scrim" (Dialog README): in dark, ink is light, so the scrim darkens with canvas instead. */
+  [data-theme="dark"] .phone-scrim { background: color-mix(in srgb, var(--canvas) 70%, transparent); }
+  .drawer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding: var(--space-5) var(--space-5) 28px; }
+
+  /* The sign-in-style page: a card on canvas, the logo at its top. */
+  .gate { width: 512px; box-sizing: border-box; background: var(--canvas); padding: 32px 0; display: grid; justify-items: center; }
+  .gate .lb-card { width: 100%; box-sizing: border-box; padding: 32px; gap: 0; }
+  .gate.narrow { width: 448px; }
+  .gate h1 { margin: 24px 0 8px; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -0.015em; }
+  .gate .say { margin: 0; color: var(--ink-secondary); font-size: 14px; line-height: 21px; }
+  .gate dl { margin: 24px 0 0; display: grid; gap: 20px; }
+  .gate dt { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink-secondary); }
+  .gate dd { margin: 4px 0 0; }
+  .gate .host { border-radius: var(--radius-md); background: var(--tile); padding: 12px 16px; }
+  .gate .host .v { display: block; font: 650 16px/24px var(--font-mono); }
+  .gate .acc { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+  .gate .grid2 { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .gate .grid2 .lb-btn { justify-content: center; }
+  .gate .rows { margin-top: 20px; }
+  .gate .one { margin-top: 24px; }
+  .gate .one .lb-btn { width: 100%; justify-content: center; }
+
+
+  /* ---------- From AppShell, DataTable, Banner, Select, EmptyState ---------- */
+  .shell { width: 1280px; display: grid; grid-template-columns: 216px 1fr; min-height: 560px; background: var(--canvas); position: relative; }
+  .lb-side { background: var(--panel); border-right: 1px solid var(--line); padding: 20px 12px; display: grid; align-content: start; gap: 2px; }
+  .lb-side .lb-logo { padding: 0 8px 18px; }
+  .lb-nav { display: flex; align-items: center; gap: 12px; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--ink); font-weight: 500; text-decoration: none; }
+  .lb-nav .lb-i { color: var(--ink-secondary); }
+  .lb-nav[aria-current] { background: var(--brand-tint); color: var(--brand-on-tint); font-weight: 650; }
+  .lb-nav[aria-current] .lb-i { color: var(--brand-on-tint); }
+  .lb-navgap { height: 12px; }
+  .lb-main { display: grid; align-content: start; min-width: 0; }
+  .lb-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px 14px; border-radius: var(--radius-md); font-size: 13.5px; line-height: 20px; background: var(--tile); color: var(--ink); }
+  .lb-banner .lab { font-weight: 650; }
+  .lb-banner.todo { background: var(--attention-tint); }
+  .lb-banner.todo .lab { color: var(--attention); }
+  .lb-select { appearance: none; padding-right: 32px; }
+  .lb-sel { position: relative; display: block; }
+  .lb-sel .lb-i { position: absolute; right: 10px; top: 10px; pointer-events: none; color: var(--ink); }
+  .lb-sel.compact .lb-select { height: 30px; font-size: 13px; }
+  .lb-sel.compact .lb-i { top: 7px; }
+  table.dt { width: 100%; border-collapse: collapse; }
+  .dt th { text-align: left; font-size: 12.5px; line-height: 16px; font-weight: 600; color: var(--ink-secondary); padding: 0 10px 8px; }
+  .dt td { padding: 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+  .dt th:first-child, .dt td:first-child { padding-left: 0; }
+  .dt th:last-child, .dt td:last-child { padding-right: 0; text-align: right; }
+  .dt .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .dt .when { color: var(--ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .dt .cap { display: block; font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+  .lb-empty { text-align: center; padding: var(--space-12) var(--space-4) var(--space-8); justify-items: center; }
+  .lb-empty p { margin: 0; color: var(--ink-secondary); max-width: 42ch; }
+  .lb-empty .lb-btn { margin-top: 6px; }
+
+  /* ---------- The household page: its head, the tabs (SettingsView's tab look), the panels ---------- */
+  .hh-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  .hh-head .lb-hint { margin-top: 2px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tab { flex: none; white-space: nowrap; padding: 8px 16px; font: 500 14px/20px var(--font-sans); color: var(--ink-secondary); border: 0; border-bottom: 2px solid transparent; background: none; }
+  .tab[aria-selected="true"] { border-bottom-color: var(--brand); color: var(--brand); }
+  .stack { display: grid; gap: 16px; }
+  .row-acts { display: flex; gap: 8px; justify-content: flex-end; }
+  .meter { height: 8px; border-radius: var(--radius-full); background: var(--tile); overflow: hidden; }
+  .meter > span { display: block; height: 100%; background: var(--brand); border-radius: var(--radius-full); }
+  .big { font-size: 24px; line-height: 30px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+  .form-row .lb-field { flex: 1 1 220px; }
+  .form-row .lb-field.narrow { flex: 0 1 160px; }
+  .lb-input.mono { font-family: var(--font-mono); font-size: 13px; }
+  .danger { color: var(--error-ink); }
+  .lb-btn.danger { border-color: var(--error-ink); background: var(--panel); }
+
+  /* The phone page: the bar, then the content. */
+  .phone .pmain { align-content: start; }
+  .mlist { list-style: none; margin: 0; padding: 0; }
+  .mlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 0; border-top: 1px solid var(--line); align-items: center; }
+  .mlist li:first-child { border-top: 0; }
+  .mlist .nm { font-weight: 500; }
+  .mlist .cap { font-size: 13px; line-height: 18px; color: var(--ink-secondary); }
+
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ---------- The sign-in-style pages (LoginView's card: max-w-md, p-8) ---------- */
+  .gate { width: 512px; box-sizing: border-box; background: var(--canvas); padding: 32px; display: grid; justify-items: center; }
+  .gate .lb-card { width: 448px; box-sizing: border-box; padding: 32px; gap: 0; }
+  .gate h1 { margin: 24px 0 8px; font-size: 24px; line-height: 30px; font-weight: 650; letter-spacing: -0.015em; }
+  .gate .say { margin: 0; color: var(--ink-secondary); font-size: 14px; line-height: 21px; }
+  .gate form, .gate .form { margin-top: 24px; display: grid; gap: 16px; }
+  .gate .wide { width: 100%; justify-content: center; }
+  .gate .foot { margin: 20px 0 0; text-align: center; color: var(--ink-secondary); font-size: 14px; line-height: 21px; }
+  .gate .foot a, .gate .inline a { color: var(--brand); font-weight: 500; text-decoration: none; }
+  .lb-label-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .lb-label-row a { font-size: 13px; line-height: 18px; color: var(--brand); font-weight: 500; text-decoration: none; }
+  .gate .inline { margin: 0; font-size: 14px; line-height: 21px; }
+  .phone-gate { width: 375px; box-sizing: border-box; background: var(--canvas); padding: 24px 16px; }
+  .phone-gate .lb-card { width: 100%; padding: 24px 20px; }
+  .err-box { border: 1px solid var(--error-ink); border-radius: var(--radius-md); padding: 12px 14px; display: grid; gap: 4px; margin-top: 20px; }
+  .err-box .h { font-weight: 650; color: var(--error-ink); }
+  .err-box p { margin: 0; }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--brand); display: inline-block; vertical-align: -3px; }
+  .ok-mark { width: 40px; height: 40px; border-radius: var(--radius-full); background: var(--brand-tint); color: var(--brand-on-tint); display: grid; place-items: center; margin-top: 24px; }
+  .ok-mark .lb-i { width: 22px; height: 22px; }
+
+  /* The ALTCHA widget, drawn as it renders with the app's tokens set on its CSS variables. */
+  .altcha { display: flex; align-items: center; gap: 10px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 12px 14px; background: var(--panel); }
+  .altcha .txt { font-size: 14px; line-height: 20px; }
+  .altcha .by { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--ink-secondary); }
+
+  /* ---------- Question 1 ---------- */
+  #q1a, #q1a [data-theme] { --candidate-check: visible; }
+  #q1b, #q1b [data-theme] { --candidate-check: on-submit; }
+  .busy { display: inline-flex; align-items: center; gap: 8px; }
+  .busy .spinner { border-color: color-mix(in srgb, var(--on-brand) 35%, transparent); border-top-color: var(--on-brand); }
+
+  /* ---------- Question 3: Settings -> Account ---------- */
+  .acct { display: grid; gap: 16px; max-width: 720px; }
+  .acct .lb-card .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; line-height: 18px; font-weight: 600; padding: 1px 8px; border-radius: var(--radius-full); background: var(--brand-tint); color: var(--brand-on-tint); }
+  .pill.todo { background: var(--attention-tint); color: var(--attention); }
+  .rows3 { list-style: none; margin: 0; padding: 0; }
+  .rows3 li { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+  .rows3 li:first-child { border-top: 0; padding-top: 0; }
+  .rows3 .k { font-weight: 600; }
+  .rows3 .v { color: var(--ink-secondary); min-width: 0; }
+  .phone .rows3 li { grid-template-columns: minmax(0, 1fr) auto; }
+  .phone .rows3 .v { grid-column: 1; grid-row: 2; }
+  .phone .rows3 .lb-btn { grid-row: 1 / span 2; grid-column: 2; }
+  .gone { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink); }
+
+  /* ---------- The terms page: a document card on canvas ---------- */
+  .doc { width: 760px; background: var(--canvas); padding: 32px; box-sizing: border-box; }
+  .doc .lb-card { padding: 32px 40px; gap: 12px; }
+  .doc h1 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 650; }
+  .doc h2 { margin: 8px 0 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .doc p { margin: 0; max-width: 68ch; }
+  .doc .meta { color: var(--ink-secondary); font-size: 13px; line-height: 18px; }
+</style>
+<style>
+  .addr { display:flex; gap:12px; align-items:end; flex-wrap:wrap }
+  .addr .lb-field { flex:1 1 320px; min-width:0 }
+  .senders { list-style:none; margin:0; padding:0; border-top:1px solid var(--line) }
+  .senders li { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); color:var(--ink); font-size:15px; overflow-wrap:anywhere }
+  .senders .lb-link { font-weight:650; font-size:14px; white-space:nowrap }
+  .count { color:var(--ink-secondary); font-size:13px; margin:0 }
+  textarea.lb-input { height:auto; min-height:132px; padding:10px 12px; line-height:1.5; resize:vertical; font-family:var(--font-mono); font-size:14px }
+  .cards { display:grid; gap:16px }
+</style>
+</head>
+<body>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="type-caption mockup-meta">Mockup · 2026-12-03 · Library</p>
+    <h1 class="type-title-1">How a household’s members see and run its mail-in address</h1>
+    <p class="type-lead">Each household gets its own address to forward letters and bills to, and a list of who may send mail in. How should the admins change that list?</p>
+    <p class="type-body mockup-meta">What stays as it is: the household page, its tabs and their order (decided in 261203-household-settings), and the Forward mail start card on an empty household. The household is Home; Robin Example is its owner. One question is open, then the states every answer shares.</p>
+  </header>
+
+  <section class="option" id="a" data-recommended aria-labelledby="a-h">
+    <div class="option-head"><h2 class="type-title-2" id="a-h">A. Senders as a list, with Remove and an Add field</h2><span class="type-label option-tag">Option A</span></div>
+    <p class="type-body">Each sender is a row with Remove. Under the list, an Email field and Add sender. Each add or remove saves at once, like Invites’ Withdraw. Recommended: the same pattern as the Invites tab, an error lands on the one address it is about, and on a phone each row is one line.</p>
+    <h3 class="type-label stage-label">Email-in at desktop, 1280px, as an owner</h3>
+    <div class="panes stack" data-stage="a"></div>
+    <h3 class="type-label stage-label">On a phone, 375px</h3>
+    <div class="panes" data-stage="a-phone"></div>
+  </section>
+
+  <section class="option" id="b" aria-labelledby="b-h">
+    <div class="option-head"><h2 class="type-title-2" id="b-h">B. Senders in one box, one address per line</h2><span class="type-label option-tag">Option B</span></div>
+    <p class="type-body">A box with one address per line, and Save senders. Quick to paste a long list into, but a mistake in one line holds up the whole list, and the error cannot point at the line.</p>
+    <h3 class="type-label stage-label">Email-in at desktop, 1280px, as an owner</h3>
+    <div class="panes stack" data-stage="b"></div>
+  </section>
+
+  <section class="option" id="same" aria-labelledby="same-h">
+    <div class="option-head"><h2 class="type-title-2" id="same-h">The same in every answer</h2><span class="type-label option-tag">For review</span></div>
+    <p class="type-body">Get a new address asks first, since the old one stops after 7 days. After it, a banner says until when the old address keeps working. A member sees the tab, the address and the list, with nothing to change (a viewer still sees only the household’s name and Leave, as decided). While the server has mail-in off, the tab says so and offers nothing to press. An empty household’s Forward mail card leads to this tab.</p>
+    <h3 class="type-label stage-label">Get a new address: the question first</h3>
+    <div class="panes" data-stage="rotate"></div>
+    <h3 class="type-label stage-label">After a new address: the old one’s grace period</h3>
+    <div class="panes stack" data-stage="grace"></div>
+    <h3 class="type-label stage-label">A member: read only</h3>
+    <div class="panes stack" data-stage="member"></div>
+    <h3 class="type-label stage-label">Mail-in not set up on this server</h3>
+    <div class="panes stack" data-stage="off"></div>
+
+    <ul class="measures type-caption">
+      <li data-fg="var(--ink)" data-bg="var(--panel)" data-min="4.5">The address (ink on panel)</li>
+      <li data-fg="var(--ink-secondary)" data-bg="var(--panel)" data-min="4.5">Hints and the count (ink-secondary on panel)</li>
+      <li data-fg="var(--brand)" data-bg="var(--panel)" data-min="4.5">Remove (brand on panel)</li>
+      <li data-fg="var(--ink)" data-bg="var(--attention-tint)" data-min="4.5">The grace banner (ink on attention-tint)</li>
+    </ul>
+  </section>
+</main>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="lb-mark" viewBox="0 0 32 32">
+    <g transform="translate(-1 -1)" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 5 H17 L22 10 V24 A2 2 0 0 1 20 26 H9 A2 2 0 0 1 7 24 V7 A2 2 0 0 1 9 5 Z"/>
+      <polyline points="17,5 17,10 22,10"/>
+      <line x1="11" y1="14" x2="17" y2="14"/>
+      <line x1="11" y1="18" x2="14.5" y2="18"/>
+      <circle class="knock" cx="22" cy="22" r="6.75"/>
+      <circle class="ring" cx="22" cy="22" r="4.5"/>
+      <line x1="25.5" y1="25.5" x2="28" y2="28" stroke-width="3"/>
+    </g>
+  </symbol>
+</svg>
+
+<script>
+  (() => {
+    const icon = (d, cls = 'lb-i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`
+    const I = {
+      docs: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+      search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>',
+      upload: '<path d="M12 15V5"/><path d="M8 9l4-4 4 4"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>',
+      note: '<path d="M6 4h8l4 4v12H6z"/><path d="M9 13h6M9 16.5h4"/>',
+      charts: '<path d="M5 19V11M10 19V6M15 19v-5M20 19V9"/>',
+      ask: '<path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5V16h.5A2.5 2.5 0 0 1 5 13.5z"/>',
+      jobs: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      folder: '<path d="M4 7a2 2 0 0 1 2-2h4l2 2.5h6a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>',
+      vocab: '<path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H19v14H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/>',
+      house: '<path d="M4 11l8-6.5 8 6.5"/><path d="M6 9.5V19h12V9.5"/><path d="M10 19v-5h4v5"/>',
+      settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+      bin: '<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13"/>',
+      mail: '<rect x="4" y="6" width="16" height="12" rx="2"/><path d="M4.5 7l7.5 6 7.5-6"/>',
+      check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+      chev: '<path d="M6 9l6 6 6-6"/>',
+      sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1"/>',
+      menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    }
+    const LOGO = (s = 32) => `<span class="lb-logo"><svg class="lb-icon" width="${s}" height="${s}" viewBox="0 0 32 32" aria-hidden="true"><rect class="sq" width="32" height="32" rx="7"/><use class="mark" href="#lb-mark"/></svg><span class="name">Library</span></span>`
+    const field = (label, value = '', { type = 'text', hint = '', focus = false, link = '', mono = false } = {}) => `<div class="lb-field">${link ? `<div class="lb-label-row"><label class="lb-label">${label}</label>${link}</div>` : `<label class="lb-label">${label}</label>`}<input class="lb-input${focus ? ' is-focus' : ''}${mono ? ' mono' : ''}" type="${type}" value="${value}"${mono ? ' readonly' : ''}>${hint ? `<p class="lb-hint">${hint}</p>` : ''}</div>`
+    const box = (on) => `<span class="lb-box${on ? ' on' : ''}">${on ? icon(I.check, 'lb-i') : ''}</span>`
+    const gate = (inner, phone = false) => `<div class="${phone ? 'phone-gate' : 'gate'} stage"><main class="lb-card">${LOGO()}${inner}</main></div>`
+    // ---- Shell and Settings ----
+    const nav = (key, label, current) => `<a class="lb-nav" href="#"${current === key ? ' aria-current="page"' : ''}>${icon(I[key])}${label}</a>`
+    const side = (current) => `<aside class="lb-side" aria-label="Sections">${LOGO()}
+      ${nav('docs', 'Documents', current)}${nav('search', 'Search', current)}${nav('upload', 'Upload', current)}${nav('note', 'New note', current)}${nav('charts', 'Charts', current)}${nav('ask', 'Ask', current)}${nav('jobs', 'Jobs', current)}${nav('folder', 'Projects', current)}<span class="lb-navgap"></span>
+      ${nav('vocab', 'Vocabulary', current)}${nav('house', 'Household', current)}${nav('settings', 'Settings', current)}${nav('bin', 'Recently deleted', current)}</aside>`
+    const top = (title) => `<div class="lb-top"><span class="t">${title}</span><div class="hdr-r"><span class="hbtn" aria-label="Search">${icon(I.search)}</span><span class="tbtn" aria-label="Dark mode">${icon(I.sun)}</span><button class="ubtn">Robin Example ${icon(I.chev, 'lb-i chev')}</button></div></div>`
+    const shell = (content) => `<div class="shell stage">${side('house')}<div class="lb-main">${top('Household')}<div class="lb-content">${content}</div></div></div>`
+    const phone = (content) => `<div class="phone stage"><div class="pbar"><div class="l"><span class="menu">${icon(I.menu)}</span><span class="t">Household</span></div><span class="hbtn">${icon(I.search)}</span></div><div class="lb-content">${content}</div></div>`
+
+    const TABS = ['Members', 'Invites', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy', 'Export and delete']
+    const MEMBER_TABS = ['Members', 'Email-in', 'AI usage', 'Email triage', 'Taxonomy']
+    const tabsOf = (list) => `<div class="tabs" role="tablist">${list.map((t) => `<button class="tab" role="tab" aria-selected="${t === 'Email-in'}">${t}</button>`).join('')}</div>`
+    const ADDR = 'dropbox+k7q2m9x4t1v8w3r6y5z0a2b4c6@example.com'
+    const head = `<div class="hh-head"><h2 class="type-title-2" style="margin:0">Home</h2></div>`
+    const addrCard = ({ admin = true, grace = false } = {}) => `<section class="lb-card"><h2>Your household’s address</h2>
+      <p class="lb-hint">Forward letters and bills here. They are read and filed in Home.</p>
+      ${grace ? `<div class="lb-banner todo"><span class="lab">The old address keeps working until 10 December 2026, 23:30.</span><p>After that, mail sent to it is refused. Change it anywhere mail is forwarded from.</p></div>` : ''}
+      <div class="addr">${field('Address', ADDR, { mono: true })}<button class="lb-btn">Copy address</button></div>
+      ${admin ? `<p class="lb-hint">If the address got out, get a new one. The old one keeps working for 7 days.</p><div><button class="lb-btn">Get a new address</button></div>` : ''}</section>`
+    const SENDERS = ['robin@example.com', 'sam@example.com', 'post@bank.example.com']
+    const listA = (admin = true) => `<section class="lb-card"><h2>Who may send mail in</h2>
+      <p class="lb-hint">Mail from anyone else waits under Held emails until someone lets it in.</p>
+      <ul class="senders">${SENDERS.map((a) => `<li><span>${a}</span>${admin ? `<a class="lb-link" href="#">Remove<span class="sr-only"> ${a}</span></a>` : ''}</li>`).join('')}</ul>
+      ${admin ? `<div class="addr">${field('Email', '', { type: 'email' })}<button class="lb-btn">Add sender</button></div><p class="count">3 of 100 senders</p>` : '<p class="lb-hint">Only an admin or an owner can change these.</p>'}</section>`
+    const listB = `<section class="lb-card"><h2>Who may send mail in</h2>
+      <p class="lb-hint">Mail from anyone else waits under Held emails until someone lets it in. One address per line.</p>
+      <div class="lb-field"><label class="lb-label">Senders</label><textarea class="lb-input">${SENDERS.join('\n')}</textarea></div>
+      <p class="count">3 of 100 senders</p><div><button class="lb-btn primary">Save senders</button></div></section>`
+    const panel = (cards, list = TABS) => `<div class="stack">${head}${tabsOf(list)}<div class="cards">${cards}</div></div>`
+    const offCard = `<section class="lb-card"><h2>Mail-in is not set up on this server</h2><p class="lb-hint">Ask the person who runs this Library to set it up. Until then, upload documents instead.</p></section>`
+    const dialog = `<div class="lb-scrim" style="position:relative;min-height:260px"><div class="lb-dialog" role="dialog"><h2>Get a new address for Home?</h2><p>The current address keeps working for 7 days, then mail sent to it is refused. Change it anywhere mail is forwarded from.</p><div class="lb-acts"><button class="lb-btn">Cancel</button><button class="lb-btn primary">Get a new address</button></div></div></div>`
+    const STAGES = {
+      a: () => shell(panel(addrCard() + listA())),
+      'a-phone': () => phone(panel(addrCard() + listA())),
+      b: () => shell(panel(addrCard() + listB)),
+      rotate: () => dialog,
+      grace: () => shell(panel(addrCard({ grace: true }) + listA())),
+      member: () => shell(panel(addrCard({ admin: false }) + listA(false), MEMBER_TABS)),
+      off: () => shell(panel(offCard)),
+    }
+    for (const host of document.querySelectorAll('[data-stage]')) {
+      const draw = STAGES[host.dataset.stage]
+      host.innerHTML = ['light', 'dark'].map((theme) =>
+        `<div class="pane" data-theme="${theme}"><p class="type-label pane-label">${theme === 'light' ? 'Light' : 'Dark'}</p><div class="fit"><div class="fit-in">${draw()}</div></div></div>`).join('')
+    }
+    const fit = () => {
+      for (const box of document.querySelectorAll('.fit')) {
+        const inner = box.firstElementChild
+        inner.style.transform = ''
+        const s = Math.min(1, box.clientWidth / inner.offsetWidth)
+        inner.style.transform = s < 1 ? `scale(${s})` : ''
+        box.style.height = `${Math.ceil(inner.offsetHeight * s)}px`
+      }
+    }
+    fit()
+    addEventListener('resize', fit)
+    document.fonts?.ready.then(fit)
+  })();
+
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>
+

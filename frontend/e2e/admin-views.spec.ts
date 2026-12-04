@@ -4,33 +4,29 @@
  *
  *  - A normal user (`e2e`) sees no Admin sidebar link, and navigating straight
  *    to /admin bounces them back to the documents dashboard.
- *  - An admin user (`e2e-admin`) sees the link, reaches /admin, and the five
- *    tabs (Users / Metadata / Architecture / Coverage / System) render real data.
+ *  - The operator (`e2e-admin`) sees the link, reaches /admin, and the six
+ *    tabs (Users / AI spend / LLM backend / Architecture / Coverage / System)
+ *    render real data.
+ *  - Taxonomy is the household's, so a sender rename shows on the household
+ *    page's Taxonomy tab (W35).
  *
  * Requires the real stack (docker compose db/migrate/api/worker + the built
  * frontend behind `vite preview`'s /api proxy), a normal `e2e` user, and an
  * admin `e2e-admin` user (see .github/workflows/ci.yml). Skips itself entirely
  * when E2E_BASE_URL is unset.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
-const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
+import {
+  E2E_ADMIN_PASSWORD as ADMIN_PASSWORD,
+  E2E_ADMIN_USERNAME as ADMIN_USERNAME,
+  E2E_PASSWORD as PASSWORD,
+  E2E_USERNAME as USERNAME,
+  signIn,
+} from './fixtures/auth'
 
 requireStack()
-
-async function signIn(page: Page, username: string, password: string): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(username)
-  await page.locator('#password').fill(password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('a normal user has no admin link and is redirected away from /admin', async ({ page }) => {
   await signIn(page, USERNAME, PASSWORD)
@@ -44,7 +40,7 @@ test('a normal user has no admin link and is redirected away from /admin', async
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
 })
 
-test('an admin reaches /admin and the five tabs render', async ({ page }) => {
+test('the operator reaches /admin and the six tabs render', async ({ page }) => {
   await signIn(page, ADMIN_USERNAME, ADMIN_PASSWORD)
 
   // The admin link is present in the sidebar (the gating signal). We assert its
@@ -62,8 +58,11 @@ test('an admin reaches /admin and the five tabs render', async ({ page }) => {
   await expect(usersPanel).toBeVisible()
 
   // Each of the other tabs is reachable and reveals its own panel.
-  await page.getByTestId('admin-tab-metadata-btn').click()
-  await expect(page.getByTestId('admin-tab-metadata')).toBeVisible()
+  await page.getByTestId('admin-tab-ai-spend-btn').click()
+  await expect(page.getByTestId('admin-tab-ai-spend')).toBeVisible()
+
+  await page.getByTestId('admin-tab-llm-backend-btn').click()
+  await expect(page.getByTestId('admin-tab-llm-backend')).toBeVisible()
 
   await page.getByTestId('admin-tab-architecture-btn').click()
   await expect(page.getByTestId('admin-tab-architecture')).toBeVisible()
@@ -85,7 +84,7 @@ test('an admin reaches /admin and the five tabs render', async ({ page }) => {
 
 /**
  * Admin-write round-trip through the real API (W6): create a sender, rename it,
- * and prove the rename lands in the Metadata tab. This is the only e2e that
+ * and prove the rename lands on the household page's Taxonomy tab. This is the only e2e that
  * mutates admin taxonomy state end-to-end. Everything is keyed to a per-run
  * UNIQUE marker so the shared backend and parallel browser projects never
  * collide, and no document_date is written (senders carry no date), so the
@@ -129,12 +128,11 @@ test('an admin creates and renames a sender through the API and the UI reflects 
   expect(rename.status(), await rename.text()).toBe(200)
   expect(await rename.json()).toMatchObject({ id, name: renamedName })
 
-  // 3. The Metadata tab reflects the rename. Senders load lazily when the tab is
-  //    first entered, so navigate fresh and open it; the row is keyed by id
-  //    (`sender-row-{id}`) and shows the new name.
-  await page.goto('/admin')
-  await page.getByTestId('admin-tab-metadata-btn').click()
-  await expect(page.getByTestId('admin-tab-metadata')).toBeVisible()
+  // 3. The household's Taxonomy tab reflects the rename (`e2e-admin` owns
+  //    household 1). Senders load when the tab first shows; the row is keyed
+  //    by id (`sender-row-{id}`) and shows the new name.
+  await page.goto('/household?tab=taxonomy')
+  await expect(page.getByTestId('household-tab-taxonomy')).toBeVisible()
   const row = page.getByTestId(`sender-row-${id}`)
   await expect(row).toBeVisible()
   await expect(row).toContainText(renamedName)

@@ -10,22 +10,12 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
+import { E2E_ADMIN_PASSWORD, E2E_ADMIN_USERNAME, signIn } from './fixtures/auth'
 
 // Signs in as the household's owner (`e2e-admin`, see .github/workflows/ci.yml):
 // permanent delete is a household admin's (docs/admin.md §1.1.3), and the plain `e2e` user is a member.
-const USERNAME = process.env.E2E_ADMIN_USERNAME ?? 'e2e-admin'
-const PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'e2e-admin-password-123'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 function csrfToken(page: Page): Promise<string> {
   return page
@@ -54,7 +44,7 @@ async function seedDocument(page: Page, marker: string): Promise<number> {
 test('soft-delete a document, find it under Recently Deleted, and restore it', async ({
   page,
 }, testInfo) => {
-  await signIn(page)
+  await signIn(page, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD)
 
   const marker = `del-${testInfo.project.name}-${Date.now()}`
   const csrf = (await page.context().cookies()).find((c) => c.name === 'library_csrftoken')
@@ -105,7 +95,7 @@ test('clicking a deleted document title opens it read-only (regression: no 404)'
 }, testInfo) => {
   // Regression for the bug where a Recently-Deleted title linked to the detail
   // route, which 404'd soft-deleted docs → "Document not found".
-  await signIn(page)
+  await signIn(page, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD)
   const csrf = await csrfToken(page)
   const id = await seedDocument(page, `del-click-${testInfo.project.name}-${Date.now()}`)
 
@@ -135,7 +125,7 @@ test('clicking a deleted document title opens it read-only (regression: no 404)'
 test('permanently delete a document from Recently Deleted with confirmation', async ({
   page,
 }, testInfo) => {
-  await signIn(page)
+  await signIn(page, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD)
   const csrf = await csrfToken(page)
   const id = await seedDocument(page, `del-purge-${testInfo.project.name}-${Date.now()}`)
 

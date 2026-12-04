@@ -1,6 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore, type HouseholdRole, type User } from '../auth'
+import { apiFetch, setExpectedHousehold } from '@/api/client'
+
+// hardNavigate is faked, but keeps the real module's "leaving" bookkeeping:
+// once a page load starts, the page is on its way out.
+const nav = vi.hoisted(() => ({ leaving: false, hardNavigate: vi.fn() }))
+const hardNavigateMock = nav.hardNavigate
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: (url: string) => {
+    nav.leaving = true
+    nav.hardNavigate(url)
+  },
+  isLeaving: () => nav.leaving,
+}))
 
 const me: User = {
   id: 1,
@@ -24,6 +38,10 @@ describe('useAuthStore', () => {
     setActivePinia(createPinia())
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
+    hardNavigateMock.mockReset()
+    nav.leaving = false
+    sessionStorage.clear()
+    setExpectedHousehold(null)
     document.cookie = 'library_csrftoken=csrf-abc'
   })
 
@@ -95,6 +113,130 @@ describe('useAuthStore', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('logout forgets an invite token kept through sign-in, so the next person in this tab cannot use it', async () => {
+    sessionStorage.setItem('library:invite-token', 'tok-of-the-last-person')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    await useAuthStore().logout()
+
+    expect(sessionStorage.getItem('library:invite-token')).toBeNull()
+  })
+
+  it('logout ends in a fresh page load of the sign-in page (D13)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+    await auth.login('anna', 'hunter2')
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await auth.logout()
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/login')
+  })
+
+  it('logout can land somewhere else, such as the sign-in page with a way back', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const auth = useAuthStore()
+
+    await auth.logout('/login?redirect=%2Foauth%2Fconsent')
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/login?redirect=%2Foauth%2Fconsent')
+  })
+
+  it('a failed logout keeps the user and does not leave the page', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+    await auth.login('anna', 'hunter2')
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'boom' }, 500))
+    await expect(auth.logout()).rejects.toMatchObject({ status: 500 })
+
+    expect(auth.user).toEqual(me)
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('switchHousehold records the choice, then loads the dashboard fresh', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ...me, active_household: { id: 2, name: 'Cabin', role: 'member' } }),
+    )
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2)
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/auth/active-household')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(JSON.stringify({ household_id: 2 }))
+    expect((init.headers as Headers).get('X-CSRF-Token')).toBe('csrf-abc')
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+  })
+
+  it('switchHousehold can land on a given page', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(me))
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2, '/documents/7')
+
+    expect(hardNavigateMock).toHaveBeenCalledWith('/documents/7')
+  })
+
+  it('never sends a switch or a sign-out off the site', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(me))
+    const auth = useAuthStore()
+
+    await auth.switchHousehold(2, '//example.com/')
+    nav.leaving = false // as on the freshly loaded page
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await auth.logout('https://example.com/')
+
+    expect(hardNavigateMock.mock.calls).toEqual([['/'], ['/']])
+  })
+
+  it('an answer from the new household that arrives mid-switch does not replace the switch\'s destination', async () => {
+    setExpectedHousehold(1)
+    let commit!: (response: Response) => void
+    fetchMock
+      .mockReturnValueOnce(new Promise<Response>((resolve) => (commit = resolve)))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          headers: { 'Content-Type': 'application/json', 'X-Library-Household': '2' },
+        }),
+      )
+    const auth = useAuthStore()
+
+    const switching = auth.switchHousehold(2, '/documents/7')
+    // The sidebar refetches while the POST is in flight; the server already
+    // works in household 2.
+    void apiFetch('/api/saved-views')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+    commit(jsonResponse({ ...me, active_household: { id: 2, name: 'Cabin', role: 'member' } }))
+    await switching
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(hardNavigateMock.mock.calls).toEqual([['/documents/7']])
+  })
+
+  it('a refused switch stays on the page and says why', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'You are not a member of that household.' }, 403))
+    const auth = useAuthStore()
+
+    await expect(auth.switchHousehold(9)).rejects.toMatchObject({ status: 403 })
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+  })
+
+  it('remembers the household it loaded, so an answer from another household reloads the page', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ...me, active_household: { id: 1, name: 'Home', role: 'owner' } }),
+    )
+    const auth = useAuthStore()
+    await auth.ensureLoaded()
+
+    const headers = new Headers({ 'Content-Type': 'application/json', 'X-Library-Household': '2' })
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200, headers }))
+    void apiFetch('/api/documents')
+    await vi.waitFor(() => expect(hardNavigateMock).toHaveBeenCalledWith('/'))
+  })
+
   it('exposes dashboardFields from the loaded user', async () => {
     const meWithFields: User = {
       id: 1,
@@ -117,7 +259,6 @@ describe('useAuthStore', () => {
     expect(store.householdRole).toBeNull()
     expect(store.isHouseholdAdmin).toBe(false)
     expect(store.canWrite).toBe(false)
-    expect(store.canAdminister).toBe(false)
   })
 
   function withRole(role: HouseholdRole | null, operator = false): User {
@@ -133,13 +274,13 @@ describe('useAuthStore', () => {
   }
 
   it.each([
-    ['viewer', false, false, false],
-    ['member', true, false, false],
-    ['admin', true, true, true],
-    ['owner', true, true, true],
+    ['viewer', false, false],
+    ['member', true, false],
+    ['admin', true, true],
+    ['owner', true, true],
   ] as const)(
-    'a %s may write: %s, is a household admin: %s, may administer: %s',
-    async (role, canWrite, isHouseholdAdmin, canAdminister) => {
+    'a %s may write: %s, is a household admin: %s',
+    async (role, canWrite, isHouseholdAdmin) => {
       fetchMock.mockResolvedValue(jsonResponse(withRole(role)))
       const store = useAuthStore()
 
@@ -148,7 +289,6 @@ describe('useAuthStore', () => {
       expect(store.householdRole).toBe(role)
       expect(store.canWrite).toBe(canWrite)
       expect(store.isHouseholdAdmin).toBe(isHouseholdAdmin)
-      expect(store.canAdminister).toBe(canAdminister)
       expect(store.isOperator).toBe(false)
     },
   )
@@ -160,7 +300,6 @@ describe('useAuthStore', () => {
     await store.ensureLoaded()
 
     expect(store.isOperator).toBe(true)
-    expect(store.canAdminister).toBe(true)
     expect(store.isHouseholdAdmin).toBe(false)
     expect(store.canWrite).toBe(false)
   })

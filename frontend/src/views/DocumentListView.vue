@@ -23,6 +23,7 @@ import DocumentFields from '@/components/documents/DocumentFields.vue'
 import DocumentRows from '@/components/documents/DocumentRows.vue'
 import DocumentTable from '@/components/documents/DocumentTable.vue'
 import DocumentList from '@/components/documents/DocumentList.vue'
+import EmptyHouseholdStart from '@/components/household/EmptyHouseholdStart.vue'
 import type { DocumentLayoutProps } from '@/components/documents/layoutProps'
 import {
   DASHBOARD_LAYOUTS,
@@ -574,16 +575,7 @@ function toggleSortDirection(): void {
       </div>
     </div>
 
-    <div
-      v-if="!items.length && !isFiltered"
-      class="card p-8 text-center text-ink-secondary"
-      data-testid="empty-library"
-    >
-      There are no documents in your library yet.
-      <RouterLink class="font-medium text-brand underline underline-offset-3" :to="{ name: 'upload' }">
-        Upload your first document</RouterLink
-      >.
-    </div>
+    <EmptyHouseholdStart v-if="!items.length && !isFiltered" />
     <div
       v-else-if="!items.length"
       class="card p-8 text-center text-ink-secondary"

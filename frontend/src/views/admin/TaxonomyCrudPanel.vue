@@ -9,7 +9,7 @@
 import { ref, watch, type Ref } from 'vue'
 import { AppBadge, AppButton, AppInput, AppSelect } from '@/components/app'
 import type { SelectItem } from '@/components/app'
-import { ApiError } from '@/api/client'
+import { ApiError, isHouseholdChanged } from '@/api/client'
 import { refreshTaxonomyOptions } from '@/composables/taxonomyOptions'
 import type {
   TaxonomyDescriptor,
@@ -130,6 +130,7 @@ async function saveRename(row: T, merge = false): Promise<void> {
       err instanceof ApiError &&
       err.status === 409 &&
       err.body &&
+      !isHouseholdChanged(err.status, err.body) &&
       !merge
     ) {
       mergeTarget.value = props.descriptor.readMergeBody(err.body)

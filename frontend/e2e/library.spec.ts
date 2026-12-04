@@ -18,9 +18,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { requireStack } from './fixtures/require-stack'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { signIn } from './fixtures/auth'
 
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
 const FIXTURE = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'fixtures',
@@ -28,15 +27,6 @@ const FIXTURE = path.join(
 )
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 /**
  * Open the Upload page through the Mosaic sidebar. Below the lg breakpoint the
@@ -114,6 +104,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
   try {
     // ── Phase 1: turn off the Correspondent field and save ──────────────────
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
 
     // The Dashboard tab uses DashboardFieldsEditor: the sender row's checkbox is
@@ -131,6 +123,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
     // `item.sender` is set (v-if="shows('sender') && item.sender"), so it
     // would be absent even with the field enabled if no documents have senders.
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     await expect(page.getByTestId('dashboard-field-sender')).not.toBeChecked()
 
     // ── Phase 3: the dashboard renders no sender lines while field is off ────
@@ -145,6 +139,8 @@ test('dashboard reflects metadata preferences', async ({ page }) => {
     // Running this in finally ensures the restore happens even if an earlier
     // assertion throws, preventing state corruption in subsequent specs.
     await page.goto('/settings')
+    // Account is the first tab; the field list is on Dashboard.
+    await page.getByTestId('tab-dashboard-btn').click()
     const correspondent = page.getByTestId('dashboard-field-sender')
     if (!(await correspondent.isChecked())) {
       await correspondent.check()

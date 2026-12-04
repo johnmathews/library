@@ -6,6 +6,8 @@
  * readable `library_csrftoken` cookie in an `X-CSRF-Token` header.
  */
 
+import { hardNavigate, isLeaving } from '@/utils/hardNavigate'
+
 export class ApiError extends Error {
   readonly status: number
   readonly detail: string
@@ -28,6 +30,131 @@ export class ApiError extends Error {
 export const CSRF_COOKIE = 'library_csrftoken'
 export const CSRF_HEADER = 'X-CSRF-Token'
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/**
+ * The household a successful JSON response worked in (docs/api.md §1.9.5).
+ * Auth routes, errors, files and event streams do not carry it.
+ */
+export const HOUSEHOLD_HEADER = 'X-Library-Household'
+
+/** The household this page loaded for; null until /api/auth/me names one. */
+let expectedHousehold: number | null = null
+
+/** Called by the auth store whenever it learns the household the page works in. */
+export function setExpectedHousehold(id: number | null): void {
+  expectedHousehold = id
+}
+
+const RELOAD_MARK = 'library:household-reload-at'
+/** A second mismatch this soon after a reload is the server disagreeing, not a switch. */
+const RELOAD_QUIET_MS = 10_000
+
+function reloadedRecently(): boolean {
+  try {
+    const at = Number(sessionStorage.getItem(RELOAD_MARK))
+    return Number.isFinite(at) && Date.now() - at < RELOAD_QUIET_MS
+  } catch {
+    return false
+  }
+}
+
+function markReload(): void {
+  try {
+    sessionStorage.setItem(RELOAD_MARK, String(Date.now()))
+  } catch {
+    // Storage refused (private mode): reload anyway, unguarded.
+  }
+}
+
+/** Holds this tab's own switch has open (holdHouseholdChecks). */
+let holds = 0
+/** Answers held by a switch, each waiting to be checked again when it ends. */
+let held: Array<() => void> = []
+
+/**
+ * While this tab switches household, an answer from the new household is
+ * expected and must not start a reload of its own (which would replace the
+ * switch's destination). Returns the release, for a switch that failed.
+ */
+export function holdHouseholdChecks(): () => void {
+  holds += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    holds -= 1
+    if (holds > 0) return
+    // A refused switch must not leave what it held hanging: check each again.
+    const waiting = held
+    held = []
+    for (const recheck of waiting) recheck()
+  }
+}
+
+/** Resolves when this tab's switch ends (every hold released). */
+function switchEnded(): Promise<void> {
+  return new Promise((resolve) => held.push(resolve))
+}
+
+/** Shown when a reload just happened and another household answers again. */
+export const STALE_TAB_DETAIL =
+  'Another tab switched to a different household, so this tab is out of date. Reload the page.'
+
+type HouseholdCheck = 'ok' | 'hold' | 'switching' | 'stale'
+
+/**
+ * Whether the answer may reach the page. It may not when it came from another
+ * household than the page loaded for: another tab of this browser session
+ * switched (tabs share the session cookie), or this tab is switching. A
+ * switch elsewhere reloads the page on the dashboard (D13), because the page
+ * it is on may belong to the old household; a second one within the quiet
+ * time is refused instead, so a server that disagrees cannot loop the page.
+ * While this tab switches, a mismatch is 'switching': it waits for the switch.
+ */
+function checkHousehold(response: Response): HouseholdCheck {
+  // `?.`: hand-built test doubles of Response often carry no headers.
+  const header = response.headers?.get(HOUSEHOLD_HEADER) ?? null
+  if (header === null || expectedHousehold === null) return 'ok'
+  if (header === String(expectedHousehold)) return 'ok'
+  if (holds > 0) return 'switching'
+  if (reloadedRecently()) return 'stale'
+  markReload()
+  hardNavigate('/')
+  return 'hold'
+}
+
+/**
+ * Contract C3 (docs/api.md, plan W41): every write names the household this
+ * page works in. When the session now works in another (another tab
+ * switched), the server refuses before doing anything: 409 with
+ * `code: "household_changed"`. Reads are not checked; their answers carry
+ * `X-Library-Household` instead (checkHousehold).
+ */
+export const EXPECTED_HOUSEHOLD_HEADER = 'X-Library-Expected-Household'
+export const HOUSEHOLD_CHANGED_CODE = 'household_changed'
+
+/** The value a write sends in EXPECTED_HOUSEHOLD_HEADER; null sends none. */
+export function expectedHouseholdHeader(): string | null {
+  return expectedHousehold === null ? null : String(expectedHousehold)
+}
+
+/** Whether an error body is C3's refusal. */
+export function isHouseholdChanged(status: number, body: Record<string, unknown> | null): boolean {
+  return status === 409 && body?.code === HOUSEHOLD_CHANGED_CODE
+}
+
+/**
+ * A write was refused as household_changed: reload on the dashboard, as for an
+ * answer from another household. Returns false, and reloads nothing, within
+ * the quiet time after a reload or while this tab switches (its own switch
+ * moves the page): the caller then reports the refusal.
+ */
+export function followHouseholdChange(): boolean {
+  if (holds > 0 || reloadedRecently()) return false
+  markReload()
+  hardNavigate('/')
+  return true
+}
 
 /** Read a cookie value by name; null when absent. */
 export function getCookie(name: string): string | null {
@@ -61,6 +188,8 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   if (!SAFE_METHODS.has(method)) {
     const csrf = getCookie(CSRF_COOKIE)
     if (csrf) headers.set(CSRF_HEADER, csrf)
+    const expected = expectedHouseholdHeader()
+    if (expected !== null) headers.set(EXPECTED_HOUSEHOLD_HEADER, expected)
   }
 
   let body: BodyInit | undefined
@@ -89,11 +218,32 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     signal: options.signal,
   })
 
+  // The page is on its way out (a switch, a sign-out, a reload): nothing
+  // more may render, so no answer settles.
+  if (isLeaving()) return new Promise<T>(() => {})
   if (!response.ok) {
     const { detail, body } = await readError(response)
+    if (isHouseholdChanged(response.status, body)) {
+      if (followHouseholdChange()) return new Promise<T>(() => {})
+      throw new ApiError(409, STALE_TAB_DETAIL, body)
+    }
     throw new ApiError(response.status, detail, body)
   }
+  let household = checkHousehold(response)
+  if (household === 'switching') {
+    // This tab is switching: wait for the switch to end. After a success the
+    // page is leaving; after a refusal, the answer is checked again.
+    await switchEnded()
+    household = isLeaving() ? 'hold' : checkHousehold(response)
+  }
+  // Never hand another household's data to a store or the screen.
+  if (household === 'hold' || household === 'switching') return new Promise<T>(() => {})
+  if (household === 'stale') throw new ApiError(409, STALE_TAB_DETAIL)
   if (response.status === 204) {
+    return undefined as T
+  }
+  // A 202 may carry nothing (signup, resend, forgot password: "accepted").
+  if (response.status === 202 && response.headers?.get('Content-Type')?.includes('json') !== true) {
     return undefined as T
   }
   return (await response.json()) as T

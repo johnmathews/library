@@ -3,6 +3,8 @@
  * (chromium desktop, mobile-webkit 375px, tablet-webkit iPad portrait):
  *
  *   - no horizontal overflow on /login, / (documents) and /upload;
+ *   - nor on the six signed-out account pages, or on Settings → Account with
+ *     its delete question open (which must sit inside the viewport);
  *   - the Mosaic sidebar is reachable: translated offscreen behind the
  *     header hamburger below the Tailwind `lg` breakpoint (1024px), in
  *     flow above it;
@@ -25,20 +27,10 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 import { expectNoHorizontalOverflow, gridColumnCount, pinDashboardLayout } from './fixtures/layout'
-
-const USERNAME = process.env.E2E_USERNAME ?? 'e2e'
-const PASSWORD = process.env.E2E_PASSWORD ?? 'e2e-password-123'
+import { signIn } from './fixtures/auth'
+import { expectInViewport } from './fixtures/households'
 
 requireStack()
-
-async function signIn(page: Page): Promise<void> {
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/login/)
-  await page.locator('#username').fill(USERNAME)
-  await page.locator('#password').fill(PASSWORD)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible()
-}
 
 test('no horizontal overflow on login, documents and upload', async ({ page }) => {
   await page.goto('/login')
@@ -51,6 +43,42 @@ test('no horizontal overflow on login, documents and upload', async ({ page }) =
   await page.goto('/upload')
   await expect(page.getByRole('heading', { name: 'Upload documents' })).toBeVisible()
   await expectNoHorizontalOverflow(page, '/upload')
+})
+
+/** The signed-out account pages, each with what shows it has drawn. */
+const ACCOUNT_PAGES: [path: string, ready: string][] = [
+  ['/signup', '[data-testid="signup-form"]'],
+  ['/verify-email', 'h1'],
+  ['/forgot-password', '#email'],
+  // A token (not a working one), so the form rather than the broken-link page.
+  ['/reset-password#token=e2e-not-a-working-token', '#new-password'],
+  ['/terms', 'h2'],
+  ['/privacy', 'h2'],
+]
+
+test('no horizontal overflow on the account pages, or on Settings → Account with its delete question', async ({
+  page,
+}) => {
+  for (const [path, ready] of ACCOUNT_PAGES) {
+    await page.goto(path)
+    await expect(page.locator(ready).first()).toBeVisible()
+    await expectNoHorizontalOverflow(page, path)
+  }
+
+  await signIn(page)
+  await page.goto('/settings')
+  await expect(page.getByTestId('account-delete')).toBeVisible()
+  await expectNoHorizontalOverflow(page, '/settings, Account')
+
+  // The question only: it is cancelled, never answered, for the shared e2e user.
+  await page.locator('#delete-password').fill('not-the-password')
+  await page.getByTestId('account-delete-submit').click()
+  const dialog = page.getByTestId('account-delete-dialog')
+  await expect(dialog).toBeVisible()
+  await expectInViewport(page, '[data-testid="account-delete-dialog"]', 'the delete question')
+  await expectNoHorizontalOverflow(page, '/settings, Account, delete question open')
+  await dialog.getByTestId('confirm-cancel').click()
+  await expect(dialog).toBeHidden()
 })
 
 test('no horizontal overflow at the 320px floor', async ({ page }, testInfo) => {

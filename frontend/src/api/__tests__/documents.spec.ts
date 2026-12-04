@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setExpectedHousehold } from '../client'
+
+const nav = vi.hoisted(() => ({ hardNavigate: vi.fn() }))
+const hardNavigateMock = nav.hardNavigate
+vi.mock('@/utils/hardNavigate', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/hardNavigate')>()),
+  hardNavigate: (url: string) => nav.hardNavigate(url),
+}))
 import {
   DOCUMENT_STATUSES,
   documentQueryString,
@@ -394,6 +402,25 @@ describe('uploadDocument', () => {
   function makeFile(): File {
     return new File(['%PDF-1.4 test'], 'scan.pdf', { type: 'application/pdf' })
   }
+
+  it('names the household the page works in, so a stale tab cannot upload into another (C3)', () => {
+    setExpectedHousehold(3)
+    void uploadDocument(makeFile())
+    expect(FakeXHR.instances[0]!.headers['X-Library-Expected-Household']).toBe('3')
+    setExpectedHousehold(null)
+  })
+
+  it('reloads on the dashboard when the server refuses the upload as household_changed', async () => {
+    setExpectedHousehold(3)
+    sessionStorage.clear()
+    const promise = uploadDocument(makeFile())
+    FakeXHR.instances[0]!.respond(409, { detail: 'Reload the page.', code: 'household_changed' })
+    const pending = new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 20))
+
+    expect(await Promise.race([promise, pending])).toBe('pending')
+    expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    setExpectedHousehold(null)
+  })
 
   it('POSTs multipart form data with the CSRF header and reports progress', async () => {
     const progress: number[] = []
