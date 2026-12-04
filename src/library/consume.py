@@ -202,6 +202,20 @@ class ConsumeWatcher:
                 "Set it to the id of an existing household and restart the worker."
             )
 
+    async def _household_refusal(self) -> str | None:
+        """Why the household cannot take a file now, or ``None`` when it can.
+
+        Checked for every file: a household can start being erased, or be
+        gone, while the watcher runs.
+        """
+        async with self._session_factory() as session:
+            household = await session.get(Household, self._household_id)
+        if household is None:
+            return "gone"
+        if household.erasing_at is not None:
+            return "being erased"
+        return None
+
     def _migrate_legacy_dirs(self) -> None:
         """One-time startup migration of legacy in-consume archive trees.
 
@@ -306,6 +320,18 @@ class ConsumeWatcher:
                 path,
                 len(content),
                 self._max_bytes,
+                target,
+            )
+            return
+        refusal = await self._household_refusal()
+        if refusal is not None:
+            # Retrying cannot help either: park it with the reason.
+            target = self._move_into(path, self._failed_dir)
+            logger.warning(
+                "consume: %s not filed: household %s is %s; moved to %s",
+                path,
+                self._household_id,
+                refusal,
                 target,
             )
             return

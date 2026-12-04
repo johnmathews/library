@@ -166,7 +166,9 @@ def test_the_env_list_counts_for_household_1_alone(
 
 
 def test_the_list_is_stored_encrypted_and_never_read_back(
-    two_households: tuple[TestClient, int, TestClient, int], api_database_url: str
+    two_households: tuple[TestClient, int, TestClient, int],
+    api_database_url: str,
+    secret_key: str,
 ) -> None:
     client_a, a, _, _ = two_households
 
@@ -180,7 +182,17 @@ def test_the_list_is_stored_encrypted_and_never_read_back(
     assert read.json() == {"count": 2}
     stored = _ciphertexts(api_database_url, a)
     assert len(stored) == 2
-    assert not any("pw" in ciphertext for ciphertext in stored)
+    # Encrypted under the instance's key, in the order given, the duplicate dropped.
+    # A substring test on a short fragment would be a coin toss: Fernet's
+    # ciphertext is random base64, so it holds any two letters now and then.
+    assert not any(
+        word in ciphertext for word in ("first-pw", "second-pw") for ciphertext in stored
+    )
+    fernet = Fernet(secret_key.encode())
+    assert [fernet.decrypt(ciphertext.encode()).decode() for ciphertext in stored] == [
+        "first-pw",
+        "second-pw",
+    ]
     assert PASSWORD_A not in replaced.text + read.text
 
 

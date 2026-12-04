@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: new §1.5.5: the security headers, the Content-Security-Policy's rollout and the `/metrics` token; §1.5.4: signup refuses cookies that are not `Secure`, and the test-only flag; §1.3: the API docs are the operator's; §1.4.1: `/healthz` details go to this machine only. Earlier the same day, new §1.5.4: public signup and its settings, which needs the trusted client-IP settings. Earlier the same day: new §1.5.3: account mail and its SMTP settings. From main, 2026-12-03: (§1.2 step 3: household 1's $50 cap from migration 0060; the db image pin follows the one running live. Earlier the same day: §1.7.6: a malformed key's start-up error leaves the value out. Earlier the same day: new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.3's API-docs bullet, §1.4.1's detail sentence, §1.5.4's cookie paragraph and §1.5.5 read against `security_headers.py`, `accounts/signup.py` and `config.py`, with `tests/test_security_headers.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4's refusal paragraph read against `accounts/signup.py`'s `static_refusals`, with `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4 read against `config.py`, `accounts/signup.py` and `legal.py`, with `tests/test_config.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.3 read against `config.py` and `accounts/mail.py`, with `tests/accounts/test_mail.py` passing. From main, 2026-12-03: partial, the cap bullet of §1.2 step 3 read against migration 0060, with its tests run. Earlier the same day: partial, the malformed-key bullet of §1.7.6 read against `Settings.model_config` in `config.py`, with `tests/test_secret_box.py` run, its new test seen red first. Earlier the same day: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (new §1.7.7: mail-in addresses per household, `LIBRARY_EMAIL_ADDRESS` and `LIBRARY_EMAIL_REJECTED_FOLDER`, the upgrade with `--adopt`, the poll waiting for the operator's household's address, and rolling back past 0061; §1.8: the skipped poll, and `no_token` and `ambiguous` with a bare address; §1.1.2: `LIBRARY_EMAIL_HOUSEHOLD_ID` picks where mail goes only while the address is unset, and a file for a household being erased goes to `failed/`; §1.7.6: the key also encrypts the mail-in token; §1.8: mail in the Rejected folder). Earlier the same day (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: new §1.5.5: the security headers, the Content-Security-Policy's rollout and the `/metrics` token; §1.5.4: signup refuses cookies that are not `Secure`, and the test-only flag; §1.3: the API docs are the operator's; §1.4.1: `/healthz` details go to this machine only. Earlier the same day, new §1.5.4: public signup and its settings, which needs the trusted client-IP settings. Earlier the same day: new §1.5.3: account mail and its SMTP settings. From main, 2026-12-03: (§1.2 step 3: household 1's $50 cap from migration 0060; the db image pin follows the one running live. Earlier the same day: §1.7.6: a malformed key's start-up error leaves the value out. Earlier the same day: new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, §1.1.2, §1.7.6's first sentence, §1.7.7 and the Rejected-folder bullet of §1.8 read against `config.py`, `email_ingest.py` (`_operator_has_address` included), `email_routing.py`, `consume.py`, `cli.py`, `households/email_in.py` and migration 0061's downgrade, with `tests/test_email_plus_address.py`, `tests/test_email_routing.py`, `tests/test_email_token_cli.py` and `tests/test_consume.py` passing. Earlier the same day: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.3's API-docs bullet, §1.4.1's detail sentence, §1.5.4's cookie paragraph and §1.5.5 read against `security_headers.py`, `accounts/signup.py` and `config.py`, with `tests/test_security_headers.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4's refusal paragraph read against `accounts/signup.py`'s `static_refusals`, with `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4 read against `config.py`, `accounts/signup.py` and `legal.py`, with `tests/test_config.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.3 read against `config.py` and `accounts/mail.py`, with `tests/accounts/test_mail.py` passing. From main, 2026-12-03: partial, the cap bullet of §1.2 step 3 read against migration 0060, with its tests run. Earlier the same day: partial, the malformed-key bullet of §1.7.6 read against `Settings.model_config` in `config.py`, with `tests/test_secret_box.py` run, its new test seen red first. Earlier the same day: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -164,15 +164,19 @@ The consume folder and the email mailbox each file into one household:
 | Variable | Default | Read by |
 |----------|---------|---------|
 | `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
-| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker` |
+| `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker`, while `LIBRARY_EMAIL_ADDRESS` is unset; after that, only which household is the operator's for `LIBRARY_EMAIL_ALLOWED_SENDERS` and `LIBRARY_EMAIL_DEFAULT_OWNER` |
 
 Household 1 is the instance's first household, and a deployment with one
 household leaves both unset. Two settings rather than one because the two
 channels are independent: the folder and the mailbox may belong to
-different households, and the mailbox will route by address later, which
-retires its setting alone. An id that is not a household stops the
-channel and says so in the worker log (§1.8, and
-[ingestion.md](ingestion.md), "Consume folder" and "Email-in").
+different households. The mailbox routes by address once
+`LIBRARY_EMAIL_ADDRESS` is set (§1.7.7): each message goes to the household
+whose address it was delivered to, and `LIBRARY_EMAIL_HOUSEHOLD_ID` no longer
+picks where mail is filed. An id that is not a household, or a household
+being erased, stops the channel and says so in the worker log (§1.8, and
+[ingestion.md](ingestion.md), "Consume folder" and "Email-in"); a file for
+such a household while the watcher runs is moved to `failed/` with the
+reason.
 
 The CLI's household commands (`import paperless`, `label-archive`,
 `recipients`, `eval-disclosure`, `eval-recall`) take `--household <id>`
@@ -940,7 +944,7 @@ backup.
 ### 1.7.6 The secret key
 
 `LIBRARY_SECRET_KEY` encrypts the secrets Library keeps for a household:
-today, its PDF passwords. Make one once and keep it with the other secrets
+its PDF passwords, and its mail-in address token (§1.7.7). Make one once and keep it with the other secrets
 (the vault behind the `.env`):
 
 ```console
@@ -967,6 +971,51 @@ of the backups of the database it protects.
 Upgrading to the release with per-household passwords: set the key, deploy,
 then run `library household import-pdf-passwords --household 1` and remove
 `LIBRARY_PDF_UNLOCK_PASSWORDS` from the `.env`.
+
+### 1.7.7 Mail-in addresses per household
+
+One mailbox serves every household. Each household's address is the
+mailbox's own with the household's token after a `+`
+([ingestion.md](ingestion.md), "Household: each has its own address"). Two
+settings turn it on, beside the secret key (§1.7.6):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `LIBRARY_EMAIL_ADDRESS` | unset | The mailbox's plain address, `local@domain`, without a `+tag`. Unset, every message is filed in `LIBRARY_EMAIL_HOUSEHOLD_ID`, as before, and the worker warns at each poll: deprecated, and removed in the release after multi-household mail ships. |
+| `LIBRARY_EMAIL_REJECTED_FOLDER` | `Library/Rejected` | Where mail no household takes is moved. Create it in the mailbox. |
+
+With `LIBRARY_EMAIL_ADDRESS` set, the worker does not poll until the
+operator's household (`LIBRARY_EMAIL_HOUSEHOLD_ID`) has its address. Each
+poll until then logs `email poll skipped: household N has no mail-in address
+yet` and leaves the mailbox untouched, so mail waits rather than being
+rejected. This covers the gap in the upgrade below, and a new instance:
+give household 1 its address before anything else
+(`library household email-token --household 1`).
+
+Upgrading an instance that already receives mail at a plus-address:
+
+1. Create the Rejected folder in the mailbox.
+2. Set `LIBRARY_EMAIL_ADDRESS` and `LIBRARY_SECRET_KEY` in the `.env`, and
+   restart the api and the worker. From here the worker's polls wait.
+3. Keep the address in use: `docker compose exec api library household
+   email-token --household 1 --adopt <tag>`, where `<tag>` is what follows the
+   `+` in the address mail is forwarded to today. It prints the address. Run
+   it on the server only: the tag picks the household, so it belongs in no
+   file, commit or ticket. The next poll routes the mail that waited.
+4. Move the sender allowlist: `docker compose exec api library household
+   import-email-senders --household 1`, then remove
+   `LIBRARY_EMAIL_ALLOWED_SENDERS` from the `.env`. Until it is removed the
+   list still counts for household 1, so this step can come at any time.
+
+`library household email-token --household N` prints any household's
+address, making one if it has none; `--rotate` makes a new one, and the old
+one keeps working for 7 days.
+
+Rolling back past migration 0061 drops both tables: every household's
+address and allowed senders go. Upgrading again gives each household a new
+address when it is next read, so members must forward to the new one;
+household 1 can `--adopt` its tag again, and the allowed senders must be set
+again. To keep them, restore the pre-upgrade dump instead (§1.7).
 
 ## 1.8 Troubleshooting
 
@@ -1012,6 +1061,19 @@ then run `library household import-pdf-passwords --household 1` and remove
   variable to an existing household's id, or unset it for household 1, and
   restart the worker (§1.1.2). Files and messages wait where they are until
   then.
+- **The email poll is skipped: no mail-in address yet** — with
+  `LIBRARY_EMAIL_ADDRESS` set, the worker waits until the operator's household
+  has its address. Run `library household email-token --household N` (with
+  `--adopt <tag>` to keep a plus-address in use) for the household
+  `LIBRARY_EMAIL_HOUSEHOLD_ID` names (§1.7.7).
+- **Mail lands in the Rejected folder** — the worker log says why, per
+  message uid: `routes to no household (<reason>, by <header>)`. `unknown_token`
+  is an address no household has, or one rotated out more than 7 days ago;
+  `no_token` is mail that names only the mailbox's own address, without a
+  `+tag`, in every recipient header; `ambiguous` names two households'
+  addresses, or the bare address beside one, in the header that decided; `household_closed` is a
+  household being erased ([runbooks/email-triage.md](runbooks/email-triage.md)
+  §3).
 - **Healthcheck failing on `worker`** — almost always the database
   connection (the check is exactly "import + connect"): check `db`
   health and `LIBRARY_DATABASE_URL` in `.env`.

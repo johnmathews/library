@@ -154,6 +154,11 @@ _POLICY: dict[tuple[str, str], Access] = {
     # The household's PDF passwords: an admin replaces them and sees how many.
     ("GET", "/api/household/pdf-passwords"): HA,
     ("PUT", "/api/household/pdf-passwords"): HA,
+    # The household's mail-in address: every member sees it, to forward mail
+    # to it; an admin gives it a new one and sets whose mail it takes.
+    ("GET", "/api/household/email"): V,
+    ("POST", "/api/household/email/rotate"): HA,
+    ("PUT", "/api/household/email/senders"): HA,
     # ---- documents
     ("POST", "/api/documents"): M,
     ("GET", "/api/documents"): V,

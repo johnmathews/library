@@ -43,10 +43,10 @@ from library.auth.deps import (
 )
 from library.config import get_settings
 from library.db import get_session
+from library.households import email_in, pdf_passwords
 from library.households import erase as erase_service
 from library.households import export as export_service
 from library.households import invites as invite_service
-from library.households import pdf_passwords
 from library.households.service import (
     MAX_HOUSEHOLD_NAME,
     AlreadyMemberError,
@@ -926,6 +926,105 @@ async def put_pdf_passwords(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     await db.commit()
     return PdfPasswordsOut(count=count)
+
+
+#: One allowed sender: a plain email address, as RFC 5321 bounds it.
+EmailSender = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, max_length=254, pattern=r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$"
+    ),
+]
+
+
+class EmailSendersIn(BaseModel):
+    """The household's whole list of allowed senders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    senders: list[EmailSender] = Field(max_length=email_in.MAX_SENDERS)
+
+
+class MailInOut(BaseModel):
+    """The household's mail-in address and its allowed senders (contract C6)."""
+
+    enabled: bool
+    address: str | None
+    previous_address_until: datetime | None
+    senders: list[str]
+
+
+def _mail_in_out(mail_in: email_in.MailIn) -> MailInOut:
+    return MailInOut(
+        enabled=mail_in.enabled,
+        address=mail_in.address,
+        previous_address_until=mail_in.previous_address_until,
+        senders=mail_in.senders,
+    )
+
+
+@router.get(
+    "/household/email",
+    response_model=MailInOut,
+    summary="The household's mail-in address and allowed senders",
+)
+async def get_household_email(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> MailInOut:
+    """Where the household's members forward mail to, and whose mail it takes.
+
+    A household with no address yet gets one here, when mail-in is set up on
+    this instance (``enabled``); otherwise ``address`` is null.
+    """
+    settings = get_settings()
+    if email_in.enabled(settings):
+        await email_in.ensure_token(db, access.household_id, settings)
+        await db.commit()
+    return _mail_in_out(await email_in.mail_in(db, access.household_id, settings))
+
+
+@router.post(
+    "/household/email/rotate",
+    response_model=MailInOut,
+    summary="Give the household a new mail-in address",
+    responses={503: {"description": "Mail-in is not set up on this instance"}},
+)
+async def rotate_household_email(
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> MailInOut:
+    """A new address; the old one keeps routing mail for seven more days."""
+    settings = get_settings()
+    if not email_in.enabled(settings):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Mail-in is not set up: LIBRARY_EMAIL_HOST, LIBRARY_EMAIL_ADDRESS and "
+            "LIBRARY_SECRET_KEY must all be set.",
+        )
+    await email_in.rotate_token(db, access.household_id, settings)
+    await db.commit()
+    return _mail_in_out(await email_in.mail_in(db, access.household_id, settings))
+
+
+@router.put(
+    "/household/email/senders",
+    response_model=MailInOut,
+    summary="Replace the household's allowed senders",
+)
+async def put_household_email_senders(
+    payload: EmailSendersIn,
+    access: Annotated[HouseholdAccess, Depends(current_household_access)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> MailInOut:
+    """Make these the whole list; ``[]`` clears it. Case and duplicates are folded.
+
+    Mail from anyone else is held for review in the household as
+    ``sender_unknown``.
+    """
+    await email_in.replace_senders(db, access.household_id, payload.senders)
+    await db.commit()
+    return _mail_in_out(await email_in.mail_in(db, access.household_id, get_settings()))
 
 
 class AiCapIn(BaseModel):

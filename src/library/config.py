@@ -296,17 +296,32 @@ class Settings(BaseSettings):
     email_folder: str = "INBOX"
     email_processed_folder: str = "Library/Processed"
     email_poll_minutes: int = 10
-    # Comma-separated in the env; empty = accept mail from any sender.
+    # Comma-separated in the env. With email_address set, it counts only for
+    # email_household_id, beside that household's own allowed senders:
+    # deprecated, removed in the release after multi-household mail ships
+    # (``library household import-email-senders`` moves it). Unset
+    # email_address: the instance's list, and empty accepts any sender.
     email_allowed_senders: Annotated[list[str], NoDecode] = []
     # Username that owns email-ingested documents whose sender matches no user's
-    # forwarding addresses. Unset = such documents stay unowned (and notify no one).
+    # forwarding addresses, in email_household_id only. Unset = such documents
+    # stay unowned (and notify no one).
     email_default_owner: str | None = None
-    # The household every polled message is filed in, until mail is routed to
-    # a household by its address. A separate setting from the consume folder's:
-    # the two channels may belong to different households, and routing by
-    # address retires this one alone. The poll is skipped, leaving the mailbox
-    # untouched, when no household has this id.
+    # The operator's household. While email_address is unset, every polled
+    # message is filed in it, and the poll is skipped, leaving the mailbox
+    # untouched, when no household has this id or it is being erased. With
+    # email_address set, mail is routed by address, and this names the
+    # household email_allowed_senders and email_default_owner apply to. A
+    # separate setting from the consume folder's: the two channels may belong
+    # to different households.
     email_household_id: int = Field(default=1, ge=1)
+    # The dropbox's plain address, local@domain. Set, each household gets its
+    # own address on it, local+<token>@domain, and a message is filed in the
+    # household whose token it was delivered to, or moved to
+    # email_rejected_folder (library.email_routing). Unset, every message is
+    # filed in email_household_id as before: deprecated, removed in the release
+    # after multi-household mail ships.
+    email_address: str | None = None
+    email_rejected_folder: str = "Library/Rejected"
     # Deterministic noise gate for forwarded-email attachments (see
     # docs/ingestion.md, "Email item selection"). Filters inline signature
     # logos, tracking pixels / icons, and non-document parts (calendar, vCard,
@@ -553,6 +568,19 @@ class Settings(BaseSettings):
                     "base64). Make one with `library secret-key`."
                 ) from None
             return value.strip()
+        return value
+
+    @field_validator("email_address", mode="before")
+    @classmethod
+    def _email_address_is_the_plain_dropbox(cls, value: object) -> object:
+        """Blank is unset; any other value must be ``local@domain`` without a ``+tag``."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, str):
+            from library.email_routing import Dropbox
+
+            dropbox = Dropbox.parse(value)
+            return f"{dropbox.local}@{dropbox.domain}"
         return value
 
     @field_validator("anthropic_api_key", mode="before")

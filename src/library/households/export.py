@@ -65,8 +65,11 @@ EXPORT_TTL: timedelta = timedelta(days=7)
 FORMAT: int = 1
 
 #: Household tables not exported at all: the list of exports itself, and the
-#: PDF passwords, which are secret (and useless without the instance's key).
-NOT_EXPORTED: frozenset[str] = frozenset({"household_exports", "household_pdf_passwords"})
+#: PDF passwords and mail-in tokens, which are secret (and useless without the
+#: instance's key). The allowed senders are exported.
+NOT_EXPORTED: frozenset[str] = frozenset(
+    {"household_exports", "household_pdf_passwords", "household_email_tokens"}
+)
 
 #: Columns left out, by table: secrets.
 SECRET_COLUMNS: dict[str, frozenset[str]] = {"household_invites": frozenset({"token_hash"})}

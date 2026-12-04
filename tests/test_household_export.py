@@ -78,6 +78,12 @@ async def test_an_export_holds_only_the_household_and_the_exporters_own_rows(
     # The twins hold a PDF password: neither its row nor its ciphertext leaves.
     assert "data/household_pdf_passwords.jsonl" not in names
     assert b"fixture-ciphertext" not in everything
+    # Nor its mail-in token; its allowed senders are its own, and go.
+    assert "data/household_email_tokens.jsonl" not in names
+    assert b"fixture-token-ciphertext" not in everything
+    assert [row["address"] for row in _jsonl(archive, "household_email_senders")] == [
+        f"sender-a-{twins.a.marker}@example.com"
+    ]
     assert all("token_hash" not in row for row in _jsonl(archive, "household_invites"))
     assert all("embedding" not in row for row in _jsonl(archive, "document_chunks"))
     assert all("search_vector_nl" not in row for row in _jsonl(archive, "documents"))

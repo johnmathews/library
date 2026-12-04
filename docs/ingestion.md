@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 ("Email-in": each household has its own address on the mailbox, a header naming only the bare dropbox passes to the next, the poll waits for the operator's household's address, rotated-out tokens are kept, the routing log names the token's row, a member's verified account email (not a viewer's) passes its allowlist, and a message is filed in the household whose token it was delivered to, or moved to the Rejected folder; each household's allowlist denies by default; `LIBRARY_EMAIL_DEFAULT_OWNER` and the env allowlist count for the operator's household alone; logs name a message by its uid; ingest anyway takes the copy delivered to its household; the unrouted fallback is deprecated). Earlier, 2026-12-03 ("PDF unlock" and "Unlocking encrypted PDFs that failed before": each household's own PDF passwords, encrypted with `LIBRARY_SECRET_KEY`; the env list counts for household 1 alone, for one release; the settings table. Earlier the same day: "Failure, skip, and cost handling" and the event catalog: the daily budgets read the AI spend ledger, a household over its monthly AI cap skips with `reason: "household_budget"`, and an escalation the cap refuses keeps the first result for review (`extraction_escalation_skipped`). Earlier the same day: "Applying results": every recipient tier looks only in the document's household, a user matches a name or an address only as a member of it, the lower user id wins a tie, a member's recipient is per household and a non-member gets none; "Email-in": sender ownership and the default owner look only at the members of the message's household, and the recipient auto-fill from `To:` too). Earlier the same day (upload steps 5 to 7, "Content-addressed storage" and the ingestion service: files are stored under the household's root, the API takes `household_id`, dedup and the race fallback look only in the household, the legacy layout; "Email-in": the open-hold check is per household). Earlier the same day, the consume folder and the email poll each file into a configured household. Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, the "Email-in" flow, the household, owner, allowlist and held-mail bullets and the provider example read against `email_ingest.py` (`_route_message`, `poll_mailbox`, `ingest_held_email_async`), `email_routing.py`, `households/email_in.py` (`member_addresses` included) and `config.py`, with `tests/test_email_plus_address.py`, `tests/test_email_routing.py`, `tests/test_email_ingest.py` and the held-mail tests run, each rule seen red first or by mutation. Earlier, 2026-12-03: partial, scoped to "PDF unlock", the sweep-encrypted section and the two settings rows, read against `ingest.py`, `households/pdf_passwords.py`, `secret_box.py`, `cli.py` and `config.py`, with `tests/test_pdf_passwords.py`, `tests/test_secret_box.py`, `tests/test_ingest_api.py` and `tests/test_cli.py` passing. Earlier the same day: partial, scoped to "Failure, skip, and cost handling" and the event catalog's extraction and markdown rows, read against `extraction/extractor.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py`, `budget_backfill.py` and `llm/metering.py`, with `tests/test_extraction_apply.py`, `tests/test_budget_backfill.py` and `tests/test_llm_metering.py` passing. Earlier the same day: partial, scoped to "Applying results" (the recipient ladder and its "Within the household" paragraph) and the "Sender → owner attribution" and "Recipient auto-fill from `To:`" items of "Email-in". Read `extraction/apply.py` (`_match_user`, `match_user_by_email`, `get_or_create_user_recipient`, the three rungs of `_apply_outcome`), `resolve_sender_owner` and its three callers in `email_ingest.py`, `households/seed.py` and migration 0053; ran `tests/test_identity_matching.py` (red before the change: twins and B's users matched in A, and M's recipient in B was assigned to A's document), `tests/test_extraction_apply.py`, `tests/test_email_ingest.py`, `tests/test_household_seed.py`, both isolation passes and the full backend suite. The rest carries its earlier verifications forward.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -1661,7 +1661,15 @@ poll_email_inbox fires (every LIBRARY_EMAIL_POLL_MINUTES minutes;
   │   LIBRARY_EMAIL_IMAP_TIMEOUT_SECONDS) and select LIBRARY_EMAIL_FOLDER;
   │   create LIBRARY_EMAIL_PROCESSED_FOLDER if missing
   └─ for every message in the folder (ALL, seen flags untouched):
-       ├─ sender not in LIBRARY_EMAIL_ALLOWED_SENDERS (when non-empty)
+       ├─ LIBRARY_EMAIL_ADDRESS set: route it by the token in the address it
+       │   was delivered to (Delivered-To, then X-Original-To, then To/Cc;
+       │   never From). An unknown, expired or ambiguous token, the bare
+       │   dropbox, or a household being erased ─► moved to
+       │   LIBRARY_EMAIL_REJECTED_FOLDER, before any model call. Unset
+       │   (deprecated): every message goes to LIBRARY_EMAIL_HOUSEHOLD_ID
+       ├─ sender not on the household's allowlist (routed: its own list,
+       │   empty lets no one in; unrouted: LIBRARY_EMAIL_ALLOWED_SENDERS,
+       │   empty lets anyone in)
        │   ─► HELD for review (verdict sender_unknown) when
        │   LIBRARY_EMAIL_HOLD_ENABLED + LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS
        │   (both default true); with either off ─► skipped, left in place
@@ -1740,27 +1748,70 @@ Details and decisions:
   `received`/`duplicate_upload` event carries `email_from`,
   `email_subject`, and `email_message_id` alongside the standard keys
   (via `ingest_file`'s `extra_event_detail` parameter).
-- **Household.** Every message is filed in the household
-  `LIBRARY_EMAIL_HOUSEHOLD_ID` names (default 1): its documents, events,
-  held row and skip trace belong to that household, and so do the jobs it
-  queues. The poll itself runs on system sessions, like the other periodic
-  tasks; each message's writes run inside that household. One mailbox files
-  into one household. Before it connects, the poll checks that the household
-  exists. When it does not, it logs `email poll skipped:
-  LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N. Set it to the
-  id of an existing household.` at error level and leaves the mailbox
-  untouched, so nothing is moved until the setting is fixed.
+- **Household: each has its own address** (`library.email_routing`,
+  `library.households.email_in`, migration 0061). One mailbox serves every
+  household. `LIBRARY_EMAIL_ADDRESS` is its plain address, `local@domain`;
+  a household's own address is `local+<token>@domain`, where the token is 128
+  random bits written as 26 lowercase base32 characters. Every member can
+  read it, and an admin replaces it (`GET /api/household/email` and
+  `POST /api/household/email/rotate`, [api.md](api.md) §1.26.8). The token
+  is the only thing that picks a household:
+  - The recipients are read from the headers the receiving server wrote
+    first, `Delivered-To`, then `X-Original-To`, and only then from `To:` and
+    `Cc:`, which the sender wrote. The first of those that names a
+    household's address on the dropbox decides. A header that names only the
+    bare dropbox does not: some servers write the delivered address there
+    with its `+tag` stripped, so the next header is read. `From:` is never
+    read for routing: anyone can write any `From:`.
+  - Two different tokens in the deciding header, or the bare dropbox beside a
+    token there, make the message ambiguous. Ambiguous mail, mail with only
+    the bare dropbox in every header, an unknown token, a token past
+    its grace period, and mail for a household being erased or gone are all
+    moved to `LIBRARY_EMAIL_REJECTED_FOLDER` (default `Library/Rejected`;
+    create it in the mailbox). That happens before the allowlist and before any
+    model call. Nothing is filed in another household, and nothing is dropped:
+    the message stays in that folder.
+  - A token is stored twice: as its sha256, which incoming mail is looked up
+    by, and encrypted with `LIBRARY_SECRET_KEY`, so the address can be shown
+    again. A household gets its address the first time a member reads that
+    route. Rotating makes a new one, and the old one keeps routing for 7 days.
+    The operator gives the operator's household the address it used before
+    households with `library household email-token --household N --adopt
+    <tag>` ([admin.md](admin.md)). Until the operator's household
+    (`LIBRARY_EMAIL_HOUSEHOLD_ID`) has its address, the poll does not run:
+    the mailbox is left untouched, so mail to an address about to be adopted
+    waits rather than being rejected ([deployment.md](deployment.md) §1.7.7).
+    A token rotated out stays stored after its grace ends, routing nothing,
+    so held mail it routed can still be ingested.
+  - The same message delivered to two households' addresses arrives twice,
+    once per address, and each copy is handled in its own household.
+  - Logs name a message by its IMAP uid, with the reason it was rejected, the
+    header that decided, the household id and the id of the token's row. They
+    never contain the subject, the sender, the token or any hash of it: an
+    adopted tag is chosen by a person, so a hash of it could be guessed back.
+  - Every message's documents, events, held row, skip trace, notifications
+    and label pass belong to its household, and so do the jobs it queues. The
+    poll itself runs on system sessions, like the other periodic tasks; each
+    message's writes run inside its household.
+  - **Without `LIBRARY_EMAIL_ADDRESS` (deprecated).** This fallback is removed
+    in the release after multi-household mail ships. Every message is filed in
+    the household `LIBRARY_EMAIL_HOUSEHOLD_ID` names (default 1), as before
+    households, and the worker warns at each poll. Before it connects, the
+    poll checks that the household exists and is not being erased. When it is
+    not, it logs `email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is N, and
+    there is no household N. Set it to the id of an existing household.` (or
+    that it is being erased) at error level and leaves the mailbox untouched.
 - **Sender → owner attribution.** Before ingesting, the poller resolves
   the sender address to a user (`resolve_sender_owner`): the document is
   owned by (`uploader_id`) the member of the message's household whose
   `preferences.notifications.email_forward_addresses` contains the
   lowercased sender, the lowest user id when several do. On no match it
-  falls back to the user named by `LIBRARY_EMAIL_DEFAULT_OWNER`, if that
-  user is a member of the household, and otherwise the document stays
-  unowned (the pre-feature behaviour). A sender only another household's
-  member forwards from owns nothing here. The message's household is
-  settled before this, and passed in: today it is the one
-  `LIBRARY_EMAIL_HOUSEHOLD_ID` names. Ownership is what routes the
+  falls back to the user named by `LIBRARY_EMAIL_DEFAULT_OWNER`, only in the
+  operator's household (`LIBRARY_EMAIL_HOUSEHOLD_ID`) and only if that user
+  is a member of it; otherwise the document stays unowned (the pre-feature
+  behaviour). A sender only another household's member forwards from owns
+  nothing here. The message's household is settled before this, by its
+  address, and passed in. Ownership is what routes the
   success/error **Pushover notification** to the right person — see
   [jobs-and-notifications.md](jobs-and-notifications.md) §1.5. Note: if
   you forward from your own mail client the `From:` header becomes *your*
@@ -1782,9 +1833,21 @@ Details and decisions:
   else the earliest known email `To:` user, else the forwarding owner. It is
   **fill-only** (a document-stated recipient or a user's manual edit always wins)
   and reuses the same `email_forward_addresses` as sender→owner attribution.
-- **Allowlist.** `LIBRARY_EMAIL_ALLOWED_SENDERS` is comma-separated and
-  case-insensitive; empty (default) accepts mail from anyone, so set it
-  whenever the address is guessable. Rejected mail is **held for review**
+- **Allowlist: each household's own, and it denies by default.** With
+  `LIBRARY_EMAIL_ADDRESS` set, a message passes when its `From:` is on the
+  household's list of allowed senders (an admin sets it with
+  `PUT /api/household/email/senders`, at most 100), or is the account email of
+  one of the household's members who may file documents (not a viewer), once
+  that member has verified it ([accounts.md](accounts.md)) and while the
+  account is active. The forwarding addresses a member types into their
+  notification settings do not pass: anyone can type any address there. With
+  no senders on the list and no such member, no one gets in. `LIBRARY_EMAIL_ALLOWED_SENDERS`, the
+  instance-wide list from before, still passes for the operator's household
+  (`LIBRARY_EMAIL_HOUSEHOLD_ID`) alone, until the release after
+  multi-household mail ships; `library household import-email-senders
+  --household N` moves it into that household's list. Without
+  `LIBRARY_EMAIL_ADDRESS` the old rule holds: the env list is comma-separated
+  and case-insensitive, and empty accepts mail from anyone. Rejected mail is **held for review**
   (verdict `sender_unknown` — see "Held for review" below) when
   `LIBRARY_EMAIL_HOLD_ENABLED` and `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` are on
   (both default); with either off it reverts to the old behaviour — left in
@@ -1947,7 +2010,7 @@ by the row's `verdict`:
 | `llm_hold` | The label pass returned `email_verdict="hold"` — the whole email is judged not library material (newsletter, marketing, automated notification) | `LIBRARY_EMAIL_LABEL_ENABLED` (the pass itself must be on) |
 | `below_substance` | A body-only email (no ingestable attachment) fell below the body-substance gate | `LIBRARY_EMAIL_HOLD_BELOW_SUBSTANCE` |
 | `nothing_ingested` | The email had user-facing drops and produced nothing at all — no new document *and* no duplicate (all-duplicate mail still files to Processed) | — (master switch only) |
-| `sender_unknown` | The sender is not in the configured `LIBRARY_EMAIL_ALLOWED_SENDERS` | `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` |
+| `sender_unknown` | The sender is not on the household's allowlist (see "Allowlist" above) | `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` |
 
 All four also require the master switch `LIBRARY_EMAIL_HOLD_ENABLED` (default
 `true` — holding is strictly safer than a silent drop); setting it `false` is
@@ -1962,7 +2025,10 @@ the rollback lever and restores the pre-hold behaviour exactly.
   into: the same message held by another household is not a reason to skip
   it. IMAP UIDs are
   folder-scoped and change on move, so the stored `imap_uid` is only a hint —
-  resolution re-fetches by `Message-ID` header search.
+  resolution re-fetches by `Message-ID` header search. With routing on, the
+  Held folder can hold one copy of a message per household it was delivered
+  to, so *ingest anyway* takes only the copy delivered to one of the row's
+  household's addresses, never another household's copy.
 - ***Held* is not `needs_review`.** They answer different doubts:
   `needs_review` marks a **filed document** whose *metadata* is in doubt; a
   held email has **no document at all** — its *library-worthiness* is in
@@ -2090,9 +2156,14 @@ from personal mail. Example:
 LIBRARY_EMAIL_HOST=imap.gmail.com
 LIBRARY_EMAIL_USERNAME=library-intake@example.com
 LIBRARY_EMAIL_PASSWORD=abcd efgh ijkl mnop   # Gmail app password
-LIBRARY_EMAIL_ALLOWED_SENDERS=you@example.com,partner@example.com
+LIBRARY_EMAIL_ADDRESS=library-intake@example.com   # households get library-intake+<token>@…
 LIBRARY_EMAIL_POLL_MINUTES=10
 ```
+
+The provider must deliver plus-addressed mail (`local+tag@domain`) to the
+mailbox, and should record the address it delivered to in `Delivered-To`
+or `X-Original-To`. Without those headers the poll falls back to `To:` and
+`Cc:`, which the sender wrote.
 
 ## Notes (in-app authoring, `library.notes_service`)
 

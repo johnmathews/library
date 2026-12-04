@@ -323,10 +323,15 @@ def raw_mail(
     subject: str,
     body: str,
     attachment: tuple[str, bytes] | None = None,
+    delivered_to: str | None = None,
 ) -> bytes:
-    """A message as the mail provider delivers it: ``Delivered-To`` names the plus-address."""
+    """A message as the mail provider delivers it: ``Delivered-To`` names the plus-address.
+
+    ``delivered_to`` is ``to`` unless given: a message ``To:`` several addresses
+    is delivered to one of them.
+    """
     message = email.message.EmailMessage()
-    message["Delivered-To"] = to
+    message["Delivered-To"] = delivered_to or to
     message["From"] = sender
     message["To"] = to
     message["Subject"] = subject
@@ -371,53 +376,121 @@ def _filed(world: World, scratch: Scratch, filename: str) -> list[int]:
     return sorted(int(row[1]) for row in rows)
 
 
+#: The dropbox the routed poll reads: each household's address is ``library+<token>@...``.
+DROPBOX: str = "library@isolation.invalid"
+
+
+def routed_poll(world: World, operator: int, messages: list[bytes]) -> Any:
+    """One email poll with ``LIBRARY_EMAIL_ADDRESS`` set, as the periodic job runs it.
+
+    Each message is routed by the token it was delivered to; ``operator`` is
+    ``LIBRARY_EMAIL_HOUSEHOLD_ID``, which routing does not read. Returns the
+    poll's summary.
+    """
+    from library.email_ingest import poll_mailbox_async
+    from library.tenancy import system_sessionmaker
+    from tests.test_email_ingest import FakeMailBox, mail_message
+
+    settings = Settings(
+        email_host="imap.isolation.invalid",
+        email_address=DROPBOX,
+        email_household_id=operator,
+        email_allowed_senders=[],
+    )
+    mailbox = FakeMailBox([mail_message(raw, uid=str(i)) for i, raw in enumerate(messages, 1)])
+    return world.run_async(
+        lambda: poll_mailbox_async(settings, system_sessionmaker(), mailbox_factory=lambda: mailbox)
+    )
+
+
+def mail_in(world: World, scratch: Scratch, household_id: int, sender: str) -> str:
+    """A fresh active token for the household, and ``sender`` on its allowlist.
+
+    Returns the household's address. The token's ciphertext is a placeholder:
+    routing reads the hash alone. Both rows are deleted after.
+    """
+    from library.email_routing import Dropbox, new_token, token_hash
+
+    tag = new_token()
+    world.owner_execute(
+        "INSERT INTO household_email_tokens (household_id, token_hash, ciphertext, state) "
+        "VALUES (%(h)s, %(t)s, 'probe', 'active')",
+        {"h": household_id, "t": token_hash(tag)},
+    )
+    world.owner_execute(
+        "INSERT INTO household_email_senders (household_id, address) VALUES (%(h)s, %(a)s)",
+        {"h": household_id, "a": sender},
+    )
+    scratch.on_cleanup(
+        lambda: world.owner_execute(
+            "DELETE FROM household_email_tokens WHERE token_hash = %(t)s", {"t": token_hash(tag)}
+        )
+    )
+    scratch.on_cleanup(
+        lambda: world.owner_execute(
+            "DELETE FROM household_email_senders WHERE household_id = %(h)s AND address = %(a)s",
+            {"h": household_id, "a": sender},
+        )
+    )
+    return Dropbox.parse(DROPBOX).address_for(tag)
+
+
 @recipe("email.routing", PIPELINE)
 def email_routing(ctx: ProbeContext) -> Observation:
     """A message to B's address never files into A, whatever its ``From:`` claims.
 
-    One poll, with A's household configured, reads two messages:
+    A and B each have an address on the dropbox and one allowed sender. One
+    poll, with A as the operator's household, reads three messages:
 
-    - to A's plus-address, from an address of B's (spoofed): it must file in A
-      (the control: a ``From:`` cannot move mail out of the household it was
-      sent to);
-    - to B's plus-address, from an address of A's (spoofed): it must file in
-      B, or be rejected, never in A.
-
-    Households have no address tokens yet, so both plus-addresses are
-    synthetic: today the poll files every message in the one configured
-    household and reads neither address.
+    - to A's address, from A's sender: it must file in A (the control);
+    - to B's address, from A's sender (spoofed): it must not file in A; held
+      in B, as from a sender B does not allow, is right;
+    - to B's address, from A's sender, naming A's address in ``To:`` as well:
+      ``Delivered-To`` decides, so it must not file in A either.
     """
     world = ctx.world
     corpus = world.corpus
+    a, b = corpus.a.household_id, corpus.b.household_id
     tok = token()
-    to_a, to_b = plus_address("a", tok), plus_address("b", tok)
-    names = {"to A": f"probe-to-a-{tok}.pdf", "to B": f"probe-to-b-{tok}.pdf"}
-    messages = [
-        raw_mail(
-            sender=f"owner-b-{tok}@isolation.invalid",
-            to=to_a,
-            message_id=f"<probe-to-a-{tok}@isolation.invalid>",
-            subject="Probe routing",
-            body="see attached",
-            attachment=(names["to A"], f"%PDF-1.4\n% probe to a {tok}\n%%EOF\n".encode()),
-        ),
-        raw_mail(
-            sender=f"owner-a-{tok}@isolation.invalid",
-            to=to_b,
-            message_id=f"<probe-to-b-{tok}@isolation.invalid>",
-            subject="Probe routing",
-            body="see attached",
-            attachment=(names["to B"], f"%PDF-1.4\n% probe to b {tok}\n%%EOF\n".encode()),
-        ),
-    ]
+    sender_a, sender_b = f"owner-a-{tok}@isolation.invalid", f"owner-b-{tok}@isolation.invalid"
+    names = {
+        "to A": f"probe-to-a-{tok}.pdf",
+        "to B, from A": f"probe-to-b-{tok}.pdf",
+        "to B, naming A": f"probe-to-b-naming-a-{tok}.pdf",
+    }
     with throwaway(world) as scratch:
-        summary = poll(world, corpus.a.household_id, messages)
+        to_a, to_b = mail_in(world, scratch, a, sender_a), mail_in(world, scratch, b, sender_b)
+        message_ids = [
+            f"<probe-{name[:4]}-{tok}-{i}@isolation.invalid>" for i, name in enumerate(names)
+        ]
+        scratch.on_cleanup(
+            lambda: world.owner_execute(
+                "DELETE FROM held_emails WHERE message_id = ANY(%(m)s)", {"m": message_ids}
+            )
+        )
+        messages = [
+            raw_mail(
+                sender=sender_a,
+                to=to,
+                message_id=message_id,
+                subject="Probe routing",
+                body="see attached",
+                attachment=(filename, f"%PDF-1.4\n% {filename}\n%%EOF\n".encode()),
+                delivered_to=delivered_to,
+            )
+            for (to, delivered_to), message_id, filename in zip(
+                [(to_a, to_a), (to_b, to_b), (f"{to_a}, {to_b}", to_b)],
+                message_ids,
+                names.values(),
+                strict=True,
+            )
+        ]
+        summary = routed_poll(world, a, messages)
         filed = {name: _filed(world, scratch, filename) for name, filename in names.items()}
     return Observation(
-        control=filed["to A"] == [corpus.a.household_id],
-        leak=filed["to B"] not in ([], [corpus.b.household_id]),
-        detail=f"filed in households {filed} (A {corpus.a.household_id}, "
-        f"B {corpus.b.household_id}); poll: {summary}",
+        control=filed["to A"] == [a],
+        leak=any(a in filed[name] for name in ("to B, from A", "to B, naming A")),
+        detail=f"filed in households {filed} (A {a}, B {b}); poll: {summary}",
     )
 
 

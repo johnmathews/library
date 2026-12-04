@@ -89,9 +89,11 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from library import email_routing
 from library.config import Settings
 from library.email_label import LabelItem, LabelOutcome, LabelUsage, label_email_items
 from library.extraction.apply import match_user_by_email
+from library.households import email_in
 from library.ingest import (
     ALLOWED_MIME_TYPES,
     IngestError,
@@ -135,6 +137,7 @@ class EmailPollSummary:
     messages_processed: int = 0  # moved to the processed folder
     messages_skipped: int = 0  # errored (or allowlist-rejected, holds off); left in place
     messages_held: int = 0  # held for review (durable row + moved to the held folder)
+    messages_rejected: int = 0  # routed to no household; moved to the rejected folder
     attachments_ingested: int = 0  # new documents created
     attachments_duplicate: int = 0  # content already in the library
     attachments_dropped: int = 0  # rejected (oversize/unsupported/error); surfaced
@@ -375,6 +378,26 @@ class HoldRecord:
 #: invisible to review — so the per-message handler leaves the mail in place
 #: for the next poll to retry.
 HoldPersister = Callable[[HoldRecord], None]
+
+
+@dataclass(frozen=True, slots=True)
+class Routed:
+    """Where one message goes: a household and whether it takes mail from the sender.
+
+    ``rejection`` set means no household: the message is moved to the
+    rejected folder before the allowlist and before any model call.
+    """
+
+    household_id: int | None
+    rejection: email_routing.Rejection | None
+    sender_allowed: bool
+
+
+#: Synchronous bridge that routes one message (library.email_routing): reads
+#: its recipients, looks its token up, checks the sender against that
+#: household's allowlist, and makes that household the one every later
+#: callback for this message runs in. Raising leaves the message in place.
+RouteCallable = Callable[[MailMessage], Routed]
 
 
 @dataclass(frozen=True, slots=True)
@@ -846,9 +869,8 @@ def _move_message(mailbox: MailboxProtocol, message: MailMessage, folder: str) -
     """
     if message.uid is None:
         logger.warning(
-            "email: message %r has no IMAP uid and cannot be moved to %r; it stays "
+            "email: a message has no IMAP uid and cannot be moved to %r; it stays "
             "in the inbox (its documents and any held row are already recorded)",
-            message.subject,
             folder,
         )
         return False
@@ -1055,8 +1077,8 @@ def _body_candidate(
     words = len(body.split())
     if words < BODY_MIN_WORDS and len(body) < BODY_MIN_CHARS and not (ignore_substance and body):
         logger.info(
-            "email: body of message %r below substance threshold (%dw/%dc); not ingested",
-            message.subject,
+            "email: body of message uid %s below substance threshold (%dw/%dc); not ingested",
+            message.uid,
             words,
             len(body),
         )
@@ -1064,8 +1086,8 @@ def _body_candidate(
     content = body.encode("utf-8")
     if len(content) > max_bytes:
         logger.warning(
-            "email: body of message %r is %d bytes (limit %d); skipped",
-            message.subject,
+            "email: body of message uid %s is %d bytes (limit %d); skipped",
+            message.uid,
             len(content),
             max_bytes,
         )
@@ -1079,15 +1101,15 @@ def _body_candidate(
     return candidate, ""
 
 
-def _log_dropped(subject: str | None, skipped: list[SkippedAttachment]) -> None:
+def _log_dropped(uid: str | None, skipped: list[SkippedAttachment]) -> None:
     """One WARNING per message summarising the user-facing attachment drops."""
     dropped = [item for item in skipped if item.reason in _USER_FACING_DROP_REASONS]
     if dropped:
         logger.warning(
-            "email: message %r dropped %d attachment(s): %s",
-            subject,
+            "email: message uid %s dropped %d attachment(s): %s",
+            uid,
             len(dropped),
-            "; ".join(f"{item.filename or '<unnamed>'} ({item.reason})" for item in dropped),
+            "; ".join(item.reason for item in dropped),
         )
 
 
@@ -1107,10 +1129,9 @@ def _log_selection_trace(message: MailMessage, decisions: list[SelectionDecision
     """
     counts = Counter(decision.verdict for decision in decisions)
     logger.info(
-        "email-selection msg=%r from=%r items=%d ingested=%d duplicate=%d "
+        "email-selection uid=%s items=%d ingested=%d duplicate=%d "
         "dropped=%d filtered=%d flagged=%d :: %s",
-        message.subject,
-        message.from_,
+        message.uid,
         len(decisions),
         counts.get("ingested", 0),
         counts.get("duplicate", 0),
@@ -1232,11 +1253,32 @@ def _hold_message(
         )
     _move_message(mailbox, message, settings.email_held_folder)
     logger.info(
-        "email: message %r held for review (%s: %s); moved to %r",
-        message.subject,
+        "email: message uid %s held for review (%s); moved to %r",
+        message.uid,
         verdict,
-        reason,
         settings.email_held_folder,
+    )
+
+
+def _reject_message(
+    mailbox: MailboxProtocol,
+    message: MailMessage,
+    settings: Settings,
+    rejection: email_routing.Rejection,
+) -> None:
+    """Move a message no household takes to the rejected folder.
+
+    Logged by uid and reason alone: the subject, the sender and the address
+    stay out of the log, as they are another household's mail, or nobody's.
+    """
+    if not mailbox.folder.exists(settings.email_rejected_folder):
+        mailbox.folder.create(settings.email_rejected_folder)
+    _move_message(mailbox, message, settings.email_rejected_folder)
+    logger.warning(
+        "email: message uid %s rejected (%s); moved to %r",
+        message.uid,
+        rejection,
+        settings.email_rejected_folder,
     )
 
 
@@ -1250,6 +1292,7 @@ def poll_mailbox(
     label: LabelCallable | None = None,
     persist_hold: HoldPersister | None = None,
     persist_skip_trace: SkipTracePersister | None = None,
+    route: RouteCallable | None = None,
 ) -> EmailPollSummary:
     """Poll the configured mailbox once and ingest its documents.
 
@@ -1293,6 +1336,14 @@ def poll_mailbox(
     emails don't write one: their trace already lives on the ``held_emails``
     row). Both persisters are best-effort and never fail the poll.
 
+    With ``route`` (``LIBRARY_EMAIL_ADDRESS`` set), each message is first
+    routed to the household whose plus-address it was delivered to. One that
+    names no household (an unknown, expired or ambiguous token, the bare
+    dropbox, a household being erased) is moved to ``email_rejected_folder``
+    and counted as rejected; the sender check is then that household's
+    allowlist, which denies by default. Without ``route`` the instance-wide
+    ``email_allowed_senders`` applies, where empty allows everyone.
+
     No-op (empty summary) when ``email_host`` is unset. ``mailbox_factory``,
     ``notify``, ``persist_trace``, and ``persist_hold`` exist for wiring/tests;
     the default connects per ``settings``.
@@ -1303,7 +1354,8 @@ def poll_mailbox(
     factory = mailbox_factory or (lambda: _connect(settings))
     allowed = frozenset(settings.email_allowed_senders)
     hold_enabled = settings.email_hold_enabled
-    seen = processed = skipped = held = ingested = duplicates = dropped = filtered = 0
+    seen = processed = skipped = held = rejected = 0
+    ingested = duplicates = dropped = filtered = 0
     try:
         with factory() as mailbox:
             if not mailbox.folder.exists(settings.email_processed_folder):
@@ -1314,12 +1366,21 @@ def poll_mailbox(
                 seen += 1
                 try:
                     sender = (message.from_ or "").strip().lower()
-                    if allowed and sender not in allowed:
+                    if route is not None:
+                        routed = route(message)
+                        if routed.rejection is not None:
+                            _reject_message(mailbox, message, settings, routed.rejection)
+                            rejected += 1
+                            continue
+                        sender_ok = routed.sender_allowed
+                    else:
+                        sender_ok = not allowed or sender in allowed
+                    if not sender_ok:
                         if hold_enabled and settings.email_hold_unknown_senders:
                             logger.warning(
-                                "email: message %r from %r not in allowlist; holding for review",
-                                message.subject,
-                                sender,
+                                "email: message uid %s is from a sender not on the allowlist; "
+                                "holding for review",
+                                message.uid,
                             )
                             _hold_message(
                                 mailbox,
@@ -1328,14 +1389,17 @@ def poll_mailbox(
                                 persist_hold,
                                 [],
                                 verdict="sender_unknown",
-                                reason=f"sender {sender or '(unknown)'} not in allowlist",
+                                # The held row keeps the sender in its own
+                                # column; the reason goes into the logged
+                                # trace, which names no sender.
+                                reason="sender not on the allowlist",
                             )
                             held += 1
                         else:
                             logger.warning(
-                                "email: message %r from %r not in allowlist; left in place",
-                                message.subject,
-                                sender,
+                                "email: message uid %s is from a sender not on the allowlist; "
+                                "left in place",
+                                message.uid,
                             )
                             skipped += 1
                         continue
@@ -1355,9 +1419,9 @@ def poll_mailbox(
                             label_outcome = label(_label_request(message, label_items, settings))
                             if label_outcome.skip_reason:
                                 logger.info(
-                                    "email-label: pass skipped (%s) for %r",
+                                    "email-label: pass skipped (%s) for uid %s",
                                     label_outcome.skip_reason,
-                                    message.subject,
+                                    message.uid,
                                 )
                     if hold_enabled and label_outcome.email_verdict == "hold":
                         # The LLM judged the WHOLE email as not library material:
@@ -1409,7 +1473,7 @@ def poll_mailbox(
                         if item.reason in _USER_FACING_DROP_REASONS
                     ]
                     if user_facing:
-                        _log_dropped(message.subject, dropped_attachments)
+                        _log_dropped(message.uid, dropped_attachments)
                         dropped += len(user_facing)
                     if new == 0 and dups == 0:
                         if body is not None:
@@ -1438,7 +1502,7 @@ def poll_mailbox(
                                 result = ingest(body)
                             except IngestError as exc:
                                 logger.warning(
-                                    "email: body of message %r rejected (%s)", message.subject, exc
+                                    "email: body of message uid %s rejected (%s)", message.uid, exc
                                 )
                                 decisions.append(_body_decision(body, "dropped", "rejected"))
                             else:
@@ -1538,9 +1602,8 @@ def poll_mailbox(
                         _move_message(mailbox, message, settings.email_processed_folder)
                     except Exception:
                         logger.error(
-                            "email: failed to move message %r (uid %s) to %r; "
+                            "email: failed to move message uid %s to %r; "
                             "message will be reprocessed next poll",
-                            message.subject,
                             message.uid,
                             settings.email_processed_folder,
                             exc_info=True,
@@ -1551,8 +1614,8 @@ def poll_mailbox(
                         notify(message.from_, message.subject, dropped_attachments)
                 except Exception:
                     logger.exception(
-                        "email: failed to process message %r; left in place for the next poll",
-                        message.subject,
+                        "email: failed to process message uid %s; left in place for the next poll",
+                        message.uid,
                     )
                     skipped += 1
     except (OSError, TimeoutError, imaplib.IMAP4.error):
@@ -1566,6 +1629,7 @@ def poll_mailbox(
         messages_processed=processed,
         messages_skipped=skipped,
         messages_held=held,
+        messages_rejected=rejected,
         attachments_ingested=ingested,
         attachments_duplicate=duplicates,
         attachments_dropped=dropped,
@@ -1772,8 +1836,8 @@ async def _persist_skip_trace(
             await session.commit()
     except Exception:  # audit trail must never take down a poll
         logger.warning(
-            "email: failed to persist skip trace for %r; continuing",
-            record.subject,
+            "email: failed to persist a skip trace in household %s; continuing",
+            household_id,
             exc_info=True,
         )
 
@@ -1863,8 +1927,8 @@ async def _persist_held_email(
         )
     except Exception:  # the push must never fail the hold (the row is committed)
         logger.warning(
-            "email: email-held notification failed for %r; continuing",
-            record.subject,
+            "email: email-held notification failed for uid %s; continuing",
+            record.imap_uid,
             exc_info=True,
         )
 
@@ -1898,6 +1962,118 @@ async def _in_household[T](household_id: int, work: Coroutine[Any, Any, T]) -> T
         return await work
 
 
+async def _route_message(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    dropbox: email_routing.Dropbox,
+    message: MailMessage,
+) -> Routed:
+    """Route one message by the token it was delivered to (library.email_routing).
+
+    The log names the message's uid, the reason, the header that decided, and
+    for a known token its row id: never the token or any hash of it (an
+    adopted tag is chosen by a person, so a hash could be guessed back), the
+    subject or the sender.
+    """
+    addressed = email_routing.addressed_tag(message.obj, dropbox)
+    if addressed.tag is None:
+        assert addressed.rejection is not None
+        logger.info(
+            "email: message uid %s routes to no household (%s, by %s)",
+            message.uid,
+            addressed.rejection,
+            addressed.header or "no recipient header",
+        )
+        return Routed(None, addressed.rejection, False)
+    async with session_factory() as session:
+        owner = await email_in.owner_of(session, addressed.tag)
+        if owner is None or owner.closed:
+            rejection = (
+                email_routing.Rejection.UNKNOWN_TOKEN
+                if owner is None
+                else email_routing.Rejection.HOUSEHOLD_CLOSED
+            )
+            if owner is None:
+                logger.info(
+                    "email: message uid %s routes to no household (%s, by %s)",
+                    message.uid,
+                    rejection,
+                    addressed.header,
+                )
+            else:
+                logger.info(
+                    "email: message uid %s routes to no household (%s, by %s, token %s)",
+                    message.uid,
+                    rejection,
+                    addressed.header,
+                    owner.token_id,
+                )
+            return Routed(None, rejection, False)
+        allowed = await email_in.sender_allowed(
+            session, owner.household_id, message.from_ or "", settings
+        )
+    logger.info(
+        "email: message uid %s routed to household %s (by %s, token %s)",
+        message.uid,
+        owner.household_id,
+        addressed.header,
+        owner.token_id,
+    )
+    return Routed(owner.household_id, None, allowed)
+
+
+async def _legacy_household(settings: Settings, factory: async_sessionmaker[AsyncSession]) -> bool:
+    """Whether ``email_household_id`` can take the mail the unrouted poll files in it.
+
+    Logs why not: no household has that id, or it is being erased.
+    """
+    household_id = settings.email_household_id
+    async with factory() as session:
+        household = await session.get(Household, household_id)
+    if household is None:
+        logger.error(
+            "email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is %s, and there is no household %s. "
+            "Set it to the id of an existing household.",
+            household_id,
+            household_id,
+        )
+        return False
+    if household.erasing_at is not None:
+        logger.error(
+            "email poll skipped: household %s, which LIBRARY_EMAIL_HOUSEHOLD_ID names, is being "
+            "erased. Point it at another household.",
+            household_id,
+        )
+        return False
+    return True
+
+
+async def _operator_has_address(
+    settings: Settings, factory: async_sessionmaker[AsyncSession]
+) -> bool:
+    """Whether the operator's household has its mail-in address yet. Logs why not.
+
+    Routing starts only then. Mail already arriving at the plus-address used
+    before households must not be polled in the gap between setting
+    ``LIBRARY_EMAIL_ADDRESS`` and ``library household email-token --adopt``:
+    no household holds that tag yet, so it would all be rejected. Until then
+    the poll leaves the mailbox untouched.
+    """
+    household_id = settings.email_household_id
+    async with factory() as session:
+        ready = await email_in.has_address(session, household_id)
+    if not ready:
+        logger.warning(
+            "email poll skipped: household %s has no mail-in address yet "
+            "(LIBRARY_EMAIL_HOUSEHOLD_ID). Give it one with `library household email-token "
+            "--household %s`, with `--adopt <tag>` to keep the plus-address mail goes to now; "
+            "messages wait in the mailbox until then.",
+            household_id,
+            household_id,
+        )
+    return ready
+
+
 async def poll_mailbox_async(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
@@ -1912,36 +2088,70 @@ async def poll_mailbox_async(
     session and job-queue connector stay on their home loop. The sender is
     resolved to an owning user there too (``resolve_sender_owner``).
 
-    Each message's work on the loop (its documents, events, held row, skip
-    trace, notifications and label pass) runs in the household
-    ``settings.email_household_id`` names. When no household has that id the
-    poll logs why and returns an empty summary without connecting, so no
-    message is moved; so it does while that household is being erased.
+    With ``LIBRARY_EMAIL_ADDRESS`` set, each message is routed to the household
+    whose plus-address it was delivered to (``_route_message``), and its work
+    on the loop (its documents, events, held row, skip trace, notifications
+    and label pass) runs in that household. ``email_default_owner`` owns
+    unmatched mail in the operator's household (``email_household_id``) only.
+
+    Without it (deprecated: removed in the release after multi-household mail
+    ships) every message is filed in ``email_household_id``, as before, with a
+    warning at each poll. When no household has that id the poll logs why and
+    returns an empty summary without connecting, so no message is moved; so it
+    does while that household is being erased.
+
+    With it set, the poll likewise returns without connecting until
+    ``email_household_id`` has its address (``_operator_has_address``).
     """
-    household_id = settings.email_household_id
-    async with session_factory() as session:
-        household = await session.get(Household, household_id)
-    if household is None:
-        logger.error(
-            "email poll skipped: LIBRARY_EMAIL_HOUSEHOLD_ID is %s, and there is no household %s. "
-            "Set it to the id of an existing household.",
-            household_id,
-            household_id,
+    operator = settings.email_household_id
+    dropbox = (
+        email_routing.Dropbox.parse(settings.email_address)
+        if settings.email_address is not None
+        else None
+    )
+    if dropbox is None and settings.email_host is not None:
+        logger.warning(
+            "email: LIBRARY_EMAIL_ADDRESS is unset, so every message is filed in household %s "
+            "(LIBRARY_EMAIL_HOUSEHOLD_ID). This is deprecated and goes in the release after "
+            "multi-household mail ships: set LIBRARY_EMAIL_ADDRESS to the dropbox's address.",
+            operator,
         )
-        return EmailPollSummary()
-    if household.erasing_at is not None:
-        logger.error(
-            "email poll skipped: household %s, which LIBRARY_EMAIL_HOUSEHOLD_ID names, is being "
-            "erased. Point it at another household.",
-            household_id,
-        )
+        if not await _legacy_household(settings, session_factory):
+            return EmailPollSummary()
+    if dropbox is not None and not await _operator_has_address(settings, session_factory):
         return EmailPollSummary()
 
     loop = asyncio.get_running_loop()
     default_owner = settings.email_default_owner
     url_base = settings.public_base_url
+    # The household the message in hand is filed in: the operator's until a
+    # message is routed. poll_mailbox works through one message at a time on
+    # one thread, so every callback for a message reads the household its
+    # route set.
+    cell: list[int] = [operator]
+
+    def current() -> int:
+        return cell[0]
+
+    def owner_name() -> str | None:
+        return default_owner if current() == operator else None
+
+    def route_on_loop(message: MailMessage) -> Routed:
+        assert dropbox is not None
+        future = asyncio.run_coroutine_threadsafe(
+            _route_message(session_factory, settings, dropbox, message), loop
+        )
+        try:
+            routed = future.result(timeout=_LOOP_BRIDGE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            future.cancel()
+            raise
+        if routed.household_id is not None:
+            cell[0] = routed.household_id
+        return routed
 
     def ingest_on_loop(candidate: IngestCandidate) -> IngestResult:
+        household_id = current()
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
@@ -1949,7 +2159,7 @@ async def poll_mailbox_async(
                     session_factory,
                     candidate,
                     household_id=household_id,
-                    default_owner_username=default_owner,
+                    default_owner_username=owner_name(),
                 ),
             ),
             loop,
@@ -1966,6 +2176,7 @@ async def poll_mailbox_async(
     def notify_on_loop(
         sender: str | None, subject: str | None, skipped: list[SkippedAttachment]
     ) -> None:
+        household_id = current()
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
@@ -1975,7 +2186,7 @@ async def poll_mailbox_async(
                     subject,
                     skipped,
                     household_id=household_id,
-                    default_owner_username=default_owner,
+                    default_owner_username=owner_name(),
                     document_url_base=url_base,
                 ),
             ),
@@ -1986,8 +2197,8 @@ async def poll_mailbox_async(
         except Exception:  # best-effort by contract: a push must never wedge a poll
             future.cancel()
             logger.warning(
-                "email: dropped-attachments notification failed for %r; continuing",
-                subject,
+                "email: dropped-attachments notification failed in household %s; continuing",
+                household_id,
                 exc_info=True,
             )
 
@@ -1999,7 +2210,7 @@ async def poll_mailbox_async(
     ) -> None:
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
-                household_id,
+                current(),
                 _persist_selection_trace(
                     session_factory, document_ids, detail, label_detail, anchor_id
                 ),
@@ -2017,6 +2228,7 @@ async def poll_mailbox_async(
             )
 
     def persist_skip_trace_on_loop(record: SkipTraceRecord) -> None:
+        household_id = current()
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
@@ -2029,8 +2241,8 @@ async def poll_mailbox_async(
         except Exception:  # best-effort audit data: never blocks the poll
             future.cancel()
             logger.warning(
-                "email: skip-trace persistence failed for %r; continuing",
-                record.subject,
+                "email: skip-trace persistence failed in household %s; continuing",
+                household_id,
                 exc_info=True,
             )
 
@@ -2038,6 +2250,7 @@ async def poll_mailbox_async(
         # NOT best-effort (unlike notify/trace): a failure here must propagate
         # so the per-message handler leaves the mail in place — a hold must
         # never move a message without its durable row.
+        household_id = current()
         future = asyncio.run_coroutine_threadsafe(
             _in_household(
                 household_id,
@@ -2046,7 +2259,7 @@ async def poll_mailbox_async(
                     record,
                     household_id=household_id,
                     imap_folder=settings.email_held_folder,
-                    default_owner_username=default_owner,
+                    default_owner_username=owner_name(),
                     held_url_base=url_base,
                 ),
             ),
@@ -2073,7 +2286,7 @@ async def poll_mailbox_async(
             def label_on_loop(request: LabelRequest) -> LabelOutcome:
                 future = asyncio.run_coroutine_threadsafe(
                     _in_household(
-                        household_id,
+                        current(),
                         _label_email_on_loop(session_factory, client, settings, request),
                     ),
                     loop,
@@ -2100,6 +2313,7 @@ async def poll_mailbox_async(
             label=label,
             persist_hold=persist_hold_on_loop,
             persist_skip_trace=persist_skip_trace_on_loop,
+            route=route_on_loop if dropbox is not None else None,
         )
 
 
@@ -2221,9 +2435,30 @@ async def ingest_held_email_async(
         return
 
     loop = asyncio.get_running_loop()
-    default_owner = settings.email_default_owner
     # The held row's household: the job runs in it, so the documents land there.
     household_id = row.household_id
+    default_owner = (
+        settings.email_default_owner if household_id == settings.email_household_id else None
+    )
+    # The same message may sit in the Held folder once for each household it
+    # was delivered to; with routing on, only the copy delivered to one of
+    # this household's addresses is this row's.
+    dropbox = (
+        email_routing.Dropbox.parse(settings.email_address)
+        if settings.email_address is not None
+        else None
+    )
+    own_hashes: frozenset[str] = frozenset()
+    if dropbox is not None:
+        async with session_factory() as session:
+            own_hashes = await email_in.token_hashes(session, household_id)
+
+    def routed_here(message: MailMessage) -> bool:
+        if dropbox is None:
+            return True
+        tag = email_routing.addressed_tag(message.obj, dropbox).tag
+        return tag is not None and email_routing.token_hash(tag) in own_hashes
+
     factory = mailbox_factory or (lambda: _connect(settings))
     criteria = str(AND(header=H("Message-ID", message_id)))
 
@@ -2261,11 +2496,12 @@ async def ingest_held_email_async(
             matches = [
                 message
                 for message in mailbox.fetch(criteria, mark_seen=False)
-                if _message_id(message) == message_id
+                if _message_id(message) == message_id and routed_here(message)
             ]
             if not matches:
                 return _OverrideOutcome(
                     error=f"message {message_id} not found in folder {held_folder!r}"
+                    + (" among the copies delivered to this household" if dropbox else "")
                 )
             message = matches[0]
             # Override semantics: the hard deterministic gates only — the
@@ -2294,7 +2530,7 @@ async def ingest_held_email_async(
                         result = ingest_on_loop(body)
                     except IngestError as exc:
                         logger.warning(
-                            "email: body of held message %r rejected (%s)", message.subject, exc
+                            "email: body of held message uid %s rejected (%s)", message.uid, exc
                         )
                         decisions.append(_body_decision(body, "dropped", "rejected"))
                     else:
@@ -2336,10 +2572,10 @@ async def ingest_held_email_async(
                     )
             except Exception as exc:
                 logger.error(
-                    "email: held email %s ingested but the move of message %r to %r failed; "
+                    "email: held email %s ingested but the move of message uid %s to %r failed; "
                     "status stays ingested (document_ids are the truth)",
                     held_email_id,
-                    message.subject,
+                    message.uid,
                     settings.email_processed_folder,
                     exc_info=True,
                 )

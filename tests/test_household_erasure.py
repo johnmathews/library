@@ -46,6 +46,8 @@ from library.models import (
     Base,
     DocumentChunk,
     Household,
+    HouseholdEmailSender,
+    HouseholdEmailToken,
     HouseholdExport,
     HouseholdInvite,
     HouseholdPdfPassword,
@@ -146,6 +148,15 @@ async def _every_other_table(
                 HouseholdSetting(household_id=household_id),
                 HouseholdPdfPassword(
                     household_id=household_id, ciphertext="fixture-ciphertext", position=0
+                ),
+                HouseholdEmailToken(
+                    household_id=household_id,
+                    token_hash=secrets.token_hex(32),
+                    ciphertext="fixture-token-ciphertext",
+                ),
+                HouseholdEmailSender(
+                    household_id=household_id,
+                    address=f"sender-{corpus.letter}-{corpus.marker}@example.com",
                 ),
                 HouseholdInvite(
                     household_id=household_id,
@@ -745,6 +756,8 @@ def test_reset_empties_the_content_and_keeps_the_members(
         "household_invites",
         "household_settings",
         "household_pdf_passwords",
+        "household_email_tokens",
+        "household_email_senders",
         "recipients",
         *seeded,
     }
@@ -752,6 +765,7 @@ def test_reset_empties_the_content_and_keeps_the_members(
     assert emptied == {}, f"reset left content in {emptied}"
     assert after["household_invites"] == 1 and after["household_settings"] == 1
     assert after["household_pdf_passwords"] == 1
+    assert after["household_email_tokens"] == after["household_email_senders"] == 1
     assert {t: after[t] for t in seeded} == seeded
     assert seeded["kinds"] == 15
     recipients = _fetch(

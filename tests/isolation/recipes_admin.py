@@ -95,14 +95,30 @@ def _reads(
 
 @recipe("GET /api/settings/email-triage", LISTS)
 def email_triage(ctx: ProbeContext) -> Observation:
-    """The instance's email triage configuration: the same whatever B holds."""
+    """The email triage configuration: the same whatever B holds.
+
+    Read with mail routed by address, so its allowlist count is the household
+    worked in's: B's and the decoy's allowed senders must not move it.
+    """
+    from tests.isolation.recipes_households import _email_sender, _mail_in_on
+
     world = ctx.world
-    return probe_differential(
-        world,
-        reads=_reads(world, "/api/settings/email-triage", None),
-        seed=_hostile_household_data(world),
-        foreign_markers=foreign_markers(world.corpus),
-    )
+    corpus = world.corpus
+    hostile = _hostile_household_data(world)
+
+    def seed(scratch: Scratch) -> None:
+        hostile(scratch)
+        for household_id in (corpus.b.household_id, corpus.decoy_household_id):
+            scratch.add(_email_sender(household_id, f"hostile-{corpus.a.marker}"))
+
+    with throwaway(world) as own, _mail_in_on():
+        own.add(_email_sender(corpus.a.household_id, f"own-{corpus.a.marker}"))
+        return probe_differential(
+            world,
+            reads=_reads(world, "/api/settings/email-triage", '"count":1'),
+            seed=seed,
+            foreign_markers=foreign_markers(corpus),
+        )
 
 
 @recipe("GET /api/settings/email-triage/recent-skips", LISTS)

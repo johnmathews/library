@@ -1,7 +1,7 @@
 # Email triage: reading the decision trace
 
-**Status:** active. **Last updated:** 2026-12-03 (§4 and §6: the held queue and the recently skipped items show the household worked in only; the SQL queries name it).
-**Last verified:** 2026-12-03 — method: partial, scoped to §4's held-queue paragraph and §6's skip-trace bullet, re-read against `api/held_emails.py`, `api/settings.py` and `email_ingest.py` (`_persist_held_email`, `_persist_skip_trace`) with `test_held_emails_api.py`, `test_settings_api.py` and the isolation harness run in both passes. The rest carries forward the 2026-08-12 verification (the trace-line format, every verdict and reason token, the four hold verdicts, the `held_emails` and `email_selection_traces` columns, the 20-row limit and every `LIBRARY_EMAIL_*` setting); no mailbox was polled.
+**Status:** active. **Last updated:** 2026-12-04 (§2: the trace line names the message by its uid, never its subject or sender, and the routing line before it names the token's row; §3: mail routed to no household; the `sender_unknown` row: the reason names no sender). Earlier, 2026-12-03 (§4 and §6: the held queue and the recently skipped items show the household worked in only; the SQL queries name it).
+**Last verified:** 2026-12-04 — method: partial, §2's format and examples, §3 and the `sender_unknown` row read against `_log_selection_trace`, `_route_message`, `_reject_message` and the allowlist hold in `email_ingest.py`, with `tests/test_email_plus_address.py` (no subject, sender or token in the log) passing. Earlier, 2026-12-03: partial, scoped to §4's held-queue paragraph and §6's skip-trace bullet, re-read against `api/held_emails.py`, `api/settings.py` and `email_ingest.py` (`_persist_held_email`, `_persist_skip_trace`) with `test_held_emails_api.py`, `test_settings_api.py` and the isolation harness run in both passes. The rest carries forward the 2026-08-12 verification (the trace-line format, every verdict and reason token, the four hold verdicts, the `held_emails` and `email_selection_traces` columns, the 20-row limit and every `LIBRARY_EMAIL_*` setting); no mailbox was polled.
 
 "What happened to the email I forwarded?" — the answer is always in the
 **decision trace**: one greppable log line per email recording what happened to
@@ -28,16 +28,25 @@ Emitted by `_log_selection_trace` (`src/library/email_ingest.py`), once per
 before the message moves to the Held folder). Format:
 
 ```
-email-selection msg='<subject>' from='<sender>' items=N ingested=a duplicate=b \
+email-selection uid=<IMAP uid> items=N ingested=a duplicate=b \
   dropped=c filtered=d flagged=e :: <item> | <item> | …
 ```
+
+The line names the message by its IMAP uid in the folder it was read from,
+never by its subject or sender: one log serves every household, and a
+message's subject and sender are its household's. Find the message itself in
+the mailbox, or its row in the household's held queue or recent skips. The
+same holds for every other `email:` log line. The routing line before it says
+which household the message went to:
+`email: message uid <uid> routed to household <id> (by Delivered-To, token <row id>)`,
+where the row id is `household_email_tokens.id`: never the token or a hash of it.
 
 Each `<item>` renders as `name:stage:verdict(reason)`; an item without a
 filename renders its kind, e.g. `<body>` or `<email>`. A processed invoice
 forward looks like:
 
 ```
-email-selection msg='Energy bill' from='biller@example.com' items=3 ingested=1 \
+email-selection uid=412 items=3 ingested=1 \
   duplicate=0 dropped=0 filtered=1 flagged=0 :: \
   bill.pdf:classify:ingested | logo.png:classify:filtered(signature_image) | \
   <body>:body_substance:filtered(not_needed)
@@ -48,7 +57,7 @@ A **held** email carries one extra item — the whole-email verdict, kind
 parentheses. A newsletter held by the LLM pass looks like:
 
 ```
-email-selection msg='Your weekly digest' from='news@example.com' items=2 \
+email-selection uid=413 items=2 \
   ingested=0 duplicate=0 dropped=0 filtered=1 flagged=0 :: \
   banner.png:classify:filtered(signature_image) | \
   <email>:email_verdict:held(marketing newsletter, no document content)
@@ -59,13 +68,26 @@ a `held` item shows up in `items=N` and in the item list, not in the counters.
 
 ## 3. When there is no trace line
 
-Two kinds of message never reach the trace — grep for their own log lines
+Four kinds of message never reach the trace — grep for their own log lines
 instead:
+
+- **Mail routed to no household** (`LIBRARY_EMAIL_ADDRESS` set): an unknown,
+  expired or ambiguous token, only the bare dropbox address in every
+  recipient header, or a household being erased. It is moved to `LIBRARY_EMAIL_REJECTED_FOLDER` before selection
+  runs: `grep 'routes to no household'` for the reason and the header that
+  decided, `grep 'rejected ('` for the move. Look at the message in the
+  Rejected folder; if it was meant for a household, have that household's
+  member forward it to the address their household's Email-in route shows.
+- **No message at all, with `LIBRARY_EMAIL_ADDRESS` set**: the poll waits
+  until the operator's household has its address, and each poll logs
+  `email poll skipped: household N has no mail-in address yet`. Give it one
+  ([deployment.md](../deployment.md) §1.7.7); the mail waiting in the
+  mailbox is routed at the next poll.
 
 - **Allowlist-rejected mail while holds are off** (`LIBRARY_EMAIL_HOLD_ENABLED`
   or `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` false) — skipped before selection
   runs and left in place; each poll logs a per-message WARNING:
-  `grep 'not in allowlist'`. (With both switches on — the default — an unknown
+  `grep 'not on the allowlist'`. (With both switches on — the default — an unknown
   sender is *held* instead, and the hold path does emit a trace.)
 - **Messages whose processing raised** — the error is logged and the message is
   left in place for the next poll: `grep 'failed to process message'`.
@@ -113,7 +135,7 @@ FROM held_emails WHERE household_id = 1 AND status = 'held' ORDER BY created_at 
 | `held(<LLM reason>)` — row verdict `llm_hold` | The label pass judged the *whole email* not library material (newsletter/marketing/notification); nothing ingested, message moved to the Held folder | open the held queue; *ingest anyway* or *dismiss* |
 | `held(below_substance:<n>w)` — row verdict `below_substance` | Body-only mail under the substance gate; instead of quietly filing it away, it waits for review | open the held queue; *ingest anyway* or *dismiss* |
 | `held(no attachment or body produced a document)` — row verdict `nothing_ingested` | Every user-facing drop failed and nothing was filed (all-duplicate emails still file to Processed) | open the held queue; fix the cause of the drops, then *ingest anyway* or *dismiss* |
-| `held(sender <addr> not in allowlist)` — row verdict `sender_unknown` | Allowlist reject, held when `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` is on | open the held queue; add the sender to `LIBRARY_EMAIL_ALLOWED_SENDERS` and *ingest anyway*, or *dismiss* |
+| `held(sender not on the allowlist)` — row verdict `sender_unknown` | Allowlist reject, held when `LIBRARY_EMAIL_HOLD_UNKNOWN_SENDERS` is on; the row's `sender` column says who | open the held queue; a household admin adds the sender (`PUT /api/household/email/senders`; without `LIBRARY_EMAIL_ADDRESS`, `LIBRARY_EMAIL_ALLOWED_SENDERS`) and *ingest anyway*, or *dismiss* |
 | a trace with `flagged=0` while the LLM pass is on | The label pass was skipped (not a per-item verdict) | look for a `email-label: pass skipped (budget\|error)` log line — raise the budget or accept degradation |
 
 All hold triggers require the master switch `LIBRARY_EMAIL_HOLD_ENABLED` (on by
