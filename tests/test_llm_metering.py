@@ -1110,6 +1110,14 @@ async def test_the_month_to_date_counts_from_midnight_in_amsterdam(
         assert await metering.month_to_date_usd(session, household) == pytest.approx(0.125)
 
 
+def test_the_cap_s_zone_is_the_day_s_zone() -> None:
+    """The month (Python) and the day (migration 0092, SQL) start in one time zone."""
+    source = (
+        Path(__file__).parents[1] / "migrations/versions/0092_spend_day_amsterdam.py"
+    ).read_text()
+    assert f'TIME_ZONE: str = "{metering.SPEND_TIME_ZONE.key}"' in source
+
+
 def test_the_cap_notice_names_amsterdam_time() -> None:
     notice = metering.HouseholdBudgetExhausted(7, 5.0, 5.0).notice()
     assert f"{metering.next_month_start():%Y-%m-%d} (Amsterdam time)" in notice

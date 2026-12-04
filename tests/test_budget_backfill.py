@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import AsyncIterator
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -152,6 +153,50 @@ async def test_a_matter_classification_the_cap_skipped_is_requeued_once_under_th
         document_id
         for document_id, _ in await budget_backfill.cap_skipped_matter_documents(session)
     }
+
+
+async def test_the_cap_s_month_starts_at_midnight_in_amsterdam(session: AsyncSession) -> None:
+    """Around midnight on the 1st, Amsterdam's month and UTC's differ by an hour.
+
+    Both directions, at fixed moments: last month's spend no longer counts once
+    Amsterdam's month has begun, and spend made after Amsterdam's midnight
+    counts although UTC's month has not begun yet (#267).
+    """
+    capped = {"reason": "household_budget", "spent_usd": 5.1, "cap_usd": 5.0}
+    markdown = await _seed(session, "month-markdown", [("markdown_skipped", capped)])
+    matters = await _seed(session, "month-matters", [("matter_classification_skipped", capped)])
+    cap = Decimal(str((await cap_usd(session, 1))[0]))
+
+    async def runnable(now: datetime) -> set[int]:
+        documents = await budget_skipped_documents(session, now=now)
+        matter_documents = await budget_backfill.cap_skipped_matter_documents(session, now=now)
+        return {document_id for document_id, _ in documents + matter_documents}
+
+    def spend(at: str) -> LlmSpend:
+        return LlmSpend(
+            household_id=1,
+            surface="markdown",
+            model="claude-sonnet-4-6",
+            backend="api",
+            status="settled",
+            cost_usd=cap,
+            created_at=datetime.fromisoformat(at),
+        )
+
+    # Last month's spend, at the cap. 00:30 on the 1st in Amsterdam is still
+    # the last day of the month in UTC, so the UTC month would count it.
+    session.add(spend("2026-11-15T12:00:00+00:00"))
+    await session.commit()
+    assert await runnable(datetime.fromisoformat("2026-11-30T23:30:00+00:00")) == {
+        markdown,
+        matters,
+    }
+
+    # Spend at 00:10 on the 1st in Amsterdam: this month there, last month in
+    # UTC. An hour later, the UTC month would not count it.
+    session.add(spend("2026-11-30T23:10:00+00:00"))
+    await session.commit()
+    assert await runnable(datetime.fromisoformat("2026-12-01T00:30:00+00:00")) == set()
 
 
 async def test_backfill_task_registered_daily() -> None:

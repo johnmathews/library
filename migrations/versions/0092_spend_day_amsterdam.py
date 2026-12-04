@@ -7,7 +7,9 @@ The instance's daily AI budgets read ``llm_spend_today(text[])`` (0057), which
 counted from midnight UTC, so in Amsterdam the day rolled over at 01:00 in
 winter and 02:00 in summer. It now counts from midnight in
 ``Europe/Amsterdam``, for the whole instance (#267, decision D3 of the
-household follow-ups plan). The household's monthly cap keeps the UTC month.
+household follow-ups plan). The household's monthly cap counts the Amsterdam
+month too, from the same image: its start is computed in Python
+(``library.llm.metering.month_start``) and needs no migration.
 
 * **``llm_spend_day_start(timestamptz)``**, new: the start of the Amsterdam
   day a moment falls in, as a ``timestamptz``. ``date_trunc`` with a time
