@@ -693,6 +693,18 @@ class User(Base):
     preferences: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
+    #: The account's email, stored lowercased; unique on ``lower(email)``
+    #: (migration 0080, docs/accounts.md). ``NULL`` for an account made
+    #: before accounts had one.
+    email: Mapped[str | None] = mapped_column(String(254))
+    #: When the account proved it receives mail at ``email``; ``NULL`` until then.
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terms_version: Mapped[str | None] = mapped_column(String(32))
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the account signed itself up (migration 0081). Such an account
+    #: signs in only once its email is verified, and is deleted unverified
+    #: after 7 days. ``NULL`` for an account the operator made.
+    signed_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def is_operator(self) -> bool:

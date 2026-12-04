@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.2 step 3: household 1's $50 cap from migration 0060; the db image pin follows the one running live. Earlier the same day: §1.7.6: a malformed key's start-up error leaves the value out. Earlier the same day: new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, the cap bullet of §1.2 step 3 read against migration 0060, with its tests run. Earlier the same day: partial, the malformed-key bullet of §1.7.6 read against `Settings.model_config` in `config.py`, with `tests/test_secret_box.py` run, its new test seen red first. Earlier the same day: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-04 (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: new §1.5.5: the security headers, the Content-Security-Policy's rollout and the `/metrics` token; §1.5.4: signup refuses cookies that are not `Secure`, and the test-only flag; §1.3: the API docs are the operator's; §1.4.1: `/healthz` details go to this machine only. Earlier the same day, new §1.5.4: public signup and its settings, which needs the trusted client-IP settings. Earlier the same day: new §1.5.3: account mail and its SMTP settings. From main, 2026-12-03: (§1.2 step 3: household 1's $50 cap from migration 0060; the db image pin follows the one running live. Earlier the same day: §1.7.6: a malformed key's start-up error leaves the value out. Earlier the same day: new §1.7.6: `LIBRARY_SECRET_KEY`, unset, malformed and changed, and rotating it; §1.8: a password-protected PDF needs its household's password. Earlier the same day: §1.2 step 3 and §1.8: `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD`, each household's monthly AI cap, and the `household_budget` skip. Earlier the same day: new §1.7.5: what export and erasure keep on the host, the reset command, and why household 1 must be adopted before it can be erased, though not reset). Earlier the same day (§1.1.3: the operator's CLI commands check the system role too). Earlier the same day (the restore note: the dump also carries the owner of `documents_matching`, which must be `library_system`). Earlier the same day (new §1.7.4: moving the file store into household 1's root with `library storage adopt-legacy`, its checks, and the rollback with `--reverse`; §1.7.2 point 7: run it on the host after the upgrade; the volume and backup notes name `/data/households/`). Earlier the same day, new §1.1.3: the api and the worker refuse to start on the wrong database roles. Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, §1.3's API-docs bullet, §1.4.1's detail sentence, §1.5.4's cookie paragraph and §1.5.5 read against `security_headers.py`, `accounts/signup.py` and `config.py`, with `tests/test_security_headers.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4's refusal paragraph read against `accounts/signup.py`'s `static_refusals`, with `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.4 read against `config.py`, `accounts/signup.py` and `legal.py`, with `tests/test_config.py` and `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.5.3 read against `config.py` and `accounts/mail.py`, with `tests/accounts/test_mail.py` passing. From main, 2026-12-03: partial, the cap bullet of §1.2 step 3 read against migration 0060, with its tests run. Earlier the same day: partial, the malformed-key bullet of §1.7.6 read against `Settings.model_config` in `config.py`, with `tests/test_secret_box.py` run, its new test seen red first. Earlier the same day: partial, scoped to §1.7.6 and §1.8's password-protected PDF item, read against `secret_box.py`, `config.py`, `households/pdf_passwords.py` and `cli.py`, with `tests/test_secret_box.py` and `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, scoped to the cap's bullet in §1.2 step 3 and §1.8's extraction-skipped item, read against `config.py` and `llm/metering.py`, with `tests/test_config.py` passing. Earlier the same day: partial, scoped to §1.7.5. Read `storage.py`'s `household_root`, `exports_dir` and `remove_household_root`, `households/erase.py`, `households/export.py` and `cli.py`'s `household reset`; ran `tests/test_household_erasure.py`, `tests/test_household_export.py` and their `test_cli.py` tests. Earlier the same day: partial, scoped to §1.1.3's CLI paragraph and §1.1.2's first sentence after the table. Read `cli.py`'s `_run_system` and `db.system_role_problem`; ran their tests in `tests/test_cli.py`. Earlier the same day: partial, scoped to the restore note's `documents_matching` sentences (read migration 0054; ran its round-trip test), and to §1.7.2 point 7, §1.7.4 and the volume and backup lines. The rest carries its earlier verifications forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -325,6 +325,8 @@ The Docker image builds the Vue SPA in a `node:26-slim` stage and bakes
 - `/api`, `/mcp`, `/.well-known`, `/healthz`, `/metrics`, `/docs`,
   `/openapi.json`, `/redoc` are never shadowed; an unknown `/api/...`
   or `/.well-known/...` path returns a JSON 404.
+- `/docs`, `/redoc` and `/openapi.json` are the operator's: signed out they
+  answer a JSON 404 ([observability.md §8.2](observability.md)).
 
 In **development** none of this applies: run `make dev` (API on :8000)
 and `npm run dev` (Vite on :5173, proxying `/api` — see
@@ -371,6 +373,11 @@ image, so a deploy can be confirmed with one request — no admin login:
 curl -s https://library.<host>/healthz
 # {"status":"ok","version":"0.1.0","git_sha":"<commit>","db_role":{"super":false,"bypassrls":false},"ocr_models":"ok"}
 ```
+
+The `*_detail` fields of a degraded status (§1.4.2) name paths and errors on
+the host, so `/healthz` gives them only to a caller on the machine itself,
+such as the container healthcheck or `scripts/deploy.sh`, never through the
+proxy ([observability.md §8.3](observability.md)).
 
 `db_role` says whether the role the api connects as is a superuser or has
 `BYPASSRLS` (§1.1.1). The api reads it once, at startup, and does not start
@@ -516,6 +523,80 @@ most 2 seconds. If the service cannot be reached, the API logs a
 `password breach check skipped` warning and accepts the password, so a
 host without internet access still works; set the check to `false` there
 to skip the wait. Tests and the e2e stack run with it off.
+
+### 1.5.3 Account mail
+
+Library mails verification links, password reset links and invites
+([accounts.md](accounts.md)). Until a provider is set up, leave mail
+`disabled`: invites still work by passing the link on, and nobody can reset a
+forgotten password except the operator (`library user passwd`).
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_MAIL_TRANSPORT` | `disabled` | `smtp`, `memory` (tests and e2e only) or `disabled` |
+| `LIBRARY_MAIL_FROM` | — | The sender, such as `Library <library@example.com>`. Required by `smtp` |
+| `LIBRARY_MAIL_SMTP_HOST` | — | The provider's SMTP server. Required by `smtp` |
+| `LIBRARY_MAIL_SMTP_PORT` | `587` | `465` for `tls` |
+| `LIBRARY_MAIL_SMTP_SECURITY` | `starttls` | `starttls`, `tls`, or `none` for a relay on the same host |
+| `LIBRARY_MAIL_SMTP_USERNAME`, `LIBRARY_MAIL_SMTP_PASSWORD` | — | The provider's credentials; leave both unset for no login |
+| `LIBRARY_MAIL_SMTP_TIMEOUT_SECONDS` | `20` | How long one connection may take |
+
+`smtp` also needs `LIBRARY_PUBLIC_BASE_URL`, the base of every link; without
+any of the three the api and worker refuse to start and name what is
+missing. The sender's domain needs the provider's SPF and DKIM records. The
+worker sends account mail (a job, retried on a transient failure); the api
+sends invite mail.
+
+### 1.5.4 Public signup
+
+Off by default ([accounts.md §1.7](accounts.md)). Turned on, anyone who can
+reach the site can create an account and a household of their own. The api
+refuses to start with it on until mail works (§1.5.3), the client's address
+is known behind the proxy (§1.5.1: both `LIBRARY_TRUSTED_CLIENT_IP_HEADER`
+and `LIBRARY_TRUSTED_PROXY_CIDRS`), cookies are `Secure`
+(`LIBRARY_COOKIE_SECURE`, the default), the secret and terms version below are
+set, and both legal pages load. It names each missing one.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_SIGNUP_ENABLED` | `false` | Off: every signup route answers `404` |
+| `LIBRARY_SIGNUP_TERMS_VERSION` | — | The version of the terms and privacy notice a signup accepts, such as `2026-12`. Raise it when either text changes |
+| `LIBRARY_TERMS_PATH`, `LIBRARY_PRIVACY_PATH` | — | The two Markdown files, served at `/api/legal/terms` and `/api/legal/privacy` whether or not signup is on. Read on each request, at most 256 KiB |
+| `LIBRARY_SIGNUP_DAILY_PER_CLIENT` | `5` | Signups a day from one client address |
+| `LIBRARY_SIGNUP_DAILY_PER_DOMAIN` | `20` | Signups a day to one email domain |
+| `LIBRARY_SIGNUP_DAILY_GLOBAL` | `200` | Signups a day in all |
+| `LIBRARY_ALTCHA_HMAC_SECRET` | — | Signs the proof-of-work challenges; at least 32 characters (`openssl rand -hex 32`). Changing it voids the challenges handed out |
+| `LIBRARY_ALTCHA_MAX_NUMBER` | `250000` | How hard a challenge is: the highest number the browser may have to try. Higher costs a bot more, and a person's phone too |
+| `LIBRARY_ALTCHA_CHALLENGE_TTL_SECONDS` | `600` | How long a challenge stays valid |
+| `LIBRARY_SIGNUP_ALLOW_INSECURE_COOKIES` | `false` | **Local test stacks only.** Lets signup start with `LIBRARY_COOKIE_SECURE=false`, and only while `LIBRARY_PUBLIC_BASE_URL`'s host is `localhost` or a loopback address. Anywhere else startup still refuses. Never set it on a server |
+
+The per-client limits need the real client address, which is why §1.5.1
+must be set up first: behind a proxy that is not trusted every signup would
+count as the proxy's, and a few strangers would close signup for a day. The
+legal files must be readable by the api container, so mount them into it.
+The worker purges unverified signups every night; nothing to schedule.
+
+### 1.5.5 Security headers, the API docs and `/metrics`
+
+Every answer carries a Content-Security-Policy, `nosniff`, `Referrer-Policy`,
+`Permissions-Policy`, a frame refusal and, while cookies are `Secure`, HSTS.
+[observability.md §8](observability.md) lists them with the policy itself.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_CSP_ENFORCE` | `false` | Off: the policy is sent Report-Only, and the browser only reports what it would block. On: the browser blocks it |
+| `LIBRARY_METRICS_TOKEN` | — | Set: `/metrics` answers only `Authorization: Bearer <token>`, and `401` otherwise. Give Prometheus the same token |
+
+Before the site faces the internet:
+
+1. Deploy with `LIBRARY_CSP_ENFORCE` off, open every page, the signup page
+   included, and read the browser console for policy reports.
+2. With none left, set `LIBRARY_CSP_ENFORCE=true` and restart the api.
+3. Set `LIBRARY_METRICS_TOKEN` (`openssl rand -hex 32`) and the scrape's
+   bearer token together.
+
+The API docs (`/docs`, `/redoc`, `/openapi.json`) need the operator's sign-in,
+so they need no proxy rule of their own.
 
 ## 1.6 Backups
 

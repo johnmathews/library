@@ -1,13 +1,16 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.26.7: a refused list's `422` leaves out the passwords sent, and two saves at once take turns. Earlier the same day: new §1.26.7: each household's PDF passwords, write-only, with the count route. Earlier the same day: §1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §1.26.7's `422` row and the two-saves line read against the `RequestValidationError` handler in `app.py` and `replace_passwords`, with `tests/test_pdf_passwords.py` run, each new test seen red first. Earlier the same day: partial, §1.26.7 and its two rows in the route table read against `api/households.py` and `households/pdf_passwords.py`, with `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
+**Status:** active. **Last updated:** 2026-12-04 (rebased onto main's households part 2: the signup lane's entries and main's side by side, nothing changed in substance). From the signup lane, 2026-12-03: intro: the OpenAPI docs are the operator's, with no OAuth redirect page. Earlier the same day: §1.26.3: invites are mailed and capped (`429`), and accepting needs the invitee's verified email. Earlier the same day: new §1.9.9: signup and the legal pages; §1.9.8: verify-email's password, `403` and per-link limit; §1.9.1: `email` and `email_verified` on the user. Earlier the same day: §1.9.1: a username and its email share one lockout budget; new §1.9.8: an account's email, verification, forgot and reset password, and changing your password; §1.9.1: login takes a verified email; the summary table's five new rows. Earlier the same day: §1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. From main, 2026-12-03: (§1.26.7: a refused list's `422` leaves out the passwords sent, and two saves at once take turns. Earlier the same day: new §1.26.7: each household's PDF passwords, write-only, with the count route. Earlier the same day: §1.10.8: the credential status and `instance_backend` are the operator's alone, and `GET /api/admin/llm-backends` with the `PUT` and `DELETE` answers the instance's view; §1.11: an empty API key counts as none. Earlier the same day: §1.10.8: `backend` is the household's, beside the new `instance_backend` and `subscription_allowed`; §1.11: a cap reached part-way through an Ask turn answers `200` with an answer that says so, and the `503` for a household without the subscription. Earlier the same day: §1.9.5: a write from a page that shows another household, `X-Library-Expected-Household` and the `409 household_changed`). Earlier the same day (§1.26.6: the household's AI spend, and the operator's view and cap of every household's; §1.11: Ask and chart drafting answer `429` when the household's monthly AI budget is used up. Earlier the same day: §1.26.4 and §1.26.5: exporting and erasing a household; §1.9.7: deleting your own account; §1.9.5: a household being erased is no longer one you work in). Earlier the same day (§1.26: households, their members and invites, and switching the household a browser session works in (`POST /api/auth/active-household`); §1.9.5 and §1.9.6: switching, and an operator in no household now reaches the operator's routes; §1.18: `POST /api/admin/users` names the household the user joins). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, the conflicted lines of this file re-read after the rebase onto main, with `tests/test_route_policy.py`, the isolation harness in both passes and the full backend suite run on the rebased tree. From the signup lane, 2026-12-03: partial, the intro's docs paragraph read against `security_headers.py`'s `docs_router`, with `tests/test_security_headers.py` passing. Earlier the same day: partial, §1.26.3 read against `api/households.py`, `accounts/limits.py` and `households/invites.py`, with the invite tests in `tests/accounts/test_signup_seams.py` and `tests/test_household_invites.py` passing. Earlier the same day: partial, §1.9.9, §1.9.8's verify-email table, §1.9.1's user fields and the five new summary rows read against `api/auth.py`, `legal.py`, `schemas.py` and `auth/route_policy.py`, with `tests/accounts/` and `tests/test_route_policy.py` passing. From main, 2026-12-03: partial, §1.26.7's `422` row and the two-saves line read against the `RequestValidationError` handler in `app.py` and `replace_passwords`, with `tests/test_pdf_passwords.py` run, each new test seen red first. Earlier the same day: partial, §1.26.7 and its two rows in the route table read against `api/households.py` and `households/pdf_passwords.py`, with `tests/test_pdf_passwords.py` passing. Earlier the same day: partial, §1.10.8 and §1.11's `429`, `503` and part-way paragraphs read against `config.py`, `llm/backends.py`, `api/settings.py`, `api/ask.py` and `ask/engine.py`, with `tests/test_config.py`, `tests/test_subscription_gate.py`, `tests/test_llm_backends.py` and the mid-turn cap tests of `tests/test_api_ask.py` run, each seen red first. Before that the same day, partial, the `household_changed` paragraph of §1.9.5 read against `refuse_stale_write` and `current_household_access` in `auth/deps.py` and the handler in `app.py`, with `tests/test_expected_household.py` and `tests/isolation/test_expected_household.py` run, each seen red first. Before that the same day, partial, §1.26.6, the `429` in §1.11, §1.18's two AI-spend rows and the summary table's rows for them read against `api/households.py`, `api/ask.py`, `llm/metering.py` and `auth/route_policy.py` in the working tree, with `tests/test_ai_usage_api.py` and `tests/test_llm_metering.py` passing; the rest as verified earlier on 2026-12-03 (partial, §1.9.5, §1.9.7, §1.26.4, §1.26.5 and the summary table's rows for them read against `api/households.py`, `api/auth.py`, `households/erase.py`, `households/export.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_household_erasure.py`, `test_household_export.py`, `test_account_deletion.py`, `test_route_policy.py` and the full backend suite run. Earlier the same day: partial, §1.9.5, §1.9.6, §1.18's user creation, §1.26 and the summary table's household rows re-read against `api/households.py`, `api/auth.py`, `api/admin/users.py`, `households/service.py`, `households/invites.py`, `auth/deps.py` and `auth/route_policy.py` in the working tree, with `test_households_api.py`, `test_household_invites.py`, `test_route_policy.py`, `test_admin_api.py` and the full backend suite run. The rest carries its earlier verifications forward (in this file's history)).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
-Interactive OpenAPI documentation is served at `/docs` (schema at
-`/openapi.json`).
+Interactive OpenAPI documentation is served at `/docs` and `/redoc` (schema
+at `/openapi.json`), to the operator only: signed out these answer `404`, and
+a member gets `403`. Swagger UI has no OAuth redirect page, because the API
+declares no OAuth2 scheme to try from it. Sign in to the web app first, and
+the docs' requests carry that session.
 
 All endpoints live under the `/api` prefix and exchange JSON unless noted.
 Decimal money values (`amount_total`) are serialized as JSON **strings**
@@ -29,6 +32,16 @@ bearer token — see 1.9) except `POST /api/auth/login`. `/healthz` is open
 | GET    | `/api/auth/tokens` | List your API tokens (never their secrets) |
 | POST   | `/api/auth/tokens` | Create an API token; secret shown **once** |
 | DELETE | `/api/auth/tokens/{id}` | Revoke one of your API tokens |
+| POST   | `/api/auth/password` | Change your password; signs out every other session (§1.9.8) |
+| POST   | `/api/auth/verify-email` | Confirm an account's email with the token from its link (no auth required, §1.9.8) |
+| POST   | `/api/auth/verify-email/resend` | Ask for another verification mail; always `202` (no auth required) |
+| POST   | `/api/auth/forgot-password` | Ask for a password reset mail; always `202` (no auth required) |
+| POST   | `/api/auth/reset-password` | Choose a new password with a reset link (no auth required) |
+| GET    | `/api/auth/signup/config` | What the signup form needs; `404` while signup is off (no auth required, §1.9.9) |
+| GET    | `/api/auth/signup/challenge` | A signed proof-of-work challenge for the form (no auth required, §1.9.9) |
+| POST   | `/api/auth/signup` | Create an account; always an empty `202` for a form that passes (no auth required, §1.9.9) |
+| GET    | `/api/legal/terms` | The operator's terms of use, as Markdown (no auth required, §1.9.9) |
+| GET    | `/api/legal/privacy` | The operator's privacy notice, as Markdown (no auth required, §1.9.9) |
 | GET    | `/api/oauth/requests/{request_id}` | A pending MCP OAuth authorization request, for the consent page |
 | POST   | `/api/oauth/requests/{request_id}/approve` | Approve it as yourself; returns the client redirect (browser session only) |
 | POST   | `/api/oauth/requests/{request_id}/deny` | Deny it; returns the client redirect with `error=access_denied` (browser session only) |
@@ -721,14 +734,20 @@ signup endpoint:
 
 ```console
 library user add anna --display-name "Anna"   # prompts for password
-library user passwd anna
+library user passwd anna                       # also revokes sessions, tokens, connected apps, known devices
+library user set-email anna anna@example.com   # queues a verification mail; --verified skips it
 library user disable anna                      # also revokes sessions, tokens, connected apps, known devices
 library user list
 ```
 
+An account's email, its verification and the password routes are in §1.9.8
+and [accounts.md](accounts.md).
+
 ### 1.9.1 Sessions — `POST /api/auth/login`
 
-JSON body `{"username": "...", "password": "..."}`. On success, `200` with
+JSON body `{"username": "...", "password": "..."}`. `username` also takes the
+account's email, compared without case, once that email is verified
+(§1.9.8). On success, `200` with
 the user (the shape of `GET /api/auth/me`, below) and two cookies:
 
 | Cookie | Flags | Purpose |
@@ -752,6 +771,10 @@ minutes, and which counter they go to depends on the browser:
   that same username): 5 failures for that username on that device.
 - **Any other browser or script:** 5 failures per username (case-folded),
   shared by every unknown device, and 20 failures per client.
+
+A failure counts against the account the name resolves to: typing its
+verified email instead of its username spends the same budget, on a known
+device and elsewhere.
 
 So a stranger who keeps failing against someone's username locks out only
 unknown devices: the owner signs in as usual from a browser they have
@@ -794,7 +817,9 @@ cookies.
   "is_operator": false,
   "is_admin": false,
   "active_household": {"id": 1, "name": "Household", "role": "member"},
-  "preferences": {"...": "..."}
+  "preferences": {"...": "..."},
+  "email": "anna@example.com",
+  "email_verified": true
 }
 ```
 
@@ -806,6 +831,9 @@ cookies.
   `null` when there is none to work in: the user belongs to no household, or
   to several and this session or token has not chosen one. `/api/auth/me`
   still answers `200` then.
+- `email`: the account's own address, or `null` when it has none.
+  `email_verified` says whether that address is confirmed, and is `false`
+  when there is none. No route shows one member's address to another.
 
 The login response (`POST /api/auth/login`) returns the same shape, for the
 new session. `preferences` is the resolved
@@ -1064,6 +1092,97 @@ where you are the only member is erased (§1.26.5), your Ask conversations,
 saved views, exports, sessions, tokens, MCP connections and memberships go
 everywhere, and in the households that remain your documents, notes and
 comments stay with no author.
+
+### 1.9.8 Email and password — `/api/auth/verify-email`, `/verify-email/resend`, `/forgot-password`, `/reset-password`, `/password`
+
+The design (tokens, mail, what an observer learns) is in
+[accounts.md](accounts.md). Every body refuses a field it does not know
+(`422`). The four anonymous routes need no sign-in and no CSRF header, and
+each limits each client: over the limit, `429` with `Retry-After`.
+
+**`POST /api/auth/verify-email`** — body `{"token": "<from the link>"}` (1 to
+128 characters), plus `"password"` for an account from signup. Confirms the
+address the token was mailed to. Signs no one in. An account from signup also
+gets its household here (§1.9.9).
+
+| Status | When |
+|--------|------|
+| `204` | Verified. |
+| `400` | The link was used, has expired, was copied in part, or the account's email changed since: `{"detail": "This link does not work any more: …"}` |
+| `403` | An account from signup, and the password is missing or wrong: `{"detail": "Enter the password chosen at signup to confirm this address."}`. The link still works. |
+| `429` | More than 20 in 15 minutes from this client, or 5 wrong passwords in an hour on this link. |
+
+**`POST /api/auth/verify-email/resend`** — body `{"email": "..."}`. Always an
+empty `202` for a well-formed address; a mail goes only to an active account
+whose address is still unverified, at most 3 an hour per address. `422` with
+`{"detail": "That does not look like an email address."}` otherwise; `429`
+past 5 an hour from this client.
+
+**`POST /api/auth/forgot-password`** — body `{"email": "..."}`. Always an
+empty `202` for a well-formed address; a reset mail goes only to an active
+account whose address is verified, at most 3 an hour per address. `422` and
+`429` as for resend.
+
+**`POST /api/auth/reset-password`** — body `{"token": "...", "password": "..."}`.
+
+| Status | When |
+|--------|------|
+| `204` | The password is set. Every session, API token and connected app of the account is revoked, and its login lockouts are lifted. Sign in again. |
+| `400` | The link does not work, as for verify-email. Checked before the password. |
+| `422` | The password fails the policy (§1.9): `detail` says why. The link still works. |
+| `429` | More than 20 in 15 minutes from this client. |
+
+**`POST /api/auth/password`** — body `{"current_password": "...",
+"new_password": "..."}`. A browser session only, with its CSRF header.
+
+| Status | When |
+|--------|------|
+| `204` | Changed. This session stays signed in; every other session, API token and connected app is revoked. |
+| `403` | The current password is wrong (`"That is not the current password, so it was not changed."`), or the request used an API token. |
+| `422` | The new password fails the policy: `detail` says why. |
+| `429` | 5 wrong current passwords in 15 minutes on this account. |
+
+### 1.9.9 Signup and the legal pages — `/api/auth/signup`, `/signup/config`, `/signup/challenge`, `/api/legal/terms`, `/api/legal/privacy`
+
+The design (proof of work, limits, replacement, the purge) is in
+[accounts.md §1.7](accounts.md). None of these routes needs a sign-in or a
+CSRF header. While `LIBRARY_SIGNUP_ENABLED` is off, the three signup routes
+answer `404 {"detail": "Not Found"}` to any request, and the legal pages
+still work.
+
+**`GET /api/auth/signup/config`** —
+
+```json
+{"terms_version": "2026-12", "terms_url": "/api/legal/terms", "privacy_url": "/api/legal/privacy", "password_min_length": 15, "password_max_length": 64}
+```
+
+**`GET /api/auth/signup/challenge`** — an ALTCHA challenge with
+`Cache-Control: no-store`: `{"algorithm", "challenge", "maxNumber", "salt",
+"signature"}`, the shape the ALTCHA widget's `challengeurl` takes. Valid for
+10 minutes. `429` past 30 in 15 minutes from this client.
+
+**`POST /api/auth/signup`** — body `{"email", "password", "display_name",
+"accept_terms": true, "terms_version", "altcha"}`, where `altcha` is the
+widget's solved payload. An unknown field gets `422`.
+
+| Status | When |
+|--------|------|
+| `202` | Empty. The same for every address: a new one gets an account and a verification mail, one with an account gets a mail saying so, and one with a pending signup is replaced by this one. |
+| `400` | The proof of work is missing, not signed by this server, expired, or already used. |
+| `422` | Not an email address, no name, `accept_terms` not `true`, a `terms_version` that is not the current one, or a password that fails the policy (§1.9): `detail` says which. |
+| `429` | More than 10 an hour from this client, or a daily limit (per client, per email domain, in all): `Retry-After`. The challenge is spent all the same. |
+
+Then the account signs in to nothing until its email is verified:
+`POST /api/auth/login` with the right password answers `403` with
+`{"detail": "Confirm your email address first: …"}`, with a wrong one the
+usual `401`. The link in the mail leads to the web app's `/verify-email`,
+which posts the token with the signup's password (§1.9.8); that creates the
+account's household, and sign-in works from then on, by email or by name.
+
+**`GET /api/legal/terms`**, **`GET /api/legal/privacy`** — `200
+{"version": "2026-12", "markdown": "# Terms\n…"}`, the operator's text and
+the version a signup accepts. `404` until the operator sets the page's file
+and `LIBRARY_SIGNUP_TERMS_VERSION`.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `GET /api/admin/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
@@ -2324,15 +2443,21 @@ An invite carries a 256-bit random token. The create response shows it, and
 `url`, the link to pass on (`/invite#token=...`, absolute when
 `LIBRARY_PUBLIC_BASE_URL` is set; the token is in the fragment, which
 browsers never send to a server). Library keeps only its SHA-256 and never
-shows the token again. No mail is sent: pass the link on yourself. An invite
-is pending for seven days, until it is accepted, or until an admin
+shows the token again. When mail is on, the link is also mailed to the
+invite's address after the response ([accounts.md §1.3](accounts.md)). An
+invite is pending for seven days, until it is accepted, or until an admin
 withdraws it.
+
+A household makes at most 20 invites a day, and one address gets at most 3
+a day from all households together. Over either, `POST
+/api/household/invites` answers `429` with `Retry-After` and makes no
+invite, so nothing is mailed.
 
 The invitee is not a member yet, so the token goes in the request body,
 never the path, and the preview answers with the household's name and the
-role only. Accepting will need a verified account email equal to the
-invite's once accounts have one; until then, holding the token is what
-admits the invitee.
+role only. An account with an email accepts only an invite for that address,
+once it is verified; an account with no email accepts by token alone
+([accounts.md §1.4](accounts.md)).
 
 ### 1.26.4 Exports
 

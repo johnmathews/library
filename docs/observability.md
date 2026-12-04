@@ -1,8 +1,8 @@
 # Observability
 
-**Status:** active. **Last updated:** 2026-12-03 (§3.1: every log line from the api and the worker carries `household=`, from `telemetry.configure_logging`). Earlier, 2026-11-07, §3: the `library.ask.input_tokens_per_call` histogram and its query; subscription cost is now the API-equivalent, not a full-rate ceiling. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to the log-line paragraphs of §3.1. Read `configure_logging` and `LOG_FORMAT` in `telemetry.py`, the filter in `tenancy.py`, and the two callers, `main.py` and `worker.py`; ran `tests/test_tenancy_context.py::test_log_lines_name_the_household` and `::test_configure_logging_filters_every_root_handler`, both seen red first. Earlier, 2026-11-07: partial, scoped to the `input_tokens_per_call` row and its subsection. The rest carries its earlier verifications forward.
-**Covers:** src/library/mcp_rejected_log.py, src/library/telemetry.py
+**Status:** active. **Last updated:** 2026-12-04 (§8.1: an unhandled error's `500` carries no security headers. Earlier, 2026-12-03, new §8: the security headers and the Content-Security-Policy, the operator-only API docs, the `/metrics` token and the loopback-only `/healthz` details; §5: the scrape token. Earlier the same day, §3.1: every log line from the api and the worker carries `household=`, from `telemetry.configure_logging`). Earlier, 2026-11-07, §3: the `library.ask.input_tokens_per_call` histogram and its query; subscription cost is now the API-equivalent, not a full-rate ceiling. Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, scoped to §8.1's `500` sentence, read against Starlette's `build_middleware_stack` (`ServerErrorMiddleware` first, then the added middleware). Earlier, 2026-12-03: partial, scoped to §5's token paragraph and §8. Read `security_headers.py` and its wiring in `app.py`; ran `tests/test_security_headers.py` (the quoted policy is compared with the served one there), seen red first. Earlier the same day: partial, scoped to the log-line paragraphs of §3.1. Read `configure_logging` and `LOG_FORMAT` in `telemetry.py`, the filter in `tenancy.py`, and the two callers, `main.py` and `worker.py`; ran `tests/test_tenancy_context.py::test_log_lines_name_the_household` and `::test_configure_logging_filters_every_root_handler`, both seen red first. Earlier, 2026-11-07: partial, scoped to the `input_tokens_per_call` row and its subsection. The rest carries its earlier verifications forward.
+**Covers:** src/library/mcp_rejected_log.py, src/library/telemetry.py, src/library/security_headers.py
 
 > Purpose
 >
@@ -198,14 +198,20 @@ configuration**, so the code path in production is the code path under test.
 LIBRARY_OTEL_METRICS_ENABLED=true
 ```
 
-`GET /metrics` is then served unauthenticated, like `/healthz`. While disabled it
+`GET /metrics` is then served. While disabled it
 returns **404, not an empty 200** — an empty exposition is indistinguishable
 from "running and recording nothing", so a scrape would look healthy while
 collecting no series.
 
+Set `LIBRARY_METRICS_TOKEN` and the scrape must send it as a bearer token, or
+it gets `401`. Unset or blank, `/metrics` is open, as before. Set it once the site is
+reachable from the internet (§8).
+
 ```yaml
 scrape_configs:
   - job_name: library
+    authorization:
+      credentials_file: /etc/prometheus/library-metrics-token
     static_configs:
       - targets: ['lxc-library:8000']
 ```
@@ -274,3 +280,78 @@ but it is worth knowing before pointing this at a shared collector.
    credentials gauge and on `subscription_auth` errors
    ([llm-backends.md §5.3](llm-backends.md)). Nothing fires on a cost spike or
    a general error-rate jump.
+
+## 8. What the public internet sees
+
+`library.security_headers` holds what the app shows to anyone who can reach
+it. `app.py` only wires it in.
+
+### 8.1 Response headers
+
+Every answer, from the API and the web app alike, carries:
+
+| Header | Value |
+| --- | --- |
+| `Content-Security-Policy-Report-Only`, or `Content-Security-Policy` with `LIBRARY_CSP_ENFORCE=true` | the policy below |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `same-origin` |
+| `X-Frame-Options` | `DENY`, because a Report-Only policy does not enforce `frame-ancestors` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=(), usb=()` |
+| `Strict-Transport-Security` | `max-age=31536000`, only while `LIBRARY_COOKIE_SECURE` is on, for this host only |
+
+A route that sets one of these itself keeps its own. A stored file is served
+with `Content-Security-Policy: sandbox`, and no second policy goes beside it.
+The plain-text `500` of an unhandled error carries none of them: Starlette's
+error middleware sits outside every added one.
+
+The policy, with the hash of the built `index.html`'s inline seed script in
+place of `<seed script>` (the app hashes the file it serves, at startup):
+
+```text
+default-src 'self'; script-src 'self' 'sha256-<seed script>'; style-src 'self' 'sha256-pg+oQARqMq4wCazyrsMt8HY89BJkXkEFkwNWxg2iPdg=' 'sha256-skqujXORqzxt1aE0NNXxujEanPTX6raoqSscTV/Ww/Y='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+```
+
+A test checks that this text is the served policy, so a change to the policy
+has to change this page too. The parts that are not plain `'self'`:
+
+- **`style-src`** allows two hashed `<style>` elements. One is the stylesheet
+  the signup page's ALTCHA widget (`altcha@2.3.0`) adds. The other is the
+  rule the theme toggle (`useDark`, `@vueuse/core` 12) adds for one frame to
+  stop transitions while the theme changes. Each is a fixed string in its
+  package. A new version can change it, and the frontend's CSP e2e then
+  reports it blocked.
+- **`style-src-attr 'unsafe-inline'`**: the widget sets `style` attributes.
+  An attribute cannot run code.
+- **`worker-src blob:`**: the widget's proof-of-work worker starts from a
+  `blob:` URL. Its `data:` fallback stays blocked.
+- **`img-src data: blob:`** and **`font-src data:`**: form controls draw from
+  `data:` images, and the PDF viewer can load a document's own fonts that way.
+
+The PDF viewer (`pdfjs-dist` 6) runs its worker from `/assets` and compiles
+no code at run time. It would load WebAssembly decoders only if the app set
+its `wasmUrl`, and then `script-src` would need `'wasm-unsafe-eval'`.
+
+**Rolling it out.** Ship with the policy Report-Only. Open each page, the
+signup page with its widget included, and read the browser console for
+`Content-Security-Policy` reports. When none come, set
+`LIBRARY_CSP_ENFORCE=true` and restart. No report endpoint exists, so the
+console is where reports go.
+
+### 8.2 The API docs
+
+`/docs` (Swagger UI), `/redoc` and `/openapi.json` are for the operator only.
+Signed out they answer `404`. A signed-in member gets the usual operator
+`403`. Both pages load their code from `cdn.jsdelivr.net`, so they carry a
+looser policy of their own, with their own inline script hashed.
+
+### 8.3 `/metrics` and `/healthz`
+
+`/metrics` takes the bearer token in `LIBRARY_METRICS_TOKEN` when one is set
+(§5).
+
+`/healthz` stays open: a deploy is checked against its `git_sha` and `status`.
+Its `*_detail` fields name files and errors on the host, so only a caller on
+this machine gets them: the socket peer is a loopback address and the
+request carries no `Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+`CF-Connecting-IP` or configured client-IP header. The container healthcheck
+and `scripts/deploy.sh` ask from inside the container and still see them.

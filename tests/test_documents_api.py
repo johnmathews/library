@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import func, select
@@ -1440,8 +1441,9 @@ def test_list_item_includes_amount(api_client: TestClient, api_database_url: str
 # --- OpenAPI surface ----------------------------------------------------------
 
 
-def test_openapi_is_curated(client: TestClient) -> None:
-    schema = client.get("/openapi.json").json()
+def test_openapi_is_curated(app: FastAPI) -> None:
+    """The schema the operator's /openapi.json serves (tests/test_security_headers.py)."""
+    schema = app.openapi()
     tags = {tag["name"]: tag for tag in schema["tags"]}
     assert "documents" in tags and tags["documents"]["description"]
     assert "jobs" in tags and tags["jobs"]["description"]

@@ -64,7 +64,7 @@ def test_main_module_exposes_app() -> None:
 
 
 def test_healthz_degrades_when_the_ocr_weights_are_absent(
-    client: TestClient, monkeypatch, tmp_path
+    app: FastAPI, monkeypatch, tmp_path
 ) -> None:
     """A deploy whose image lost `COPY models/` says so, at deploy time.
 
@@ -79,7 +79,9 @@ def test_healthz_degrades_when_the_ocr_weights_are_absent(
     monkeypatch.setattr(weights, "MODEL_DIR", tmp_path)
     weights.pinned_models.cache_clear()
     try:
-        response = client.get("/healthz")
+        # From this machine: the detail is for local callers only.
+        with TestClient(app, client=("127.0.0.1", 50000)) as local:
+            response = local.get("/healthz")
     finally:
         weights.pinned_models.cache_clear()
 

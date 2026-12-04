@@ -1344,3 +1344,8 @@ async def resume_household_erasures(timestamp: int) -> None:
                 timestamp,
                 household_id,
             )
+
+
+# The account mail job lives with the accounts code; importing it here
+# registers it with ``job_app`` wherever this module is loaded (the worker).
+from library.accounts import tasks as _account_tasks  # noqa: E402,F401

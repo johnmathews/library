@@ -17,10 +17,9 @@ then works in the invite's household for the rest of the transaction
 (``tenancy.transaction_in_household``), so the invite row is locked, and the
 membership and recipient written, under the household's own policy.
 
-**Email, for later.** Accepting is meant to need a verified account email
-equal to the invite's. Accounts have no email yet (that arrives with email
-verification), so an account the operator made accepts by token alone:
-:func:`email_refusal` is the one place that check goes.
+**Email.** Accepting needs a verified account email equal to the invite's
+(:func:`email_refusal`). An account the operator made before accounts had an
+email has none, and accepts by token alone.
 """
 
 import enum
@@ -232,11 +231,23 @@ async def find_invite(session: AsyncSession, token: str) -> FoundInvite | None:
 def email_refusal(user: User, invite_email: str) -> str | None:
     """Why ``user`` may not accept an invite for ``invite_email``; ``None`` when they may.
 
-    W31 (account email and verification) makes this refuse unless the user
-    has a verified email equal to ``invite_email``. Until then an account has
-    no email, every account is made by the operator, and holding the token is
-    what admits them.
+    An account with an email accepts only an invite for that address, once
+    it is verified (docs/accounts.md §1.4). An account with no email at all
+    was made by the operator before accounts had one: holding the token is
+    what admits it, as before.
     """
+    if user.email is None:
+        return None
+    if user.email_verified_at is None:
+        return (
+            "Confirm your email address first: open the link in the mail Library sent to it, "
+            "then open this invite again."
+        )
+    if user.email.lower() != invite_email.lower():
+        return (
+            "This invite is for another email address. Sign in with the account that has "
+            "that address, or ask the household to invite this one."
+        )
     return None
 
 

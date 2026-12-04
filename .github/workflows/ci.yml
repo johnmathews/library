@@ -663,13 +663,15 @@ jobs:
             *.cache-from=type=gha,scope=library-image
       # As production runs it: with a public origin set, /mcp is also an
       # OAuth authorization server and its 401 names the discovery document;
-      # with metrics on, /metrics serves the MCP series. Compose hands .env to
-      # every app container that reads env_file (api, migrate, worker);
-      # written after the build, so the image is unchanged.
+      # with metrics on, /metrics serves the MCP series, behind its scrape
+      # token. Compose hands .env to every app container that reads env_file
+      # (api, migrate, worker); written after the build, so the image is
+      # unchanged.
       - name: Turn on MCP OAuth and metrics, as production runs them
         run: |
           printf '%s\n' 'LIBRARY_PUBLIC_BASE_URL=https://library.example.com' \
-            'LIBRARY_OTEL_METRICS_ENABLED=true' > .env
+            'LIBRARY_OTEL_METRICS_ENABLED=true' \
+            'LIBRARY_METRICS_TOKEN=smoke-metrics-token' > .env
       - name: Start the full stack
         run: docker compose up -d
       - name: Wait for the API
@@ -682,6 +684,26 @@ jobs:
               | sort -u)" = healthy ]; do sleep 3; done'
       - name: SPA shell is served at /
         run: curl -fsS http://localhost:8000/ | grep -q '<div id="app">'
+      # The policy hashes the inline seed script of the index.html the image
+      # serves, read at startup (library.security_headers). This checks the
+      # header against that built file, not the source one, and that the
+      # policy refuses framing. Report-Only here: LIBRARY_CSP_ENFORCE is off.
+      - name: The Content-Security-Policy carries the built seed script's hash
+        run: |
+          curl -fsS -D headers.txt -o /dev/null http://localhost:8000/
+          grep -i '^x-content-type-options: nosniff' headers.txt
+          policy="$(grep -i '^content-security-policy-report-only:' headers.txt | cut -d' ' -f2-)"
+          echo "$policy" | grep -q "frame-ancestors 'none'"
+          hashes="$(docker compose exec -T api python -c \
+            "from pathlib import Path; from library.security_headers import spa_script_hashes; \
+             print(' '.join(spa_script_hashes(Path('/app/frontend/dist'))))")"
+          test -n "$hashes"
+          for hash in $hashes; do echo "$policy" | grep -qF -- "$hash"; done
+      - name: The API docs are not there for anyone signed out
+        run: |
+          for path in /openapi.json /docs /redoc; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8000$path")" = 404
+          done
       # The recorded recall baseline has to be IN the image, not merely in the
       # repository: `library eval-recall` reads it from RECALL_BASELINE_PATH
       # (/app here) and silently reports no delta when it is missing. It was
@@ -751,9 +773,10 @@ jobs:
         run: |
           docker compose logs api \
             | grep -E 'mcp_call tool=library_stats user_id=[0-9]+ outcome=ok duration_ms=[0-9]+'
-      - name: /metrics counts the MCP call
+      - name: /metrics counts the MCP call, and only for the scrape token
         run: |
-          curl -fsS http://localhost:8000/metrics \
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/metrics)" = 401
+          curl -fsS -H 'Authorization: Bearer smoke-metrics-token' http://localhost:8000/metrics \
             | grep -E '^library_mcp_calls_total\{outcome="ok",tool="library_stats"\} 1\.0$'
       - name: Logs on failure
         if: failure()

@@ -6,8 +6,9 @@ Every route of the app has exactly one :class:`Access` in
 ``/api`` routes are checked by one dependency attached where the ``/api``
 router is built (``library.auth.deps.enforce_route_policy``); a route missing
 from the table is refused, so a new route is closed until it gets a line here.
-The routes outside ``/api`` (the OpenAPI pages, ``/healthz``, ``/metrics``,
-OAuth discovery) are listed as ``PUBLIC`` so that the table is the whole app.
+The routes outside ``/api`` (``/healthz``, ``/metrics``, OAuth discovery, and
+the operator's API docs) are listed too, so that the table is the whole app;
+the docs check the operator themselves (``library.security_headers``).
 The MCP mount is one entry, ``("MOUNT", "/mcp")``: its tools check the role
 themselves (``library.mcp_server.HouseholdContext``).
 
@@ -78,12 +79,14 @@ OP = Access.OPERATOR
 
 _POLICY: dict[tuple[str, str], Access] = {
     # ---- outside /api: no household, no sign-in
-    ("GET", "/openapi.json"): P,
-    ("GET", "/docs"): P,
-    ("GET", "/docs/oauth2-redirect"): P,
-    ("GET", "/redoc"): P,
     ("GET", "/healthz"): P,
+    # Takes a bearer token when LIBRARY_METRICS_TOKEN is set, not a user.
     ("GET", "/metrics"): P,
+    # The API docs, for the operator only; signed out they answer 404
+    # (library.security_headers.docs_router).
+    ("GET", "/openapi.json"): OP,
+    ("GET", "/docs"): OP,
+    ("GET", "/redoc"): OP,
     # OAuth discovery (RFC 9728, RFC 8414), at the site root while OAuth is on.
     ("GET", "/.well-known/oauth-protected-resource/mcp"): P,
     ("GET", "/.well-known/oauth-protected-resource"): P,
@@ -95,11 +98,23 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("MOUNT", "/mcp"): V,
     # ---- auth and OAuth consent: the user's own account
     ("POST", "/api/auth/login"): P,
+    # The account's email and password (docs/accounts.md): proving an address,
+    # and a forgotten password, need no sign-in; changing the password does.
+    ("POST", "/api/auth/verify-email"): P,
+    ("POST", "/api/auth/verify-email/resend"): P,
+    ("POST", "/api/auth/forgot-password"): P,
+    ("POST", "/api/auth/reset-password"): P,
+    ("GET", "/api/auth/signup/config"): P,
+    ("GET", "/api/auth/signup/challenge"): P,
+    ("POST", "/api/auth/signup"): P,
+    ("GET", "/api/legal/terms"): P,
+    ("GET", "/api/legal/privacy"): P,
     ("POST", "/api/auth/logout"): S,
     ("GET", "/api/auth/me"): S,
     # Deleting your own account; the route refuses the last owner of a
     # household with other members, and the last operator.
     ("DELETE", "/api/auth/me"): S,
+    ("POST", "/api/auth/password"): S,
     ("GET", "/api/auth/tokens"): S,
     ("POST", "/api/auth/tokens"): S,
     ("DELETE", "/api/auth/tokens/{token_id}"): S,
