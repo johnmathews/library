@@ -1,6 +1,6 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-04 (§1.6 restore: the definer functions' owner, and re-applying migration 0090's role setting in a new cluster; the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
 **Last verified:** 2026-12-04 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
@@ -745,11 +745,19 @@ docker compose up -d
 The dump carries the grants to `library_app` and `library_system`
 (§1.1.1), and `pg_restore` reports an error for each grant whose role is
 missing. Bringing the stack up first, as above, runs `db-roles`, which
-creates both roles before the restore. It also carries the owner of
-`documents_matching`, the function full-text search runs through
+creates both roles before the restore. It also carries the owner of the
+`SECURITY DEFINER` functions: `documents_matching`, which full-text search
+runs through, and the others the app role calls to read across households
 ([architecture.md §1.5.3](architecture.md)). Restored without
-`library_system`, that function would stay owned by whoever ran the
-restore; check `\df+ documents_matching` names `library_system` as owner.
+`library_system`, they would stay owned by whoever ran the restore; check
+`\df+ documents_matching` and `\df+ document_storage_by_household` name
+`library_system` as owner.
+
+The dump does not carry settings made with `ALTER ROLE ... IN DATABASE`,
+which live in the cluster, not the database. Migration 0090 turns JIT off
+for `library_app` that way, so after restoring into a new cluster run, as
+the owner, `ALTER ROLE library_app IN DATABASE library SET jit = off`, and
+check that `SELECT * FROM pg_db_role_setting` lists it.
 
 Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
 originals (`households/<h>/originals/`, and the legacy `originals/` until it
