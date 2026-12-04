@@ -88,7 +88,14 @@ test('a facet can be created, applied to a document, and filtered on', async ({
   // the card, which would pass before the facets fetch resolves.
   await page.goto(`/documents/${id}`)
   await expect(page.getByTestId('facet-editor')).toBeAttached()
+  // Selecting saves (PUT /labels). Wait for that answer before reloading: a
+  // reload that races it comes back empty (it failed on webkit about half the
+  // time while the reload stood in for the wait).
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && r.url().endsWith(`/api/documents/${id}/labels`),
+  )
   await page.getByTestId(`facet-edit-${key}`).selectOption('alpha')
+  expect((await saved).ok()).toBeTruthy()
 
   // There is no Save button since 2026-09-06 — selecting the value IS the
   // save, like every other field in the metadata panel. The old assertion
@@ -97,9 +104,7 @@ test('a facet can be created, applied to a document, and filtered on', async ({
   // only honest evidence the PUT actually landed, so assert that directly.
   await expect(page.getByTestId('facet-error')).toHaveCount(0)
 
-  // Persisted: reload and confirm the select still shows the saved value. This
-  // also serialises against the in-flight PUT — a reload that raced it would
-  // come back empty and fail here rather than passing by luck.
+  // Persisted: reload and confirm the select still shows the saved value.
   await page.reload()
   await expect(page.getByTestId(`facet-edit-${key}`)).toHaveValue('alpha')
 
