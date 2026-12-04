@@ -24,11 +24,41 @@ import { signIn } from './fixtures/auth'
 
 const SETTLE_MS = 600
 
-const PAGES = ['/', '/ask', '/charts', '/upload', '/vocabulary', '/jobs', '/settings', '/household']
+const PAGES = [
+  '/',
+  '/ask',
+  '/charts',
+  '/upload',
+  '/vocabulary',
+  '/jobs',
+  '/settings',
+  '/household',
+  '/household?tab=email-in',
+]
+
+/**
+ * The pages a person reaches signed out, besides /login. Reset-password gets a
+ * token (not a working one) so axe audits its form, not the broken-link page.
+ */
+const SIGNED_OUT = [
+  '/signup',
+  '/verify-email',
+  '/forgot-password',
+  '/reset-password#token=e2e-not-a-working-token',
+  '/terms',
+  '/privacy',
+]
 
 /** A page whose content loads after its heading: wait for that, not a placeholder. */
 const READY: Record<string, string> = {
+  // Settings opens on the Account tab.
+  '/settings': '[data-testid="account-email"]',
   '/household': '[data-testid^="member-row-"]',
+  '/household?tab=email-in': '[data-testid="email-in-address-card"]',
+  '/signup': '[data-testid="signup-form"]',
+  '/reset-password#token=e2e-not-a-working-token': '#new-password',
+  '/terms': 'h2',
+  '/privacy': 'h2',
 }
 
 requireStack()
@@ -65,20 +95,31 @@ test('the sign-in page has no WCAG A/AA violations in light or dark', async ({ p
   }
 })
 
+async function auditBothThemes(page: Page, path: string): Promise<void> {
+  // Not 'networkidle': the app holds a live /api/events stream open, so the
+  // network never goes idle. Wait for the page's own heading instead.
+  await expect(page.locator('h1').first()).toBeVisible()
+  const ready = READY[path]
+  if (ready) await expect(page.locator(ready).first()).toBeVisible()
+  await page.waitForTimeout(SETTLE_MS)
+  for (const theme of ['light', 'dark'] as const) {
+    await setTheme(page, theme)
+    expect(await violations(page), theme).toEqual([])
+  }
+}
+
+for (const path of SIGNED_OUT) {
+  test(`${path} (signed out) has no WCAG A/AA violations in light or dark`, async ({ page }) => {
+    await page.goto(path)
+    await auditBothThemes(page, path)
+  })
+}
+
 for (const path of PAGES) {
   test(`${path} has no WCAG A/AA violations in light or dark`, async ({ page }) => {
     await signIn(page)
     await page.goto(path)
-    // Not 'networkidle': the app holds a live /api/events stream open, so the
-    // network never goes idle. Wait for the page's own heading instead.
-    await expect(page.locator('h1').first()).toBeVisible()
-    const ready = READY[path]
-    if (ready) await expect(page.locator(ready).first()).toBeVisible()
-    await page.waitForTimeout(SETTLE_MS)
-    for (const theme of ['light', 'dark'] as const) {
-      await setTheme(page, theme)
-      expect(await violations(page), theme).toEqual([])
-    }
+    await auditBothThemes(page, path)
   })
 }
 

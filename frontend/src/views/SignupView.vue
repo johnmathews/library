@@ -217,6 +217,9 @@ async function onSubmit(): Promise<void> {
         </div>
         <div>
           <p v-if="errors.altcha" id="altcha-error" class="mb-1 text-sm font-medium text-error-ink">{{ errors.altcha }}</p>
+          <!-- hidelogo: the widget's logo is a link inside an aria-hidden
+               wrapper, which a keyboard reaches and a screen reader cannot
+               (axe aria-hidden-focus; e2e/a11y.spec.ts). -->
           <altcha-widget
             id="altcha"
             ref="widget"
@@ -224,6 +227,7 @@ async function onSubmit(): Promise<void> {
             :challengeurl="SIGNUP_CHALLENGE_URL"
             :strings="ALTCHA_STRINGS"
             hidefooter
+            hidelogo
             @statechange="onCheck"
           />
         </div>
