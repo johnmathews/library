@@ -439,6 +439,12 @@ def probe_app(
 
     app.add_api_route("/probe/system-role", in_the_request, methods=["GET"])
     app.add_api_route("/probe/system-role-later", in_a_background_task, methods=["POST"])
+    # Ahead of the SPA's GET catch-all, which create_app mounts whenever a
+    # built frontend (frontend/dist) exists and which would otherwise answer
+    # the probe with index.html.
+    probes = app.router.routes[-2:]
+    del app.router.routes[-2:]
+    app.router.routes[0:0] = probes
     yield app
     get_settings.cache_clear()
     db.forget_engines()
