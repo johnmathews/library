@@ -144,6 +144,46 @@ def test_rotating_gives_a_new_address_and_keeps_the_old_one_for_its_grace(
 
 
 @pytest.mark.usefixtures("mail_in_on")
+def test_a_token_the_key_cannot_read_is_no_address_logged_and_a_new_one_fixes_it(
+    client_for: OpenClient,
+    api_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """After ``LIBRARY_SECRET_KEY`` changes, the stored token cannot be shown: the
+    household reads no address, the log names it and the remedy, and *Get a new
+    address* gives it one again (#267)."""
+    client, household = _working_in(client_for, api_database_url, HouseholdRole.ADMIN)
+    old = client.get("/api/household/email").json()["address"]
+    assert ADDRESS.match(old)
+    monkeypatch.setenv("LIBRARY_SECRET_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+
+    with caplog.at_level("WARNING", logger="library.households.email_in"):
+        read = client.get("/api/household/email")
+
+    assert read.status_code == 200, read.text
+    assert read.json()["enabled"] is True
+    assert read.json()["address"] is None
+    unreadable = [r.getMessage() for r in caplog.records if r.name == "library.households.email_in"]
+    assert len(unreadable) == 1, unreadable
+    assert f"household {household}" in unreadable[0]
+    assert "Get a new address" in unreadable[0]
+
+    rotated = client.post("/api/household/email/rotate")
+
+    assert rotated.status_code == 200, rotated.text
+    assert ADDRESS.match(rotated.json()["address"])
+    # The unreadable token still routes for its grace: inbound mail is matched
+    # on the tag's hash (``email_in.owner_of``), which no key goes into.
+    tokens = _tokens(api_database_url, household)
+    assert [state for _, _, state in tokens] == ["grace", "active"]
+    old_tag = ADDRESS.match(old)
+    assert old_tag is not None
+    assert tokens[0][0] == token_hash(old_tag.group(1))
+
+
+@pytest.mark.usefixtures("mail_in_on")
 def test_the_senders_are_replaced_whole_with_case_and_duplicates_folded(
     client_for: OpenClient, api_database_url: str
 ) -> None:

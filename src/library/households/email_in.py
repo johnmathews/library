@@ -21,6 +21,7 @@ security: the mail poll runs on the system role, which sees every household's
 rows.
 """
 
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -84,8 +85,29 @@ class TokenOwner:
     token_id: int  # the token's row, which the routing log names instead of the tag
 
 
+logger = logging.getLogger(__name__)
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _token_of(settings: Settings, active: HouseholdEmailToken) -> str | None:
+    """The active token in clear, or ``None`` when this key did not make it.
+
+    An unreadable token is no address: mail sent to it still routes by its
+    hash, but nobody can be shown it. That happens when ``LIBRARY_SECRET_KEY``
+    changed and the tokens were not issued again (docs/deployment.md §1.7.6).
+    """
+    token = secret_box.decrypt(settings, active.ciphertext)
+    if token is None:
+        logger.warning(
+            "household %s has a mail-in address this LIBRARY_SECRET_KEY cannot read, so it "
+            "shows none; a household admin's Get a new address on the Email-in tab issues "
+            "one (docs/deployment.md §1.7.6)",
+            active.household_id,
+        )
+    return token
 
 
 async def _active(session: AsyncSession, household_id: int) -> HouseholdEmailToken | None:
@@ -195,7 +217,7 @@ async def address_of(session: AsyncSession, household_id: int, settings: Setting
     active = await _active(session, household_id)
     if active is None:
         return None
-    token = secret_box.decrypt(settings, active.ciphertext)
+    token = _token_of(settings, active)
     if token is None:
         return None
     return email_routing.Dropbox.parse(settings.email_address).address_for(token)
@@ -253,7 +275,7 @@ async def mail_in(
         dropbox = email_routing.Dropbox.parse(settings.email_address)
         active = await _active(session, household_id)
         if active is not None:
-            token = secret_box.decrypt(settings, active.ciphertext)
+            token = _token_of(settings, active)
             address = dropbox.address_for(token) if token is not None else None
         previous_until = await previous_address_until(session, household_id, now=moment)
     return MailIn(

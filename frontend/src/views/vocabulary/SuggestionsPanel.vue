@@ -14,8 +14,11 @@
  * Loads lazily exactly as `AdminMetadataPanel`/`FacetsPanel` do:
  * `watch(() => props.active, ..., { immediate: true })` with a `loaded` flag,
  * fetching on the first moment `active` is true.
+ *
+ * Accept and dismiss are a member's and above (route_policy.py); a viewer
+ * sees the queue without them.
  */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   acceptSuggestion,
@@ -25,9 +28,13 @@ import {
 } from '@/api/facets'
 import { ApiError } from '@/api/client'
 import { slugify } from '@/utils/slugify'
+import { useAuthStore } from '@/stores/auth'
 
 defineOptions({ name: 'SuggestionsPanel' })
 const props = defineProps<{ active: boolean }>()
+
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
 
 const suggestions = ref<FacetSuggestion[]>([])
 const loading = ref(false)
@@ -113,6 +120,9 @@ async function onDismiss(id: number): Promise<void> {
 <template>
   <div class="card p-6 @container">
     <h2 class="mb-4 text-base font-[650] text-ink">Suggestions</h2>
+    <p v-if="!canEdit" class="mb-4 text-sm text-ink-secondary" data-testid="suggestions-readonly-note">
+      Only a member, an admin or an owner can change these.
+    </p>
 
     <p v-if="loading" class="text-sm text-ink-secondary" data-testid="suggestions-loading">
       Loading the suggestions…
@@ -167,7 +177,7 @@ async function onDismiss(id: number): Promise<void> {
             </RouterLink>
           </div>
 
-          <div class="flex shrink-0 items-center gap-2">
+          <div v-if="canEdit" class="flex shrink-0 items-center gap-2">
             <button
               type="button"
               class="btn-xs bg-brand-fill text-on-brand hover:brightness-110"

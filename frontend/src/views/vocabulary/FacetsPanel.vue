@@ -15,6 +15,11 @@
  *
  * Loads lazily exactly as `AdminMetadataPanel` does: `watch(() => props.active
  * ...)` with a `loaded` flag, fetching on the first false -> true transition.
+ *
+ * Controls follow the household role (src/library/auth/route_policy.py): a
+ * member and above create facets and values; only an admin or an owner
+ * renames, aliases, merges, deletes or colours a value (all PATCH/POST/DELETE
+ * on the value itself); a viewer reads.
  */
 import { computed, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -35,12 +40,19 @@ import {
   type LabelCount,
 } from '@/api/facets'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import SplitColourPicker from '@/components/vocabulary/SplitColourPicker.vue'
 import { resolveSplitColour } from '@/utils/splitPalette'
 import { slugify } from '@/utils/slugify'
 
 defineOptions({ name: 'FacetsPanel' })
 const props = defineProps<{ active: boolean }>()
+
+const auth = useAuthStore()
+/** Create facets and values: a member and above. */
+const canCreate = computed(() => auth.canWrite)
+/** Rename, alias, merge, delete or colour a value: an admin or an owner. */
+const canCurate = computed(() => auth.isHouseholdAdmin)
 
 const rowKey = (facetKey: string, valueKey: string): string => `${facetKey}:${valueKey}`
 
@@ -444,8 +456,15 @@ async function saveCreateValue(facetKey: string): Promise<void> {
 
 <template>
   <div class="space-y-6">
+    <p v-if="!canCreate" class="text-sm text-ink-secondary" data-testid="facets-readonly-note">
+      Only a member, an admin or an owner can change these.
+    </p>
+    <p v-else-if="!canCurate" class="text-sm text-ink-secondary" data-testid="facets-curate-note">
+      Only an admin or an owner can rename, alias, merge, delete or colour a value.
+    </p>
+
     <!-- Create a facet -->
-    <div class="card p-6">
+    <div v-if="canCreate" class="card p-6">
       <h2 class="text-base font-[650] text-ink mb-4">Create a facet</h2>
       <div class="flex flex-wrap items-end gap-3">
         <div>
@@ -514,7 +533,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
       class="text-sm text-ink-secondary"
       data-testid="facets-empty"
     >
-      No facets yet. Create one below.
+      No facets yet.<template v-if="canCreate"> Create one above.</template>
     </p>
 
     <!-- Facets -->
@@ -580,7 +599,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
             </div>
 
             <!-- Actions -->
-            <div class="flex shrink-0 flex-wrap items-center gap-2">
+            <div v-if="canCurate" class="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 class="btn-xs border-control-border bg-panel text-ink hover:bg-tile"
@@ -619,7 +638,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
           </div>
 
           <!-- Colour picker -->
-          <div class="mt-2">
+          <div v-if="canCurate" class="mt-2">
             <SplitColourPicker
               :model-value="value.colour"
               :slot-key="value.key"
@@ -743,7 +762,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
       </ul>
 
       <!-- Add a value -->
-      <div class="mt-4 border-t border-line pt-4">
+      <div v-if="canCreate" class="mt-4 border-t border-line pt-4">
         <button
           v-if="!getCreateValueForm(facet.key).open"
           type="button"

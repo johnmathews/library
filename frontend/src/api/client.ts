@@ -250,6 +250,30 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
 }
 
 /**
+ * A validation error's list (`[{loc, msg}, ...]`, the shape a 422 from request
+ * validation carries) as words a person can read: "Email: field required."
+ * per item. Empty when no item carries a message. The list itself stays on
+ * `ApiError.body` for a form that wants to place each item on its field.
+ */
+export function validationSentence(items: unknown[]): string {
+  const parts: string[] = []
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown }
+    if (typeof msg !== 'string' || !msg.trim()) continue
+    const words = msg.trim().replace(/^Value error,\s*/i, '').replace(/\.$/, '')
+    const field = Array.isArray(loc) && loc.length > 1 ? loc.at(-1) : undefined
+    if (typeof field === 'string' && field) {
+      const label = field.replace(/_/g, ' ')
+      parts.push(`${label[0]!.toUpperCase()}${label.slice(1)}: ${words[0]!.toLowerCase()}${words.slice(1)}.`)
+    } else {
+      parts.push(`${words}.`)
+    }
+  }
+  return parts.join(' ')
+}
+
+/**
  * Read an error response once, returning both the normalised `detail` string
  * and the full parsed JSON body (when it was a JSON object) so callers can read
  * endpoint-specific conflict fields off `ApiError.body`.
@@ -258,18 +282,20 @@ async function readError(
   response: Response,
 ): Promise<{ detail: string; body: Record<string, unknown> | null }> {
   let body: Record<string, unknown> | null = null
+  let detail = ''
   try {
     const data: unknown = await response.json()
     if (data && typeof data === 'object') {
       body = data as Record<string, unknown>
       if ('detail' in body) {
-        const detail = body.detail
-        if (typeof detail === 'string') return { detail, body }
-        return { detail: JSON.stringify(detail), body }
+        const raw = body.detail
+        if (typeof raw === 'string') return { detail: raw, body }
+        if (Array.isArray(raw)) detail = validationSentence(raw)
+        else detail = JSON.stringify(raw)
       }
     }
   } catch {
-    // fall through to status text
+    // not JSON: the status text below
   }
-  return { detail: response.statusText || `HTTP ${response.status}`, body }
+  return { detail: detail || response.statusText || `HTTP ${response.status}`, body }
 }

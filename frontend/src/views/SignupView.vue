@@ -20,8 +20,19 @@ import { AppButton, AppErrorSummary, AppInput, type ErrorSummaryItem } from '@/c
 import AccountCard from '@/components/account/AccountCard.vue'
 import ResendLinkForm from '@/components/account/ResendLinkForm.vue'
 import { refusal } from '@/components/account/refusal'
-import { getSignupConfig, LEGAL_PAGES, PASSWORD_HINT, SIGNUP_CHALLENGE_URL, signUp, type SignupConfig } from '@/api/account'
-import { ApiError } from '@/api/client'
+import {
+  getSignupConfig,
+  LEGAL_PAGES,
+  PASSWORD_HINT,
+  SIGNUP_CHALLENGE_URL,
+  SIGNUP_FIELDS,
+  SIGNUP_REFUSALS,
+  SIGNUP_TERMS_CHANGED,
+  signUp,
+  type SignupConfig,
+  type SignupField,
+} from '@/api/account'
+import { ApiError, validationSentence } from '@/api/client'
 
 /** The widget's own words, in the brand's voice. */
 const ALTCHA_STRINGS = JSON.stringify({
@@ -35,7 +46,7 @@ const ALTCHA_STRINGS = JSON.stringify({
 })
 const CHECK_FIRST = 'Tick “I’m not a robot” first'
 
-type Field = 'email' | 'display-name' | 'password' | 'accept-terms' | 'altcha'
+type Field = SignupField
 
 const config = ref<SignupConfig | null>(null)
 const state = ref<'loading' | 'off' | 'form' | 'sent'>('loading')
@@ -54,6 +65,8 @@ const summaryTitle = ref<string | undefined>()
 const sending = ref(false)
 const sentTo = ref('')
 const showResend = ref(false)
+/** Why the last challenge was refused for too many tries: the wait, in words. */
+const checkWait = ref('')
 
 async function loadConfig(): Promise<void> {
   try {
@@ -66,10 +79,38 @@ async function loadConfig(): Promise<void> {
 
 onMounted(loadConfig)
 
+/**
+ * The widget fetches its challenge through this, so a 429 can say how long to
+ * wait; the widget itself only says the check failed.
+ */
+async function fetchChallenge(url: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(url, init)
+  checkWait.value = response.status === 429 ? await waitFrom(response.clone()) : ''
+  return response
+}
+
+async function waitFrom(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json()
+    const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined
+    if (typeof detail === 'string' && detail) return detail
+  } catch {
+    // not JSON: Retry-After below
+  }
+  const seconds = Number(response.headers.get('Retry-After'))
+  if (Number.isFinite(seconds) && seconds > 0) {
+    const minutes = Math.ceil(seconds / 60)
+    return `Too many tries. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`
+  }
+  return 'Too many tries. Wait a few minutes, then try again.'
+}
+
 function onCheck(event: Event): void {
   const detail = (event as CustomEvent<{ state?: string; payload?: string | null }>).detail
   proof.value = detail?.state === 'verified' && detail.payload ? detail.payload : null
-  if (proof.value && errors.value.altcha) {
+  if (detail?.state === 'error' && checkWait.value) {
+    errors.value = { ...errors.value, altcha: checkWait.value }
+  } else if (proof.value && errors.value.altcha) {
     errors.value = { ...errors.value, altcha: undefined }
   }
 }
@@ -87,12 +128,43 @@ function show(fieldErrors: Partial<Record<Field, string>>): void {
     .map(([field, text]) => ({ text, href: `#${field}` }))
 }
 
-/** Which field a string `detail` of a 422 is about (the server names no field). */
-function fieldFor(detail: string): Field | null {
-  if (/email/i.test(detail)) return 'email'
-  if (/\bname\b/i.test(detail)) return 'display-name'
-  if (/terms/i.test(detail)) return null
-  return 'password'
+/**
+ * Place a 422 on the field it is about. A validation list names its field in
+ * `loc`; a sentence names none, so it is matched exactly against the route's
+ * fixed sentences, and any other is the password policy's reason.
+ */
+function showUnprocessable(error: ApiError): void {
+  const raw = error.body?.detail
+  if (Array.isArray(raw)) {
+    const fieldErrors: Partial<Record<Field, string>> = {}
+    const loose: string[] = []
+    for (const item of raw) {
+      const { loc, msg } = (item ?? {}) as { loc?: unknown[]; msg?: unknown }
+      const name = Array.isArray(loc) ? loc[1] : undefined
+      const field = typeof name === 'string' && Object.hasOwn(SIGNUP_FIELDS, name) ? SIGNUP_FIELDS[name] : undefined
+      const onField = validationSentence([{ msg }])
+      const whole = validationSentence([item])
+      if (field && onField && !fieldErrors[field]) fieldErrors[field] = onField
+      else if (whole) loose.push(whole)
+    }
+    show(fieldErrors)
+    summary.value = [...summary.value, ...loose.map((text) => ({ text }))]
+    if (!summary.value.length) summary.value = [{ text: 'Check the form and try again.' }]
+    return
+  }
+  const detail = typeof raw === 'string' ? raw : ''
+  if (!detail) {
+    summary.value = [{ text: 'Check the form and try again.' }]
+    return
+  }
+  const field = Object.hasOwn(SIGNUP_REFUSALS, detail) ? SIGNUP_REFUSALS[detail] : 'password'
+  if (field) {
+    show({ [field]: detail })
+    return
+  }
+  // The terms changed: fetch the current version for the next try.
+  if (detail === SIGNUP_TERMS_CHANGED) void loadConfig()
+  summary.value = [{ text: detail }]
 }
 
 async function onSubmit(): Promise<void> {
@@ -123,18 +195,12 @@ async function onSubmit(): Promise<void> {
     state.value = 'sent'
   } catch (error: unknown) {
     spendProof()
-    const detail = error instanceof ApiError && typeof error.body?.detail === 'string' ? error.detail : ''
-    const field = error instanceof ApiError && error.status === 422 && detail ? fieldFor(detail) : null
-    if (field) {
-      show({ [field]: detail })
+    if (error instanceof ApiError && error.status === 422) {
+      showUnprocessable(error)
     } else if (error instanceof ApiError && error.status === 404) {
       state.value = 'off'
     } else {
-      // The terms changed: fetch the current version for the next try.
-      if (/terms/i.test(detail)) void loadConfig()
-      const { title, text } = error instanceof ApiError && error.status === 422 && !detail
-        ? { title: undefined, text: 'Check the form and try again.' }
-        : refusal(error)
+      const { title, text } = refusal(error)
       summaryTitle.value = title
       summary.value = [{ text }]
     }
@@ -225,6 +291,7 @@ async function onSubmit(): Promise<void> {
             ref="widget"
             class="signup-check"
             :challengeurl="SIGNUP_CHALLENGE_URL"
+            :customfetch.prop="fetchChallenge"
             :strings="ALTCHA_STRINGS"
             hidefooter
             hidelogo

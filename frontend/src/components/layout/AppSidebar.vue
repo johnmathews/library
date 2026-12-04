@@ -276,7 +276,7 @@ watch(
             </li>
 
             <!-- Upload link -->
-            <RouterLink v-slot="{ href, navigate, isActive }" to="/upload" custom>
+            <RouterLink v-if="auth.canWrite" v-slot="{ href, navigate, isActive }" to="/upload" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
                 :class="
@@ -318,7 +318,7 @@ watch(
             </RouterLink>
 
             <!-- New note link -->
-            <RouterLink v-slot="{ href, navigate, isActive }" to="/notes/new" custom>
+            <RouterLink v-if="auth.canWrite" v-slot="{ href, navigate, isActive }" to="/notes/new" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
                 :class="

@@ -2,12 +2,26 @@
 /**
  * Users tab: list every user, toggle admin/active, create and delete users.
  * Loads eagerly on mount (parent keeps every panel mounted via v-show).
+ *
+ * The create form says which household the new user joins: the one the
+ * operator works in (the default, sending neither field), another existing
+ * one (`household_id`), or a new one they will own (`new_household_name`).
+ * The list of households is the operator's storage list; an erased household
+ * (its name gone) can take no one and is left out.
  */
 import { computed, onMounted, ref } from 'vue'
 import { AppBadge, AppBanner, AppButton, AppInput } from '@/components/app'
 import { ApiError } from '@/api/client'
-import { createUser, deleteUser, listUsers, updateUser, type AdminUser } from '@/api/admin'
-import { useAuthStore } from '@/stores/auth'
+import {
+  createUser,
+  deleteUser,
+  listUsers,
+  updateUser,
+  type AdminUser,
+  type CreateUserBody,
+} from '@/api/admin'
+import { getAdminStorage, MAX_HOUSEHOLD_NAME, roleLabel } from '@/api/households'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 const auth = useAuthStore()
 
@@ -123,27 +137,103 @@ const newDisplayName = ref('')
 const newIsAdmin = ref(false)
 const creating = ref(false)
 const createError = ref<string | null>(null)
+const createSuccess = ref<string | null>(null)
+
+// Where the new user goes: 'current' (the operator's household), 'new', or
+// an existing household's id as a string (a <select> value).
+const newHousehold = ref<string>('current')
+const newHouseholdName = ref('')
+// '' leaves the role to the server: owner for an administrator, else member.
+const newRole = ref<HouseholdRole | ''>('')
+
+const ROLES: HouseholdRole[] = ['viewer', 'member', 'admin', 'owner']
+
+const activeHousehold = computed(() => auth.user?.active_household ?? null)
+
+/** Every household by name but the operator's own (offered first) and the erased ones. */
+const otherHouseholds = ref<{ id: number; name: string }[]>([])
+
+async function loadHouseholds(): Promise<void> {
+  try {
+    const storage = await getAdminStorage()
+    otherHouseholds.value = storage.households
+      .filter((h) => typeof h.name === 'string' && h.household_id !== activeHousehold.value?.id)
+      .map((h) => ({ id: h.household_id, name: h.name as string }))
+  } catch {
+    // The form still offers this household and a new one.
+    otherHouseholds.value = []
+  }
+  if (newHousehold.value === 'current') newHousehold.value = defaultChoice()
+}
+
+/**
+ * The household the form starts on: the one the operator works in, or, for an
+ * operator in none (the server then has no household to default to), the
+ * first other one, else a new one.
+ */
+function defaultChoice(): string {
+  if (activeHousehold.value) return 'current'
+  const first = otherHouseholds.value[0]
+  return first ? String(first.id) : 'new'
+}
+
+const isNewHousehold = computed(() => newHousehold.value === 'new')
+const defaultRole = computed<HouseholdRole>(() => (newIsAdmin.value ? 'owner' : 'member'))
 
 const canCreate = computed(
-  () => newUsername.value.trim() !== '' && newPassword.value !== '' && !creating.value,
+  () =>
+    newUsername.value.trim() !== '' &&
+    newPassword.value !== '' &&
+    (!isNewHousehold.value || newHouseholdName.value.trim() !== '') &&
+    !creating.value,
 )
+
+function householdNameFor(id: number | undefined): string | null {
+  if (id === undefined) return null
+  if (isNewHousehold.value) return newHouseholdName.value.trim()
+  if (id === activeHousehold.value?.id) return activeHousehold.value.name
+  return otherHouseholds.value.find((h) => h.id === id)?.name ?? null
+}
+
+function joinedMessage(username: string, id: number | undefined, role: HouseholdRole | undefined): string {
+  const name = householdNameFor(id)
+  if (!name || !role) return `Created ${username}.`
+  const label = roleLabel(role).toLowerCase()
+  const article = /^[aeiou]/.test(label) ? 'an' : 'a'
+  return `Created ${username}, ${article} ${label} in ${name}.`
+}
+
+function createBody(): CreateUserBody {
+  const base = {
+    username: newUsername.value.trim(),
+    password: newPassword.value,
+    display_name: newDisplayName.value.trim() || undefined,
+    is_admin: newIsAdmin.value,
+  }
+  if (isNewHousehold.value) return { ...base, new_household_name: newHouseholdName.value.trim() }
+  const body: CreateUserBody = { ...base }
+  if (newHousehold.value !== 'current') body.household_id = Number(newHousehold.value)
+  if (newRole.value !== '') body.role = newRole.value
+  return body
+}
 
 async function onCreateUser(): Promise<void> {
   if (!canCreate.value) return
   creating.value = true
   createError.value = null
+  createSuccess.value = null
   try {
-    await createUser({
-      username: newUsername.value.trim(),
-      password: newPassword.value,
-      display_name: newDisplayName.value.trim() || undefined,
-      is_admin: newIsAdmin.value,
-    })
+    const user = await createUser(createBody())
+    createSuccess.value = joinedMessage(user.username, user.household_id, user.household_role)
+    const founded = isNewHousehold.value
     newUsername.value = ''
     newPassword.value = ''
     newDisplayName.value = ''
     newIsAdmin.value = false
-    await loadUsers()
+    newHousehold.value = defaultChoice()
+    newHouseholdName.value = ''
+    newRole.value = ''
+    await Promise.all([loadUsers(), founded ? loadHouseholds() : Promise.resolve()])
   } catch (error) {
     createError.value =
       error instanceof ApiError ? error.detail : 'Could not create the user. Try again.'
@@ -154,6 +244,7 @@ async function onCreateUser(): Promise<void> {
 
 onMounted(() => {
   void loadUsers()
+  void loadHouseholds()
 })
 </script>
 
@@ -279,6 +370,14 @@ onMounted(() => {
       >
         {{ createError }}
       </div>
+      <p
+        v-if="createSuccess"
+        data-testid="create-user-success"
+        role="status"
+        class="mb-4 text-sm text-ink-secondary"
+      >
+        {{ createSuccess }}
+      </p>
       <form class="space-y-4" data-testid="create-user-form" @submit.prevent="onCreateUser">
         <AppInput id="new-username" v-model="newUsername" label="Username" autocomplete="off" />
         <AppInput
@@ -303,6 +402,47 @@ onMounted(() => {
           />
           <span class="text-sm font-medium text-ink">Administrator</span>
         </label>
+        <div class="flex flex-wrap items-end gap-3">
+          <div>
+            <label for="new-user-household" class="filter-label">Household</label>
+            <select
+              id="new-user-household"
+              v-model="newHousehold"
+              class="form-select"
+              data-testid="new-user-household"
+            >
+              <option v-if="activeHousehold" value="current">
+                This household ({{ activeHousehold.name }})
+              </option>
+              <option v-for="h in otherHouseholds" :key="h.id" :value="String(h.id)">
+                {{ h.name }}
+              </option>
+              <option value="new">A new household…</option>
+            </select>
+          </div>
+          <div v-if="isNewHousehold">
+            <label for="new-user-household-name" class="filter-label">New household name</label>
+            <input
+              id="new-user-household-name"
+              v-model="newHouseholdName"
+              type="text"
+              autocomplete="off"
+              :maxlength="MAX_HOUSEHOLD_NAME"
+              class="form-input"
+              data-testid="new-user-household-name"
+            />
+          </div>
+          <div v-else>
+            <label for="new-user-role" class="filter-label">Role</label>
+            <select id="new-user-role" v-model="newRole" class="form-select" data-testid="new-user-role">
+              <option value="">Default ({{ roleLabel(defaultRole) }})</option>
+              <option v-for="r in ROLES" :key="r" :value="r">{{ roleLabel(r) }}</option>
+            </select>
+          </div>
+        </div>
+        <p v-if="isNewHousehold" class="text-xs text-ink-secondary">
+          The user owns the new household.
+        </p>
         <AppButton type="submit" data-testid="create-user-submit" :disabled="!canCreate">
           {{ creating ? 'Creating…' : 'Create user' }}
         </AppButton>

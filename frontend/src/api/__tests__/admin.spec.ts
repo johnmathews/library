@@ -135,6 +135,60 @@ describe('admin API', () => {
     expect(created.username).toBe('newbie')
   })
 
+  it('createUser sends the household to join and the role, and answers where the user went', async () => {
+    respondWith(
+      {
+        id: 4,
+        username: 'joiner',
+        display_name: '',
+        is_admin: false,
+        is_active: true,
+        created_at: '2026-06-28T00:00:00Z',
+        household_id: 2,
+        household_role: 'viewer',
+      },
+      201,
+    )
+    const created = await createUser({
+      username: 'joiner',
+      password: 'hunter2',
+      household_id: 2,
+      role: 'viewer',
+    })
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: 'joiner',
+      password: 'hunter2',
+      household_id: 2,
+      role: 'viewer',
+    })
+    expect(created.household_id).toBe(2)
+    expect(created.household_role).toBe('viewer')
+  })
+
+  it('createUser sends the name of a new household for the user to own', async () => {
+    respondWith(
+      {
+        id: 5,
+        username: 'founder',
+        display_name: '',
+        is_admin: false,
+        is_active: true,
+        created_at: '2026-06-28T00:00:00Z',
+        household_id: 9,
+        household_role: 'owner',
+      },
+      201,
+    )
+    await createUser({ username: 'founder', password: 'hunter2', new_household_name: 'Second home' })
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: 'founder',
+      password: 'hunter2',
+      new_household_name: 'Second home',
+    })
+  })
+
   it('updateUser PATCHes /api/admin/users/{id} with the flag body', async () => {
     respondWith({
       id: 3,

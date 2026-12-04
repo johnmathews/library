@@ -161,6 +161,73 @@ describe('SignupView', () => {
     expect(w.get(where).text()).toContain(detail)
   })
 
+  it('places a validation list by the field it names, never by its words', async () => {
+    signupAnswer = () =>
+      jsonResponse(
+        { detail: [{ type: 'string_too_long', loc: ['body', 'display_name'], msg: 'String should have at most 100 characters' }] },
+        422,
+      )
+    const w = await open()
+    await fill(w)
+    await submit(w)
+    expect(w.get('#display-name-error').text()).toContain('String should have at most 100 characters.')
+    expect(w.find('#password-error').exists()).toBe(false)
+  })
+
+  it('puts a password reason on the password field even when it mentions an email address or a name', async () => {
+    const detail = 'The password must not contain your email address or your name.'
+    signupAnswer = () => jsonResponse({ detail }, 422)
+    const w = await open()
+    await fill(w)
+    await submit(w)
+    expect(w.get('#password-error').text()).toContain(detail)
+    expect(w.find('#email-error').exists()).toBe(false)
+    expect(w.find('#display-name-error').exists()).toBe(false)
+  })
+
+  it('puts the terms refusal on the terms box', async () => {
+    signupAnswer = () => jsonResponse({ detail: 'Accept the terms and the privacy notice to create an account.' }, 422)
+    const w = await open()
+    await fill(w)
+    await submit(w)
+    expect(w.get('#accept-terms-error').text()).toContain('Accept the terms')
+  })
+
+  it('says the terms changed, for the form as a whole, and fetches the new version', async () => {
+    signupAnswer = () => jsonResponse({ detail: 'The terms have changed. Reload the page to read the new ones.' }, 422)
+    const w = await open()
+    await fill(w)
+    await submit(w)
+    expect(w.get('[role="alert"]').text()).toContain('The terms have changed')
+    expect(w.find('#password-error').exists()).toBe(false)
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/auth/signup/config')).toHaveLength(2)
+  })
+
+  it.each([
+    ['the server\'s words', () => jsonResponse({ detail: 'Too many requests. Try again in 10 minutes.' }, 429)],
+    ['Retry-After alone', () => new Response('slow down', { status: 429, headers: { 'Retry-After': '600' } })],
+  ])('says how long to wait when the check is refused for too many tries (%s)', async (_, answer) => {
+    const w = await open()
+    fetchMock.mockImplementationOnce(() => Promise.resolve(answer()))
+    // The widget fetches its challenge through the page's function.
+    const el = w.get('altcha-widget').element as HTMLElement & {
+      customfetch?: (url: string, init?: RequestInit) => Promise<Response>
+    }
+    expect(typeof el.customfetch).toBe('function')
+    const response = await el.customfetch!('/api/auth/signup/challenge', {})
+    expect(response.status).toBe(429)
+    el.dispatchEvent(new CustomEvent('statechange', { detail: { state: 'error', payload: null } }))
+    await flushPromises()
+    expect(w.get('#altcha-error').text()).toContain('Try again in 10 minutes')
+
+    // A later challenge that works clears it.
+    fetchMock.mockImplementationOnce(() => Promise.resolve(jsonResponse({ challenge: 'x' })))
+    await el.customfetch!('/api/auth/signup/challenge', {})
+    el.dispatchEvent(new CustomEvent('statechange', { detail: { state: 'verified', payload: 'cHJvb2Y=' } }))
+    await flushPromises()
+    expect(w.find('#altcha-error').exists()).toBe(false)
+  })
+
   it('asks for the check again after a refusal, since its proof is spent', async () => {
     signupAnswer = () => jsonResponse({ detail: 'The check expired. Tick it again.' }, 400)
     const w = await open()

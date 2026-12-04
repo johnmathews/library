@@ -200,14 +200,19 @@ function mountView(role: HouseholdRole | null = 'owner') {
     active_household: role === null ? null : { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: [] },
   }
-  // The two panels that load over fetch have their own specs.
+  // The three panels that load over fetch have their own specs.
   const stub = (name: string) => ({
     props: ['active'],
     template: `<div data-testid="stub-${name}" :data-active="String(active)" />`,
   })
   return mount(AdminView, {
     global: {
-      stubs: { RouterLink: true, AdminAiSpendPanel: stub('ai-spend'), AdminLlmBackendPanel: stub('llm-backend') },
+      stubs: {
+        RouterLink: true,
+        AdminAiSpendPanel: stub('ai-spend'),
+        AdminStoragePanel: stub('storage'),
+        AdminLlmBackendPanel: stub('llm-backend'),
+      },
     },
   })
 }
@@ -231,11 +236,11 @@ describe('AdminView', () => {
     expect(root.classes().some((cls) => cls.startsWith('max-w-'))).toBe(false)
   })
 
-  it('orders the operator\'s tabs Users · AI spend · LLM backend · Architecture · Coverage · System, Users first', async () => {
+  it('orders the operator\'s tabs Users · AI spend · Storage · LLM backend · Architecture · Coverage · System, Users first', async () => {
     const wrapper = mountView()
     await flushPromises()
     const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
-    expect(labels).toEqual(['Users', 'AI spend', 'LLM backend', 'Architecture', 'Coverage', 'System'])
+    expect(labels).toEqual(['Users', 'AI spend', 'Storage', 'LLM backend', 'Architecture', 'Coverage', 'System'])
     // Taxonomy moved to the household page (W35).
     expect(wrapper.find('[data-testid="admin-tab-metadata"]').exists()).toBe(false)
     // Users is the default selected tab.
@@ -254,6 +259,16 @@ describe('AdminView', () => {
     await wrapper.find('[data-testid="admin-tab-llm-backend-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="stub-llm-backend"]').attributes('data-active')).toBe('true')
     expect(wrapper.find('[data-testid="stub-ai-spend"]').attributes('data-active')).toBe('false')
+  })
+
+  it('tells the Storage panel when it shows, so it loads on first opening', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="stub-storage"]').attributes('data-active')).toBe('false')
+
+    await wrapper.find('[data-testid="admin-tab-storage-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="stub-storage"]').attributes('data-active')).toBe('true')
+    expect(wrapper.find('[data-testid="admin-tab-storage"]').isVisible()).toBe(true)
   })
 
   it('renders the heading and the System tab data', async () => {

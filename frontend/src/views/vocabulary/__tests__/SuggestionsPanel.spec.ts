@@ -7,8 +7,25 @@ vi.mock('@/api/facets', () => ({
   listSuggestions: vi.fn(), acceptSuggestion: vi.fn(), dismissSuggestion: vi.fn(),
 }))
 import * as api from '@/api/facets'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
+
+/** Sign in with `role` in the household this session works in. */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('owner')
   vi.mocked(api.listSuggestions).mockResolvedValue([
     { id: 5, facet: 'category', suggested_label: 'Boat mooring',
       reason: 'the document is a mooring invoice', document_id: 42 },
@@ -78,5 +95,24 @@ describe('SuggestionsPanel', () => {
     vi.mocked(api.listSuggestions).mockResolvedValue([])
     const wrapper = await open()
     expect(wrapper.find('[data-testid="suggestions-empty"]').exists()).toBe(true)
+  })
+
+  it('a viewer sees each suggestion but cannot accept or dismiss it', async () => {
+    signInAs('viewer')
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="suggestion-5"]').text()).toContain('Boat mooring')
+    expect(wrapper.find('[data-testid="suggestion-5-accept"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="suggestion-5-dismiss"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="suggestions-readonly-note"]').text()).toBe(
+      'Only a member, an admin or an owner can change these.',
+    )
+  })
+
+  it('a member accepts and dismisses', async () => {
+    signInAs('member')
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="suggestion-5-accept"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="suggestion-5-dismiss"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="suggestions-readonly-note"]').exists()).toBe(false)
   })
 })

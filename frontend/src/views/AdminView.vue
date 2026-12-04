@@ -7,6 +7,7 @@
  * Tabs (in display order):
  *   - Users: list every user, toggle admin/active, create and delete users.
  *   - AI spend: each household's AI spend this month and its cap.
+ *   - Storage: each household's space and documents against its limits.
  *   - LLM backend: which backend Ask and extraction use (moved from Settings).
  *   - Architecture: the project's architecture docs, markdown → sanitised HTML
  *     (same marked + DOMPurify pipeline as the note authoring/reader views).
@@ -18,17 +19,19 @@
 import { ref } from 'vue'
 import { PageHeader } from '@/components/app'
 import AdminAiSpendPanel from './admin/AdminAiSpendPanel.vue'
+import AdminStoragePanel from './admin/AdminStoragePanel.vue'
 import AdminArchitecturePanel from './admin/AdminArchitecturePanel.vue'
 import AdminCoveragePanel from './admin/AdminCoveragePanel.vue'
 import AdminLlmBackendPanel from './admin/AdminLlmBackendPanel.vue'
 import AdminSystemPanel from './admin/AdminSystemPanel.vue'
 import AdminUsersPanel from './admin/AdminUsersPanel.vue'
 
-type Tab = 'users' | 'ai-spend' | 'llm-backend' | 'architecture' | 'coverage' | 'system'
+type Tab = 'users' | 'ai-spend' | 'storage' | 'llm-backend' | 'architecture' | 'coverage' | 'system'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'users', label: 'Users' },
   { id: 'ai-spend', label: 'AI spend' },
+  { id: 'storage', label: 'Storage' },
   { id: 'llm-backend', label: 'LLM backend' },
   { id: 'architecture', label: 'Architecture' },
   { id: 'coverage', label: 'Coverage' },
@@ -37,7 +40,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 const tab = ref<Tab>('users')
 
-// Six tabs are wider than a phone: the list scrolls sideways (SettingsView).
+// Seven tabs are wider than a phone: the list scrolls sideways (SettingsView).
 const tabClass = (active: boolean): string =>
   [
     'shrink-0 whitespace-nowrap px-4 py-2 -mb-px text-sm font-medium border-b-2 transition cursor-pointer',
@@ -77,6 +80,10 @@ const tabClass = (active: boolean): string =>
 
     <section v-show="tab === 'ai-spend'" role="tabpanel" data-testid="admin-tab-ai-spend">
       <AdminAiSpendPanel :active="tab === 'ai-spend'" />
+    </section>
+
+    <section v-show="tab === 'storage'" role="tabpanel" data-testid="admin-tab-storage">
+      <AdminStoragePanel :active="tab === 'storage'" />
     </section>
 
     <section v-show="tab === 'llm-backend'" role="tabpanel" data-testid="admin-tab-llm-backend">

@@ -8,7 +8,9 @@
  *   - Invites: admin and above.
  *   - Email-in: member and above (the address read-only below admin).
  *   - AI usage: member and above.
+ *   - Storage: member and above, read-only (the operator sets the limits).
  *   - Email triage: member and above (read-only; moved from Settings).
+ *   - PDF passwords: admin and above (how many, and replace or clear them).
  *   - Taxonomy: admin and above (Admin's former Metadata tab, as it was).
  *   - Export and delete: owner.
  * A viewer may not list the members, so a viewer sees the household's name
@@ -31,13 +33,24 @@ import MembersPanel from '@/components/household/MembersPanel.vue'
 import InvitesPanel from '@/components/household/InvitesPanel.vue'
 import EmailInPanel from '@/components/household/EmailInPanel.vue'
 import AiUsagePanel from '@/components/household/AiUsagePanel.vue'
+import StoragePanel from '@/components/household/StoragePanel.vue'
+import PdfPasswordsPanel from '@/components/household/PdfPasswordsPanel.vue'
 import EmailTriagePanel from '@/components/household/EmailTriagePanel.vue'
 import ExportPanel from '@/components/household/ExportPanel.vue'
 import LeaveHouseholdCard from '@/components/household/LeaveHouseholdCard.vue'
 import RenameHouseholdDialog from '@/components/household/RenameHouseholdDialog.vue'
 import AdminMetadataPanel from './admin/AdminMetadataPanel.vue'
 
-type Tab = 'members' | 'invites' | 'email-in' | 'ai-usage' | 'email-triage' | 'taxonomy' | 'export'
+type Tab =
+  | 'members'
+  | 'invites'
+  | 'email-in'
+  | 'ai-usage'
+  | 'storage'
+  | 'email-triage'
+  | 'pdf-passwords'
+  | 'taxonomy'
+  | 'export'
 
 /** Each tab and the least role that sees it. */
 const ALL_TABS: { id: Tab; label: string; least: HouseholdRole }[] = [
@@ -45,7 +58,9 @@ const ALL_TABS: { id: Tab; label: string; least: HouseholdRole }[] = [
   { id: 'invites', label: 'Invites', least: 'admin' },
   { id: 'email-in', label: 'Email-in', least: 'member' },
   { id: 'ai-usage', label: 'AI usage', least: 'member' },
+  { id: 'storage', label: 'Storage', least: 'member' },
   { id: 'email-triage', label: 'Email triage', least: 'member' },
+  { id: 'pdf-passwords', label: 'PDF passwords', least: 'admin' },
   { id: 'taxonomy', label: 'Taxonomy', least: 'admin' },
   { id: 'export', label: 'Export and delete', least: 'owner' },
 ]
@@ -105,7 +120,7 @@ watch(
   },
 )
 
-// Seven tabs are wider than a phone: the list scrolls sideways (SettingsView).
+// Nine tabs are wider than a phone: the list scrolls sideways (SettingsView).
 const tabClass = (active: boolean): string =>
   [
     'shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium border-b-2 transition cursor-pointer',
@@ -196,6 +211,16 @@ const tabClass = (active: boolean): string =>
         <AiUsagePanel :household="household" :active="tab === 'ai-usage'" />
       </section>
       <section
+        v-if="shown.has('storage')"
+        v-show="tab === 'storage'"
+        id="household-panel-storage"
+        role="tabpanel"
+        aria-labelledby="household-tab-storage"
+        data-testid="household-tab-storage"
+      >
+        <StoragePanel :household="household" :active="tab === 'storage'" />
+      </section>
+      <section
         v-if="shown.has('email-triage')"
         v-show="tab === 'email-triage'"
         id="household-panel-email-triage"
@@ -204,6 +229,16 @@ const tabClass = (active: boolean): string =>
         data-testid="household-tab-email-triage"
       >
         <EmailTriagePanel :active="tab === 'email-triage'" />
+      </section>
+      <section
+        v-if="shown.has('pdf-passwords')"
+        v-show="tab === 'pdf-passwords'"
+        id="household-panel-pdf-passwords"
+        role="tabpanel"
+        aria-labelledby="household-tab-pdf-passwords"
+        data-testid="household-tab-pdf-passwords"
+      >
+        <PdfPasswordsPanel :household="household" :active="tab === 'pdf-passwords'" />
       </section>
       <section
         v-if="shown.has('taxonomy')"

@@ -112,6 +112,19 @@ describe('VerifyEmailView', () => {
     expect(w.find('[data-testid="resend-form"]').exists()).toBe(true)
   })
 
+  it('the resend form reads a validation error\'s list as a sentence, never as raw JSON', async () => {
+    const w = await open('')
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: [{ type: 'string_too_long', loc: ['body', 'email'], msg: 'String should have at most 254 characters' }] }, 422),
+    )
+    await w.get('#resend-email').setValue('robin@example.com')
+    await w.get('[data-testid="resend-form"]').trigger('submit')
+    await flushPromises()
+    const error = w.get('#resend-email-error').text()
+    expect(error).toContain('Email: string should have at most 254 characters.')
+    expect(error).not.toContain('[')
+  })
+
   it('says how long to wait after too many tries', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'Too many tries. Wait 15 minutes.' }, 429))
     const w = await open()
@@ -128,15 +141,52 @@ describe('VerifyEmailView', () => {
     expect(w.find('h1').text()).toBe('Address confirmed')
   })
 
-  it('takes a signed-in person back to Library, now confirmed', async () => {
+  function signedInAs(emailVerified: boolean): ReturnType<typeof useAuthStore> {
     const auth = useAuthStore()
     auth.user = {
       id: 1, username: 'robin', display_name: 'Robin Example', is_admin: false,
-      preferences: { dashboard_fields: ['kind'] }, email: 'robin@example.com', email_verified: false,
+      preferences: { dashboard_fields: ['kind'] }, email: 'robin@example.com', email_verified: emailVerified,
     }
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    return auth
+  }
+
+  /** The verify answer, then what the server says of the signed-in person afterwards. */
+  function answers(meVerified: boolean | 'fails'): void {
+    fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/auth/verify-email') return Promise.resolve(new Response(null, { status: 204 }))
+      if (url === '/api/auth/me') {
+        if (meVerified === 'fails') return Promise.resolve(jsonResponse({ detail: 'boom' }, 500))
+        return Promise.resolve(jsonResponse({ ...useAuthStore().user, email_verified: meVerified }))
+      }
+      return Promise.resolve(jsonResponse({ detail: 'unexpected' }, 500))
+    })
+  }
+
+  it('takes a signed-in person back to Library, now confirmed', async () => {
+    const auth = signedInAs(false)
+    answers(true)
     const w = await open()
     expect(w.get('[data-testid="verify-next"]').attributes('href')).toBe('/')
-    expect(auth.user.email_verified).toBe(true)
+    expect(w.text()).toContain('Your email address is confirmed.')
+    expect(auth.user!.email_verified).toBe(true)
+  })
+
+  it('leaves the signed-in person unconfirmed when the link was for another account', async () => {
+    const auth = signedInAs(false)
+    answers(false)
+    const w = await open()
+    expect(w.find('h1').text()).toBe('Address confirmed')
+    expect(w.text()).not.toContain('Your email address is confirmed.')
+    expect(w.text()).toContain('The address on this link is confirmed.')
+    expect(auth.user!.email_verified).toBe(false)
+  })
+
+  it('claims nothing about the signed-in person when it cannot ask the server', async () => {
+    const auth = signedInAs(false)
+    answers('fails')
+    const w = await open()
+    expect(w.find('h1').text()).toBe('Address confirmed')
+    expect(w.text()).toContain('The address on this link is confirmed.')
+    expect(auth.user!.email_verified).toBe(false)
   })
 })
