@@ -421,10 +421,15 @@ async def _vector_candidates(
        the whole table — and take the ``pool`` nearest documents.
 
     The fanout over-fetches so enough *distinct* documents survive the collapse
-    even when several near chunks share a document. This is an ANN approximation
-    of "every document's nearest chunk": a document excluded here has its nearest
-    chunk beyond the k-th nearest chunk overall, so it would not have reached the
-    top ``pool`` documents anyway.
+    even when several near chunks share a document. It is an approximation of
+    "every document's nearest chunk", and it has a limit: a document whose
+    nearest chunk lies beyond the k-th nearest chunk overall is not a candidate,
+    even when it would have ranked second. When one document holds all ``k``
+    nearest chunks, the pool comes back with that one document, and the next
+    document is lost however close it is (``test_semantic_search.py`` pins that
+    boundary). Full-text search can still bring such a document back through
+    fusion. On the deployed archive the window is far from saturated: #106
+    measured 87 to 162 distinct documents in the prefetch for a pool of 60.
 
     **Where the filter is applied depends on whether the caller supplied
     metadata filters** — because a join to ``documents`` defeats the ANN index

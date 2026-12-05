@@ -400,28 +400,68 @@ async def test_a_document_only_full_text_search_found_carries_its_nearest_passag
     assert by_id[unembedded].chunk_texts == ()
 
 
-async def test_many_chunk_document_does_not_crowd_out_others(session: AsyncSession) -> None:
-    """The candidate pool counts documents, not chunks: a doc with many near
-    chunks must not consume the whole pool and hide other documents."""
-    crowded = await seed_document(
+#: The prefetch window the two crowding tests are built around, written out
+#: rather than computed: ``candidate_pool=2`` times a fanout of 5. Computing it
+#: from ``VECTOR_CANDIDATE_FANOUT`` would move the tests with the constant, and
+#: a change to the window would land green.
+CROWDING_POOL = 2
+CROWDING_WINDOW = 10
+
+
+async def _seed_hog_and_next(session: AsyncSession, hog_chunks: int) -> tuple[int, int]:
+    """A hog whose every chunk is nearer the query than the next document's one.
+
+    ``graded_vector`` puts each chunk at its own distance (0.99, 0.98, ...), so
+    the k nearest chunks are a fixed set and no tie decides the outcome.
+    """
+    hog = await seed_document(
         session,
-        "crowded",
+        f"hog-{hog_chunks}",
         ocr_text="x",
-        chunks=[(f"chunk {i}", unit_vector(0)) for i in range(8)],
+        chunks=[(f"hog {i}", graded_vector(0.99 - i * 0.01)) for i in range(hog_chunks)],
     )
-    other = await seed_document(
-        session, "other", ocr_text="y", chunks=[("near too", unit_vector(1))]
+    following = await seed_document(
+        session, f"next-{hog_chunks}", ocr_text="y", chunks=[("next", graded_vector(0.5))]
     )
+    return hog, following
 
-    # candidate_pool=2 would be fully consumed by the 8-chunk doc without
-    # per-document collapsing.
+
+async def test_a_document_with_many_near_chunks_does_not_hide_the_next_inside_the_window(
+    session: AsyncSession,
+) -> None:
+    """The pool counts documents, not chunks (the ``DISTINCT ON`` collapse).
+
+    The hog holds nine of the ten prefetched chunks; the tenth is the next
+    document's. Without the collapse, ``LIMIT 2`` over chunks would return two
+    of the hog's and lose the next document.
+    """
+    hog, following = await _seed_hog_and_next(session, CROWDING_WINDOW - 1)
+
     hits = await semantic_search(
-        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=2
+        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=CROWDING_POOL
     )
 
-    ids = {hit.document.id for hit in hits}
-    assert crowded in ids
-    assert other in ids
+    assert [hit.document.id for hit in hits] == [hog, following]
+
+
+async def test_a_document_holding_the_whole_window_evicts_the_next_a_documented_limit(
+    session: AsyncSession,
+) -> None:
+    """Not a desired behaviour: the limit of the prefetch, pinned so it cannot move
+    unnoticed (``_vector_candidates``' docstring).
+
+    The hog holds all ten prefetched chunks, so the collapse sees one document
+    and the next one, the second-nearest document, is not a candidate. A wider
+    fanout or a different prefetch turns this red, and that change should come
+    with a decision, not land green.
+    """
+    hog, _ = await _seed_hog_and_next(session, CROWDING_WINDOW)
+
+    hits = await semantic_search(
+        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=CROWDING_POOL
+    )
+
+    assert [hit.document.id for hit in hits] == [hog]
 
 
 async def test_no_matches_returns_empty(session: AsyncSession) -> None:
