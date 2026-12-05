@@ -1,8 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Before that, the same day (§1.9.9: with no terms set up, the signup config's terms fields are `null` and a signup sends none). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
-**Covers:** src/library/api/auth.py, src/library/api/households.py
+**Status:** active. **Last updated:** 2026-12-05 (§1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with its two summary rows and the cross-site `403`). Before that, the same day (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.9.10 and its summary rows read against `api/demo.py`, `demo/accounts.py` and `config.py`, with `tests/test_demo_login.py` passing; before that the same day, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
+**Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
@@ -18,8 +18,8 @@ Decimal money values (`amount_total`) are serialized as JSON **strings**
 
 **Every `/api` endpoint requires authentication** (session cookie or
 bearer token — see 1.9) except those marked "no auth required" in §1.1:
-login, the four anonymous email and password routes, the three signup routes
-and the two legal pages. `/healthz` is open (container healthcheck, no
+login, the four anonymous email and password routes, the three signup routes,
+the two demo routes and the two legal pages. `/healthz` is open (container healthcheck, no
 database access). Unauthenticated requests get `401` with the generic body
 `{"detail": "not authenticated"}`.
 
@@ -42,6 +42,8 @@ database access). Unauthenticated requests get `401` with the generic body
 | GET    | `/api/auth/signup/config` | What the signup form needs, terms fields `null` when no terms are set up; `404` while signup is off (no auth required, §1.9.9) |
 | GET    | `/api/auth/signup/challenge` | A signed proof-of-work challenge for the form (no auth required, §1.9.9) |
 | POST   | `/api/auth/signup` | Create an account; always an empty `202` for a form that passes (no auth required, §1.9.9) |
+| GET    | `/api/auth/demo` | `{"enabled": true}` while the public demo is on; `404` while it is off (no auth required, §1.9.10) |
+| POST   | `/api/auth/demo` | Start a demo session: a new throwaway viewer of the demo household, signed in at once (no auth required, §1.9.10) |
 | GET    | `/api/legal/terms` | The operator's terms of use, as Markdown (no auth required, §1.9.9) |
 | GET    | `/api/legal/privacy` | The operator's privacy notice, as Markdown (no auth required, §1.9.9) |
 | GET    | `/api/oauth/requests/{request_id}` | A pending MCP OAuth authorization request, for the consent page |
@@ -1290,6 +1292,43 @@ account's household, and sign-in works from then on, by email or by name.
 {"version": "2026-12", "markdown": "# Terms\n…"}`, the operator's text and
 the version a signup accepts. `404` until the operator sets the page's file
 and `LIBRARY_SIGNUP_TERMS_VERSION`.
+
+### 1.9.10 The demo login — `/api/auth/demo`
+
+"Try the demo" on the sign-in page. Neither route needs a sign-in or a CSRF
+header. Both answer `404 {"detail": "Not Found"}` while
+`LIBRARY_DEMO_ENABLED` is off (its default), and while there is no demo
+household (`households.is_demo`, made by `library demo setup`) or it is being
+erased. The settings are in [deployment.md §1.5.7](deployment.md).
+
+**`GET /api/auth/demo`** — `200 {"enabled": true}` while the demo is on. The
+web app shows the button only after a `200`. A full demo still answers `200`.
+
+**`POST /api/auth/demo`** — no body. Makes a new account and signs this
+client in as it:
+
+- username `demo-` and 16 random hex characters, display name `Demo
+  visitor`, no email, and no password anyone knows, so it signs in only
+  through the session this route sets;
+- `is_demo: true`, so the gate refuses it the routes in §1.9.6, and the
+  nightly reset deletes it;
+- a `viewer` of the demo household, its only household, so every request it
+  makes works there.
+
+| Status | When |
+|--------|------|
+| `200` | The account was made. The body is the shape of `GET /api/auth/me` (§1.9.1) with `"is_demo": true`, `"email": null` and `"active_household": {"id": …, "name": …, "role": "viewer"}`. Sets `library_session` and `library_csrftoken` as login does; no `library_device`. |
+| `403` | `POST` only: the browser marked the request cross-site (`Sec-Fetch-Site: cross-site`), so a form on another site cannot replace a signed-in member's session with a demo one: `{"detail": "Start the demo from Library's own sign-in page."}`. Checked before anything is counted or written. |
+| `404` | The demo is off, or has no demo household. |
+| `429` | More than `LIBRARY_DEMO_LOGINS_PER_CLIENT_PER_HOUR` (default 10) demo sessions from this client in the last hour: `{"detail": "Too many demo sessions were started from your network in the last hour. Try again in 37 minutes."}` with `Retry-After` in seconds. The client is found as for login (§1.9.1). |
+| `503` | The demo already holds `LIBRARY_DEMO_MAX_ACCOUNTS` (default 300) live demo accounts: `{"detail": "The demo is full. Try again tomorrow."}`. |
+
+Both limits are checked before anything is written, the per-client one
+first, so a refused request makes no account. A `429` is not counted again,
+so retrying does not stretch the wait; a `503` still counts against the
+client. The ceiling counts every account with
+`is_demo`, under a lock, so visitors arriving at once cannot pass it
+together.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `GET /api/admin/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 

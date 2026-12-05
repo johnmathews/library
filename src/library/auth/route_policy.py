@@ -127,6 +127,9 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("GET", "/api/auth/signup/config"): P,
     ("GET", "/api/auth/signup/challenge"): P,
     ("POST", "/api/auth/signup"): P,
+    # The public demo's login (api/demo.py): 404 while LIBRARY_DEMO_ENABLED is off.
+    ("GET", "/api/auth/demo"): P,
+    ("POST", "/api/auth/demo"): P,
     ("GET", "/api/legal/terms"): P,
     ("GET", "/api/legal/privacy"): P,
     ("POST", "/api/auth/logout"): S,
@@ -374,6 +377,8 @@ DEMO_ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(
         ("GET", "/api/auth/signup/config"),
         ("GET", "/api/auth/signup/challenge"),
         ("POST", "/api/auth/signup"),
+        ("GET", "/api/auth/demo"),
+        ("POST", "/api/auth/demo"),
         ("GET", "/api/legal/terms"),
         ("GET", "/api/legal/privacy"),
         # ---- the account itself: its own, gone with it at the reset

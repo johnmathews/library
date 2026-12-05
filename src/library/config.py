@@ -474,6 +474,16 @@ class Settings(BaseSettings):
     altcha_hmac_secret: SecretStr | None = None
     altcha_max_number: int = Field(default=250_000, ge=1000)
     altcha_challenge_ttl_seconds: int = Field(default=600, ge=60)
+    # The public demo (docs/admin.md, docs/api.md §1.9.10). Off: both
+    # /api/auth/demo routes answer 404. On, they also need the demo household
+    # that `library demo setup` makes. Read per request.
+    demo_enabled: bool = False
+    # Demo accounts one client may start in an hour (by client_key, so behind
+    # a proxy it needs the trusted client-IP header and proxy networks).
+    demo_logins_per_client_per_hour: int = Field(default=10, ge=1)
+    # Live demo accounts at most; at the ceiling a new visitor gets 503 until
+    # the nightly reset deletes them.
+    demo_max_accounts: int = Field(default=300, ge=1)
 
     @model_validator(mode="after")
     def _require_smtp_settings(self) -> "Settings":

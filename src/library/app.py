@@ -26,6 +26,7 @@ from library.api import (
     ask,
     auth,
     comments,
+    demo,
     documents,
     events,
     facets,
@@ -716,6 +717,9 @@ def create_app() -> FastAPI:
     # Login is the only unauthenticated /api route (and is CSRF-exempt: the
     # session doesn't exist yet, and the password itself proves intent).
     app.include_router(auth.login_router, prefix="/api")
+    # The demo login sits beside it, for the same reason: the visitor has no
+    # session yet (api/demo.py).
+    app.include_router(demo.router, prefix="/api")
     app.include_router(security_headers.docs_router)
 
     @app.get(

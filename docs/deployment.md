@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.6: the isolation probe needs the HTTPS origin; earlier the same day §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.5.7: the public demo's three settings and its demo household; earlier the same day §1.5.6, the isolation probe needs the HTTPS origin, §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.5.7 read against `config.py` (`demo_enabled`, `demo_logins_per_client_per_hour`, `demo_max_accounts`), `api/demo.py` and `demo/accounts.py`, with `tests/test_demo_login.py` passing; earlier the same day §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -497,9 +497,10 @@ proxy — the cookie flag is about what the *browser* sees.
 
 ### 1.5.1 Client IP for rate limiting
 
-Login failures and the OAuth endpoints (`/mcp/token`, `/mcp/register`,
-`/mcp/authorize`, `/mcp/revoke`) are rate-limited per client (limits:
-`docs/api.md` §1.9.1, `docs/mcp.md` §1.4). Uvicorn runs without
+Login failures, the OAuth endpoints (`/mcp/token`, `/mcp/register`,
+`/mcp/authorize`, `/mcp/revoke`) and the demo login (§1.5.7) are
+rate-limited per client (limits: `docs/api.md` §1.9.1 and §1.9.10,
+`docs/mcp.md` §1.4). Uvicorn runs without
 `--proxy-headers`, so behind any reverse proxy the socket peer is the proxy
 and every user would share one bucket. Two settings fix that together:
 
@@ -712,6 +713,25 @@ households made with `library user add --new-household` (§1.4).
 `tests/test_isolation_probe.py` runs it against a test server with one
 household filter removed at a time, including on `/original` alone, and
 checks that it fails and names the check.
+
+### 1.5.7 The public demo
+
+Off by default. On, the sign-in page offers "Try the demo": one click makes a
+throwaway viewer account in the demo household and signs the visitor in
+([api.md §1.9.10](api.md)). The demo also needs that household, which
+`library demo setup` makes in the worker ([admin.md](admin.md)); until it
+exists both demo routes answer `404`, as they do with the flag off.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_DEMO_ENABLED` | `false` | Off: `GET` and `POST /api/auth/demo` answer `404` and the sign-in page shows no demo button. The kill switch: turning it off stops new demo sessions at once |
+| `LIBRARY_DEMO_LOGINS_PER_CLIENT_PER_HOUR` | `10` | Demo sessions one client address may start in an hour; past it `429` with `Retry-After` |
+| `LIBRARY_DEMO_MAX_ACCOUNTS` | `300` | Live demo accounts at most. At the ceiling a visitor gets `503` "The demo is full. Try again tomorrow." until the nightly reset deletes the accounts |
+
+The per-client limit needs the real client address, so set up §1.5.1 first:
+behind an untrusted proxy every visitor counts as the proxy, and ten visits an
+hour from anyone would close the demo for everyone. The limit is counted in
+the api process, like the login limits, so a restart forgets it.
 
 ## 1.6 Backups
 
