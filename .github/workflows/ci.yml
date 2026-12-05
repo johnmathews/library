@@ -612,6 +612,10 @@ jobs:
           echo 'e2e-admin-password-123' | docker compose exec -T worker \
             library user add e2e-admin --display-name "E2E Admin" --admin --household 1 \
               --password-stdin
+      # demo.spec.ts signs in through "Try the demo", which needs the demo
+      # household (compose.e2e.yml turns LIBRARY_DEMO_ENABLED on).
+      - name: Set up the demo household
+        run: docker compose exec -T worker library demo setup
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22

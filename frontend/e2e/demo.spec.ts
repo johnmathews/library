@@ -41,10 +41,12 @@ const PROJECTS = ['chromium', 'mobile-webkit', 'tablet-webkit']
 
 test.beforeEach(async ({ page, request }, info) => {
   const demo = await request.get('/api/auth/demo')
-  test.skip(
-    demo.status() === 404,
-    'GET /api/auth/demo answered 404: the stack needs LIBRARY_DEMO_ENABLED and `library demo setup` in the worker',
-  )
+  const off =
+    'GET /api/auth/demo answered 404: the stack needs LIBRARY_DEMO_ENABLED and `library demo setup` in the worker'
+  // In CI the e2e job sets the demo up, so a 404 is a broken job, not a skip:
+  // a skipped spec reports as a passing one (as requireStack does).
+  if (demo.status() === 404 && process.env.CI) throw new Error(off)
+  test.skip(demo.status() === 404, off)
   const host = 10 + PROJECTS.indexOf(info.project.name) * 60 + (info.line % 60)
   await page.setExtraHTTPHeaders({ 'X-Forwarded-For': `198.51.100.${host}` })
 })
