@@ -74,7 +74,8 @@ test('a signed-out visitor tries the demo and lands on its dashboard, with the b
   await expect(banner).toHaveAttribute('role', 'note')
   await expect(banner).toHaveText(BANNER_TEXT)
   // The seeded made-up documents, not an empty household.
-  await expect(page.locator('.app-doc-card').first()).toBeVisible()
+  // doc-card marks a document in every dashboard layout (.app-doc-card is the grid's only).
+  await expect(page.getByTestId('doc-card').first()).toBeVisible()
   await expectNoHorizontalOverflow(page, 'demo dashboard')
   if (info.project.name === 'chromium') await expectNoAxeViolations(page, 'demo dashboard with the banner')
 })
