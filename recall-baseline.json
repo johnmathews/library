@@ -5,12 +5,12 @@
     "control-unique-term": 1.0,
     "date-scoped": 1.0,
     "kind-scoped": 1.0,
-    "passage-buried-clause": 0.3333333333333333,
+    "passage-buried-clause": 0.6666666666666666,
     "sender-named-bare-chunk": 1.0
   },
-  "mean": 0.7857142857142857,
+  "mean": 0.8333333333333333,
   "measured_against": {
-    "archive_documents": 266,
+    "archive_documents": 464,
     "corpus_chunks": 450,
     "corpus_documents": 252
   }

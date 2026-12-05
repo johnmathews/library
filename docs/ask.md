@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-05 (the full-text leg of `semantic_search` drops question words before its AND, `fts_terms`; §1.2 records the header and full-text measurements and no longer names the header as #105's cause). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: §1.2's retrieval claims read against `search.py` and its tests; both measurement tables run on the deployed host inside the eval's rolled-back transaction. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
+**Status:** active. **Last updated:** 2026-12-05 (`recall-baseline.json` re-recorded on the deployed host after #279: buried-clause 0.67, mean 0.833; the full-text leg of `semantic_search` drops question words before its AND, `fts_terms`; §1.2 records the header and full-text measurements and no longer names the header as #105's cause). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: the baseline figures read against the committed `recall-baseline.json` and two post-deploy `eval-recall` runs in the worker; §1.2's retrieval claims read against `search.py` and its tests; both measurement tables run on the deployed host inside the eval's rolled-back transaction. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -656,9 +656,10 @@ the compose network via the `api` container, since the `embedder` service
 publishes no ports and is reachable only as `http://embedder:80`. It also cannot gate the nightly today: the corpus is
 deliberately built so some cases fail at baseline (below), so a gate would fire
 on the corpus's own design rather than on a regression. `recall-baseline.json`
-**is** committed at the repository root — re-recorded on 2026-09-03 for the
-rebuilt corpus, with `breadth-many-mentions` at 0.17, `passage-buried-clause` at
-0.33 and a mean of 0.786 — so the missing piece is a passing baseline, not a
+**is** committed at the repository root — re-recorded on 2026-12-05 on the
+deployed host after #279, with `breadth-many-mentions` at 0.17,
+`passage-buried-clause` at 0.67 and a mean of 0.833 (it was 0.33 and 0.786 from
+2026-09-03) — so the missing piece is a passing baseline, not a
 baseline. Gating on a regression
 becomes possible once every case passes at baseline and stays there;
 re-tightening this step is a deliberate follow-up, not done yet. Run by hand
@@ -723,8 +724,8 @@ a pool of 27, and `breadth-many-mentions` at 0.0744 over a pool of 81 — the
 lowest because its crowders are five chunks each and chunks are draws.
 
 Neither 0.917 nor 0.9028 was recorded as a baseline; both describe corpora that
-no longer exist. `recall-baseline.json` holds the **252-document** run measured
-on the deployed host on 2026-09-03.
+no longer exist. `recall-baseline.json` holds the **252-document** corpus,
+measured on the deployed host on 2026-12-05 against 464 archive documents.
 
 **The first real evidence that chunk context headers (#6) work.** Two cases are
 built so the fact that answers them exists *only* in metadata:
@@ -745,7 +746,8 @@ the first positive result #6 has produced.
 
 **Two cases fail at baseline, and that is the design.** After the 2026-09-03
 rebuild, `breadth-many-mentions` scores 0.17 (two of twelve) and
-`passage-buried-clause` scores 0.33 (one of three). Both sit above their blind
+`passage-buried-clause` scored 0.33 (one of three); since #279 dropped question
+words from the full-text half (§1.2) it scores 0.67 (two of three). Both sit above their blind
 floors — 0.0744 and 0.2516 — so both can register a regression *and* an
 improvement, which is what a case has to do to be worth running. The other five
 sit at 1.00 and can only register a regression.
