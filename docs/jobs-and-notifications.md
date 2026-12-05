@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
+**Status:** active. **Last updated:** 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -111,7 +111,7 @@ restorable. See [api.md §1.6](api.md) for the delete/restore/list endpoints.
 ### 1.2.3 Periodic tasks and households
 
 Each document job runs in its document's household (see
-[ingestion.md](ingestion.md), "Households in jobs"). The eight periodic tasks
+[ingestion.md](ingestion.md), "Households in jobs"). The nine periodic tasks
 in `library.jobs` and `purge_signups` in `library.accounts.tasks` work across
 every household, or in none, so none of them runs in one:
 
@@ -167,6 +167,18 @@ every household, or in none, so none of them runs in one:
    each committed, and then deletes the tick records whose job is gone and
    whose tick is past the 30 days (they only stop two workers deferring the
    same tick, and the deferrer looks back ten minutes).
+8. `demo_reset` (daily, 04:07 UTC) resets the public demo while
+   `LIBRARY_DEMO_ENABLED` is on, and does nothing while it is off
+   (`library.demo.reset`, [admin.md §1.1.8](admin.md)). On system sessions it
+   deletes every demo account, waits up to 10 minutes for the demo
+   household's running jobs, then resets the household and deletes its
+   mail-in tokens and senders in one transaction. The seed that follows runs
+   on an app-role session in the demo household, as the seeder requires, and
+   queues the archive's thumbnail and embedding jobs in that
+   household. It carries a lock and a queueing lock of its own, so a reset
+   still waiting is never joined by another. Like every periodic task it does
+   not retry; when a job of the household outlasts the wait it fails
+   (`DemoResetRefusedError`), so the failure shows on the Jobs page.
 
 Two household jobs come from the household routes, not from documents:
 `export_household` (one export's zip file) and `erase_household` (one
@@ -258,8 +270,8 @@ one place a job is queued, picks each job's priority (`job_priority`):
    Procrastinate's `pass_context` through `_household_task`, which is how a
    running task learns its job's priority.
 3. **Periodic tasks** declare priority 100 (`PERIODIC_PRIORITY`): the email
-   poll, the sweeps, the purges, the budget backfill and the signup purge run
-   on time however much work is waiting. Their own follow-ups, such as the
+   poll, the sweeps, the purges, the budget backfill, the signup purge and
+   the demo reset run on time however much work is waiting. Their own follow-ups, such as the
    jobs the budget backfill queues, rank by backlog.
 4. **The erasure** declares priority 50 (`ERASURE_PRIORITY`). It waits for
    its household's running jobs and looks again every 30 seconds (§1.2.3),

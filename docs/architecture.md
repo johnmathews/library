@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role; `no_household_session()`, `household_of`'s order, the operator totals of migration 0083 and the `RefuseSystemRole` guard). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.5.2's session paragraph and §1.5.3's last three paragraphs read against `db.py`, `tenancy.py`, `app.py`, `api/households.py`, `households/quota.py` and migration 0083, with `tests/test_definer_lookups.py`, `tests/test_db_roles.py`, `tests/test_tenancy_context.py` and both isolation passes run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.6: the `src/library/demo/` row). Before that, 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role; `no_household_session()`, `household_of`'s order, the operator totals of migration 0083 and the `RefuseSystemRole` guard). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.6's `src/library/demo/` row read against the package's five modules, with `tests/test_check_docs.py::TestModuleMap` green. Before that, 2026-12-04, partial, §1.5.2's session paragraph and §1.5.3's last three paragraphs read against `db.py`, `tenancy.py`, `app.py`, `api/households.py`, `households/quota.py` and migration 0083, with `tests/test_definer_lookups.py`, `tests/test_db_roles.py`, `tests/test_tenancy_context.py` and both isolation passes run. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted document archive for one or more households. This document
@@ -1095,6 +1095,7 @@ top-level modules.
 | `src/library/ask/` | Natural-language question answering over the archive: retrieval, the agentic tool loop, citations. |
 | `src/library/auth/` | Argon2 passwords, cookie sessions, bearer API tokens, the OAuth authorization server for MCP connectors (`oauth_provider.py`, `oauth_service.py`), the in-process sliding-window rate limiter for login and the OAuth endpoints (`ratelimit.py`), and the per-account limits on uploads, notes, AI requests, new households and invite links built on it (`usage_limits.py`). |
 | `src/library/charts/` | The chart engine: rules, aggregate queries, footer accounting and question drafting. |
+| `src/library/demo/` | The public demo (docs/admin.md §1.1.8). `content.py`: the made-up archive as data, 24 documents, two notes and two charts. `seed.py`: renders each document as a PDF with fpdf2 and files it into an empty household without a model call, then queues thumbnails and embeddings. `accounts.py`: the throwaway demo accounts "Try the demo" makes, with their per-client limit and ceiling. `setup.py`: `library demo setup`, `seed` and `remove`: the non-login owner and the demo household with its caps. `reset.py`: the nightly reset the `demo_reset` task runs: deletes every demo account, waits for the household's jobs, resets it and seeds it again. |
 | `src/library/embedding/` | Local embedding (bge-m3 via a text-embeddings-inference sidecar). |
 | `src/library/extraction/` | Claude metadata extraction: schema, extractor, pricing, and pipeline glue. |
 | `src/library/facets/` | Facet labelling: vocabulary management and LLM-driven label proposals. |

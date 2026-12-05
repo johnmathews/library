@@ -156,6 +156,11 @@ RETRY_POLICY: dict[str, tuple[bool, str]] = {
     "library.jobs.purge_expired_exports": (False, "periodic: the next tick is the retry"),
     "library.jobs.resume_household_erasures": (False, "periodic: the next tick is the retry"),
     "library.jobs.prune_finished_jobs": (False, "periodic: the next tick is the retry"),
+    "library.jobs.demo_reset": (
+        False,
+        "periodic: the next night is the retry. It waits for the demo's running jobs "
+        "itself, and fails (visibly) when one outlasts the wait.",
+    ),
     "library.jobs.poll_email_inbox": (
         False,
         "periodic: the next tick is the retry. Also the one task carrying both "

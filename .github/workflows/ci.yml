@@ -867,6 +867,16 @@ jobs:
         run: |
           python3 scripts/isolation_probe.py --base-url http://localhost:8000 \
             --host library.example.com --user-a probe-a --user-b probe-b
+      # The demo's archive is Python data under src/library/demo/, rendered
+      # into PDFs with fpdf2 when it is seeded. Run in the WORKER, where the
+      # nightly reset seeds it again: a missing fpdf2 or content module fails
+      # here rather than at the first reset. The count proves every document
+      # rendered and was filed.
+      - name: The demo sets up in the worker
+        run: |
+          out="$(docker compose exec -T worker library demo setup)"
+          echo "$out"
+          echo "$out" | grep -qE '^Demo library set up: household [0-9]+, 24 documents, 2 notes, 2 charts\. Thumbnails and embeddings are queued\.$'
       - name: Logs on failure
         if: failure()
         run: docker compose logs

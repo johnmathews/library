@@ -1,8 +1,8 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1.3: the two public `/api/auth/demo` routes in the route list, and their `404` while the demo is off). Before that, the same day (§1.1.3: demo accounts and the routes refused to them, `DEMO_DENIED`; no recipient for a demo account in `service.py`'s `add_member`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.1.3's route list and the demo-route sentence under it read against `auth/route_policy.py` (`ROUTE_POLICY`, `DEMO_ALLOWED`) and `api/demo.py`, with `tests/test_route_policy.py` and `tests/test_demo_login.py` green. Before that the same day, scoped to §1.1.3: its demo-account paragraph and list read against `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py` (the list parsed against `DEMO_DENIED`, the route list against `ROUTE_POLICY`) and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
-**Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.8, new: the public demo, `library demo setup`, `seed`, `reset` and `remove`, its caps and the nightly `demo_reset`). Before that, the same day (§1.1.3: the two public `/api/auth/demo` routes in the route list, and their `404` while the demo is off; and §1.1.3: demo accounts and the routes refused to them, `DEMO_DENIED`; no recipient for a demo account in `service.py`'s `add_member`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.1.8 read against `demo/setup.py`, `demo/reset.py`, `demo/seed.py`, `cli.py`'s `demo` commands, `jobs.py`'s `demo_reset` and `api/households.py`'s `ai-cap` route, with `tests/test_demo_setup.py` and `tests/test_demo_reset.py` green. Before that the same day, §1.1.3's route list and the demo-route sentence under it read against `auth/route_policy.py` (`ROUTE_POLICY`, `DEMO_ALLOWED`) and `api/demo.py`, with `tests/test_route_policy.py` and `tests/test_demo_login.py` green. Before that the same day, scoped to §1.1.3: its demo-account paragraph and list read against `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py` (the list parsed against `DEMO_DENIED`, the route list against `ROUTE_POLICY`) and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
+**Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
 
@@ -382,6 +382,106 @@ Documents filed before sizes were kept count as 0 bytes until
 `library storage backfill-sizes` reads their files. Run it once after the
 upgrade; it is safe to run again, and reports any document whose file is
 missing.
+
+### 1.1.8 The public demo
+
+The public demo is one household of made-up documents that any stranger can
+try without an account. "Try the demo" on the sign-in page makes a throwaway
+viewer account for the visit (a demo account, §1.1.3), and every night the
+household goes back to its seeded state and every demo account is deleted.
+The operator runs all of it from the host, in the worker container, which has
+the system role (`docker compose exec worker library demo ...`).
+
+**Setting it up.** Once per instance:
+
+```bash
+library demo setup
+# Demo library set up: household 7, 24 documents, 2 notes, 2 charts. Thumbnails and embeddings are queued.
+```
+
+It makes:
+
+- **An owner that cannot sign in.** An account named "Demo owner"
+  (username `demo-owner`) with no email, a password nobody knows, and
+  disabled. It is not a demo account, so the nightly reset keeps it, and it
+  is the household's only owner, so the household never runs out of members.
+  Its name is a recipient in the household's vocabulary, as every member's
+  is. You are not made a member: your name would then be a recipient every
+  visitor sees.
+- **The household "Demo library".** It is marked as the demo
+  (`households.is_demo`; at most one household is), has no mail-in address,
+  and does not run Ask on your Claude subscription.
+- **Its AI caps.** $2.00 a day, which is the cap that binds, and $62.00 a
+  month, just over 31 days of the daily one. Visitors get Ask, and when the
+  day's $2.00 is spent Ask answers `429` until midnight in Amsterdam
+  ([llm-backends.md §9.3](llm-backends.md)). The monthly one changes with
+  `PATCH /api/admin/households/{id}/ai-cap` (§1.1.6). The daily one has no
+  route or command yet: change it in the database
+  (`UPDATE households SET daily_ai_cap_usd = 3.00 WHERE is_demo`), or set it
+  to `NULL` for no daily cap.
+- **The archive.** 24 documents in Dutch and English, rendered as PDFs at
+  seed time and filed without a model call, plus two notes and two saved
+  charts. Their dates move with the seeding day, so the newest is one to five
+  weeks old. The worker then makes their thumbnails and embeddings, which
+  costs no AI spend either.
+
+It refuses while a demo household exists, or a user named `demo-owner`
+does, and says what to do.
+
+**Letting visitors in.** Visitors reach the demo only while
+`LIBRARY_DEMO_ENABLED` is on ([deployment.md](deployment.md)). With it off,
+the sign-in page offers no "Try the demo", `POST /api/auth/demo` answers
+`404`, and the nightly reset does nothing.
+
+**The nightly reset.** The worker's `demo_reset` task runs at 04:07 UTC
+(05:07 in Amsterdam in winter, 06:07 in summer) while `LIBRARY_DEMO_ENABLED`
+is on ([jobs-and-notifications.md §1.2.3](jobs-and-notifications.md)). It:
+
+1. deletes every demo account, and with it each account's sessions, API
+   tokens, MCP connections, Ask conversations and saved views;
+2. waits up to 10 minutes for the demo household's running jobs;
+3. resets the household (§1.1.5): its documents, notes, files, vocabulary,
+   charts and held mail go, and its starter kinds, facets and the owner's
+   recipient come back;
+4. deletes its mail-in tokens and allowed senders, which a plain reset
+   keeps;
+5. seeds the archive again and queues its thumbnails and embeddings;
+6. logs one line, `demo reset: household_id=<h> demo_accounts_deleted=<n> ...`,
+   with counts only.
+
+It keeps the household, its owner, its caps, and the AI spend ledger, so
+spend from before the reset still counts against the day's cap. If a job of
+the household is still running after the 10 minutes, the accounts are gone
+but the content is not reset: the task fails, so it shows on the Jobs page,
+and the log has `demo reset: refused`. Run the reset by hand then, or wait for
+the next night. An account whose deletion is refused is kept and logged as
+`demo reset: kept demo account user_id=<id>`; that is a bug to look into.
+
+**By hand.** These run whether or not `LIBRARY_DEMO_ENABLED` is on:
+
+```bash
+library demo reset    # the nightly reset, now
+library demo seed     # seed the demo household again, once it is empty
+```
+
+`library demo seed` refuses a demo household that holds a document or a
+chart; `library demo reset` empties it first.
+
+**Turning it off.** Set `LIBRARY_DEMO_ENABLED=false` and restart. New
+visitors get no demo, and the reset stops running. Accounts made before stay
+until the demo is reset or removed, and each one's session lasts as any
+session does.
+
+**Removing it.** Turn it off first, then:
+
+```bash
+library demo remove --confirm "Demo library"
+```
+
+It deletes every demo account and the demo owner, which marks the household
+for erasure, and queues its erasure job. That job removes the household's
+rows and files as any erasure does (§1.1.5); its AI spend ledger rows stay.
+`library demo setup` makes a new one once the erasure has finished.
 
 ## 1.2 What the roles gate
 
