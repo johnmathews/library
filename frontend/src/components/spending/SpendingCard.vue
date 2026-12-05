@@ -30,8 +30,8 @@
  * comparison that is always wrong and never looks it. "Complete" is decided
  * by comparing each cell's period against **today's period start**, computed
  * the way the server's `date_trunc(grain, ...)` computes it (`periodStart`
- * below) rather than by slicing the ISO string — a string slice gets `month`
- * right by accident and `week` / `quarter` wrong. `today` is a prop, not
+ * in `@/spending/periods`) rather than by slicing the ISO string — a string
+ * slice gets `month` right by accident and `week` / `quarter` wrong. `today` is a prop, not
  * `new Date()` read inline, purely so that "most recent complete bucket" is
  * testable: without pinning it, the assertion would name a different bucket
  * every day it runs.
@@ -78,6 +78,7 @@ import { updateChart, type Chart, type ChartData, type Grain } from '@/api/spend
 import { ApiError } from '@/api/client'
 import { bands, OTHER_VALUE, type Band } from '@/spending/palette'
 import { formatMoney, fromCents, toCents } from '@/spending/money'
+import { periodStart } from '@/spending/periods'
 import AppPopover from '@/components/app/AppPopover.vue'
 import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
@@ -106,11 +107,9 @@ const emit = defineEmits<{
 
 // --- Period arithmetic ---------------------------------------------------
 //
-// Mirrors `_PERIOD_EXPR_TEMPLATE` in `charts/query.py`:
-// `CAST(date_trunc(:grain, CAST(day AS timestamp)) AS date)`. Done here in
-// plain integer year/month/day arithmetic — never via a parsed `Date` used
-// for anything but the `week` weekday lookup — so there is no local-timezone
-// step that could shift a date across midnight.
+// `periodStart` (`@/spending/periods`) mirrors the server's `date_trunc`; the
+// labels below use plain integer year/month/day arithmetic, so there is no
+// local-timezone step that could shift a date across midnight.
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -126,33 +125,6 @@ interface Ymd {
 function parseIso(iso: string): Ymd {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
   return { y: y!, m: m!, d: d! }
-}
-
-function isoOf(y: number, m: number, d: number): string {
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-}
-
-/** The start of the `date_trunc(grain, iso)` bucket `iso` falls in, as an ISO date. */
-function periodStart(iso: string, grain: Grain): string {
-  const { y, m, d } = parseIso(iso)
-  switch (grain) {
-    case 'year':
-      return isoOf(y, 1, 1)
-    case 'quarter':
-      return isoOf(y, Math.floor((m - 1) / 3) * 3 + 1, 1)
-    case 'month':
-      return isoOf(y, m, 1)
-    case 'week': {
-      // Postgres `date_trunc('week', ...)` truncates to the Monday of the
-      // ISO week. `getUTCDay()` is 0 (Sun) .. 6 (Sat); step back to Monday
-      // in UTC so no local timezone can carry the date across midnight.
-      const utcMs = Date.UTC(y, m - 1, d)
-      const dow = new Date(utcMs).getUTCDay()
-      const daysSinceMonday = (dow + 6) % 7
-      const monday = new Date(utcMs - daysSinceMonday * 86_400_000)
-      return isoOf(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate())
-    }
-  }
 }
 
 /** A named label for a bucket's start, e.g. "July 2026" / "Q3 2026" / "2026". */
@@ -609,6 +581,7 @@ function confirmDeleteChart(): void {
           :data="data"
           :bands="cardBands"
           :hidden="hiddenSplitValues"
+          :today="today"
           compact
           @cell="() => {}"
         />

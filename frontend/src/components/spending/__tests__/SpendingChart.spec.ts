@@ -150,12 +150,16 @@ const UNSPLIT: ChartData = {
   ],
 }
 
+// Pinned so the axis's right edge (today's period) is the same every day the
+// suite runs. Every fixture window above ends before it.
+const TODAY = '2026-12-05'
+
 function mountChart(
   data: ChartData = DATA,
   hidden?: Set<string | null | symbol>,
   bands: Band[] = data.splits.length === 0 ? [] : BANDS,
 ) {
-  return mount(SpendingChart, { props: { data, bands, hidden } })
+  return mount(SpendingChart, { props: { data, bands, hidden, today: TODAY } })
 }
 
 interface BarProps {
@@ -587,9 +591,13 @@ describe('SpendingChart: a period with no documents', () => {
   })
 
   it('fills weeks at the week grain', () => {
+    // Its own four-week window: UNSPLIT's June-to-August window would fill
+    // fourteen weeks, and this test is about the step, not the edges.
     const weekly: ChartData = {
       ...UNSPLIT,
       grain: 'week',
+      since: '2026-06-01',
+      until: '2026-06-28',
       cells: [
         { period: '2026-06-01', split_value: null, total: '5.00', payments: 1 },
         { period: '2026-06-22', split_value: null, total: '7.00', payments: 1 },
@@ -597,5 +605,35 @@ describe('SpendingChart: a period with no documents', () => {
     }
     expect(chartDataOf(mountChart(weekly)).labels).toEqual(['2026-06-01', '2026-06-08', '2026-06-15', '2026-06-22'])
     expect(drawStubs(mountChart(weekly))).toHaveLength(2)
+  })
+
+  it('starts a year window in January when the money starts in March', () => {
+    const year: ChartData = {
+      ...UNSPLIT,
+      since: '2025-01-01',
+      until: '2025-12-31',
+      cells: [
+        { period: '2025-03-01', split_value: null, total: '18.00', payments: 4 },
+        { period: '2025-10-01', split_value: null, total: '21.50', payments: 4 },
+      ],
+    }
+    const wrapper = mountChart(year)
+    const { labels, datasets } = chartDataOf(wrapper)
+    expect(labels).toEqual(Array.from({ length: 12 }, (_, i) => `2025-${String(i + 1).padStart(2, '0')}-01`))
+    expect(datasets[0]!.data.slice(0, 3)).toEqual([0, 0, 18])
+    // Every month but March and October is an empty period with its stub.
+    expect(drawStubs(wrapper)).toHaveLength(10)
+  })
+
+  it('stops a window that ends in the future at the current period', () => {
+    const future: ChartData = {
+      ...UNSPLIT,
+      since: '2026-10-01',
+      until: '2027-03-31',
+      cells: [{ period: '2026-10-01', split_value: null, total: '18.00', payments: 4 }],
+    }
+    const wrapper = mountChart(future)
+    expect(chartDataOf(wrapper).labels).toEqual(['2026-10-01', '2026-11-01', '2026-12-01'])
+    expect(drawStubs(wrapper)).toHaveLength(2)
   })
 })

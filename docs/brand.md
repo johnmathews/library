@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-03 (§4: the email-in mockup). Earlier the same day: §4, the account-pages mockup. Earlier the same day: §4, the household-switcher and household-settings mockups. Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, §4's table re-read against the email-in, account-pages, household-switcher and household-settings mockups' READMEs; `check_design_system.py brand/design-system --complete` exits 0. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-05 (§6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier, 2026-12-03 (§4: the email-in mockup). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §6.4's two changed rows run: each guard red on its defect (`none` in the old `tokens.css`, a planted `color: white`) and green after; the design gate exits 0. The rest carries earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -173,7 +173,8 @@ control, so a violet button's white label gave a white ring on a white card. The
 | --- | --- |
 | `scripts/check_design_system.py --complete` | A token pair misses its contrast, a component is missing, a banned word appears |
 | `tests/test_design_tokens_current.py` | `tokens.css` differs from a fresh generation |
-| `frontend/src/__tests__/no-raw-colour.spec.ts` | A source file uses a Tailwind palette class, a white or black colour utility (`bg`, `text`, `ring-offset`, `fill`, `stroke`, `shadow`, ...), or a literal colour (3-, 4-, 6- or 8-digit hex, `rgb()`, `hsl()`, `oklch()`, ...) outside its allow-list of data and generated files. Comments are stripped first, so `#140` in a comment is not a colour |
+| `frontend/src/__tests__/tokens-shadow.spec.ts` | A shadow token in `tokens.css` is `none` in any theme. Tailwind paints a shadow utility and a ring in one `box-shadow` list, and `none` voids the list, ring included; a role with nothing to draw uses `0 0 #0000` |
+| `frontend/src/__tests__/no-raw-colour.spec.ts` | A source file uses a Tailwind palette class, a white or black colour utility (`bg`, `text`, `ring-offset`, `fill`, `stroke`, `shadow`, ...), or a literal colour (3-, 4-, 6- or 8-digit hex, `rgb()`, `hsl()`, `oklch()`, ...) outside its allow-list of data and generated files. A named colour counts as a literal right after a colour property and `:` or `=` (`color: white`, `ctx.fillStyle = 'black'`, `fill="red"`); `transparent`, `currentColor`, `inherit`, `initial`, `unset` and `none` do not. Comments are stripped first, so `#140` in a comment is not a colour |
 | `frontend/src/assets/__tests__/canvas-tones.spec.ts` | A page tone's swatch differs from its CSS, or the default differs from `tokens.json`'s canvas |
 | `frontend/src/__tests__/app-icon.spec.ts` | An icon file has the wrong size or colours |
 | `frontend/e2e/a11y.spec.ts` | axe finds a WCAG 2 A or AA violation on sign-in or seven signed-in screens, in light or dark (chromium only) |
