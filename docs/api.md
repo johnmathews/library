@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with its two summary rows and the cross-site `403`). Before that, the same day (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.9.10 and its summary rows read against `api/demo.py`, `demo/accounts.py` and `config.py`, with `tests/test_demo_login.py` passing; before that the same day, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`). Before that, the same day (§1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with its two summary rows and the cross-site `403`). Before that, the same day (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the Ask image limit, `413` and `422` text in §1.11 read against `api/ask.py` and `app.py` (`AskBodyCap`, the validation handler), with `tests/test_ask_body_cap.py` passing; before that the same day, §1.9.10 and its summary rows read against `api/demo.py`, `demo/accounts.py` and `config.py`, with `tests/test_demo_login.py` passing; before that the same day, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1774,9 +1774,14 @@ buried in a container log (see [llm-backends.md](llm-backends.md) §5.2).
 `images` is optional: up to **5** base64 attachments for the multimodal
 model (`ask_model` = `claude-opus-4-8`). Each has a `media_type` of
 `image/png`, `image/jpeg`, `image/gif`, or `image/webp` and base64 `data` with
-no `data:` prefix. They become image content blocks on the question turn (and
-persist in `ask_turns.messages` for replay). `422` if more than 5 images or an
-unsupported `media_type`.
+no `data:` prefix, at most 10,000,000 characters, the Claude API's own limit
+of 10 MB per base64 image. They become image content blocks on the question
+turn (and persist in `ask_turns.messages` for replay). `422` if more than 5
+images, an unsupported `media_type` or an image over the limit; this route's
+`422` leaves out each error's `input`, so a refused image is not sent back.
+`413` `{"detail": "The request body is larger than this server accepts (51048576 bytes)."}`
+for a body over five of the largest images plus 1 MiB, refused before it is
+read in full (`app.AskBodyCap`).
 
 **Response `200`:**
 

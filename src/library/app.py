@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from ipaddress import IPv4Network, IPv6Network
 from pathlib import Path
@@ -243,6 +243,10 @@ def warn_if_system_url_given(settings: Settings) -> None:
         )
 
 
+#: Routes whose ``422`` leaves out what was sent: secrets, and bodies too large to echo.
+_INPUT_HIDDEN_ON_422: frozenset[str] = households.INPUT_HIDDEN_ON_422 | ask.INPUT_HIDDEN_ON_422
+
+
 #: Room in an MCP request body beyond an upload's base64: the JSON-RPC envelope,
 #: the filename and the source note.
 MCP_BODY_HEADROOM_BYTES: int = 1024 * 1024
@@ -258,8 +262,8 @@ def mcp_body_cap(max_upload_bytes: int) -> int:
     return math.ceil(max_upload_bytes * 4 / 3) + MCP_BODY_HEADROOM_BYTES
 
 
-class McpBodyCap:
-    """ASGI wrapper: refuse an MCP request body over :func:`mcp_body_cap` with ``413``.
+class BodyCap:
+    """ASGI wrapper: refuse a request body over ``cap()`` bytes with ``413``.
 
     A declared ``Content-Length`` over the cap is refused before anything is
     read. A body without one (chunked) is counted as it arrives. It is never
@@ -270,8 +274,9 @@ class McpBodyCap:
     caller could stream a body of any size into the JSON parser.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, cap: Callable[[], int]) -> None:
         self.app = app
+        self.cap = cap
 
     @staticmethod
     def _too_large(cap: int) -> JSONResponse:
@@ -284,7 +289,7 @@ class McpBodyCap:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        cap = mcp_body_cap(get_settings().max_upload_bytes)
+        cap = self.cap()
         declared = StarletteRequest(scope).headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > cap:
             await self._too_large(cap)(scope, receive, send)
@@ -321,6 +326,31 @@ class McpBodyCap:
                 raise
         if over and not started:
             await self._too_large(cap)(scope, receive, send)
+
+
+class McpBodyCap(BodyCap):
+    """The ``/mcp`` mount's :class:`BodyCap`: :func:`mcp_body_cap` of the upload limit."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        super().__init__(app, lambda: mcp_body_cap(get_settings().max_upload_bytes))
+
+
+class AskBodyCap:
+    """ASGI middleware: :class:`BodyCap` at ``ask.ASK_BODY_CAP_BYTES`` on ``POST /api/ask`` only.
+
+    Every other request passes untouched. The cap is read per request, so a
+    test can lower it.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.capped = BodyCap(app, lambda: ask.ASK_BODY_CAP_BYTES)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/api/ask":
+            await self.capped(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 class OAuthRateLimit:
@@ -637,12 +667,13 @@ def create_app() -> FastAPI:
     ) -> Response:
         """FastAPI's ``422``, without what was sent on a route whose body is a secret.
 
-        For a route named in ``households.INPUT_HIDDEN_ON_422`` each error keeps
-        its ``loc``, ``msg``, ``type`` and ``ctx`` but loses ``input``, so a
-        refused PDF password list is never echoed back (docs/api.md §1.26.7).
+        For a route named in ``households.INPUT_HIDDEN_ON_422`` or
+        ``ask.INPUT_HIDDEN_ON_422`` each error keeps its ``loc``, ``msg``,
+        ``type`` and ``ctx`` but loses ``input``, so a refused PDF password list
+        is never echoed back (docs/api.md §1.26.7), nor a refused Ask image.
         """
         route = request.scope.get("route")
-        if getattr(route, "name", None) not in households.INPUT_HIDDEN_ON_422:
+        if getattr(route, "name", None) not in _INPUT_HIDDEN_ON_422:
             return await request_validation_exception_handler(request, exc)
         errors = [
             {key: value for key, value in error.items() if key != "input"} for error in exc.errors()
@@ -817,6 +848,7 @@ def create_app() -> FastAPI:
     # Added first = innermost: the slash rewrite (added next, outer) runs
     # before it, and it sees the path the mount will route on.
     app.add_middleware(OAuthRateLimit)
+    app.add_middleware(AskBodyCap)
     app.add_middleware(SlashlessMcpPath)
     # OAuth discovery (RFC 9728 / RFC 8414) at the site root, where clients
     # look for it; none when OAuth is off, so /.well-known/* stays a JSON 404.
