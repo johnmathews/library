@@ -1,6 +1,6 @@
 # Open signup and many households
 
-**Status:** accepted (2026-12-02). Supersedes the single-household authorization decision archived at [../archive/261202-shared-library-authorization-model.md](../archive/261202-shared-library-authorization-model.md).
+**Status:** accepted (2026-12-02), amended 2026-12-05 (§6: signup may open without terms or a privacy notice). Supersedes the single-household authorization decision archived at [../archive/261202-shared-library-authorization-model.md](../archive/261202-shared-library-authorization-model.md).
 
 This is a point-in-time decision record. It is not kept in step with the code.
 Decision ids (D1 to D14) and work-unit ids (W2, W37 and so on) refer to the
@@ -128,3 +128,29 @@ settings; a second household sees none of the first one's data.
 - The living docs (`architecture.md`, `api.md`, `admin.md`, `frontend.md`,
   `ingestion.md`, `ask.md`, `mcp.md`, `llm-backends.md`) are rewritten to match
   the shipped behaviour in the final documentation unit, not in advance.
+
+## 6. Amendment (2026-12-05): signup may open without terms or a privacy notice
+
+The owner decided at a planning gate on 2026-12-05, in their words: "we will
+skip the privacy notice and the GDPR considerations", and, asked whether that
+means signup may open without them, "Open signup without them".
+
+Until then a terms of use and a privacy notice were preconditions for turning
+signup on: the api refused to start with the flag on while either page was
+missing. From this amendment they are optional:
+
+- With none of `LIBRARY_SIGNUP_TERMS_VERSION`, `LIBRARY_TERMS_PATH` and
+  `LIBRARY_PRIVACY_PATH` set, signup asks for no acceptance and an account
+  records no terms version.
+- With all three set, nothing changes: a signup accepts the current version.
+- With some set and not others, the api still refuses to start with signup on,
+  and names what is missing. A half-finished setup is far more likely a mistake
+  than a choice, and opening signup without the terms the operator meant to
+  have is the outcome to avoid.
+
+The other preconditions in D14 and [accounts.md §1.7](../accounts.md) stand:
+mail, the ALTCHA secret, the client address behind the proxy, `Secure`
+cookies, the enforced Content-Security-Policy and the live isolation probe.
+The privacy and data-protection questions the notice would have answered are
+deferred by the owner, not resolved; adding the pages later needs only the
+three settings.

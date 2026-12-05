@@ -704,11 +704,16 @@ def _signup_on() -> None:
 
 
 class SignupConfigOut(BaseModel):
-    """What the signup page needs to draw its form."""
+    """What the signup page needs to draw its form.
 
-    terms_version: str
-    terms_url: str
-    privacy_url: str
+    The three terms fields are all ``null`` when the operator has set up no
+    terms (``accounts.signup.terms_apply``): the form then asks for no
+    acceptance (docs/accounts.md §1.8).
+    """
+
+    terms_version: str | None
+    terms_url: str | None
+    privacy_url: str | None
     password_min_length: int
     password_max_length: int
 
@@ -721,8 +726,9 @@ class SignupIn(BaseModel):
     email: str = Field(min_length=1, max_length=MAX_EMAIL_LENGTH)
     password: str = Field(min_length=1, max_length=1024)
     display_name: str = Field(min_length=1, max_length=100)
-    accept_terms: bool
-    terms_version: str = Field(min_length=1, max_length=32)
+    # Both may be left out when no terms apply (``accounts.signup.terms_apply``).
+    accept_terms: bool = False
+    terms_version: str | None = Field(default=None, min_length=1, max_length=32)
     altcha: str = Field(min_length=1, max_length=4096)
 
 
@@ -741,10 +747,11 @@ async def signup_config() -> SignupConfigOut:
     """200 while signup is on, 404 while it is off: the web app shows a signup link
     only after a 200 (docs/accounts.md §1.7)."""
     settings = get_settings()
+    terms = signup.terms_apply(settings)
     return SignupConfigOut(
-        terms_version=settings.signup_terms_version or "",
-        terms_url=TERMS_URL,
-        privacy_url=PRIVACY_URL,
+        terms_version=settings.signup_terms_version if terms else None,
+        terms_url=TERMS_URL if terms else None,
+        privacy_url=PRIVACY_URL if terms else None,
         password_min_length=password_policy.MIN_LENGTH,
         password_max_length=password_policy.MAX_LENGTH,
     )
@@ -775,7 +782,10 @@ async def signup_challenge(request: Request) -> JSONResponse:
         202: {"description": "Accepted, whether or not the address has an account"},
         400: {"description": "The proof of work is missing, wrong, expired or already used"},
         404: {"description": "Signup is off"},
-        422: {"description": "Not an email address, terms not accepted, or a weak password"},
+        422: {
+            "description": "Not an email address, terms not accepted (when they apply), "
+            "or a weak password"
+        },
         429: {"description": "A per-client, per-domain or daily limit; see Retry-After"},
     },
 )
@@ -799,10 +809,15 @@ async def create_signup(
     display_name = " ".join(payload.display_name.split())
     if not display_name:
         raise _unprocessable("Enter a name.")
-    if not payload.accept_terms:
-        raise _unprocessable("Accept the terms and the privacy notice to create an account.")
-    if payload.terms_version != settings.signup_terms_version:
-        raise _unprocessable("The terms have changed. Reload the page to read the new ones.")
+    # With no terms set up there is nothing to accept, and the account records
+    # no version even if a stale page sends one (docs/accounts.md §1.8).
+    terms_version: str | None = None
+    if signup.terms_apply(settings):
+        if not payload.accept_terms:
+            raise _unprocessable("Accept the terms and the privacy notice to create an account.")
+        if payload.terms_version != settings.signup_terms_version:
+            raise _unprocessable("The terms have changed. Reload the page to read the new ones.")
+        terms_version = payload.terms_version
     await _password_or_422(payload.password)
     client = client_key(request, settings.trusted_client_ip_header, settings.trusted_proxy_cidrs)
     async with no_household_session() as session:
@@ -824,7 +839,7 @@ async def create_signup(
         email=email,
         password_hash=hash_password(payload.password),
         display_name=display_name,
-        terms_version=payload.terms_version,
+        terms_version=terms_version,
     )
     background.add_task(signup.complete_signup, form)
     return Response(status_code=status.HTTP_202_ACCEPTED)

@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 4, the document page hiding writes by role, done and moved to §1.4; item 3's demo still needs an account lockdown). Earlier entries are in this file's history. **Supersedes:** none.
-**Last verified:** 2026-12-05 — method: partial, the §1.4 document-page entry read against `DocumentDetailView.vue`, its components, `RecentlyDeletedView.vue` and `router/index.ts`, with their vitest specs run; the rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 2: signup opens without terms, the owner's decision, quoted and dated, leaving the host steps; §1.1 item 4, the document page hiding writes by role, done and moved to §1.4). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-05 — method: partial, §1.1 item 2 read against `accounts/signup.py`, `api/auth.py` and `SignupView.vue` with their tests run, and the §1.4 document-page entry against `DocumentDetailView.vue`, its components and `router/index.ts` with their vitest specs run; the rest carries its earlier verification forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -29,10 +29,14 @@ they don't get lost between sessions. Most recent context lives in
    "usual", and a coverage block spanning both sides of the comparison, which
    `sum_amount` has no shape for.
 2. **Switch public signup on.** Signup is built and off in production
-   (`LIBRARY_SIGNUP_ENABLED=false`; [accounts.md §1.7](accounts.md)). Turning
-   it on needs, in this order:
-   - the terms and privacy notice, written by the owner, mounted into the api
-     and named by `LIBRARY_TERMS_PATH` and `LIBRARY_PRIVACY_PATH`;
+   (`LIBRARY_SIGNUP_ENABLED=false`; [accounts.md §1.7](accounts.md)).
+   **Decided 2026-12-05:** signup opens without terms or a privacy notice. The
+   owner's words: "we will skip the privacy notice and the GDPR
+   considerations", then "Open signup without them"
+   ([ADR 0001 §6](adr/0001-open-signup-multi-household.md)). The code allows
+   it since then: with no legal settings, signup asks for no acceptance
+   ([accounts.md §1.8](accounts.md)). What is left is host-side, the owner's,
+   in this order:
    - an SMTP provider for account mail
      ([deployment.md §1.5.3](deployment.md));
    - the ALTCHA secret, `LIBRARY_ALTCHA_HMAC_SECRET`

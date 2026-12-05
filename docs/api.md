@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.9.5 and §1.10: your preferences need no household; §1.8: a household's export and erasure stay in the jobs list; §1.26.6: the cap's month is Amsterdam's; households audit: §1.9.5 gains one table of what is per user, per household and per instance, linked from §1.10; the routes open without sign-in named; §1.1 lists the missing settings and LLM-backend routes and the household-admin routes; signup is built and off; household scoping in §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26; plan ids removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.1, §1.9, §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26 read against `auth/route_policy.py`, `auth/deps.py`, `auth/service.py`, `app.py`, `api/auth.py`, `api/settings.py`, `api/households.py`, `api/admin/`, `api/jobs.py`, `models.py` (`TENANT_TABLES` and every table the new table names), `households/`, `email_ingest.py` and `notifications.py`; §1.1's levels compared with `ROUTE_POLICY` by a script. Field-level detail elsewhere carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.9.9: with no terms set up, the signup config's terms fields are `null` and a signup sends none). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.9.9 and its summary row read against `api/auth.py` (`SignupConfigOut`, `SignupIn`, `create_signup`) with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -39,7 +39,7 @@ database access). Unauthenticated requests get `401` with the generic body
 | POST   | `/api/auth/verify-email/resend` | Ask for another verification mail; always `202` (no auth required) |
 | POST   | `/api/auth/forgot-password` | Ask for a password reset mail; always `202` (no auth required) |
 | POST   | `/api/auth/reset-password` | Choose a new password with a reset link (no auth required) |
-| GET    | `/api/auth/signup/config` | What the signup form needs; `404` while signup is off (no auth required, §1.9.9) |
+| GET    | `/api/auth/signup/config` | What the signup form needs, terms fields `null` when no terms are set up; `404` while signup is off (no auth required, §1.9.9) |
 | GET    | `/api/auth/signup/challenge` | A signed proof-of-work challenge for the form (no auth required, §1.9.9) |
 | POST   | `/api/auth/signup` | Create an account; always an empty `202` for a form that passes (no auth required, §1.9.9) |
 | GET    | `/api/legal/terms` | The operator's terms of use, as Markdown (no auth required, §1.9.9) |
@@ -1247,6 +1247,10 @@ still work.
 {"terms_version": "2026-12", "terms_url": "/api/legal/terms", "privacy_url": "/api/legal/privacy", "password_min_length": 15, "password_max_length": 64}
 ```
 
+With no terms set up (none of the three legal settings; [accounts.md
+§1.8](accounts.md)), `terms_version`, `terms_url` and `privacy_url` are all
+`null` and the form asks for no acceptance.
+
 **`GET /api/auth/signup/challenge`** — an ALTCHA challenge with
 `Cache-Control: no-store`: `{"algorithm", "challenge", "maxNumber", "salt",
 "signature"}`, the shape the ALTCHA widget's `challengeurl` takes. Valid for
@@ -1254,13 +1258,15 @@ still work.
 
 **`POST /api/auth/signup`** — body `{"email", "password", "display_name",
 "accept_terms": true, "terms_version", "altcha"}`, where `altcha` is the
-widget's solved payload. An unknown field gets `422`.
+widget's solved payload. An unknown field gets `422`. With no terms set up,
+`accept_terms` and `terms_version` may be left out; sent anyway, they are
+ignored and the account records no version.
 
 | Status | When |
 |--------|------|
 | `202` | Empty. The same for every address: a new one gets an account and a verification mail, one with an account gets a mail saying so, and one with a pending signup is replaced by this one. |
 | `400` | The proof of work is missing, not signed by this server, expired, or already used. |
-| `422` | Not an email address, no name, `accept_terms` not `true`, a `terms_version` that is not the current one, or a password that fails the policy (§1.9): `detail` says which. |
+| `422` | Not an email address, no name, with terms set up `accept_terms` not `true` or a `terms_version` that is not the current one, or a password that fails the policy (§1.9): `detail` says which. |
 | `429` | More than 10 an hour from this client, or a daily limit (per client, per email domain, in all): `Retry-After`. The challenge is spent all the same. |
 
 Then the account signs in to nothing until its email is verified:

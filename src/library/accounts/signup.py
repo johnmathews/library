@@ -15,8 +15,9 @@ with another person's address cannot have that person verify it for them.
 
 1. the ALTCHA proof of work: a challenge this server signed, solved, not
    expired (``400``);
-2. the form: an email address, accepted terms of the current version, a
-   password that passes the policy (``422``);
+2. the form: an email address, a password that passes the policy and, when
+   the operator has set up terms (:func:`terms_apply`), the current version
+   of them accepted (``422``);
 3. the challenge, recorded as spent, so a replay is refused (``400``);
 4. the daily limits, counted in ``signup_attempts`` under a transaction lock:
    per client, per email domain and in all (``429``).
@@ -139,8 +140,6 @@ def static_refusals(settings: Settings) -> list[str]:
         refusals.append(
             f"LIBRARY_ALTCHA_HMAC_SECRET is missing or shorter than {MIN_SECRET_LENGTH} characters"
         )
-    if not settings.signup_terms_version:
-        refusals.append("LIBRARY_SIGNUP_TERMS_VERSION is not set")
     if not settings.trusted_client_ip_header or not settings.trusted_proxy_cidrs:
         # Behind the proxy every signup would come from one address and share
         # one daily budget: a handful of strangers would close signup for all.
@@ -151,15 +150,60 @@ def static_refusals(settings: Settings) -> list[str]:
     cookies = insecure_cookie_refusal(settings)
     if cookies is not None:
         refusals.append(cookies)
-    missing = [
+    refusals.extend(legal_refusals(settings))
+    return refusals
+
+
+def terms_apply(settings: Settings) -> bool:
+    """Whether a signup must accept terms: any of the three legal settings is set.
+
+    The owner decided on 2026-12-05 that signup may open without terms or a
+    privacy notice (docs/accounts.md §1.8, ADR 0001). So with none of
+    ``LIBRARY_SIGNUP_TERMS_VERSION``, ``LIBRARY_TERMS_PATH`` and
+    ``LIBRARY_PRIVACY_PATH`` set, a signup accepts nothing and its account
+    records no terms version. Any one of them set means the operator meant to
+    have terms, and then all three must work (:func:`legal_refusals`).
+    """
+    return bool(
+        settings.signup_terms_version
+        or settings.terms_path is not None
+        or settings.privacy_path is not None
+    )
+
+
+def legal_refusals(settings: Settings) -> list[str]:
+    """Why the legal settings stop signup: none when none is set, else what is missing.
+
+    Half set refuses, so a typo or a forgotten line cannot quietly open signup
+    without the terms the operator meant to have.
+    """
+    if not terms_apply(settings):
+        return []
+    refusals: list[str] = []
+    if not settings.signup_terms_version:
+        refusals.append(
+            "LIBRARY_SIGNUP_TERMS_VERSION is not set, but a legal page is "
+            "(set all three legal settings, or none)"
+        )
+        return refusals
+    unset = [
         f"LIBRARY_{page.value.upper()}_PATH"
         for page in legal.LegalPage
-        if legal.load(page, settings) is None
+        if legal.path_of(page, settings) is None
     ]
-    if missing:
+    if unset:
         refusals.append(
-            f"the terms and privacy pages are not set up or cannot be read ({', '.join(missing)})"
+            f"{' and '.join(unset)} {'is' if len(unset) == 1 else 'are'} not set, "
+            "but LIBRARY_SIGNUP_TERMS_VERSION is "
+            "(set all three legal settings, or none)"
         )
+    unreadable = [
+        f"LIBRARY_{page.value.upper()}_PATH"
+        for page in legal.LegalPage
+        if legal.path_of(page, settings) is not None and legal.load(page, settings) is None
+    ]
+    if unreadable:
+        refusals.append(f"the terms and privacy pages cannot be read ({', '.join(unreadable)})")
     return refusals
 
 
@@ -368,7 +412,8 @@ class SignupForm:
     email: str
     password_hash: str
     display_name: str
-    terms_version: str
+    #: The terms version accepted, or ``None`` when no terms apply (:func:`terms_apply`).
+    terms_version: str | None
 
 
 def hidden_username() -> str:
@@ -401,7 +446,7 @@ async def complete_signup(form: SignupForm) -> None:
                     email=form.email,
                     signed_up_at=now,
                     terms_version=form.terms_version,
-                    terms_accepted_at=now,
+                    terms_accepted_at=now if form.terms_version else None,
                 )
                 session.add(user)
                 try:
@@ -425,7 +470,7 @@ async def complete_signup(form: SignupForm) -> None:
                 existing.password_hash = form.password_hash
                 existing.display_name = form.display_name
                 existing.terms_version = form.terms_version
-                existing.terms_accepted_at = _now()
+                existing.terms_accepted_at = _now() if form.terms_version else None
                 await tokens.close_open(session, existing.id, TokenPurpose.VERIFY_EMAIL)
                 await session.commit()
                 logger.info("signup: a newer signup replaced unverified account %s", existing.id)
