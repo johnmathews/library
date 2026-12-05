@@ -920,9 +920,9 @@ class SemanticSearchHit(DocumentFields):
     passages: list[str] = Field(
         description=(
             "The document's passages nearest the query, best first, shortened to fit "
-            "the result. Empty when only the keyword ranking found the document; "
-            "coverage.unembedded says whether documents are missing from the meaning "
-            "index. Read the full text with get_document."
+            "the result, whichever ranking found the document. Empty only when the "
+            "document has no indexed passages (coverage.unembedded counts those). "
+            "Read the full text with get_document."
         )
     )
     passages_truncated: bool = Field(
