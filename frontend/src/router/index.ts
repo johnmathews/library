@@ -28,6 +28,8 @@ export const routes: RouteRecordRaw[] = [
     path: '/documents/:id/delete',
     name: 'document-delete',
     component: () => import('../views/DocumentDeleteView.vue'),
+    // Deleting is a write a viewer may not make: see `authGuard`.
+    meta: { writerOnly: true },
   },
   {
     path: '/deleted',
@@ -78,8 +80,9 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     // The facet vocabulary: the closed set every chart splits by, plus the
-    // split colours. Its CRUD routes are authenticated but not admin-gated, so
-    // neither is this (docs/facets.md).
+    // split colours. Every role may open it; the server lets a member create
+    // and a household admin curate, and the page hides each control from a
+    // role that cannot use it (docs/facets.md §8, frontend.md "Roles").
     path: '/vocabulary',
     name: 'vocabulary',
     component: () => import('../views/VocabularyView.vue'),
@@ -128,7 +131,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('../views/AdminView.vue'),
-    // The operator's: it runs the server, not a household (W35). An operator
+    // The operator's: it runs the server, not a household. An operator
     // in no household still reaches it.
     meta: { operatorOnly: true },
   },
@@ -267,8 +270,8 @@ export async function authGuard(to: RouteLocationNormalized) {
   if (operatorRoute && !auth.isOperator) {
     return { name: 'documents' }
   }
-  // A page that only adds documents is no use to a viewer, whom the server
-  // refuses; the sidebar does not offer it to them either.
+  // A page that only writes (adding or deleting a document) is no use to a
+  // viewer, whom the server refuses; no link offers it to them either.
   if (to.meta.writerOnly && user.active_household && !auth.canWrite) {
     return { name: 'documents' }
   }

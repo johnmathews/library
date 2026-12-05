@@ -2,8 +2,8 @@
 
 The pipeline advances a document through ``received -> ocr -> extract ->
 markdown -> embed -> indexed``, recording an ingestion event per transition.
-The OCR stage (W4) runs the routed engines from ``library.ocr``; the extract
-stage (W6) runs Claude metadata extraction from ``library.extraction``; the
+The OCR stage runs the routed engines from ``library.ocr``; the extract
+stage runs Claude metadata extraction from ``library.extraction``; the
 markdown stage runs Claude-vision per-page markdown generation; the embed
 stage chunks the text and computes embeddings.
 
@@ -1343,7 +1343,7 @@ async def purge_deleted_documents(timestamp: int) -> None:
     priority=PERIODIC_PRIORITY,
 )
 async def poll_email_inbox(timestamp: int) -> None:
-    """Periodic task: poll the IMAP inbox for attachment documents (W14).
+    """Periodic task: poll the IMAP inbox for attachment documents.
 
     Instant no-op while ``LIBRARY_EMAIL_HOST`` is unset (the schedule
     still ticks; the task just returns). The synchronous IMAP work runs
@@ -1360,9 +1360,11 @@ async def poll_email_inbox(timestamp: int) -> None:
     # this module for process_document — a top-level import would cycle.
     from library.email_ingest import poll_mailbox_async
 
-    # Mail is not routed to a household by its address yet: the poll works on
-    # system sessions and files every message in LIBRARY_EMAIL_HOUSEHOLD_ID's
-    # household, which poll_mailbox_async sets around each message's writes.
+    # The poll works on system sessions: no one household is known until a
+    # message is read. With LIBRARY_EMAIL_ADDRESS set, poll_mailbox_async
+    # routes each message to the household whose plus-address it reached and
+    # sets that household around its writes; without it (deprecated), every
+    # message goes to LIBRARY_EMAIL_HOUSEHOLD_ID's household.
     summary = await poll_mailbox_async(settings, system_sessionmaker())
     logger.info("email poll (scheduled for %s): %s", timestamp, summary)
 
@@ -1371,7 +1373,7 @@ async def poll_email_inbox(timestamp: int) -> None:
 async def ingest_held_email(
     held_email_id: int, resolved_by_id: int | None = None, *, household_id: int
 ) -> None:
-    """On-demand task: ingest a held email anyway (the human override, W12).
+    """On-demand task: ingest a held email anyway (the human override).
 
     Deferred by ``POST /api/held-emails/{id}/ingest``. Re-fetches the message
     from the Held folder by Message-ID and runs it through the normal ingest

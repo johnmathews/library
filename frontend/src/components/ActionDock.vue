@@ -42,7 +42,11 @@ defineProps<{
 
 const { editMode, toggle } = useMetadataEditMode()
 
-const dockPosition = computed(() => useAuthStore().dockPosition)
+const auth = useAuthStore()
+const dockPosition = computed(() => auth.dockPosition)
+// A viewer gets no Edit/Done button: every edit it opens is a write the server
+// refuses (#267). The page's own toggle is gated the same way.
+const canWrite = computed(() => auth.canWrite)
 const isTop = computed(() => dockPosition.value.startsWith('top'))
 
 // Rail sticks to `top-16` (clearing the 4rem header) or `bottom-0`; the pill
@@ -76,6 +80,7 @@ const justifyClass = computed(() =>
         class="pointer-events-auto flex items-center gap-2 rounded-full bg-panel/95 p-1.5 shadow-pop backdrop-blur"
       >
       <button
+        v-if="canWrite"
         type="button"
         class="btn-sm rounded-full gap-1.5"
         :class="editMode ? 'bg-brand-tint text-brand-on-tint border-brand' : 'border-control-border bg-panel text-ink hover:bg-tile'"

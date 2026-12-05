@@ -1,4 +1,4 @@
-"""Per-account limits on the routes and MCP tools that cost work (W29).
+"""Per-account limits on the routes and MCP tools that cost work.
 
 Each action counts per signed-in user, and the household actions per
 household too, in the process's sliding-window limiter

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * `/invite#token=...` (W35; docs/api.md §1.26.3): someone opened an invite
+ * `/invite#token=...` (docs/api.md §1.26.3): someone opened an invite
  * link. The token is in the fragment, which no server sees; the guard keeps
  * it through sign-in in this tab's sessionStorage, never in the URL
  * (utils/inviteToken), and this page forgets it once it is used or dead. The preview shows only the household's name and the

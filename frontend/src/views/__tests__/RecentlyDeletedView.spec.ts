@@ -5,6 +5,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import RecentlyDeletedView from '../RecentlyDeletedView.vue'
 import type { DeletedDocumentItem, DeletedDocumentListResponse } from '@/api/documents'
 import { useFlashStore } from '@/stores/flash'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 import { ApiError } from '@/api/client'
 
 vi.mock('@/api/documents', () => ({
@@ -78,6 +79,20 @@ function listBody(
 
 const Stub = { template: '<div />' }
 
+/** Sign in with `role` in the household this session works in (#267: the
+ * component hides its writes from a viewer). */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
+
 describe('RecentlyDeletedView', () => {
   let router: Router
   let pinia: Pinia
@@ -89,6 +104,8 @@ describe('RecentlyDeletedView', () => {
     purgeMock.mockReset()
     pinia = createPinia()
     setActivePinia(pinia)
+    // An owner by default: the purge cases need a household admin (#267).
+    signInAs('owner')
     router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -236,5 +253,20 @@ describe('RecentlyDeletedView', () => {
     expect(w.findAll('[data-testid="doc-card"]')).toHaveLength(1)
     expect(useFlashStore().message).toBeNull() // consumed into the banner
     expect(w.find('[data-testid="flash-banner"]').text()).toContain('could not be restored')
+  })
+
+  it.each([
+    ['viewer', false, false],
+    ['member', true, false],
+    ['admin', true, true],
+  ] as const)('a %s gets Restore=%s and Delete permanently=%s (#267)', async (role, restore, purge) => {
+    signInAs(role)
+    listMock.mockResolvedValue(listBody([makeItem()]))
+    const w = await mountView()
+    const id = makeItem().id
+
+    expect(w.findAll('[data-testid="doc-card"]')).toHaveLength(1)
+    expect(w.find(`[data-testid="restore-${id}"]`).exists()).toBe(restore)
+    expect(w.find(`[data-testid="purge-${id}"]`).exists()).toBe(purge)
   })
 })

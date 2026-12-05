@@ -63,7 +63,7 @@ class DocumentEditError(ValueError):
 
 
 # PATCH body field -> name recorded in extra["user_edited_fields"] (the
-# storage-level names the W6 extraction contract checks).
+# storage-level names the metadata extraction contract checks).
 _EDITED_FIELD_NAMES: dict[str, str] = {
     "kind_slug": "kind_id",
     "sender": "sender_id",

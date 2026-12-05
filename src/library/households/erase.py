@@ -340,8 +340,9 @@ async def reset_household(
     rows go in one transaction holding the household's row ``FOR UPDATE``,
     so an upload made meanwhile waits and lands in the clean household. The
     deleted documents' stored files, and the household's exports, are
-    removed after the commit (for household 1 in the legacy layout too).
-    Commits.
+    removed after the commit, from the household's own root only
+    (``storage.remove``): a household-1 file still in the legacy layout stays
+    on disk until ``library storage adopt-legacy`` has moved it. Commits.
     """
     household = (
         await session.execute(

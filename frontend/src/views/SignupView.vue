@@ -3,7 +3,8 @@
  * Create an account (mockup 261203-account-pages, option 1A). Shown only while
  * the server has signup on (`GET /api/auth/signup/config`; a 404 means off).
  *
- * The form: email, name, password, the terms, then a visible "I'm not a
+ * The form: email, name, password, the terms (only when the operator has set
+ * them up: `termsApply`, docs/accounts.md §1.8), then a visible "I'm not a
  * robot" check (the ALTCHA widget: a few seconds of proof of work in this
  * browser, nothing sent elsewhere), then Create account. The answer is the
  * same whether or not the address has an account (docs/api.md §1.9), so the page
@@ -14,7 +15,7 @@
  * also sends a new confirmation link (the sign-in refusal points here).
  */
 import 'altcha'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { AppButton, AppErrorSummary, AppInput, type ErrorSummaryItem } from '@/components/app'
 import AccountCard from '@/components/account/AccountCard.vue'
@@ -28,6 +29,7 @@ import {
   SIGNUP_FIELDS,
   SIGNUP_REFUSALS,
   SIGNUP_TERMS_CHANGED,
+  termsApply,
   signUp,
   type SignupConfig,
   type SignupField,
@@ -55,6 +57,8 @@ const email = ref('')
 const displayName = ref('')
 const password = ref('')
 const acceptTerms = ref(false)
+// No terms set up: no checkbox, nothing to accept, nothing sent.
+const withTerms = computed(() => (config.value ? termsApply(config.value) : false))
 /** The widget's proof once its check is done; spent by one signup try. */
 const proof = ref<string | null>(null)
 const widget = ref<(HTMLElement & { reset?: () => void }) | null>(null)
@@ -174,7 +178,7 @@ async function onSubmit(): Promise<void> {
   if (!value.email) missing.email = 'Enter your email address'
   if (!value.name) missing['display-name'] = 'Enter your name'
   if (!password.value) missing.password = 'Enter a password'
-  if (!acceptTerms.value) missing['accept-terms'] = 'Agree to the terms and the privacy notice to create an account'
+  if (withTerms.value && !acceptTerms.value) missing['accept-terms'] = 'Agree to the terms and the privacy notice to create an account'
   if (!proof.value) missing.altcha = CHECK_FIRST
   if (Object.keys(missing).length) {
     show(missing)
@@ -187,8 +191,7 @@ async function onSubmit(): Promise<void> {
       email: value.email,
       password: password.value,
       display_name: value.name,
-      accept_terms: true,
-      terms_version: config.value.terms_version,
+      ...(withTerms.value ? { accept_terms: true, terms_version: config.value.terms_version! } : {}),
       altcha: proof.value!,
     })
     sentTo.value = value.email
@@ -261,7 +264,7 @@ async function onSubmit(): Promise<void> {
           revealable
           :error-message="errors.password"
         />
-        <div>
+        <div v-if="withTerms" data-testid="signup-terms">
           <p v-if="errors['accept-terms']" id="accept-terms-error" class="mb-1 text-sm font-medium text-error-ink">
             {{ errors['accept-terms'] }}
           </p>

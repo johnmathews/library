@@ -5,8 +5,9 @@
  *
  * "Invite someone" makes an invite link (POST /api/household/invites). The
  * answer carries the link once (docs/api.md §1.26.3): it is shown here with a
- * Copy link button and never again, and Library sends no email. "Waiting to
- * be accepted" lists the pending invites, each with Withdraw.
+ * Copy link button and never again. When mail is on, the server also mails the
+ * link to the invite's address (docs/accounts.md §1.3). "Waiting to be
+ * accepted" lists the pending invites, each with Withdraw.
  *
  * The data loads the first time the tab shows (`active`), not on mount.
  */

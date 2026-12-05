@@ -21,7 +21,7 @@ Two disciplines, mirroring the extraction/email-label passes:
 Spend is budget-gated exactly like extraction: today's
 ``matter_classification_completed`` spend is summed and compared to
 ``matter_classification_daily_budget_usd`` before the call. This module does not
-commit — the caller (the classification job, W4) owns the transaction.
+commit — the caller (the classification job) owns the transaction.
 """
 
 import logging

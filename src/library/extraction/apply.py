@@ -1,6 +1,6 @@
 """Run extraction for a document and apply the result to the database.
 
-This is the pipeline-facing half of W6. The invariant it enforces:
+This is the pipeline-facing half of metadata extraction. The invariant it enforces:
 **extraction never fails a document.** Disabled feature, missing API key,
 blown budget, unusable input, API errors — all end in a skip/failed audit
 event and a normal return, so the pipeline continues to ``indexed`` and the

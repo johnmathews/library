@@ -16,6 +16,7 @@ CI checks it is current.
 - **2026-12-05** — [Search quality: question words, full-text passages and the crowding window](261205-search-quality.md)
 - **2026-12-05** — [Household follow-ups: the reliability lane](261205-reliability.md)
 - **2026-12-05** — [Isolation hardening: no system role in the api](261205-isolation-hardening.md)
+- **2026-12-05** — [Households finish: role-hidden writes, optional terms, stale comments](261205-households-finish.md)
 - **2026-12-05** — [Household and signup screens](261205-household-screens.md)
 - **2026-12-05** — [Household follow-ups: three lanes, one pull request](261205-household-followups.md)
 - **2026-12-04** — [The tenancy contract](261204-tenancy-contract.md)

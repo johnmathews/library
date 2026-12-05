@@ -123,8 +123,6 @@ async def create_household(session: AsyncSession, owner_user_id: int, name: str)
     await session.flush()
     async with transaction_in_household(session, household.id):
         await seed_household(session, household.id, founder_user_id=owner_user_id)
-        # W27 (plus-address mail) adds the household's email token here:
-        # await ensure_email_token(session, household.id)
     return household
 
 

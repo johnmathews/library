@@ -26,6 +26,12 @@ search check, both ways. ``--document-a`` and ``--document-b`` add
 documents already filed (an uploaded marker document, say) to the by-id and
 MCP read checks, both ways.
 
+Give it the HTTPS origin. The session cookies are ``Secure`` by default
+(``LIBRARY_COOKIE_SECURE``), and the stdlib ``CookieJar`` the probe keeps them
+in sends a ``Secure`` cookie only over HTTPS, so against a plain-HTTP origin
+the login succeeds and every later request answers 401. CI's compose-smoke
+uses plain HTTP only because that job sets ``LIBRARY_COOKIE_SECURE=false``.
+
 The passwords come from the environment (``ISOLATION_PROBE_PASSWORD_A`` and
 ``ISOLATION_PROBE_PASSWORD_B``), never the command line. An account made by
 signup signs in with its email. The probe leaves its two notes in place,

@@ -552,6 +552,65 @@ def test_a_form_that_does_not_pass_is_refused_with_a_reason(
     assert detail in refused.json()["detail"]
 
 
+# ------------------------------------------------- signup without any terms
+
+
+@pytest.fixture
+def no_terms(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """None of the three legal settings: the owner's decision of 2026-12-05 (ADR 0001)."""
+    for name in ("LIBRARY_SIGNUP_TERMS_VERSION", "LIBRARY_TERMS_PATH", "LIBRARY_PRIVACY_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("no_terms")
+def test_with_no_terms_the_config_says_there_are_none(client_for: OpenClient) -> None:
+    answer = client_for(None).get("/api/auth/signup/config")
+    assert answer.status_code == 200
+    body = answer.json()
+    assert (body["terms_version"], body["terms_url"], body["privacy_url"]) == (None, None, None)
+
+
+@pytest.mark.usefixtures("no_terms")
+@pytest.mark.parametrize(
+    "terms_fields",
+    [
+        {},  # what the form sends when there are no terms
+        {"accept_terms": True, "terms_version": TERMS},  # a page loaded while there were
+        {"accept_terms": False},
+    ],
+)
+def test_with_no_terms_a_signup_succeeds_and_records_no_version(
+    terms_fields: dict[str, Any], client_for: OpenClient, api_database_url: str
+) -> None:
+    anonymous = client_for(None)
+    email = _address()
+    body = form(anonymous, email)
+    del body["accept_terms"], body["terms_version"]
+    body.update(terms_fields)
+
+    answer = anonymous.post("/api/auth/signup", json=body)
+
+    assert answer.status_code == 202, answer.text
+    [(user_id, *_)] = _users_with(api_database_url, email)
+    assert fetch_all(
+        api_database_url,
+        "SELECT terms_version, terms_accepted_at FROM users WHERE id = :i",
+        i=user_id,
+    ) == [(None, None)]
+
+
+def test_with_terms_a_signup_that_leaves_them_out_is_refused(client_for: OpenClient) -> None:
+    anonymous = client_for(None)
+    body = form(anonymous, _address())
+    del body["accept_terms"], body["terms_version"]
+    refused = anonymous.post("/api/auth/signup", json=body)
+    assert refused.status_code == 422
+    assert "Accept the terms" in refused.json()["detail"]
+
+
 def test_an_unknown_field_is_refused(client_for: OpenClient) -> None:
     refused = sign_up(client_for(None), _address(), is_admin=True)
     assert refused.status_code == 422

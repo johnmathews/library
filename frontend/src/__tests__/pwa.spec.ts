@@ -1,5 +1,5 @@
 /**
- * PWA wiring regression test (W16). Lighthouse's installability audit needs
+ * PWA wiring regression test. Lighthouse's installability audit needs
  * a served origin and a headed Chrome run, so it is deliberately not in CI —
  * this file-level test plus the Playwright viewport matrix cover the same
  * regression risk: the manifest stays linked, parseable and complete, and

@@ -26,6 +26,13 @@ function makeRouter(): Router {
       { path: '/login', name: 'login', component: Stub, meta: { public: true } },
       { path: '/admin', name: 'admin', component: Stub, meta: { operatorOnly: true } },
       { path: '/upload', name: 'upload', component: Stub, meta: { writerOnly: true } },
+      // The real route's meta, so the delete-page cases test what ships.
+      {
+        path: '/documents/:id/delete',
+        name: 'document-delete',
+        component: Stub,
+        meta: routes.find((r) => r.name === 'document-delete')?.meta,
+      },
     ],
   })
   router.beforeEach(authGuard)
@@ -128,9 +135,27 @@ describe('authGuard', () => {
     expect(router.currentRoute.value.name).toBe('upload')
   })
 
-  it('marks Upload and New note as pages that only write', () => {
+  it('marks Delete, Upload and New note as pages that only write', () => {
     const writerOnly = routes.filter((r) => r.meta?.writerOnly).map((r) => r.name)
-    expect(writerOnly).toEqual(['upload', 'note-new'])
+    expect(writerOnly).toEqual(['document-delete', 'upload', 'note-new'])
+  })
+
+  it('sends a viewer away from a document\'s delete page (#267)', async () => {
+    fetchMock.mockResolvedValue(me(false, 'viewer'))
+    const router = makeRouter()
+
+    await router.push('/documents/12/delete')
+
+    expect(router.currentRoute.value.name).toBe('documents')
+  })
+
+  it('lets a member reach a document\'s delete page', async () => {
+    fetchMock.mockResolvedValue(me(false, 'member'))
+    const router = makeRouter()
+
+    await router.push('/documents/12/delete')
+
+    expect(router.currentRoute.value.name).toBe('document-delete')
   })
 
   it('lets the operator reach an admin-only route', async () => {

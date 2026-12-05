@@ -124,7 +124,7 @@ function checkHousehold(response: Response): HouseholdCheck {
 }
 
 /**
- * Contract C3 (docs/api.md, plan W41): every write names the household this
+ * The households contract (docs/api.md): every write names the household this
  * page works in. When the session now works in another (another tab
  * switched), the server refuses before doing anything: 409 with
  * `code: "household_changed"`. Reads are not checked; their answers carry

@@ -76,7 +76,8 @@ Issue #268 asked for the api to hold no such connection.
   tests.
 - `metering.instance_spend` lost its only caller. It is left for the
   stale-comments clean-up (#271), because removing it touches a file another
-  lane was changing.
+  lane was changing. (Note added 2026-12-05: #271 removed it, with
+  `InstanceSpend`.)
 - The host's webserver must stop receiving `LIBRARY_SYSTEM_DATABASE_URL`,
   and the `library_system` password with it: a process that holds the
   password can open the connection itself, whatever the api's code does.

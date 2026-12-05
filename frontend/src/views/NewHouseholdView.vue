@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * `/households/new` (W35): a signed-in person in no household. The guard
+ * `/households/new`: a signed-in person in no household. The guard
  * sends them here; there is nothing to show until they create one or accept
  * an invite. Creating makes them its owner, then loads its dashboard fresh
  * (D13). A card on the canvas, like the choose page.

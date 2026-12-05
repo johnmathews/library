@@ -1,7 +1,7 @@
 # Accounts: email, verification and passwords
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.7: the purge runs at the periodic priority). Earlier, 2026-12-03 (§1.7: signup refuses cookies that are not `Secure`, bar a local test stack. Earlier the same day: §1.1: `user set-email` on an account from signup; §1.2: two links of one account used at once; §1.3 and §1.5: invites capped at the route; §1.7: signup needs the client address behind the proxy. Earlier the same day: new §1.7 public signup and §1.8 the terms and privacy pages; §1.5: the signup, invite and verify-password limits. Earlier the same day: §1.1: one lockout budget per account; §1.3: SMTP failures name no recipient; §1.6: every revocation closes the open links. Earlier the same day: new: account email, verification, password reset and change, the mail transports, and invites that need the invitee's verified email).
-**Last verified:** 2026-12-04 — method: partial, §1.7's purge bullet read against `accounts/tasks.py`, with `tests/test_job_fairness.py::test_every_periodic_task_runs_at_the_periodic_priority` passing. Earlier, 2026-12-03: partial, §1.7's startup bullet read against `accounts/signup.py`'s `insecure_cookie_refusal`, with `tests/accounts/test_signup_seams.py` passing. Earlier the same day: partial, §1.1's set-email bullet, §1.2's single-use bullet, §1.3's invite paragraph, §1.5's table and §1.7's startup bullet read against `accounts/service.py`, `accounts/tokens.py`, `accounts/limits.py`, `api/households.py` and `accounts/signup.py`, with `tests/accounts/` passing and a mutation of each rule turning a test red. Earlier the same day: partial, §1.5's limits table, §1.7 and §1.8 read against `accounts/signup.py`, `accounts/limits.py`, `accounts/tasks.py`, `legal.py`, `api/auth.py` and migration 0081, with `tests/accounts/` passing (157) and eleven mutations of the signup rules each turning a test red. Earlier the same day: partial, §1.1's login paragraph, §1.3's retry paragraph, §1.5's logs bullet and §1.6's last bullet read against `auth/service.py`, `api/auth.py` and `accounts/mail.py`, with `tests/accounts/` passing and a mutation of each rule turning a test red. Earlier the same day: full, every section read against `accounts/`, `api/auth.py`, `auth/service.py`, `households/invites.py` and migration 0080 in the working tree, with `tests/accounts/` (twelve mutations of the safety rules each turned a test red) and the full backend suite run.
+**Status:** active. **Last updated:** 2026-12-05 (§1.8: the terms and privacy pages are optional, the owner's decision; §1.7: the startup check takes all three legal settings or none). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.7's startup bullet and §1.8 read against `accounts/signup.py` (`terms_apply`, `legal_refusals`), `api/auth.py` and `legal.py`, with `tests/accounts/test_signup.py` and `test_signup_seams.py` passing; the rest carries its earlier verification forward (in this file's history).
 **Covers:** src/library/accounts/, src/library/legal.py, migrations/versions/0080_account_email.py, migrations/versions/0081_public_signup.py
 
 > How an account gets an email address, proves it, and uses it to sign in,
@@ -177,8 +177,8 @@ The settings are in [deployment.md §1.5.4](deployment.md), the routes in
   plain HTTP sets `LIBRARY_SIGNUP_ALLOW_INSECURE_COOKIES`, which counts only
   while `LIBRARY_PUBLIC_BASE_URL` names localhost),
   `LIBRARY_ALTCHA_HMAC_SECRET` at
-  least 32 characters, `LIBRARY_SIGNUP_TERMS_VERSION` set, both legal pages
-  loading (§1.8), and none of the instance-wide unique constraints that the
+  least 32 characters, the legal settings either all unset or all set with
+  both pages loading (§1.8), and none of the instance-wide unique constraints that the
   per-household migration replaced still in the database
   (`signup.GLOBAL_UNIQUES`): two households must be able to use the same tag
   or sender name.
@@ -203,7 +203,7 @@ The settings are in [deployment.md §1.5.4](deployment.md), the routes in
     nothing new: its owner gets an "account exists" mail that links to the
     sign-in page and holds no token;
   - an address with a pending signup is **replaced by the newest signup**:
-    the password, name and accepted terms become the new ones, and the
+    the password, name and accepted terms (or none) become the new ones, and the
     earlier verification links stop working. Someone who signed up first
     with another person's address cannot keep it from them. The per-address
     mail limit (3 an hour) caps how often this can happen: past it a signup
@@ -232,6 +232,25 @@ The settings are in [deployment.md §1.5.4](deployment.md), the routes in
 
 ## 1.8 Terms and privacy pages
 
+**Both pages are optional.** The owner decided on 2026-12-05, in their words,
+"Open signup without them", after "we will skip the privacy notice and the GDPR
+considerations" ([ADR 0001](adr/0001-open-signup-multi-household.md)). So
+there are two working setups, and the code refuses anything in between
+(`signup.terms_apply` and `signup.legal_refusals`):
+
+- **No terms.** None of `LIBRARY_SIGNUP_TERMS_VERSION`, `LIBRARY_TERMS_PATH`
+  and `LIBRARY_PRIVACY_PATH` is set. `GET /api/auth/signup/config` gives
+  `null` for `terms_version`, `terms_url` and `privacy_url`, the form shows
+  no terms box, a signup needs no `accept_terms` or `terms_version`, and the
+  account records no version (`terms_version` and `terms_accepted_at` stay
+  `null`, even if a stale page sends them). Both legal routes answer `404`.
+- **Terms.** All three are set and both pages load. Everything below
+  applies.
+
+Any one of the three set without the rest refuses signup at startup and
+names what is missing, so a typo or a forgotten line cannot quietly open
+signup without the terms the operator meant to have.
+
 The operator writes the terms of use and the privacy notice as Markdown files
 and sets `LIBRARY_TERMS_PATH` and `LIBRARY_PRIVACY_PATH` (`legal.py`).
 `GET /api/legal/terms` and `GET /api/legal/privacy` serve them to anyone,
@@ -242,8 +261,8 @@ send that version back, and the account records it with the time.
 
 A file is read on every request, so an edit needs no restart. A page whose
 file or version is not set, whose file is missing, empty, not UTF-8 or over
-256 KiB, answers `404` and logs why (without the path's contents). Signup
-cannot be turned on until both pages load.
+256 KiB, answers `404` and logs why (without the path's contents). With
+terms set up, signup cannot be turned on until both pages load.
 
 To publish new terms, edit the files and raise the version: a signup form
 still holding the old version gets `422` ("The terms have changed").

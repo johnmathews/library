@@ -1,5 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 import FacetEditor from '../FacetEditor.vue'
 import type { FacetRef } from '@/api/facets'
 import { ApiError } from '@/api/client'
@@ -47,6 +49,27 @@ const TWO_VALUE_FACETS: FacetRef[] = [
 beforeEach(() => {
   updateDocumentLabels.mockReset()
   updateDocumentLabels.mockResolvedValue({ category: 'software' })
+})
+
+/** Sign in with `role` in the household this session works in (#267: the
+ * component hides its writes from a viewer). */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
+
+// A member by default: the role that may change a document. Viewer cases sign
+// in again inside the test.
+beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('member')
 })
 
 describe('FacetEditor', () => {
@@ -260,5 +283,24 @@ describe('FacetEditor', () => {
       props: { documentId: 7, facets: FACETS, labels: {} },
     })
     expect(wrapper.find('[data-testid="facet-save"]').exists()).toBe(false)
+  })
+
+  it('a viewer reads the assigned labels as text, with no select to change them (#267)', () => {
+    signInAs('viewer')
+    const wrapper = mount(FacetEditor, {
+      props: { documentId: 7, facets: FACETS, labels: { category: 'software' } },
+    })
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="facet-value-category"]').text()).toBe('Software')
+    // The empty facet is left out: a viewer cannot fill it in.
+    expect(wrapper.text()).not.toContain('Vehicle')
+  })
+
+  it('a viewer of a document with no labels sees that none are set', () => {
+    signInAs('viewer')
+    const wrapper = mount(FacetEditor, {
+      props: { documentId: 7, facets: FACETS, labels: {} },
+    })
+    expect(wrapper.get('[data-testid="facet-readonly-empty"]').text()).toBe('No facets set')
   })
 })

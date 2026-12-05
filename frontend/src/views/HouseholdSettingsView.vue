@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * The household page (`/household`, W35; mockup 261203-household-settings,
+ * The household page (`/household`; mockup 261203-household-settings,
  * decided 1A): what the members of the household this session works in share.
  *
  * Tabs, each shown only to the roles that may use it (docs/api.md §1.26):
