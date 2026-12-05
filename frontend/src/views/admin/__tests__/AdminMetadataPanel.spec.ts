@@ -195,7 +195,7 @@ function seedDefaults(): void {
 
 /**
  * Mount as user id 1 ("root"), shown (`active`). By default the operator who
- * owns the household; the panel is the household page's Taxonomy tab (W35).
+ * owns the household; the panel is the household page's Taxonomy tab.
  */
 function mountPanel(operator = true, role: HouseholdRole = 'owner') {
   const auth = useAuthStore()

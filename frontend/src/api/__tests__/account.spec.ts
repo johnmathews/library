@@ -13,6 +13,7 @@ import {
   resendVerification,
   resetPassword,
   signUp,
+  termsApply,
   verifyEmail,
 } from '../account'
 import { ApiError } from '../client'
@@ -51,6 +52,32 @@ describe('account API (docs/api.md §1.9)', () => {
     fetchMock.mockResolvedValue(json(config))
     await expect(getSignupConfig()).resolves.toEqual(config)
     expect(call().url).toBe('/api/auth/signup/config')
+  })
+
+  it('reads signup settings with no terms set up, and says terms do not apply', async () => {
+    const config = {
+      terms_version: null,
+      terms_url: null,
+      privacy_url: null,
+      password_min_length: 15,
+      password_max_length: 64,
+    }
+    fetchMock.mockResolvedValue(json(config))
+    const read = await getSignupConfig()
+    expect(read).toEqual(config)
+    expect(termsApply(read!)).toBe(false)
+    expect(termsApply({ ...config, terms_version: '2026-12-01' })).toBe(true)
+  })
+
+  it('signs up without terms fields when none apply', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 202 }))
+    await signUp({ email: 'robin@example.com', password: 'a long enough passphrase', display_name: 'Robin Example', altcha: 'payload' })
+    expect(call().body).toEqual({
+      email: 'robin@example.com',
+      password: 'a long enough passphrase',
+      display_name: 'Robin Example',
+      altcha: 'payload',
+    })
   })
 
   it('reads a 404 from the signup settings as signup being off', async () => {

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 // Keep DOCUMENT_LANGUAGES (and the rest) real; stub only the write endpoint.
 vi.mock('@/api/documents', async () => {
@@ -109,6 +111,27 @@ async function enterEditMode() {
   useMetadataEditMode().setEditMode(true)
   await flushPromises()
 }
+
+/** Sign in with `role` in the household this session works in (#267: the
+ * component hides its writes from a viewer). */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
+
+// A member by default: the role that may change a document. Viewer cases sign
+// in again inside the test.
+beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('member')
+})
 
 describe('DocumentMetadataEditor', () => {
   beforeEach(() => {
@@ -340,5 +363,15 @@ describe('DocumentMetadataEditor', () => {
     expect(wrapper.find('#edit-sender').attributes('list')).toBe('sender-options')
     const options = wrapper.find('datalist#sender-options').findAll('option')
     expect(options.map((option) => option.attributes('value'))).toEqual(['Eneco'])
+  })
+
+  it('opens no editor for a viewer, even with the shared edit mode on (#267)', async () => {
+    signInAs('viewer')
+    const { wrapper } = mountEditor()
+    await enterEditMode()
+
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.find('textarea').exists()).toBe(false)
   })
 })

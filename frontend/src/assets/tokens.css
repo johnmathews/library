@@ -68,7 +68,7 @@
   --category-4: #d97706;
   --category-5: #d946ef;
   --category-other: #6b7280;
-  --shadow-card: none;
+  --shadow-card: 0 0 #0000;
   --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
 :root {

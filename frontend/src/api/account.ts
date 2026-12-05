@@ -9,12 +9,18 @@
  */
 import { ApiError, apiFetch } from './client'
 
-/** What the signup form needs to know; null while signup is turned off. */
+/**
+ * What the signup form needs to know; null while signup is turned off.
+ *
+ * The three terms fields are all null when the operator has set up no terms
+ * (the owner's decision of 2026-12-05, docs/accounts.md §1.8): the form then
+ * asks for no acceptance. See `termsApply`.
+ */
 export interface SignupConfig {
-  terms_version: string
+  terms_version: string | null
   /** The API route of the text (`/api/legal/terms`), not a page: link to `LEGAL_PAGES`. */
-  terms_url: string
-  privacy_url: string
+  terms_url: string | null
+  privacy_url: string | null
   password_min_length: number
   password_max_length: number
 }
@@ -23,8 +29,9 @@ export interface SignupForm {
   email: string
   password: string
   display_name: string
-  accept_terms: boolean
-  terms_version: string
+  /** Both sent only when terms apply (`termsApply`); the server ignores them otherwise. */
+  accept_terms?: boolean
+  terms_version?: string
   /** The ALTCHA widget's base64 payload. */
   altcha: string
 }
@@ -36,6 +43,11 @@ export interface LegalText {
 
 /** What the server takes as a password (docs/api.md §1.9), for form hints. */
 export const PASSWORD_HINT = '15 to 64 characters. A few unrelated words work well.'
+
+/** Whether a signup must accept terms: the operator has set them up. */
+export function termsApply(config: SignupConfig): boolean {
+  return config.terms_version !== null
+}
 
 /** The app's own pages that show the terms and the privacy notice (LegalView). */
 export const LEGAL_PAGES = { terms: '/terms', privacy: '/privacy' } as const

@@ -4,7 +4,7 @@
  * (GET /api/settings/email-triage) and the mail it skipped lately for this
  * household (GET /api/settings/email-triage/recent-skips). The settings are
  * the server's, set in its environment, so nothing here is editable. Moved
- * from Settings to the household page (W35). Loaded the first time the tab
+ * from Settings to the household page with the households work. Loaded the first time the tab
  * shows (`active`).
  */
 import { computed, ref, watch } from 'vue'

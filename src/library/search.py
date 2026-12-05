@@ -11,6 +11,10 @@ Search semantics (see docs/api.md §1.3.3)
   columns (``dutch`` and ``english`` configs), OR-combined; the rank is
   ``greatest`` of the two ``ts_rank`` values so a document matching
   strongly in either language surfaces.
+- ``semantic_search``'s full-text leg first drops question and request words
+  (``fts_terms``): ``websearch_to_tsquery`` ANDs every word, so "find every
+  document about X" would otherwise need "find" and "every" in the document.
+  The web UI's keyword search (``build_document_query``) keeps every word.
 - Snippets come from ``ts_headline`` over ``coalesce(pages_markdown,
   ocr_text)`` — the same prefer-markdown source the tsvector columns index —
   using whichever config produced the higher rank, capped by
@@ -29,6 +33,7 @@ one way it keeps its GIN index under row-level security
 (docs/architecture.md §1.5.3).
 """
 
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -371,15 +376,16 @@ class SemanticHit:
     """One fused retrieval result: a document plus its best-matching chunk.
 
     ``score`` is the RRF score (higher is better). ``chunk_index``/``chunk_text``
-    are the nearest chunk by vector distance, or ``None`` when the document
-    surfaced only through full-text search (no chunk in the candidate pool).
-    ``page_number`` is the page of the best-matching chunk, or ``None`` when
-    not set on the chunk or when the document surfaced only via FTS.
+    are the document's chunk nearest the query by vector distance, whichever
+    leg found the document: a document only full-text search found gets its
+    nearest chunk fetched after fusion (#163). They are ``None`` only for a
+    document with no chunks at all (never embedded). ``page_number`` is that
+    chunk's page, or ``None`` when the chunk has none or there is no chunk.
 
     ``chunk_texts`` holds up to ``chunks_per_doc`` nearest passages (best-first)
     for long, multi-topic documents; it is ``(chunk_text,)`` for the single-chunk
-    default and ``()`` when the document surfaced only via FTS. ``chunk_text``
-    stays the single BEST chunk for citation back-compat.
+    default and ``()`` for a document with no chunks. ``chunk_text`` stays the
+    single BEST chunk for citation back-compat.
     """
 
     document: Document
@@ -415,10 +421,15 @@ async def _vector_candidates(
        the whole table — and take the ``pool`` nearest documents.
 
     The fanout over-fetches so enough *distinct* documents survive the collapse
-    even when several near chunks share a document. This is an ANN approximation
-    of "every document's nearest chunk": a document excluded here has its nearest
-    chunk beyond the k-th nearest chunk overall, so it would not have reached the
-    top ``pool`` documents anyway.
+    even when several near chunks share a document. It is an approximation of
+    "every document's nearest chunk", and it has a limit: a document whose
+    nearest chunk lies beyond the k-th nearest chunk overall is not a candidate,
+    even when it would have ranked second. When one document holds all ``k``
+    nearest chunks, the pool comes back with that one document, and the next
+    document is lost however close it is (``test_semantic_search.py`` pins that
+    boundary). Full-text search can still bring such a document back through
+    fusion. On the deployed archive the window is far from saturated: #106
+    measured 87 to 162 distinct documents in the prefetch for a pool of 60.
 
     **Where the filter is applied depends on whether the caller supplied
     metadata filters** — because a join to ``documents`` defeats the ANN index
@@ -523,14 +534,175 @@ async def _vector_candidates(
     return order, best_chunk
 
 
+#: Question and request words in English that the full-text leg of
+#: :func:`semantic_search` drops (:func:`fts_terms`). ``websearch_to_tsquery``
+#: ANDs every word it keeps, and neither text-search config stops most of these
+#: (``find``, ``every``, ``document``, ``show``, ``list``, ...). The ``dutch``
+#: config stops none of the English ones, and the two parses are OR-ed, so each
+#: parse needs its own language's words gone. Left in, they turn a question into
+#: an AND no document satisfies: "Find every document about the solar panel
+#: installation" parsed to ``'find' & 'everi' & 'document' & 'solar' & 'panel' &
+#: 'instal'``, and six of the seven recall cases got no full-text hit at all
+#: (docs/ask.md §1.2). Three groups:
+#:
+#: - request verbs a question opens with: find, show, list, give, tell, get, got;
+#: - quantifiers and the object of the request: every, all, any, document(s),
+#:   doc(s), about;
+#: - question words, pronouns and auxiliaries of the question's frame: what,
+#:   which, who, when, where, how, did, do, does, have, has, can, say, says, i,
+#:   me, my, we, our, us, you, please.
+#:
+#: Most of the third group are English stopwords already; they are listed so the
+#: ``dutch`` parse loses them too.
+FTS_QUESTION_WORDS_EN: frozenset[str] = frozenset(
+    [
+        "find",
+        "show",
+        "list",
+        "give",
+        "tell",
+        "get",
+        "got",
+        "every",
+        "all",
+        "any",
+        "document",
+        "documents",
+        "doc",
+        "docs",
+        "about",
+        "what",
+        "which",
+        "who",
+        "when",
+        "where",
+        "how",
+        "did",
+        "do",
+        "does",
+        "have",
+        "has",
+        "can",
+        "say",
+        "says",
+        "i",
+        "me",
+        "my",
+        "we",
+        "our",
+        "us",
+        "you",
+        "please",
+    ]
+)
+
+#: The Dutch counterpart of :data:`FTS_QUESTION_WORDS_EN`, by the same three
+#: groups: request verbs (zoek, vind, toon, geef, laat, zien: "laat me ... zien"),
+#: quantifiers and the object (alle, elke, ieder, document(en), over), and the
+#: question's frame (wat, welke, wie, wanneer, waar, hoe, heb, heeft, hebben,
+#: ik, mij, me, mijn, we, wij, ons, onze, kun, kunt, zegt, graag). The ``english``
+#: config stops none of them.
+FTS_QUESTION_WORDS_NL: frozenset[str] = frozenset(
+    [
+        "zoek",
+        "vind",
+        "toon",
+        "geef",
+        "laat",
+        "zien",
+        "alle",
+        "elke",
+        "ieder",
+        "document",
+        "documenten",
+        "over",
+        "wat",
+        "welke",
+        "wie",
+        "wanneer",
+        "waar",
+        "hoe",
+        "heb",
+        "heeft",
+        "hebben",
+        "ik",
+        "mij",
+        "me",
+        "mijn",
+        "we",
+        "wij",
+        "ons",
+        "onze",
+        "kun",
+        "kunt",
+        "zegt",
+        "graag",
+    ]
+)
+
+_FTS_QUESTION_WORDS: frozenset[str] = FTS_QUESTION_WORDS_EN | FTS_QUESTION_WORDS_NL
+
+#: One ``websearch_to_tsquery`` token: a quoted phrase (to its closing quote, or
+#: to the end when it has none, as the parser reads it) or a run of anything
+#: else up to whitespace or a quote.
+_FTS_TOKEN = re.compile(r'"[^"]*(?:"|$)|[^\s"]+')
+
+#: Punctuation at either end of a word ("kiln?", "(all"), ignored when comparing.
+_FTS_EDGE_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$")
+
+
+def fts_terms(query: str) -> str:
+    """``query`` without its question and request words, for the full-text leg.
+
+    Drops every unquoted word whose letters, case folded and stripped of
+    surrounding punctuation, are in :data:`FTS_QUESTION_WORDS_EN` or
+    :data:`FTS_QUESTION_WORDS_NL`. A quoted phrase, a ``-negated`` word and the
+    ``or`` operator pass through untouched: they are the ``websearch_to_tsquery``
+    syntax a user typed on purpose. When no word or phrase to look for is left
+    ("what do I have?", "find -invoices"), the query comes back unchanged, so
+    the leg still runs on what the user wrote.
+
+    Only :func:`semantic_search` applies it (Ask, MCP, ``eval-recall``). The
+    vector leg embeds the whole question, and the web UI's keyword search
+    (:func:`build_document_query`) keeps every word, ANDed.
+    """
+    dropped: list[tuple[int, int]] = []
+    positive = False
+    for match in _FTS_TOKEN.finditer(query):
+        token = match.group()
+        if token.startswith('"'):
+            positive = positive or any(ch.isalnum() for ch in token)
+            continue
+        if token.startswith("-") or token.casefold() == "or":
+            continue
+        core = _FTS_EDGE_PUNCTUATION.sub("", token).casefold()
+        if core in _FTS_QUESTION_WORDS:
+            dropped.append(match.span())
+        elif core:
+            positive = True
+    if not dropped or not positive:
+        return query
+    kept: list[str] = []
+    cursor = 0
+    for start, end in dropped:
+        kept.append(query[cursor:start])
+        cursor = end
+    kept.append(query[cursor:])
+    return " ".join("".join(kept).split())
+
+
 async def _fts_candidates(
     session: AsyncSession, conditions: list[Any], query: str, pool: int
 ) -> list[int]:
-    """Document ids matching the bilingual FTS query, best rank first."""
+    """Document ids matching the bilingual FTS query, best rank first.
+
+    The query goes through :func:`fts_terms` first, so a natural-language
+    question matches on its subject words rather than on "find" or "every".
+    """
     dutch = cast("dutch", REGCONFIG)
     english = cast("english", REGCONFIG)
     # Fold as above — this is the second of the two query-side sites.
-    folded = func.public.immutable_unaccent(query)
+    folded = func.public.immutable_unaccent(fts_terms(query))
     tsq_nl = func.websearch_to_tsquery(dutch, folded)
     tsq_en = func.websearch_to_tsquery(english, folded)
     rank = func.greatest(
@@ -553,12 +725,14 @@ async def _chunks_per_document(
     query_embedding: Sequence[float],
     document_ids: Sequence[int],
     per_doc: int,
-) -> dict[int, list[str]]:
-    """The ``per_doc`` nearest chunk texts per document (best-first by distance).
+) -> dict[int, list[tuple[int, str, int | None]]]:
+    """The ``per_doc`` nearest chunks per document (best-first by distance), each
+    as ``(chunk_index, text, page_number)``.
 
     ``ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY distance)`` ranks
     chunks within each document; rows with rownum <= ``per_doc`` are kept. Same
     ``conditions`` as the candidate retrievers, restricted to ``document_ids``.
+    A document with no chunks is absent from the result.
     """
     if not document_ids:
         return {}
@@ -571,7 +745,9 @@ async def _chunks_per_document(
     ranked = (
         select(
             DocumentChunk.document_id.label("document_id"),
+            DocumentChunk.chunk_index.label("chunk_index"),
             DocumentChunk.text.label("text"),
+            DocumentChunk.page_number.label("page_number"),
             rownum,
         )
         .join(Document, Document.id == DocumentChunk.document_id)
@@ -583,14 +759,14 @@ async def _chunks_per_document(
         .subquery()
     )
     statement = (
-        select(ranked.c.document_id, ranked.c.text)
+        select(ranked.c.document_id, ranked.c.chunk_index, ranked.c.text, ranked.c.page_number)
         .where(ranked.c.rownum <= per_doc)
         .order_by(ranked.c.document_id, ranked.c.rownum)
     )
-    texts: dict[int, list[str]] = {}
-    for document_id, text in (await session.execute(statement)).all():
-        texts.setdefault(document_id, []).append(text)
-    return texts
+    chunks: dict[int, list[tuple[int, str, int | None]]] = {}
+    for document_id, chunk_index, text, page_number in (await session.execute(statement)).all():
+        chunks.setdefault(document_id, []).append((chunk_index, text, page_number))
+    return chunks
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,25 +868,28 @@ async def semantic_search(
     )
     by_id = {document.id: document for document in documents}
 
-    # For multi-passage retrieval, fetch the nearest chunks per ranked doc that
-    # has a vector best_chunk (FTS-only docs have no chunk in the candidate pool).
-    extra_texts: dict[int, list[str]] = {}
-    if chunks_per_doc > 1:
-        vector_ranked = [document_id for document_id in ranked if document_id in best_chunk]
-        extra_texts = await _chunks_per_document(
-            session, conditions, query_embedding, vector_ranked, chunks_per_doc
-        )
+    # Fetch the nearest chunks, by distance to the query, for every ranked
+    # document the vector pool did not supply: the ones full-text search found
+    # alone (#163), so Ask and MCP get a passage for them too. With
+    # chunks_per_doc > 1, the vector-pool documents' further passages as well.
+    # One query for both. A document with no chunks at all keeps none.
+    wanted = [
+        document_id for document_id in ranked if chunks_per_doc > 1 or document_id not in best_chunk
+    ]
+    nearest = await _chunks_per_document(
+        session, conditions, query_embedding, wanted, chunks_per_doc
+    )
 
     hits: list[SemanticHit] = []
     for document_id in ranked:
         document = by_id.get(document_id)
         if document is None:
             continue
-        chunk = best_chunk.get(document_id)
+        passages = nearest.get(document_id, [])
+        chunk = best_chunk.get(document_id) or (passages[0] if passages else None)
         chunk_text = chunk[1] if chunk else None
-        passages = extra_texts.get(document_id)
         if passages:
-            chunk_texts: tuple[str, ...] = tuple(passages)
+            chunk_texts: tuple[str, ...] = tuple(text for _, text, _ in passages)
         elif chunk_text is not None:
             chunk_texts = (chunk_text,)
         else:

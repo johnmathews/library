@@ -284,28 +284,184 @@ async def test_hybrid_fuses_vector_and_fts(session: AsyncSession) -> None:
     assert ids[0] == fts_only  # appears in both retrievers → fused to the top
 
 
-async def test_many_chunk_document_does_not_crowd_out_others(session: AsyncSession) -> None:
-    """The candidate pool counts documents, not chunks: a doc with many near
-    chunks must not consume the whole pool and hide other documents."""
-    crowded = await seed_document(
+@pytest.mark.parametrize(
+    ("question", "ocr_text"),
+    [
+        ("Find every document about the kiln", "Kiln firing log: the kiln was relined in May."),
+        ("Zoek alle documenten over de oven", "De oven is in mei opnieuw bekleed."),
+    ],
+)
+async def test_a_question_reaches_a_document_through_full_text_search(
+    session: AsyncSession, question: str, ocr_text: str
+) -> None:
+    """The full-text leg matches a question on its subject, not on its frame.
+
+    ``websearch_to_tsquery`` ANDs every word, so before ``fts_terms`` this
+    question needed "find", "every" and "document" in the text as well as
+    "kiln", and matched nothing (docs/ask.md §1.2). The target has no chunks,
+    so the vector leg cannot see it: it comes back only if full-text search
+    found it. The decoy is embedded and nearest the query, so the vector leg
+    alone returns something and a pass is not just "any hit at all".
+    """
+    target = await seed_document(session, "fts-question-target", ocr_text=ocr_text, chunks=[])
+    decoy = await seed_document(
         session,
-        "crowded",
-        ocr_text="x",
-        chunks=[(f"chunk {i}", unit_vector(0)) for i in range(8)],
-    )
-    other = await seed_document(
-        session, "other", ocr_text="y", chunks=[("near too", unit_vector(1))]
+        "fts-question-decoy",
+        ocr_text="An unrelated insurance letter.",
+        chunks=[("insurance", graded_vector(0.9))],
     )
 
-    # candidate_pool=2 would be fully consumed by the 8-chunk doc without
-    # per-document collapsing.
+    hits = await semantic_search(session, query=question, query_embedding=unit_vector(0), top_k=10)
+
+    ids = [hit.document.id for hit in hits]
+    assert target in ids, "the full-text leg missed the question's subject"
+    assert decoy in ids
+
+
+async def test_the_keyword_search_still_needs_every_word(session: AsyncSession) -> None:
+    """The web UI's keyword search keeps AND semantics: only semantic search's
+    full-text leg drops question words. The same question that semantic search
+    answers above finds nothing here, because "find" and "every" are absent."""
+    from library.search import build_document_query
+
+    await seed_document(
+        session, "fts-keyword-and", ocr_text="Kiln firing log: the kiln was relined.", chunks=[]
+    )
+    question = build_document_query("Find every document about the kiln", DocumentFilters())
+    subject = build_document_query("kiln", DocumentFilters())
+
+    assert (await session.execute(question.count)).scalar_one() == 0
+    assert (await session.execute(subject.count)).scalar_one() == 1
+
+
+async def test_a_document_only_full_text_search_found_carries_its_nearest_passage(
+    session: AsyncSession,
+) -> None:
+    """A full-text-only hit gets its passage and page, as a vector hit does (#163).
+
+    ``candidate_pool=2`` lets the vector leg keep only the two decoys, which sit
+    nearer the query than any of the target's chunks, so the target arrives
+    through full-text search alone (whose pool of two holds the two "kiln"
+    documents). Its nearer chunk is its SECOND one
+    (``graded_vector``: 0.5 against 0.3), so a fix that took the first chunk
+    instead of the nearest would fail. The unembedded document matches the same
+    words and has no chunk to give.
+    """
+    from sqlalchemy import update
+
+    decoy = await seed_document(
+        session, "w2-decoy", ocr_text="insurance", chunks=[("decoy", graded_vector(0.9))]
+    )
+    other_decoy = await seed_document(
+        session, "w2-decoy-2", ocr_text="pension", chunks=[("pension", graded_vector(0.8))]
+    )
+    target = await seed_document(
+        session,
+        "w2-target",
+        ocr_text="kiln relining report",
+        chunks=[("far passage", graded_vector(0.3)), ("near passage", graded_vector(0.5))],
+    )
+    unembedded = await seed_document(
+        session, "w2-unembedded", ocr_text="kiln relining invoice", chunks=[]
+    )
+    for chunk_index, page in ((1, 4), (2, 7)):
+        await session.execute(
+            update(DocumentChunk)
+            .where(DocumentChunk.document_id == target, DocumentChunk.chunk_index == chunk_index)
+            .values(page_number=page)
+        )
+    await session.commit()
+
     hits = await semantic_search(
-        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=2
+        session, query="kiln", query_embedding=unit_vector(0), top_k=10, candidate_pool=2
+    )
+    by_id = {hit.document.id: hit for hit in hits}
+    assert set(by_id) == {decoy, other_decoy, target, unembedded}
+    assert (by_id[target].chunk_text, by_id[target].chunk_index) == ("near passage", 2)
+    assert by_id[target].page_number == 7
+    assert by_id[target].chunk_texts == ("near passage",)
+    assert by_id[unembedded].chunk_text is None
+    assert by_id[unembedded].chunk_index is None
+    assert by_id[unembedded].page_number is None
+    assert by_id[unembedded].chunk_texts == ()
+
+    several = await semantic_search(
+        session,
+        query="kiln",
+        query_embedding=unit_vector(0),
+        top_k=10,
+        candidate_pool=2,
+        chunks_per_doc=3,
+    )
+    by_id = {hit.document.id: hit for hit in several}
+    assert by_id[target].chunk_texts == ("near passage", "far passage")
+    assert by_id[target].chunk_text == "near passage"
+    assert by_id[decoy].chunk_texts == ("decoy",)
+    assert by_id[unembedded].chunk_texts == ()
+
+
+#: The prefetch window the two crowding tests are built around, written out
+#: rather than computed: ``candidate_pool=2`` times a fanout of 5. Computing it
+#: from ``VECTOR_CANDIDATE_FANOUT`` would move the tests with the constant, and
+#: a change to the window would land green.
+CROWDING_POOL = 2
+CROWDING_WINDOW = 10
+
+
+async def _seed_hog_and_next(session: AsyncSession, hog_chunks: int) -> tuple[int, int]:
+    """A hog whose every chunk is nearer the query than the next document's one.
+
+    ``graded_vector`` puts each chunk at its own distance (0.99, 0.98, ...), so
+    the k nearest chunks are a fixed set and no tie decides the outcome.
+    """
+    hog = await seed_document(
+        session,
+        f"hog-{hog_chunks}",
+        ocr_text="x",
+        chunks=[(f"hog {i}", graded_vector(0.99 - i * 0.01)) for i in range(hog_chunks)],
+    )
+    following = await seed_document(
+        session, f"next-{hog_chunks}", ocr_text="y", chunks=[("next", graded_vector(0.5))]
+    )
+    return hog, following
+
+
+async def test_a_document_with_many_near_chunks_does_not_hide_the_next_inside_the_window(
+    session: AsyncSession,
+) -> None:
+    """The pool counts documents, not chunks (the ``DISTINCT ON`` collapse).
+
+    The hog holds nine of the ten prefetched chunks; the tenth is the next
+    document's. Without the collapse, ``LIMIT 2`` over chunks would return two
+    of the hog's and lose the next document.
+    """
+    hog, following = await _seed_hog_and_next(session, CROWDING_WINDOW - 1)
+
+    hits = await semantic_search(
+        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=CROWDING_POOL
     )
 
-    ids = {hit.document.id for hit in hits}
-    assert crowded in ids
-    assert other in ids
+    assert [hit.document.id for hit in hits] == [hog, following]
+
+
+async def test_a_document_holding_the_whole_window_evicts_the_next_a_documented_limit(
+    session: AsyncSession,
+) -> None:
+    """Not a desired behaviour: the limit of the prefetch, pinned so it cannot move
+    unnoticed (``_vector_candidates``' docstring).
+
+    The hog holds all ten prefetched chunks, so the collapse sees one document
+    and the next one, the second-nearest document, is not a candidate. A wider
+    fanout or a different prefetch turns this red, and that change should come
+    with a decision, not land green.
+    """
+    hog, _ = await _seed_hog_and_next(session, CROWDING_WINDOW)
+
+    hits = await semantic_search(
+        session, query="", query_embedding=unit_vector(0), top_k=10, candidate_pool=CROWDING_POOL
+    )
+
+    assert [hit.document.id for hit in hits] == [hog]
 
 
 async def test_no_matches_returns_empty(session: AsyncSession) -> None:

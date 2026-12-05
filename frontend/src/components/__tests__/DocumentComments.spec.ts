@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 // DocumentComments only talks to the comment endpoints (comments themselves
 // arrive via the `comments` prop, sourced from DocumentDetail) — stub the four
@@ -26,6 +28,27 @@ function makeComment(overrides: Partial<DocumentComment> = {}): DocumentComment 
     ...overrides,
   }
 }
+
+/** Sign in with `role` in the household this session works in (#267: the
+ * component hides its writes from a viewer). */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
+
+// A member by default: the role that may change a document. Viewer cases sign
+// in again inside the test.
+beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('member')
+})
 
 describe('DocumentComments', () => {
   beforeEach(() => {
@@ -119,5 +142,17 @@ describe('DocumentComments', () => {
 
     expect(deleteComment).toHaveBeenCalledWith(42, 5)
     expect(wrapper.emitted('changed')).toHaveLength(1)
+  })
+
+  it('a viewer reads the thread but cannot add, edit or delete (#267)', () => {
+    signInAs('viewer')
+    const comment = makeComment({ id: 7, body: 'Paid by transfer' })
+    const wrapper = mount(DocumentComments, { props: { documentId: 42, comments: [comment] } })
+
+    expect(wrapper.get('[data-testid="comment-item-7"]').text()).toContain('Paid by transfer')
+    expect(wrapper.find('[data-testid="comment-add-body"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="comment-add-submit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="comment-edit-7"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="comment-delete-7"]').exists()).toBe(false)
   })
 })

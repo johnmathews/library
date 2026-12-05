@@ -27,6 +27,7 @@
 import { computed, ref, watch } from 'vue'
 import { updateDocumentLabels, type FacetRef } from '@/api/facets'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 
 const props = withDefaults(
   defineProps<{
@@ -49,6 +50,25 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{ saved: [Record<string, string>] }>()
+
+// A viewer reads the labels but cannot set them (#267): the server refuses the
+// PUT. Read from the store here rather than a prop so both mounts (the
+// document page and the spending drill) are gated without either parent
+// having to remember to pass it.
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
+
+/** The facets that carry a label on this document, with the value's label, for
+ * the read-only view. A facet with no label is left out: a viewer cannot fill
+ * it in, so an empty row would only be noise. */
+const assigned = computed(() =>
+  props.facets.flatMap((facet) => {
+    const key = props.labels[facet.key]
+    if (!key) return []
+    const value = facet.values.find((v) => v.key === key)
+    return [{ key: facet.key, label: facet.label, value: value?.label ?? key }]
+  }),
+)
 
 /** Every facet, empty ones included (see above), each with its values in
  * label order. */
@@ -167,7 +187,18 @@ function onSelect(facetKey: string, event: Event): void {
     >
       Facets
     </h2>
-    <div class="@container">
+    <template v-if="!canEdit">
+      <dl v-if="assigned.length" class="flex flex-wrap gap-x-6 gap-y-3" data-testid="facet-readonly">
+        <div v-for="item in assigned" :key="item.key">
+          <dt class="filter-label">{{ item.label }}</dt>
+          <dd class="text-sm text-ink" :data-testid="`facet-value-${item.key}`">{{ item.value }}</dd>
+        </div>
+      </dl>
+      <p v-else class="text-sm text-ink-secondary" data-testid="facet-readonly-empty">
+        No facets set
+      </p>
+    </template>
+    <div v-else class="@container">
       <div class="flex flex-wrap items-end gap-3">
         <div v-for="facet in ordered" :key="facet.key">
           <label class="filter-label" :for="`facet-edit-${facet.key}`">{{ facet.label }}</label>

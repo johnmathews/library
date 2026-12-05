@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-246 entries.
+249 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -13,10 +13,13 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-05** — [Search quality: question words, full-text passages and the crowding window](261205-search-quality.md)
 - **2026-12-05** — [Household follow-ups: the reliability lane](261205-reliability.md)
 - **2026-12-05** — [Isolation hardening: no system role in the api](261205-isolation-hardening.md)
+- **2026-12-05** — [Households finish: role-hidden writes, optional terms, stale comments](261205-households-finish.md)
 - **2026-12-05** — [Household and signup screens](261205-household-screens.md)
 - **2026-12-05** — [Household follow-ups: three lanes, one pull request](261205-household-followups.md)
+- **2026-12-05** — [Frontend polish: the chart axis, the minus sign, dark shadows, named colours](261205-frontend-polish.md)
 - **2026-12-04** — [The tenancy contract](261204-tenancy-contract.md)
 - **2026-12-04** — [Mail routed to each household by its own address](261204-plus-address-mail-routing.md)
 - **2026-12-04** — [Per-household storage quotas](261204-per-household-storage-quotas.md)

@@ -1,6 +1,6 @@
 /**
- * The vocabulary page shows each household role only the controls it may use
- * (issue #267; the rules are src/library/auth/route_policy.py):
+ * The vocabulary page and the document page show each household role only the
+ * controls it may use (issue #267; the rules are src/library/auth/route_policy.py):
  *
  *  - A viewer reads facets, senders and suggestions and sees no control to
  *    create, rename, alias, merge, delete, colour, accept or dismiss; the merge
@@ -9,13 +9,17 @@
  *    or dismisses a suggestion, but sees no rename, alias, merge, delete or
  *    colour control on a facet value (those are an admin's or an owner's); the
  *    merge page offers no Apply.
+ *  - On a document, a viewer can open it, download it, see its job history and
+ *    ask about it, but sees no edit, verify, re-run, delete, comment or facet
+ *    control, and its delete page sends them away. A member sees them.
  *
  * Every role-hidden control is left out of the DOM (`v-if`), so absence is
  * asserted with `toHaveCount(0)` over the whole page, hidden tabs included.
  *
  * Setup goes through the API as the operator (`e2e-admin`, owner of household
  * 1), as household-settings.spec.ts does: a facet with one value and a sender,
- * named with a per-run token, and a viewer made in household 1. The member is
+ * named with a per-run token, a viewer made in household 1, and (for the
+ * document page) a small text document uploaded into household 1. The member is
  * the stack's `e2e` user. The stack has no labeller model, so its suggestion
  * queue is empty: the queue's GET is answered with one invented suggestion,
  * enough to show (or not) the controls on a row. Every name here is an
@@ -217,5 +221,117 @@ test('a member creates and handles suggestions, and sees no rename, alias, merge
     await expectNoMerge(page, f, chromium, 'merge page, as a member')
   } finally {
     await cleanUp(f)
+  }
+})
+
+const DOCUMENT_READONLY = 'Only a member, an admin or an owner can change this document.'
+
+/** The document page's write controls (#267). Each is left out of the DOM for a viewer. */
+const DOCUMENT_WRITES = {
+  'edit mode': '[data-testid="edit-toggle"]',
+  'mark verified': '[data-testid="mark-verified"]',
+  're-run extraction': '[data-testid="rerun-extraction"]',
+  'delete link': '[data-testid="delete-link"]',
+  'add comment': '[data-testid="comment-add-body"]',
+  'facet select': '[data-testid^="facet-edit-"]',
+}
+
+/** Upload a small, run-unique text document into household 1 as the operator; returns its id. */
+async function seedDocument(run: string): Promise<number> {
+  const ctx = await request.newContext({ baseURL: BASE_URL })
+  const login = await ctx.post('/api/auth/login', { data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD } })
+  expect(login.ok(), `sign in as ${ADMIN_USERNAME}: ${login.status()}`).toBe(true)
+  const csrf = (await ctx.storageState()).cookies.find((c) => c.name === 'library_csrftoken')?.value ?? ''
+  const res = await ctx.post('/api/documents', {
+    headers: { 'X-CSRF-Token': csrf },
+    multipart: {
+      file: {
+        name: `role-controls-${run}.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from(`Placeholder text ${run} for the role-controls document page.`),
+      },
+    },
+  })
+  expect(res.status(), `upload: ${res.status()}`).toBe(201)
+  const id = ((await res.json()) as { id: number }).id
+  await ctx.dispose()
+  return id
+}
+
+/** Remove the seeded document for good: to the trash, then purged. */
+async function removeDocument(id: number): Promise<void> {
+  const ctx = await request.newContext({ baseURL: BASE_URL })
+  await ctx.post('/api/auth/login', { data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD } })
+  const csrf = (await ctx.storageState()).cookies.find((c) => c.name === 'library_csrftoken')?.value ?? ''
+  for (const path of [`/api/documents/${id}`, `/api/documents/${id}/permanent`]) {
+    const res = await ctx.delete(path, { headers: { 'X-CSRF-Token': csrf } })
+    expect([200, 204], `DELETE ${path}: ${res.status()}`).toContain(res.status())
+  }
+  await ctx.dispose()
+}
+
+async function openDocument(page: Page, id: number): Promise<void> {
+  await page.goto(`/documents/${id}`)
+  await expect(page.locator('#document-title')).toBeVisible()
+  // The Actions card has rendered: its first link is there for every role.
+  await expect(page.getByTestId('download-original')).toBeVisible()
+}
+
+test('a viewer opens and downloads a document but sees no control to change it', async ({ page }, testInfo) => {
+  const chromium = testInfo.project.name === 'chromium'
+  const run = `${testInfo.project.name.replace(/[^a-z]/g, '')}${Date.now().toString(36)}`
+  const id = await seedDocument(run)
+  const username = `roles-doc-viewer-${run}`
+  const admin = await signInApi(BASE_URL, ADMIN_USERNAME, ADMIN_PASSWORD)
+  await admin.post('/api/admin/users', {
+    username,
+    password: PASSWORD,
+    display_name: `Viewer ${run}`,
+    household_id: 1,
+    role: 'viewer',
+  })
+  await admin.dispose()
+
+  try {
+    await signIn(page, username, PASSWORD)
+    await openDocument(page, id)
+
+    await expect(page.getByTestId('document-readonly-note')).toHaveText(DOCUMENT_READONLY)
+    const main = page.locator('#app-content')
+    for (const [label, selector] of Object.entries(DOCUMENT_WRITES)) {
+      await expect(main.locator(selector), label).toHaveCount(0)
+    }
+    await expect(page.getByTestId('ask-about-document')).toBeVisible()
+    await expect(page.getByTestId('view-job-history')).toBeVisible()
+    await expect(page.getByTestId('document-comments')).toBeVisible()
+    // The download is a real file the viewer may fetch.
+    const href = await page.getByTestId('download-original').getAttribute('href')
+    const download = await page.request.get(href!)
+    expect(download.status(), `GET ${href}`).toBe(200)
+    if (chromium) await expectNoAxeViolations(page, 'document page, as a viewer')
+
+    // The delete page is a member's: a viewer typing its address is sent home.
+    await page.goto(`/documents/${id}/delete`)
+    await expect(page).toHaveURL(/\/$/)
+  } finally {
+    await removeDocument(id)
+  }
+})
+
+test('a member sees the document page\'s write controls', async ({ page }, testInfo) => {
+  const run = `${testInfo.project.name.replace(/[^a-z]/g, '')}${Date.now().toString(36)}`
+  const id = await seedDocument(run)
+
+  try {
+    await signIn(page, MEMBER_USERNAME, MEMBER_PASSWORD)
+    await openDocument(page, id)
+
+    await expect(page.getByTestId('document-readonly-note')).toHaveCount(0)
+    await expect(page.getByTestId('edit-toggle')).toBeVisible()
+    await expect(page.getByTestId('rerun-extraction')).toBeVisible()
+    await expect(page.getByTestId('delete-link')).toBeVisible()
+    await expect(page.getByTestId('comment-add-body')).toBeVisible()
+  } finally {
+    await removeDocument(id)
   }
 })

@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1.1: the order for taking the system URL out of an existing api's environment; earlier: §1.6 restore: the definer functions' owner, and re-applying migration 0090's role setting in a new cluster; the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.5.6: the isolation probe needs the HTTPS origin; earlier the same day §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -597,14 +597,21 @@ reach the site can create an account and a household of their own. The api
 refuses to start with it on until mail works (§1.5.3), the client's address
 is known behind the proxy (§1.5.1: both `LIBRARY_TRUSTED_CLIENT_IP_HEADER`
 and `LIBRARY_TRUSTED_PROXY_CIDRS`), cookies are `Secure`
-(`LIBRARY_COOKIE_SECURE`, the default), the secret and terms version below are
-set, and both legal pages load. It names each missing one.
+(`LIBRARY_COOKIE_SECURE`, the default) and the secret below is set. It names
+each missing one.
+
+**The terms and privacy notice are optional** (the owner's decision of
+2026-12-05, [ADR 0001 §6](adr/0001-open-signup-multi-household.md)). Leave
+all three legal settings unset and signup asks for no acceptance; set all
+three, with both files readable, and every signup accepts the current
+version. Setting only some of them refuses at startup, naming what is
+missing ([accounts.md §1.8](accounts.md)).
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
 | `LIBRARY_SIGNUP_ENABLED` | `false` | Off: every signup route answers `404` |
-| `LIBRARY_SIGNUP_TERMS_VERSION` | — | The version of the terms and privacy notice a signup accepts, such as `2026-12`. Raise it when either text changes |
-| `LIBRARY_TERMS_PATH`, `LIBRARY_PRIVACY_PATH` | — | The two Markdown files, served at `/api/legal/terms` and `/api/legal/privacy` whether or not signup is on. Read on each request, at most 256 KiB |
+| `LIBRARY_SIGNUP_TERMS_VERSION` | — | Optional, with the two below (all three or none). The version of the terms and privacy notice a signup accepts, such as `2026-12`. Raise it when either text changes |
+| `LIBRARY_TERMS_PATH`, `LIBRARY_PRIVACY_PATH` | — | Optional, with the version above. The two Markdown files, served at `/api/legal/terms` and `/api/legal/privacy` whether or not signup is on. Read on each request, at most 256 KiB |
 | `LIBRARY_SIGNUP_DAILY_PER_CLIENT` | `5` | Signups a day from one client address |
 | `LIBRARY_SIGNUP_DAILY_PER_DOMAIN` | `20` | Signups a day to one email domain |
 | `LIBRARY_SIGNUP_DAILY_GLOBAL` | `200` | Signups a day in all |
@@ -615,8 +622,9 @@ set, and both legal pages load. It names each missing one.
 
 The per-client limits need the real client address, which is why §1.5.1
 must be set up first: behind a proxy that is not trusted every signup would
-count as the proxy's, and a few strangers would close signup for a day. The
-legal files must be readable by the api container, so mount them into it.
+count as the proxy's, and a few strangers would close signup for a day. When
+terms are set up, the legal files must be readable by the api container, so
+mount them into it.
 The worker purges unverified signups every night; nothing to schedule.
 
 ### 1.5.5 Security headers, the API docs and `/metrics`
@@ -648,6 +656,13 @@ reach each other. It needs two accounts, each working in a household of its
 own, and talks to the site over HTTP as a browser and an MCP client do. It
 needs Python 3 and nothing else. An account made by signup signs in with its
 email, so give the email as `--user-a` or `--user-b`.
+
+Give it the HTTPS origin, never the plain-HTTP LAN one. The session cookies are
+`Secure` (`LIBRARY_COOKIE_SECURE`, on by default), and the probe keeps them in
+Python's standard `CookieJar`, which sends a `Secure` cookie only over HTTPS.
+Over plain HTTP the login succeeds and every request after it answers `401`.
+CI's compose-smoke runs it over plain HTTP only because that job sets
+`LIBRARY_COOKIE_SECURE=false`; production keeps the default.
 
 ```sh
 export ISOLATION_PROBE_PASSWORD_A='...' ISOLATION_PROBE_PASSWORD_B='...'

@@ -1,7 +1,7 @@
 # Facet vocabulary
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: facet values are each household's, seeded at creation; members create, household admins curate; single-owner wording and history removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `facets/`, `api/facets.py`, `auth/route_policy.py`, `households/service.py`, `households/seed.py` and `taxonomy.py`; every route level in §8 checked against `ROUTE_POLICY`.
+**Status:** active. **Last updated:** 2026-12-05 (§2.1: a viewer's Facets card shows only the assigned labels, as text, #267). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the §2.1 table row read against `FacetEditor.vue` and its spec run; the rest carries forward its 2026-12-04 full read against `facets/`, `api/facets.py`, `auth/route_policy.py`, `households/service.py`, `households/seed.py` and `taxonomy.py` (in this file's history).
 **Covers:** src/library/facets/, src/library/api/facets.py, frontend/src/components/facets/
 
 ## 1. What a facet is, and why it is not a tag
@@ -83,7 +83,7 @@ they answer opposite questions.
 | surface | shows | rule |
 | --- | --- | --- |
 | `FacetFilterBar.vue` — the document list's filter row | facets with **two or more** values | a filter you cannot use to compare anything is noise |
-| `FacetEditor.vue` — a document's Facets card | **every** facet, empty ones disabled with a "No values yet" hint | the user must see a facet exists before asking for a value in it |
+| `FacetEditor.vue` — a document's Facets card | **every** facet, empty ones disabled with a "No values yet" hint; a viewer sees only the assigned labels, as text ("No facets set" when there are none) | the user must see a facet exists before asking for a value in it; a viewer cannot set one, so an empty facet is noise to them (#267) |
 
 The filter bar's threshold is two, not one. An empty select is obviously
 useless, but a one-option select is barely better: every document it can show

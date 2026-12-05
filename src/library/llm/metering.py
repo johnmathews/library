@@ -676,60 +676,6 @@ async def household_spend(session: AsyncSession, household_id: int) -> Household
     )
 
 
-@dataclass(frozen=True)
-class InstanceSpend:
-    """Every household's month, erased ones included, and the evaluation commands'."""
-
-    households: list[tuple[HouseholdSpend, str | None]]
-    eval_usd: float
-
-
-async def instance_spend(session: AsyncSession) -> InstanceSpend:
-    """For the operator, on a system session: every household's month so far."""
-    settled, reserved, _ = _sums()
-    spent = {
-        household_id: (float(paid), float(held))
-        for household_id, paid, held in (
-            await session.execute(
-                select(LlmSpend.household_id, settled, reserved)
-                .where(LlmSpend.created_at >= month_start(), LlmSpend.household_id.is_not(None))
-                .group_by(LlmSpend.household_id)
-            )
-        ).all()
-    }
-    eval_usd = await session.scalar(
-        select(settled).where(
-            LlmSpend.created_at >= month_start(), LlmSpend.surface == Surface.EVAL.value
-        )
-    )
-    households = {
-        int(row.id): (row.name, row.monthly_ai_cap_usd)
-        for row in (
-            await session.execute(
-                select(Household.id, Household.name, Household.monthly_ai_cap_usd)
-            )
-        ).all()
-    }
-    default = get_settings().household_monthly_ai_cap_usd
-    listed: list[tuple[HouseholdSpend, str | None]] = []
-    for household_id in sorted(set(households) | set(spent)):
-        name, own = households.get(household_id, (None, None))
-        paid, held = spent.get(household_id, (0.0, 0.0))
-        listed.append(
-            (
-                HouseholdSpend(
-                    household_id=household_id,
-                    cap_usd=default if own is None else float(own),
-                    cap_is_default=own is None,
-                    settled_usd=paid,
-                    reserved_usd=held,
-                ),
-                name,
-            )
-        )
-    return InstanceSpend(households=listed, eval_usd=float(eval_usd or 0))
-
-
 # -------------------------------------------------------------- the API key
 
 

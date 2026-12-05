@@ -16,6 +16,7 @@ import { AppButton, AppTextarea } from '@/components/app'
 import { createComment, deleteComment, updateComment, type DocumentComment } from '@/api/documents'
 import { ApiError } from '@/api/client'
 import { formatDateTime } from '@/utils/documentFormat'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   /** The document this comment thread belongs to. */
@@ -23,6 +24,11 @@ const props = defineProps<{
   /** Current comments, as loaded by the parent (not mutated locally). */
   comments: DocumentComment[]
 }>()
+
+// A viewer reads the thread but cannot add, edit or delete (#267): the server
+// refuses each. The thread itself stays.
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
 
 const emit = defineEmits<{
   /** A mutation succeeded; the parent should re-fetch the document. */
@@ -128,7 +134,7 @@ async function removeComment(id: number): Promise<void> {
   <div id="document-comments-card" class="card p-5" data-testid="document-comments">
     <h2 class="text-base font-[650] text-ink mb-4">Comments</h2>
 
-    <div class="mb-4">
+    <div v-if="canEdit" class="mb-4">
       <AppTextarea
         id="comment-add-body"
         v-model="newBody"
@@ -166,7 +172,7 @@ async function removeComment(id: number): Promise<void> {
         class="py-3 first:pt-0 last:pb-0"
         :data-testid="`comment-item-${comment.id}`"
       >
-        <template v-if="editingId === comment.id">
+        <template v-if="canEdit && editingId === comment.id">
           <AppTextarea
             id="comment-edit-body"
             v-model="editBody"
@@ -205,7 +211,7 @@ async function removeComment(id: number): Promise<void> {
             <span class="text-xs text-ink-secondary">{{
               formatDateTime(comment.created_at)
             }}</span>
-            <div class="flex gap-2">
+            <div v-if="canEdit" class="flex gap-2">
               <button
                 type="button"
                 class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"

@@ -1,6 +1,6 @@
 """Scan detection: image-backed pages and scan-like PDFs.
 
-The W5 benchmark (docs/benchmarks/260610-ocr-benchmark.md) found that every
+The OCR benchmark (docs/benchmarks/260610-ocr-benchmark.md) found that every
 iOS Notes scan export — the user's primary input type — carries an embedded
 Apple-OCR text layer of mediocre quality. A router that trusts any text
 layer therefore never OCRs the documents that need it most. The fix is to

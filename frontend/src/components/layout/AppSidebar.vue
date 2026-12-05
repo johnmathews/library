@@ -601,7 +601,7 @@ watch(
               </li>
             </RouterLink>
 
-            <!-- Household link: every member of the household being worked in (W35) -->
+            <!-- Household link: every member of the household being worked in -->
             <RouterLink v-if="auth.user?.active_household" v-slot="{ href, navigate, isActive }" to="/household" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"
@@ -679,7 +679,7 @@ watch(
               </li>
             </RouterLink>
 
-            <!-- Admin link: the operator only (W35) -->
+            <!-- Admin link: the operator only -->
             <RouterLink v-if="auth.isOperator" v-slot="{ href, navigate, isActive }" to="/admin" custom>
               <li
                 class="pl-4 pr-3 py-2 rounded-sm mb-0.5 last:mb-0"

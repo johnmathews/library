@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-04 (`library eval-recall` runs in the worker container on a deployed stack, and the CLI line in the embeddings backfill moves there too; households audit: Ask's backend and credentials follow the household, the subscription only for households the operator allowed; a turn the monthly cap stops part-way is saved with an answer that says why; the per-account Ask limit; the backend is the operator's, in Admin). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: full read against `llm/backends.py`, `llm/metering.py`, `api/ask.py`, `ask/engine.py` (the cap handling), `api/settings.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `search.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060; the part-way cap tests in `tests/test_api_ask.py` read.
+**Status:** active. **Last updated:** 2026-12-05 (the full-text leg of `semantic_search` drops question words before its AND, `fts_terms`; §1.2 records the header and full-text measurements and no longer names the header as #105's cause). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: §1.2's retrieval claims read against `search.py` and its tests; both measurement tables run on the deployed host inside the eval's rolled-back transaction. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -63,7 +63,15 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    embedded and run two ways: vector k-NN over `document_chunks` and the
    existing bilingual Postgres full-text search. The two rankings are fused with
    **Reciprocal Rank Fusion** (RRF, k=60), so exact-term matches (invoice
-   numbers, names) and paraphrase matches both surface. Each result carries its
+   numbers, names) and paraphrase matches both surface. The FTS leg parses the
+   question with `websearch_to_tsquery`, which requires **every** word it keeps
+   (AND), so it first drops question and request words (`fts_terms` in
+   `search.py`: "find", "every", "document", "wat", "alle", ...). Quoted
+   phrases, `-negations` and `or` pass through untouched, and a question made of
+   nothing else is searched as written. Without the strip, "find every document
+   about the kiln" needs "find" and "every" in the document text and matches
+   nothing (measurements below). The vector leg embeds the whole question, and
+   the web UI's keyword search keeps every word. Each result carries its
    nearest chunk as the citation excerpt and, when the chunk came from a
    page-aware document, its `page_number`. Each result also exposes the
    document's metadata to the model (title, **sender**, **recipient**,
@@ -756,7 +764,8 @@ and no longer a question about the host's archive.
 crowder to its own first chunk — same documents, same senders, retained text
 byte-identical, only the extra draws removed — left recall at exactly 0.17, the
 same two documents (#168). Chunk count decides *which non-answers* fill the
-slots, not how many answers get through. The cause is the context header above.
+slots, not how many answers get through. The header analysis below was the next
+suspect, and the 2026-12-05 measurements further down rule it out on this corpus.
 
 **How the 0.33 was settled.** Removing the real archive entirely — which the
 nightly does every night — recovered 0.33 → 0.58, so real-document competition
@@ -824,7 +833,8 @@ findable by questions that sound like its sender, and *less* findable by
 questions that do not. That is the benefit `sender-named-bare-chunk` and
 `date-scoped` are built to show — both score 1.00, and both are constructed so
 the discriminating fact reaches the embedding only through the header — and it
-is also the mechanism behind `breadth-many-mentions`'s cross-sender collapse.
+is also the mechanism behind `breadth-many-mentions`'s cross-sender collapse on
+the corpus as it was before the crowders.
 Ranking all 466 documents for that query put the eight installer documents at
 ranks 1-33 and the four third-party ones at 308, 349, 424 and 456.
 
@@ -832,6 +842,57 @@ Treat #6 as **measured in both directions and net-unknown**: a real gain on
 questions whose answer is identified by metadata, a real cost on topic questions
 whose answers span senders. Which dominates depends on the question mix, and
 that has not been measured. See #164 and #105.
+
+**On the rebuilt corpus, the header is not #105's cause (2026-12-05).** Each
+variant below re-seeded and re-embedded the whole corpus on the deployed host
+with only `compose_context_header` swapped, inside the eval's rolled-back
+transaction (463 archive documents; recall@10, breadth @12):
+
+| case | current | no sender | none | title only | sender last |
+| --- | --- | --- | --- | --- | --- |
+| control-unique-term | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| contract-clause | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| sender-named-bare-chunk | 1.00 | 0.00 | 0.00 | 0.00 | 1.00 |
+| kind-scoped | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| date-scoped | 1.00 | 1.00 | 0.33 | 0.33 | 1.00 |
+| passage-buried-clause | 0.33 | 1.00 | 0.67 | 0.33 | 0.33 |
+| breadth-many-mentions | 0.17 | 0.00 | 0.00 | 0.00 | 0.00 |
+| mean | 0.786 | 0.714 | 0.571 | 0.524 | 0.762 |
+
+No variant lifts breadth, and dropping the sender costs
+`sender-named-bare-chunk` outright. The corpus's crowders take the twelve
+slots under every header, so the header stays as it is and production is not
+re-embedded.
+
+**The full-text leg was the unexamined half.** Before `fts_terms`, the FTS
+leg got **zero** hits on six of the seven questions: `websearch_to_tsquery`
+turned each into an AND of its question words and its subject, and no document
+holds "find", "every" and "document" as well as "solar". Hybrid search was the
+vector leg alone for them. Same method, swapping only the FTS leg (hits in
+brackets):
+
+| case | AND (before) | OR | strip, then AND | strip, then OR if empty | `fts_terms` (shipped) |
+| --- | --- | --- | --- | --- | --- |
+| control-unique-term | 1.00 (0) | 1.00 | 1.00 (0) | 1.00 | 1.00 (0) |
+| contract-clause | 1.00 (0) | 0.67 | 1.00 (0) | 0.67 | 1.00 (1) |
+| sender-named-bare-chunk | 1.00 (0) | 0.33 | 1.00 (0) | 0.00 | 1.00 (0) |
+| kind-scoped | 1.00 (0) | 1.00 | 1.00 (7) | 1.00 | 1.00 (7) |
+| date-scoped | 1.00 (0) | 0.67 | 1.00 (0) | 0.67 | 1.00 (0) |
+| passage-buried-clause | 0.33 (27) | 0.33 | 0.67 (27) | 0.67 | 0.67 (27) |
+| breadth-many-mentions | 0.17 (0) | 0.08 | 0.17 (0) | 0.17 | 0.17 (0) |
+| mean | 0.786 | 0.583 | 0.833 | 0.595 | 0.833 |
+
+A plain OR is worse: every question then matches the 50-document cap, and
+`ts_rank` has no inverse document frequency, so "find" weighs as much as
+"solar". Stripping question words before the AND is the one variant that gains
+without a regression, and it is what `fts_terms` ships (Ask, MCP and
+`eval-recall`; the web UI's keyword search keeps AND). The last column is the
+shipped word lists, measured the same way: the experiment's English list plus
+the Dutch one and "say", "says" and "zegt". Dropping "say" gives
+`contract-clause` one full-text hit, one of its own answers. The gain is one document
+on one case. Breadth is untouched, since no solar fixture holds all of "solar",
+"panel" and "installation". IDF-aware ranking (#277) and whether the breadth
+case now measures its own crowders (#278) are open.
 
 ```
 uv run library eval-recall --write-baseline   # records recall-baseline.json

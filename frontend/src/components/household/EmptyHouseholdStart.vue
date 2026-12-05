@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * The dashboard of a household with no documents yet (W35; mockup
+ * The dashboard of a household with no documents yet (mockup
  * 261203-household-settings, decided 2A): the ways in, as cards. Each card
  * shows only to a role that may use it: Upload for a member and above,
  * Invite someone for an admin and above. A viewer, who can do neither, gets

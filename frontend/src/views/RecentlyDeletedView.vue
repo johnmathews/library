@@ -182,7 +182,9 @@ async function confirmPermanentDelete(): Promise<void> {
           >
             {{ purgeLabel(item.days_remaining) }}
           </p>
-          <div class="mt-4 flex flex-wrap items-center gap-2">
+          <!-- Restore is a member's, "Delete permanently" a household admin's
+               (route_policy.py). A viewer sees the list with neither (#267). -->
+          <div v-if="auth.canWrite" class="mt-4 flex flex-wrap items-center gap-2">
             <AppButton
               type="button"
               variant="secondary"
@@ -194,6 +196,7 @@ async function confirmPermanentDelete(): Promise<void> {
               {{ restoringIds.has(item.id) ? 'Restoring…' : 'Restore' }}
             </AppButton>
             <AppButton
+              v-if="auth.isHouseholdAdmin"
               type="button"
               variant="warning"
               size="sm"

@@ -16,7 +16,8 @@
  * at 12.5px (`type-small`), the tooltip at 14px (`type-body`), both in the
  * brand's font, the y ticks as money (`formatTick`). A period with no
  * documents keeps its place on the axis and shows a 3px `quiet` stub at the
- * zero line (`fillPeriods`, `emptyPeriodStub`).
+ * zero line (`fillPeriods`, `emptyPeriodStub`), out to the edges of the
+ * chart's window and no further than today's period.
  */
 import { computed } from 'vue'
 import { Bar } from 'vue-chartjs'
@@ -35,12 +36,17 @@ import { fillPeriods } from '@/spending/periods'
 // chart component may have registered elsewhere.
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip)
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   data: ChartData
   bands: Band[]
   hidden?: Set<string | null | symbol>
   compact?: boolean
-}>()
+  /** Today as an ISO date: the axis draws no stub past today's period. A
+   * prop rather than `new Date()` inline so a test can pin it. */
+  today?: string
+}>(),
+  { today: () => new Date().toISOString().slice(0, 10) },
+)
 
 const emit = defineEmits<{ cell: [period: string, splitValue: string | null | typeof OTHER_VALUE] }>()
 
@@ -64,16 +70,19 @@ const visibleBands = computed<Band[]>(() =>
   props.bands.filter((b) => !(props.hidden?.has(b.value) ?? false)),
 )
 
-// The x-axis categories: every period from the first the data carries to the
-// last, at the chart's grain, sorted. The API sends no cell for a period with
-// no documents, so `fillPeriods` puts those back; otherwise the axis would
-// skip them and two bars a month apart would read as continuous. Periods are
-// ISO date strings, so a lexicographic sort is a chronological one. Unlike a
-// TimeScale, nothing here spaces bars by elapsed time.
+// The x-axis categories: every period of the chart's window at its grain,
+// sorted. The API sends no cell for a period with no documents, so
+// `fillPeriods` puts those back, out to the window's edges; otherwise the axis
+// would skip them, two bars a month apart would read as continuous, and a year
+// whose spending starts in March would start its axis there. The right edge
+// stops at today's period. Periods are ISO date strings, so a lexicographic
+// sort is a chronological one. Unlike a TimeScale, nothing here spaces bars by
+// elapsed time.
 const periods = computed<string[]>(() =>
   fillPeriods(
     props.data.cells.map((c) => c.period),
     props.data.grain,
+    { since: props.data.since, until: props.data.until, today: props.today },
   ),
 )
 

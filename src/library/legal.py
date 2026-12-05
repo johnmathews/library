@@ -7,8 +7,13 @@ Both carry one version, ``LIBRARY_SIGNUP_TERMS_VERSION``: a signup accepts the
 two together, and records that version.
 
 A file is read on every request, so editing it needs no restart; a page whose
-file or version is not set, or cannot be read, does not exist (404). Signup
-cannot be turned on until both load (``accounts.signup.static_refusals``).
+file or version is not set, or cannot be read, does not exist (404).
+
+Both pages are optional: the owner decided on 2026-12-05 that signup may open
+without them (ADR 0001). With none of the three settings set, signup asks for
+no acceptance. With any one set, signup cannot be turned on until both pages
+load (``accounts.signup.legal_refusals``), so a half-finished setup refuses
+rather than opening signup without the terms it meant to have.
 """
 
 import logging

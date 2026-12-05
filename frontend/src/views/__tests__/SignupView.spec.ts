@@ -21,19 +21,23 @@ const CONFIG = {
   password_min_length: 15,
   password_max_length: 64,
 }
+/** The operator set up no terms (the owner's decision of 2026-12-05): all three null. */
+const NO_TERMS_CONFIG = { ...CONFIG, terms_version: null, terms_url: null, privacy_url: null }
 
 describe('SignupView', () => {
   const fetchMock = vi.fn()
   let router: Router
   let wrapper: VueWrapper | undefined
   let signupAnswer: () => Response
+  let config: typeof CONFIG | typeof NO_TERMS_CONFIG
 
   beforeEach(async () => {
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
     signupAnswer = () => new Response(null, { status: 202 })
+    config = CONFIG
     fetchMock.mockImplementation((url: string) => {
-      if (url === '/api/auth/signup/config') return Promise.resolve(jsonResponse(CONFIG))
+      if (url === '/api/auth/signup/config') return Promise.resolve(jsonResponse(config))
       if (url === '/api/auth/signup') return Promise.resolve(signupAnswer())
       if (url === '/api/auth/verify-email/resend') return Promise.resolve(new Response(null, { status: 202 }))
       return Promise.resolve(jsonResponse({ detail: 'unexpected' }, 500))
@@ -139,6 +143,40 @@ describe('SignupView', () => {
       expect(summary).toContain(line)
     }
     expect(signupBodies()).toEqual([])
+  })
+
+  describe('with no terms set up', () => {
+    beforeEach(() => {
+      config = NO_TERMS_CONFIG
+    })
+
+    it('shows no terms box and no terms links', async () => {
+      const w = await open()
+      expect(w.find('[data-testid="signup-terms"]').exists()).toBe(false)
+      expect(w.find('#accept-terms').exists()).toBe(false)
+      expect(w.find('[data-testid="signup-terms-link"]').exists()).toBe(false)
+      expect(w.find('[data-testid="signup-privacy-link"]').exists()).toBe(false)
+      expect(w.find('altcha-widget').exists()).toBe(true)
+    })
+
+    it('does not ask for the terms, and sends no terms fields', async () => {
+      const w = await open()
+      await submit(w)
+      expect(w.get('[role="alert"]').text()).not.toContain('Agree to the terms')
+
+      await fill(w, { terms: false })
+      await submit(w)
+
+      expect(signupBodies()).toEqual([
+        {
+          email: 'robin@example.com',
+          password: 'four random words here',
+          display_name: 'Robin Example',
+          altcha: 'cHJvb2Y=',
+        },
+      ])
+      expect(w.find('h1').text()).toBe('Check your email')
+    })
   })
 
   it('needs the check to be done, not just started', async () => {

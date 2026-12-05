@@ -187,7 +187,7 @@ function seedDefaults(): void {
 }
 
 /**
- * Mount as user id 1 ("root"), the operator: Admin is the operator's alone (W35).
+ * Mount as user id 1 ("root"), the operator: Admin is the operator's alone.
  */
 function mountView(role: HouseholdRole | null = 'owner') {
   const auth = useAuthStore()
@@ -241,7 +241,7 @@ describe('AdminView', () => {
     await flushPromises()
     const labels = wrapper.findAll('[role="tab"]').map((t) => t.text())
     expect(labels).toEqual(['Users', 'AI spend', 'Storage', 'LLM backend', 'Architecture', 'Coverage', 'System'])
-    // Taxonomy moved to the household page (W35).
+    // Taxonomy moved to the household page with the households work.
     expect(wrapper.find('[data-testid="admin-tab-metadata"]').exists()).toBe(false)
     // Users is the default selected tab.
     const usersTab = wrapper.find('[data-testid="admin-tab-users-btn"]')

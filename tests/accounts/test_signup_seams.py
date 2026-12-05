@@ -78,7 +78,7 @@ def _settings(**changes: object) -> Settings:
         ({"signup_terms_version": None}, "LIBRARY_SIGNUP_TERMS_VERSION"),
         ({"trusted_client_ip_header": None}, "LIBRARY_TRUSTED_CLIENT_IP_HEADER"),
         ({"trusted_proxy_cidrs": []}, "LIBRARY_TRUSTED_PROXY_CIDRS"),
-        ({"terms_path": None}, "(LIBRARY_TERMS_PATH)"),
+        ({"terms_path": None}, "LIBRARY_TERMS_PATH is not set"),
         ({"privacy_path": Path("/nonexistent/privacy.md")}, "(LIBRARY_PRIVACY_PATH)"),
         ({"cookie_secure": False}, "LIBRARY_COOKIE_SECURE is off"),
     ],
@@ -94,6 +94,59 @@ def test_settings_that_meet_every_precondition_raise_no_refusal(
     legal_files: dict[str, Path],
 ) -> None:
     assert signup.static_refusals(_settings(**legal_files)) == []
+
+
+#: None of the three legal settings: signup may open without terms (the owner's
+#: decision, 2026-12-05, ADR 0001).
+_NO_LEGAL: dict[str, object] = {
+    "signup_terms_version": None,
+    "terms_path": None,
+    "privacy_path": None,
+}
+
+
+def test_with_no_legal_settings_signup_needs_no_terms() -> None:
+    settings = _settings(**_NO_LEGAL)
+    assert signup.terms_apply(settings) is False
+    assert signup.static_refusals(settings) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        (
+            {"signup_terms_version": "2026-12"},
+            "LIBRARY_TERMS_PATH and LIBRARY_PRIVACY_PATH are not set",
+        ),
+        ({"terms_path": "terms"}, "LIBRARY_SIGNUP_TERMS_VERSION is not set, but a legal page is"),
+        (
+            {"privacy_path": "privacy"},
+            "LIBRARY_SIGNUP_TERMS_VERSION is not set, but a legal page is",
+        ),
+        (
+            {"terms_path": "terms", "privacy_path": "privacy"},
+            "LIBRARY_SIGNUP_TERMS_VERSION is not set, but a legal page is",
+        ),
+        (
+            {"signup_terms_version": "2026-12", "terms_path": "terms"},
+            "LIBRARY_PRIVACY_PATH is not set, but LIBRARY_SIGNUP_TERMS_VERSION is",
+        ),
+    ],
+)
+def test_half_set_legal_settings_refuse_and_say_what_is_missing(
+    changes: dict[str, object], reason: str, legal_files: dict[str, Path]
+) -> None:
+    """A typo or a forgotten line cannot quietly open signup without the terms meant."""
+    resolved = {
+        key: legal_files[f"{value}_path"] if key.endswith("_path") else value
+        for key, value in changes.items()
+    }
+    settings = _settings(**{**_NO_LEGAL, **resolved})
+    assert signup.terms_apply(settings) is True
+    refusals = signup.static_refusals(settings)
+    assert len(refusals) == 1, refusals
+    assert reason in refusals[0]
+    assert "(set all three legal settings, or none)" in refusals[0]
 
 
 @pytest.mark.parametrize(
@@ -232,7 +285,7 @@ def test_the_app_refuses_to_start_with_signup_on_and_a_precondition_missing(
     monkeypatch.setenv("LIBRARY_MAIL_TRANSPORT", "memory")
     get_settings.cache_clear()
     with (
-        pytest.raises(signup.SignupRefusedError, match="LIBRARY_TERMS_PATH"),
+        pytest.raises(signup.SignupRefusedError, match="LIBRARY_ALTCHA_HMAC_SECRET"),
         _client(api_app, api_database_url),
     ):
         pass

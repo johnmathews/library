@@ -1677,9 +1677,10 @@ async def resolve_sender_owner(
 
     ``household_id`` is the household the message is filed into, else the
     one the session works in. Deciding it is the caller's job, done before
-    this: today the poll files every message into the household
-    ``LIBRARY_EMAIL_HOUSEHOLD_ID`` names, and ingest-anyway into the held
-    row's. Ownership looks only there.
+    this: the poll files each message into the household whose plus-address
+    it reached (with ``LIBRARY_EMAIL_ADDRESS`` set; without it, deprecated,
+    into the one ``LIBRARY_EMAIL_HOUSEHOLD_ID`` names), and ingest-anyway into
+    the held row's. Ownership looks only there.
 
     Matches the (lowercased) sender against the members' forwarding addresses
     (``preferences.notifications.email_forward_addresses``, via the shared
@@ -2451,7 +2452,7 @@ async def ingest_held_email_async(
     *,
     mailbox_factory: Callable[[], AbstractContextManager[MailboxProtocol]] | None = None,
 ) -> None:
-    """Ingest a held email anyway: the human override for a hold (W12).
+    """Ingest a held email anyway: the human override for a hold.
 
     Re-fetches the message from the row's ``imap_folder`` by **Message-ID
     header search** — never by ``imap_uid``, which is folder-scoped and changed

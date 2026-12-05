@@ -1,10 +1,11 @@
 """Shared, bomb-safe PDF page rasterization.
 
-Real documents occasionally carry absurd page boxes (the W5 benchmark hit a
-sample that rasterizes to >200 MP at 300 dpi, tripping Pillow's
-decompression-bomb guard). Every place that rasterizes a page for OCR goes
-through ``render_page``, which clamps the render scale so the output stays
-under ``MAX_RASTER_PIXELS`` while preserving aspect ratio.
+Real documents occasionally carry absurd page boxes (the OCR benchmark,
+``docs/benchmarks/260610-ocr-benchmark.md``, hit a sample that rasterizes to
+>200 MP at 300 dpi, tripping Pillow's decompression-bomb guard). Every place
+that rasterizes a page for OCR goes through ``render_page``, which clamps the
+render scale so the output stays under ``MAX_RASTER_PIXELS`` while preserving
+aspect ratio.
 """
 
 import math

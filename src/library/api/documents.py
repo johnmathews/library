@@ -536,7 +536,7 @@ async def queue_extraction(
     document_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ExtractionQueuedResponse:
-    """Defer the W6 extraction task for this document and return immediately.
+    """Defer the metadata extraction task for this document and return immediately.
 
     Works on documents in any state (including already indexed); the run
     honours ``extra["user_edited_fields"]`` and never removes tags. Track

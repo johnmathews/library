@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Admin console (route `/admin`): the operator's alone (W35). It runs the
+ * Admin console (route `/admin`): the operator's alone. It runs the
  * server, not a household, so an operator in no household still reaches it;
  * what a household's admins manage lives on the household page.
  *

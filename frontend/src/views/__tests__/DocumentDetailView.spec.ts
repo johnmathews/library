@@ -15,6 +15,7 @@ import {
   COLLAPSED_SECTIONS_STORAGE_KEY,
 } from '@/composables/useDocumentLayout'
 import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 // pdfjs-dist can't run its worker/canvas in jsdom — mock the whole module
 // so that DocumentPdfPreview (now imported by DocumentDetailView) can be loaded.
@@ -71,6 +72,19 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   })
+}
+
+/** Sign in with `role` in the household this session works in. */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
 }
 
 function makeDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
@@ -336,6 +350,9 @@ describe('DocumentDetailView', () => {
     })
     pinia = createPinia()
     setActivePinia(pinia)
+    // An owner by default, who may do everything on this page (purge
+    // included); the roles block below signs in as a viewer and a member.
+    signInAs('owner')
     router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -1777,7 +1794,7 @@ describe('DocumentDetailView', () => {
     expect(link.attributes('href')).toBe('/jobs?document_id=12')
   })
 
-  it('links "Ask about this document" to /ask in a new tab, seeding the title (W1)', async () => {
+  it('links "Ask about this document" to /ask in a new tab, seeding the title', async () => {
     const w = await mountView()
     const button = w.find('[data-testid="ask-about-document"]')
     expect(button.exists()).toBe(true)
@@ -1798,7 +1815,7 @@ describe('DocumentDetailView', () => {
     expect(w.findAll('[data-testid="ask-about-document"]')).toHaveLength(1)
   })
 
-  it('omits the parenthetical entirely when kind/sender/date are all missing (W1)', async () => {
+  it('omits the parenthetical entirely when kind/sender/date are all missing', async () => {
     detail = makeDetail({ kind: null, sender: null, document_date: null })
     const w = await mountView()
     const href = w.find('[data-testid="ask-about-document"]').attributes('href') ?? ''
@@ -1945,7 +1962,7 @@ describe('DocumentDetailView', () => {
     })
   })
 
-  // --- Layout customisation: hero fields (W5) + section cards (W6) ------------
+  // --- Layout customisation: hero fields + section cards --------------------
 
   describe('layout customisation (Edit layout)', () => {
     /** Ordered hero-field testids currently in the hero (read or edit mode). */
@@ -1961,7 +1978,7 @@ describe('DocumentDetailView', () => {
         .filter((id) => id !== 'row-value')
     }
 
-    it('renders the recipient field in the hero when present (added in W5)', async () => {
+    it('renders the recipient field in the hero when present', async () => {
       detail = makeDetail({ recipient: { id: 5, name: 'John' } })
       const w = await mountView()
       const field = w.find('[data-testid="hero-fields"] [data-testid="row-recipient"]')
@@ -2700,6 +2717,131 @@ describe('DocumentDetailView', () => {
         doc_b: 20,
       })
       expect(metadataColumn.find('[data-testid="payment-group"]').exists()).toBe(false)
+    })
+  })
+
+  // #267: a viewer may read and download but the server refuses every write, so
+  // the page hides each write control instead of offering a button that can
+  // only fail. "Delete permanently" is a household admin's.
+  describe('roles (#267)', () => {
+    const WRITE_CONTROLS = [
+      'edit-toggle',
+      'mark-verified',
+      'rerun-extraction',
+      'delete-link',
+      'comment-add-body',
+      'comment-add-submit',
+      'comment-edit-1',
+      'comment-delete-1',
+      'facet-edit-category',
+      'payment-split',
+    ]
+
+    function collapsedPaymentAndComment(): void {
+      detail = makeDetail({
+        review_status: 'needs_review',
+        comments: [{ id: 1, document_id: 12, author_id: 1, body: 'Paid by transfer', created_at: '2026-06-12T10:00:00Z' }],
+      })
+      documentLabels = { category: 'utility' }
+      paymentDocuments = [
+        { id: 12, title: detail.title, document_date: detail.document_date, amount_kind: 'payment_due', reference: null },
+        { id: 20, title: 'Betaalbevestiging', document_date: '2026-05-16', amount_kind: 'payment_made', reference: null },
+      ]
+    }
+
+    it('a viewer sees no write control, and still every read and download', async () => {
+      signInAs('viewer')
+      collapsedPaymentAndComment()
+      const w = await mountView()
+
+      for (const id of WRITE_CONTROLS) {
+        expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(false)
+      }
+      expect(w.find('[data-testid="document-readonly-note"]').text()).toBe(
+        'Only a member, an admin or an owner can change this document.',
+      )
+      // Reads stay: Ask, the preview's Open and download, both downloads, job
+      // history, the comment itself, the facet's value and the payment group.
+      for (const id of [
+        'ask-about-document',
+        'preview-open',
+        'download-original',
+        'download-searchable',
+        'view-job-history',
+        'comment-item-1',
+        'payment-group',
+      ]) {
+        expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(true)
+      }
+      expect(w.find('[data-testid="facet-value-category"]').text()).toBe('Utility')
+    })
+
+    it('a member sees every write control and no read-only note', async () => {
+      signInAs('member')
+      collapsedPaymentAndComment()
+      const w = await mountView()
+
+      for (const id of WRITE_CONTROLS) {
+        expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(true)
+      }
+      expect(w.find('[data-testid="document-readonly-note"]').exists()).toBe(false)
+    })
+
+    it('a viewer cannot open the metadata editors, even with the shared flag left on', async () => {
+      signInAs('viewer')
+      useMetadataEditMode().setEditMode(true)
+      const w = await mountView()
+      useMetadataEditMode().setEditMode(true)
+      await flushPromises()
+
+      expect(w.find('[data-testid="hero-fields-editor"]').exists()).toBe(false)
+      expect(w.find('#edit-title').exists()).toBe(false)
+    })
+
+    it('closes the editors when the role drops to viewer while the page is open', async () => {
+      signInAs('member')
+      const w = await mountView()
+      await w.get('[data-testid="edit-toggle"]').trigger('click')
+      expect(useMetadataEditMode().editMode.value).toBe(true)
+
+      signInAs('viewer')
+      await flushPromises()
+
+      expect(useMetadataEditMode().editMode.value).toBe(false)
+    })
+
+    it('a viewer in the review queue gets Prev and Next, not Verify & next', async () => {
+      signInAs('viewer')
+      seedQueue([12, 13])
+      detail = makeDetail({ review_status: 'needs_review' })
+      const w = await mountView('/documents/12?queue=1')
+
+      expect(w.find('[data-testid="queue-next"]').exists()).toBe(true)
+      expect(w.find('[data-testid="queue-verify-next"]').exists()).toBe(false)
+    })
+
+    it('a viewer reads a note and its versions but gets no Edit note', async () => {
+      signInAs('viewer')
+      detail = makeDetail({ source: 'note', mime_type: 'text/markdown', has_searchable_pdf: false })
+      const w = await mountView()
+
+      expect(w.find('[data-testid="note-versions"]').exists()).toBe(true)
+      expect(w.find('[data-testid="note-edit-button"]').exists()).toBe(false)
+    })
+
+    it.each([
+      ['viewer', false, false],
+      ['member', true, false],
+      ['admin', true, true],
+      ['owner', true, true],
+    ] as const)('in the trash, a %s gets Restore=%s and Delete permanently=%s', async (role, restore, purge) => {
+      signInAs(role)
+      detail = makeDetail({ deleted_at: '2026-07-01T09:00:00Z' })
+      const w = await mountView()
+
+      expect(w.find('[data-testid="trash-banner"]').exists()).toBe(true)
+      expect(w.find('[data-testid="trash-restore"]').exists()).toBe(restore)
+      expect(w.find('[data-testid="trash-purge"]').exists()).toBe(purge)
     })
   })
 })

@@ -10,8 +10,11 @@
  * data (a colour the owner picked, stored ids) or generated from tokens.json,
  * in the files listed below.
  *
- * Not covered: named colours in CSS or canvas code (`color: white`,
- * `ctx.fillStyle = 'black'`). None are in the tree.
+ * A named colour (`color: white`, `ctx.fillStyle = 'black'`, `fill="red"`)
+ * bypasses the system the same way. It is caught only right after a colour
+ * property and `:` or `=`, so a word like "white" in copy, or a variable such
+ * as `color: band.colour`, does not count. `transparent`, `currentColor`,
+ * `inherit`, `initial`, `unset` and `none` are not colours to the guard.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -32,6 +35,40 @@ const WHITE_BLACK = new RegExp(`(?<![\\w-])(?:[a-z0-9-]+:)*${UTILITY}-(?:white|b
 // (#add-note). Issue references (#140) live in comments, stripped below.
 const HEX = /(?<![\w&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])/g
 const FUNCTIONAL = /(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi
+
+// The 148 CSS Color 4 named colours, without `transparent` (checked against
+// Chromium's CSS.supports when written).
+const COLOUR_NAMES = [
+  'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azure', 'beige', 'bisque', 'black', 'blanchedalmond',
+  'blue', 'blueviolet', 'brown', 'burlywood', 'cadetblue', 'chartreuse', 'chocolate', 'coral',
+  'cornflowerblue', 'cornsilk', 'crimson', 'cyan', 'darkblue', 'darkcyan', 'darkgoldenrod', 'darkgray',
+  'darkgreen', 'darkgrey', 'darkkhaki', 'darkmagenta', 'darkolivegreen', 'darkorange', 'darkorchid',
+  'darkred', 'darksalmon', 'darkseagreen', 'darkslateblue', 'darkslategray', 'darkslategrey',
+  'darkturquoise', 'darkviolet', 'deeppink', 'deepskyblue', 'dimgray', 'dimgrey', 'dodgerblue', 'firebrick',
+  'floralwhite', 'forestgreen', 'fuchsia', 'gainsboro', 'ghostwhite', 'gold', 'goldenrod', 'gray', 'green',
+  'greenyellow', 'grey', 'honeydew', 'hotpink', 'indianred', 'indigo', 'ivory', 'khaki', 'lavender',
+  'lavenderblush', 'lawngreen', 'lemonchiffon', 'lightblue', 'lightcoral', 'lightcyan',
+  'lightgoldenrodyellow', 'lightgray', 'lightgreen', 'lightgrey', 'lightpink', 'lightsalmon',
+  'lightseagreen', 'lightskyblue', 'lightslategray', 'lightslategrey', 'lightsteelblue', 'lightyellow',
+  'lime', 'limegreen', 'linen', 'magenta', 'maroon', 'mediumaquamarine', 'mediumblue', 'mediumorchid',
+  'mediumpurple', 'mediumseagreen', 'mediumslateblue', 'mediumspringgreen', 'mediumturquoise',
+  'mediumvioletred', 'midnightblue', 'mintcream', 'mistyrose', 'moccasin', 'navajowhite', 'navy', 'oldlace',
+  'olive', 'olivedrab', 'orange', 'orangered', 'orchid', 'palegoldenrod', 'palegreen', 'paleturquoise',
+  'palevioletred', 'papayawhip', 'peachpuff', 'peru', 'pink', 'plum', 'powderblue', 'purple',
+  'rebeccapurple', 'red', 'rosybrown', 'royalblue', 'saddlebrown', 'salmon', 'sandybrown', 'seagreen',
+  'seashell', 'sienna', 'silver', 'skyblue', 'slateblue', 'slategray', 'slategrey', 'snow', 'springgreen',
+  'steelblue', 'tan', 'teal', 'thistle', 'tomato', 'turquoise', 'violet', 'wheat', 'white', 'whitesmoke',
+  'yellow', 'yellowgreen',
+]
+// A colour property in CSS, an SVG attribute, a Vue style object or canvas
+// code, then `:` or `=` and an optional quote. `===` cannot match: the
+// character after `=` must be a quote, a space or the name itself.
+const COLOUR_PROPERTY =
+  '(?:color|background(?:-color)?|fill|stroke|outline-color|border(?:-[a-z]+)*-color|backgroundColor|borderColor|outlineColor|fillStyle|strokeStyle)'
+const NAMED = new RegExp(
+  `(?<![\\w-])${COLOUR_PROPERTY}\\s*[:=]\\s*['"\`]?(?:${COLOUR_NAMES.join('|')})(?![\\w-])`,
+  'gi',
+)
 
 /** Files where a literal colour is data or generated, with the reason. */
 const LITERAL_ALLOWED: Record<string, string> = {
@@ -66,7 +103,7 @@ function classHits(text: string): string[] {
 }
 
 function literalHits(text: string): string[] {
-  return [...(text.match(HEX) ?? []), ...(text.match(FUNCTIONAL) ?? [])]
+  return [...(text.match(HEX) ?? []), ...(text.match(FUNCTIONAL) ?? []), ...(text.match(NAMED) ?? [])]
 }
 
 describe('the patterns catch each raw colour form the guard covers', () => {
@@ -101,6 +138,16 @@ describe('the patterns catch each raw colour form the guard covers', () => {
     'color: color(display-p3 1 0 0);',
     // A `/*` inside a string is not a comment, so the colour after it counts.
     '<input accept="image/*" /> <i style="color: #fff" /> */',
+    'color: white;',
+    "ctx.fillStyle = 'black'",
+    'ctx.strokeStyle="red"',
+    'background: White url(x.png);',
+    'background-color: rebeccapurple;',
+    'border-left-color: navy;',
+    'outline-color: gray;',
+    '<rect fill="white" />',
+    '<path stroke="black" />',
+    ":style=\"{ backgroundColor: 'white' }\"",
   ])('flags the literal in %s', (sample) => {
     expect(literalHits(code(sample))).not.toEqual([])
   })
@@ -113,6 +160,18 @@ describe('the patterns catch each raw colour form the guard covers', () => {
     'class="bg-panel text-ink-secondary border-line"',
     'class="text-white-ish"',
     'const value = props.rgbValue(x)',
+    'color: var(--ink);',
+    'background: transparent;',
+    'fill: currentColor;',
+    'stroke="currentColor"',
+    'color: inherit; background: initial; border-color: unset; outline-color: none;',
+    'background: none;',
+    ':style="{ color: band.colour }"',
+    'const white = 1; label.textContent = "white"',
+    "if (color === 'red') return",
+    '--tw-ring-color: white;',
+    'color: redwood;',
+    '<p>Black and white scans are fine</p>',
   ])('leaves %s alone', (sample) => {
     const text = code(sample)
     expect([...classHits(text), ...literalHits(text)]).toEqual([])
@@ -131,7 +190,7 @@ describe('colours come from the design system', () => {
     expect(hits).toEqual([])
   })
 
-  it('keeps literal colours (hex, rgb(), hsl(), oklch(), ...) to the files where they are data', () => {
+  it('keeps literal colours (hex, rgb(), hsl(), oklch(), named, ...) to the files where they are data', () => {
     const hits = files
       .filter(({ rel }) => !(rel in LITERAL_ALLOWED))
       .flatMap(({ rel, text }) => literalHits(text).map((m) => `${rel}: ${m}`))

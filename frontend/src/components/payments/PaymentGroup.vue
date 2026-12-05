@@ -17,8 +17,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchPayment, splitPayment, type PaymentRef } from '@/api/payments'
 import { formatDate } from '@/utils/documentFormat'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ documentId: number }>()
+
+// A viewer sees the group but cannot split it (#267): the server refuses.
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
 
 const payment = ref<PaymentRef | null>(null)
 // Separate from actionError: a load failure means there is nothing to show,
@@ -94,7 +99,7 @@ watch(() => props.documentId, load)
           </p>
         </div>
         <button
-          v-if="doc.id !== documentId"
+          v-if="canEdit && doc.id !== documentId"
           type="button"
           class="btn-sm shrink-0 self-start border-control-border text-ink hover:bg-tile @sm:self-auto"
           data-testid="payment-split"
