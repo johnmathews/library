@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.11's Errors line names the daily cap). Before that, 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.11's Errors line read against `llm/metering.py`; before that, 2026-12-05: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1823,7 +1823,7 @@ read in full (`app.AskBodyCap`).
   `cost_usd` is what the turn would have cost on the API, not money spent
   ([llm-backends.md §3.3](llm-backends.md)).
 
-**Errors:** `429` when the household's monthly AI budget is used up, and
+**Errors:** `429` when the household's monthly AI budget, or its daily one where set, is used up, and
 `503` when no model can be reached (see above); `422` when the
 question is empty or too long, a field is unknown, or `replace_from_turn_id`
 comes without `thread_id`; `404` when `thread_id` does not exist or belongs to

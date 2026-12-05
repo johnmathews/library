@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
+**Status:** active. **Last updated:** 2026-12-05 (the daily cap is set by `library demo setup` once, then only in the database; the `household_budget` skip with `"period": "day"`). Before that, 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the daily-cap bullet and the skip reasons read against `demo/setup.py` (refuses an existing demo household) and `metering.HouseholdBudgetExhausted.skip_detail`; before that, 2026-12-05: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -247,8 +247,9 @@ instead, also default 1.
      `household_ai_budget_exhausted`, whose message says today's budget is
      used up and starts again at midnight, Amsterdam time. A background stage
      it stops records `reason: household_budget` with `"period": "day"`. No
-     admin route sets it: change it in the database
-     ([admin.md §1.1.8](admin.md)) or through `library demo setup`.
+     admin route sets it: `library demo setup` sets the demo's when it makes
+     the household; after that, change it in the database
+     ([admin.md §1.1.8](admin.md)).
    - Leave `LIBRARY_COOKIE_SECURE=true` and plan for HTTPS (1.5); set it
      to `false` only while testing over plain HTTP.
 
@@ -1296,7 +1297,9 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
   `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next day, at midnight in
   Amsterdam),
   `household_budget` (the household's monthly AI cap is used up: raise it with
-  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
+  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; with
+  `"period": "day"` its daily cap, which only the database changes, and it
+  starts again at midnight in Amsterdam; the
   daily budget backfill re-queues the document once the household is under
   its cap), `input_unusable`/`file_too_large`. Re-run per document with
   `POST /api/documents/{id}/extract` (or the detail page's button).

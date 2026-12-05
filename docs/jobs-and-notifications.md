@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
+**Status:** active. **Last updated:** 2026-12-05 (§1.2.5's retry list names `demo_reset`, ten tasks). Before that, 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.2.5's retry list read against `jobs.py`'s periodic decorators and `accounts/tasks.py`; before that, 2026-12-05: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -435,10 +435,10 @@ Two groups do not retry:
 - **`generate_thumbnail`** — a deterministic render of one file. A failure means
   a bad file, not bad luck, so retrying repeats the same outcome. It is
   best-effort by design.
-- **The nine `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
+- **The ten `@job_app.periodic` tasks** (`sweep_stalled_jobs`,
   `backfill_budget_skipped`, `purge_deleted_documents`, `poll_email_inbox`,
   `purge_expired_exports`, `resume_household_erasures`,
-  `sweep_llm_reservations`, `prune_finished_jobs`, and `purge_signups` in
+  `sweep_llm_reservations`, `prune_finished_jobs`, `demo_reset`, and `purge_signups` in
   `library.accounts.tasks`) — the next scheduled
   tick *is* the retry. `poll_email_inbox` additionally carries
   both `queueing_lock` and `lock`, so a retry would be a second recovery
