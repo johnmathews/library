@@ -775,9 +775,10 @@ async def _household_for_call() -> tuple[int, HouseholdRole]:
     tokens at the next call.
 
     A demo account (``users.is_demo``) is refused every call with
-    ``DEMO_REFUSAL``: the route gate refuses it ``/mcp`` and the routes that
-    make a token, and this refuses any token it holds all the same, static
-    or OAuth (``route_policy.DEMO_DENIED``).
+    ``DEMO_REFUSAL``. The ``/api`` route gate refuses it the routes that make
+    a token (``route_policy.DEMO_DENIED``), but the ``/mcp`` mount is not
+    behind that gate: this check is what refuses any token a demo account
+    holds, static or OAuth.
     """
     token = get_access_token()
     claims: dict[str, Any] = getattr(token, "claims", None) or {}
