@@ -28,6 +28,8 @@ export const routes: RouteRecordRaw[] = [
     path: '/documents/:id/delete',
     name: 'document-delete',
     component: () => import('../views/DocumentDeleteView.vue'),
+    // Deleting is a write a viewer may not make: see `authGuard`.
+    meta: { writerOnly: true },
   },
   {
     path: '/deleted',
@@ -267,8 +269,8 @@ export async function authGuard(to: RouteLocationNormalized) {
   if (operatorRoute && !auth.isOperator) {
     return { name: 'documents' }
   }
-  // A page that only adds documents is no use to a viewer, whom the server
-  // refuses; the sidebar does not offer it to them either.
+  // A page that only writes (adding or deleting a document) is no use to a
+  // viewer, whom the server refuses; no link offers it to them either.
   if (to.meta.writerOnly && user.active_household && !auth.canWrite) {
     return { name: 'documents' }
   }

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 // The notes API is the only external dependency of this panel — stub the three
 // endpoints it calls so the two-channel write-back contract can be asserted in
@@ -63,6 +65,27 @@ function mountPanel(noteBody = 'Old title\nold body') {
   const wrapper = mount(NoteEditorPanel, { props: { doc, noteBody } })
   return { wrapper, doc }
 }
+
+/** Sign in with `role` in the household this session works in (#267: the
+ * component hides its writes from a viewer). */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
+
+// A member by default: the role that may change a document. Viewer cases sign
+// in again inside the test.
+beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('member')
+})
 
 describe('NoteEditorPanel', () => {
   beforeEach(() => {
@@ -139,5 +162,21 @@ describe('NoteEditorPanel', () => {
     expect(updates).toHaveLength(1)
     expect(updates![0]![0]).toBe(restored)
     expect(wrapper.emitted('reload-markdown')).toHaveLength(1)
+  })
+
+  it('a viewer lists the versions but gets no Edit note and no Restore (#267)', async () => {
+    signInAs('viewer')
+    vi.mocked(listNoteVersions).mockResolvedValue([
+      { version_no: 2, title: 'v2', body: 'b2', created_at: '2026-06-02T00:00:00Z' },
+      { version_no: 1, title: 'v1', body: 'b1', created_at: '2026-06-01T00:00:00Z' },
+    ])
+    const { wrapper } = mountPanel()
+    expect(wrapper.find('[data-testid="note-edit-button"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="note-versions-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="note-version-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="note-restore-2"]').exists()).toBe(false)
   })
 })

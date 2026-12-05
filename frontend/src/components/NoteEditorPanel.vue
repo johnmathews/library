@@ -20,6 +20,7 @@ import {
 } from '@/api/notes'
 import { ApiError } from '@/api/client'
 import { useMarkdownEditorMode } from '@/composables/useMarkdownEditorMode'
+import { useAuthStore } from '@/stores/auth'
 import { deriveNoteTitle } from '@/utils/noteTitle'
 import { formatDateTime, markdownPageHtml } from '@/utils/documentFormat'
 
@@ -36,6 +37,10 @@ const emit = defineEmits<{
   /** Ask the parent to re-fetch the rendered markdown (the reader lives there). */
   (e: 'reload-markdown'): void
 }>()
+
+// A viewer reads the note and its versions but cannot edit or restore (#267).
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
 
 const noteEditMode = ref(false)
 const noteBodyDraft = ref('')
@@ -136,7 +141,7 @@ async function restoreVersion(versionNo: number): Promise<void> {
     <div class="mb-4 flex items-center justify-between gap-3">
       <h2 class="text-base font-[650] text-ink">Note</h2>
       <button
-        v-if="!noteEditMode"
+        v-if="canEdit && !noteEditMode"
         type="button"
         class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
         data-testid="note-edit-button"
@@ -146,7 +151,7 @@ async function restoreVersion(versionNo: number): Promise<void> {
       </button>
     </div>
 
-    <template v-if="noteEditMode">
+    <template v-if="canEdit && noteEditMode">
       <div class="mb-4 flex justify-end">
         <div
           class="inline-flex rounded-sm border border-control-border bg-panel p-0.5"
@@ -267,6 +272,7 @@ async function restoreVersion(versionNo: number): Promise<void> {
               </span>
             </span>
             <button
+              v-if="canEdit"
               type="button"
               class="btn-sm border-control-border bg-panel text-ink hover:bg-tile whitespace-nowrap"
               :disabled="restoringVersion !== null"

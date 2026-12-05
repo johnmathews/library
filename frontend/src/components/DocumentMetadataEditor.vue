@@ -44,6 +44,7 @@ import {
 } from '@/api/taxonomy'
 import { refreshTaxonomyOptions, useTaxonomyOptions } from '@/composables/taxonomyOptions'
 import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
+import { useAuthStore } from '@/stores/auth'
 import { useDocumentLayout } from '@/composables/useDocumentLayout'
 import { ApiError } from '@/api/client'
 import type { FacetRef } from '@/api/facets'
@@ -420,7 +421,12 @@ function sourceLabel(source: string): string {
 // with the Details card split across several tiles every mounted instance must
 // hydrate fresh drafts before its editors render — otherwise a tile would open
 // with stale/empty drafts and risk autosaving them.
-const { editMode } = useMetadataEditMode()
+const { editMode: metadataEditMode } = useMetadataEditMode()
+// The editors open only for someone who may write (#267). The page hides its
+// Edit toggles from a viewer already; this keeps the editors shut even if the
+// shared flag is left on, so a viewer never sees an input the server refuses.
+const auth = useAuthStore()
+const editMode = computed(() => metadataEditMode.value && auth.canWrite)
 
 const { isSectionCollapsed, toggleSection } = useDocumentLayout()
 

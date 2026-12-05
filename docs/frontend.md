@@ -1,7 +1,7 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-04 (household follow-ups: a validation 422 reads as a sentence; signup's 422 placement, challenge wait and verify-email's own-address check; the Storage and PDF passwords tabs and the operator's Storage tab; Admin → Users' household picker; the Vocabulary page, Upload and New note hidden by role; the Email-in tab's *No address yet*; finished exports and erasures in the jobs list; the e2e and axe coverage). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: the edited passages read against the code they describe on branch `eng-household-followups-screens` (`api/client.ts`, `api/account.ts`, `api/admin.ts`, `api/households.ts`, the Signup, VerifyEmail, Household, Admin and Vocabulary views and their panels, `router/index.ts`, `AppSidebar.vue`, `api/jobs.py`, `households/email_in.py`), and their vitest and e2e specs run (chromium; role-controls on all three projects). The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (the document page hides writes by role, in "Roles" and "One Edit mode"). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: the "Roles" passage read against `DocumentDetailView.vue`, `RecentlyDeletedView.vue`, `ActionDock.vue`, `DocumentMetadataEditor.vue`, `FacetEditor.vue`, `NoteEditorPanel.vue`, `DocumentComments.vue`, `PaymentGroup.vue` and `router/index.ts`, with their vitest specs and `e2e/role-controls.spec.ts` run. The rest carries its earlier verification forward (in this file's history).
 **Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
@@ -487,10 +487,22 @@ is not a household role. The UI hides by role in these places only:
   colour a value; the `VocabularyView` row, §1.5)
 - the sidebar's Upload and New note links (`canWrite`); their routes carry
   `meta.writerOnly`, so the `authGuard` sends a viewer who opens one to `/`
+- the document page (#267): Edit mode (on the page and in the Action dock),
+  the field, tag and inline-add editors behind it, the facet selects, note edit
+  and restore, comment add, edit and delete, Mark verified and Verify & next,
+  Re-run extraction, the delete link, Restore in the trash banner and the
+  payment split (`canWrite`); "Delete permanently" on the page and on
+  Recently deleted (`isHouseholdAdmin`), where Restore is `canWrite`. A viewer
+  sees *Only a member, an admin or an owner can change this document.* in the
+  Actions card, the facets as text, and keeps Open, the previews, every
+  download, the job history, the comments and Ask about this document. A viewer
+  gets no Edit mode at all, layout editing included. Each component reads the
+  auth store itself, so FacetEditor's mount in the spending drill is gated too,
+  and `document-delete` carries `meta.writerOnly`
 - the empty dashboard's cards and the AI budget banner's link (below)
 
-Everything else shows to every role. A viewer still sees the document editors,
-and the server refuses the write with `403` ([api.md §1.9.6](api.md)).
+Everything else shows to every role. Where a control still shows to a role
+the server refuses, the server answers `403` ([api.md §1.9.6](api.md)).
 
 **Empty household.** A household with no documents shows
 `EmptyHouseholdStart` on the dashboard (`empty-library`; mockup decision 2A):
@@ -948,7 +960,10 @@ There is **one** page-wide edit control: `[data-testid="edit-toggle"]`, labelled
 **Edit mode** / **Done**, with `aria-pressed`. It flips the single
 **`useMetadataEditMode`** singleton, which the hero button and the floating
 Action dock's Edit/Done button share; the view resets it on unmount and on
-in-queue Prev/Next navigation.
+in-queue Prev/Next navigation. Both buttons show only to a member and up
+(`canWrite`), and the view and `DocumentMetadataEditor` read the mode as the
+flag *and* `canWrite`, so a viewer never sees an editor, a drag handle or
+*Reset layout*, even if the flag is left on ("Roles" above).
 
 Until 2026-09-06 there were **two** adjacent buttons — "Edit details" (field
 values) and "Edit layout" (arrangement) — driving two independent flags, one in

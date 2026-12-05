@@ -238,10 +238,32 @@ const {
 // The hero button and the ActionDock's Edit/Done button flip the same
 // singleton; the view resets it on unmount and on in-queue navigation.
 const {
-  editMode,
+  editMode: sharedEditMode,
   toggle: toggleEditMode,
   setEditMode,
 } = useMetadataEditMode()
+
+// Which writes this page offers (#267). A viewer may read and download but not
+// change anything, so the server answers 403 to every write; the page hides
+// those controls instead of showing buttons that can only fail. Everything else
+// is gated on `canWrite` (member and up); "Delete permanently" is a household
+// admin's (`route_policy.py`). Each child component reads the same store, so
+// a component mounted elsewhere (FacetEditor in the spending drill) is gated
+// too. A viewer gets no Edit mode at all, layout editing included (D3 in the
+// 2026-12-05 plan): splitting the two is a design change of its own.
+const auth = useAuthStore()
+const canWrite = computed(() => auth.canWrite)
+const isHouseholdAdmin = computed(() => auth.isHouseholdAdmin)
+// The page's edit mode: the shared flag, and only for someone who may write.
+// Gating here as well as hiding the toggles keeps the layout editors (hero
+// field chooser, drag handles, Reset layout) shut for a viewer even if the
+// flag is left on.
+const editMode = computed(() => sharedEditMode.value && canWrite.value)
+// A role can drop while the page is open (switching household reloads the
+// user). Close the editors then, so a viewer is never left in Edit mode.
+watch(canWrite, (can) => {
+  if (!can) setEditMode(false)
+})
 
 // The hero's display values used to be resolved here, duplicating the row
 // definitions in DocumentMetadataEditor. The hero now embeds that component
@@ -372,7 +394,7 @@ const askHref = computed(() => router.resolve({ name: 'ask', query: { q: askProm
 // slots below, selected by `dockAtTop`. A single slot can't serve both; a dock
 // rendered only at the bottom leaves the three `top-*` positions stuck at the
 // very bottom of the page (see the note in ActionDock.vue).
-const dockAtTop = computed(() => useAuthStore().dockPosition.startsWith('top'))
+const dockAtTop = computed(() => auth.dockPosition.startsWith('top'))
 const heroEl = ref<HTMLElement | null>(null)
 const heroVisible = ref(true)
 let heroObserver: IntersectionObserver | null = null
@@ -981,6 +1003,7 @@ watch(
       </p>
       <div class="flex flex-wrap items-center gap-2">
         <AppButton
+          v-if="canWrite"
           type="button"
           variant="secondary"
           size="sm"
@@ -991,6 +1014,7 @@ watch(
           {{ restoringFromTrash ? 'Restoring…' : 'Restore' }}
         </AppButton>
         <AppButton
+          v-if="isHouseholdAdmin"
           type="button"
           variant="warning"
           size="sm"
@@ -1027,7 +1051,7 @@ watch(
           ← Prev
         </AppButton>
         <AppButton
-          v-if="doc.review_status === 'needs_review'"
+          v-if="canWrite && doc.review_status === 'needs_review'"
           type="button"
           variant="secondary"
           :disabled="verifying"
@@ -1099,6 +1123,7 @@ watch(
                `edit-toggle` testid because that is the one with e2e coverage —
                `edit-layout-toggle` had none. -->
           <button
+            v-if="canWrite"
             type="button"
             class="btn-sm gap-1.5"
             :class="editMode ? 'bg-brand-tint text-brand-on-tint border-brand' : 'border-control-border bg-panel text-ink hover:bg-tile'"
@@ -1496,7 +1521,14 @@ watch(
               View job history
             </RouterLink>
           </p>
-          <div class="flex flex-wrap gap-3">
+          <p
+            v-if="!canWrite"
+            class="text-sm text-ink-secondary"
+            data-testid="document-readonly-note"
+          >
+            Only a member, an admin or an owner can change this document.
+          </p>
+          <div v-else class="flex flex-wrap gap-3">
             <AppButton
               v-if="doc.review_status === 'needs_review'"
               type="button"

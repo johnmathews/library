@@ -2,18 +2,19 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ActionDock from '../ActionDock.vue'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
 import type { DockPosition } from '@/api/settings'
 
 /** Mounts ActionDock with the auth store's dockPosition set to `pos`. */
-function mountDock(pos: DockPosition) {
+function mountDock(pos: DockPosition, role: HouseholdRole = 'member') {
   const auth = useAuthStore()
   auth.user = {
     id: 1,
     username: 'a',
     display_name: 'A',
     is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
     preferences: { dashboard_fields: ['kind'], dock_position: pos },
   }
   return mount(ActionDock, { props: { askHref: '/ask?q=hello' } })
@@ -61,5 +62,11 @@ describe('ActionDock', () => {
     await w.find('[data-testid="action-dock-edit-toggle"]').trigger('click')
     expect(useMetadataEditMode().editMode.value).toBe(true)
     expect(w.find('[data-testid="action-dock-edit-toggle"]').text()).toContain('Done')
+  })
+
+  it('a viewer gets Ask but no Edit button (#267)', () => {
+    const w = mountDock('top-right', 'viewer')
+    expect(w.find('[data-testid="action-dock-ask"]').exists()).toBe(true)
+    expect(w.find('[data-testid="action-dock-edit-toggle"]').exists()).toBe(false)
   })
 })
