@@ -635,7 +635,7 @@ def create_app() -> FastAPI:
     async def household_budget_exhausted(
         request: StarletteRequest, exc: HouseholdBudgetExhausted
     ) -> JSONResponse:
-        """A household over its monthly AI cap: ``429`` with a code the client can act on.
+        """A household over its monthly or daily AI cap: ``429`` with a code the client can act on.
 
         Raised by ``library.llm.metering`` before any model call, from Ask and
         chart drafting (docs/llm-backends.md §9.3). ``detail`` is the message,

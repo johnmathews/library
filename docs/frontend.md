@@ -1,7 +1,7 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-05 (the public demo: "Try the demo" in the `LoginView` row, the banner in the `DefaultLayout` section, and "Demo accounts" under "Roles"; Charts, held emails and the dashboard's to-do strip hide their writes from a viewer, in "Roles"). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: "Demo accounts", the `LoginView` row, the `DefaultLayout` section and the new "Roles" items read against `stores/auth.ts`, `api/account.ts`, `LoginView.vue`, `DemoBanner.vue`, `DefaultLayout.vue`, `router/index.ts`, `AppHeader.vue`, `ChooseHouseholdView.vue`, `HouseholdSettingsView.vue`, `SettingsView.vue`, `AccountPanel.vue`, the five Charts files, `HeldEmailsView.vue` and `DocumentListView.vue`, with their vitest specs run; `e2e/demo.spec.ts` written but not yet run against a stack. Before that, the account pages row read against `SignupView.vue` and `api/account.ts`, and the "Roles" passage against `DocumentDetailView.vue`, `RecentlyDeletedView.vue`, `ActionDock.vue`, `DocumentMetadataEditor.vue`, `FacetEditor.vue`, `NoteEditorPanel.vue`, `DocumentComments.vue`, `PaymentGroup.vue` and `router/index.ts`, with their vitest specs and `e2e/role-controls.spec.ts` and `auth-flows.spec.ts` run. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 ("Demo accounts": links to admin.md §1.1.8, ADR 0003 and the `403` in api.md §1.9.6; `demo.spec.ts` fails under `CI` rather than skipping, and the e2e job sets the demo up; earlier the same day, the public demo: "Try the demo" in the `LoginView` row, the banner in the `DefaultLayout` section, "Demo accounts" under "Roles", and Charts, held emails and the dashboard's to-do strip hiding their writes from a viewer). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the "Demo accounts" links and the `demo.spec.ts` sentence read against `e2e/demo.spec.ts` (the `CI` throw) and `.github/workflows/ci.yml` (the "Set up the demo household" step); earlier the same day, "Demo accounts", the `LoginView` row, the `DefaultLayout` section and the new "Roles" items read against `stores/auth.ts`, `api/account.ts`, `LoginView.vue`, `DemoBanner.vue`, `DefaultLayout.vue`, `router/index.ts`, `AppHeader.vue`, `ChooseHouseholdView.vue`, `HouseholdSettingsView.vue`, `SettingsView.vue`, `AccountPanel.vue`, the five Charts files, `HeldEmailsView.vue` and `DocumentListView.vue`, with their vitest specs run; `e2e/demo.spec.ts` not yet run against a stack. The rest carries its earlier verification forward (in this file's history).
 **Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml, frontend/src/layouts/DefaultLayout.vue, frontend/src/stores/auth.ts, frontend/e2e/demo.spec.ts
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
@@ -521,11 +521,12 @@ is not a household role. The UI hides by role in these places only:
 Everything else shows to every role. Where a control still shows to a role
 the server refuses, the server answers `403` ([api.md §1.9.6](api.md)).
 
-**Demo accounts.** The public demo (issue #252; [admin.md](admin.md) "Public
-demo") signs a visitor in as a throwaway viewer of the demo household.
+**Demo accounts.** The public demo (issue #252; [admin.md §1.1.8](admin.md),
+[ADR 0003](adr/0003-public-demo-throwaway-accounts.md)) signs a visitor in as
+a throwaway viewer of the demo household.
 `UserOut.is_demo` marks the account, and the auth store reads it as `isDemo`.
 The server refuses a demo account the routes below with `403` *Not available
-in the demo.* ([api.md §1.9.10](api.md)), so the UI leaves out every control
+in the demo.* ([api.md §1.9.6](api.md)), so the UI leaves out every control
 that would lead to one:
 
 - *Create household* in the user menu and on the choose page (`HouseholdList`
@@ -560,7 +561,7 @@ inside the content box.
 line *A library of made-up documents. No account needed.* under the sign-in
 form (option D). The button calls `auth.startDemo()` (`POST /api/auth/demo`,
 no body), which holds the new account and its household as signing in does,
-then loads `/` fresh (D13). A `429` or `503` shows the server's sentence in the
+then loads `/` fresh with `hardNavigate`, as switching household does. A `429` or `503` shows the server's sentence in the
 page's error summary (*The demo is full. Try again tomorrow.*), and the button
 is disabled while the request is out. A `404` (the demo turned off since the
 page loaded) says so.
@@ -578,8 +579,10 @@ Settings shows no password, delete, Notifications or Connected apps;
 `/households/new` and `/invite` send the account home; on `/ask/new` there is
 no banner and the composer is inside the viewport; a member still sees Settings
 in full; axe on chromium. It needs `LIBRARY_DEMO_ENABLED` (set in
-`e2e/compose.e2e.yml`) and `library demo setup` run in the worker, and skips
-when `GET /api/auth/demo` answers `404`.
+`e2e/compose.e2e.yml`) and `library demo setup` run in the worker, which the
+CI e2e job does after creating its admin user. When `GET /api/auth/demo`
+answers `404` it skips locally, and fails under `CI`, where a skip would
+report as a pass.
 
 **Empty household.** A household with no documents shows
 `EmptyHouseholdStart` on the dashboard (`empty-library`; mockup decision 2A):

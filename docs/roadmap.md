@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 2: signup opens without terms, the owner's decision, quoted and dated, leaving the host steps; §1.1 item 4, the document page hiding writes by role, done and moved to §1.4). Earlier entries are in this file's history. **Supersedes:** none.
-**Last verified:** 2026-12-05 — method: partial, §1.1 item 2 read against `accounts/signup.py`, `api/auth.py` and `SignupView.vue` with their tests run, and the §1.4 document-page entry against `DocumentDetailView.vue`, its components and `router/index.ts` with their vitest specs run; the rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 3: the public demo is built and off; what remains is the production rollout, with the owner's approval, and the host switch in the home-server repository; earlier the same day, §1.1 item 2: signup opens without terms, the owner's decision; §1.1 item 4 done and moved to §1.4). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-05 — method: partial, §1.1 item 3 read against `demo/setup.py` (the $2.00 daily cap), `auth/route_policy.py` (`DEMO_DENIED`), `api/demo.py`, `demo/reset.py`, `config.py` (`demo_enabled` defaults to false) and the run's rollout steps; earlier the same day, §1.1 item 2 against `accounts/signup.py`, `api/auth.py` and `SignupView.vue`, and the §1.4 document-page entry against `DocumentDetailView.vue`. The rest carries its earlier verification forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -48,12 +48,24 @@ they don't get lost between sessions. Most recent context lives in
    - the flag set through the deployment's configuration management, then
      the isolation probe run live against two throwaway signups
      ([deployment.md §1.5.6](deployment.md)).
-3. **A public read-only demo household** (issue #252). A household whose
-   visitors are viewers. Until it exists, the public host shows the sign-in
-   page. Its frontend prerequisite is done: the document page hides every
-   write from a viewer (§1.4). A shared demo login still needs an
-   account-level lockdown first, since a viewer may create a household, leave
-   one or mint a token.
+3. **Put the public demo live** (issue #252). **Built 2026-12-05**
+   ([ADR 0003](adr/0003-public-demo-throwaway-accounts.md),
+   [admin.md §1.1.8](admin.md)): "Try the demo" on the sign-in page makes a
+   throwaway viewer account per visit in one demo household of made-up
+   documents; the accounts are locked out of every route that would outlive
+   the visit or reach outside it (`DEMO_DENIED`); Ask works under a $2.00
+   daily cap; and a nightly reset deletes every demo account and seeds the
+   archive again. It ships off (`LIBRARY_DEMO_ENABLED=false`). What is left
+   is the rollout, in this order:
+   - with the owner's approval, `library demo setup` on production
+     ([deployment.md §1.5.7](deployment.md));
+   - `LIBRARY_DEMO_ENABLED=true` set through the deployment's configuration
+     management, which lives in the separate home-server repository, with
+     the Content-Security-Policy enforced and the `/metrics` token set there
+     too;
+   - the public host's Access bypass for the sign-in page and the showcase
+     tile's link, both the owner's call, also in that repository;
+   - "Try the demo" tried through Access on production, then #252 closed.
 
 
 The **admin role + admin views** shipped in the 2026-06-28 cycle: a boolean

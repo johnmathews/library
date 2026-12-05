@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-05 (§4: empty periods fill to the range's edges, stopping at the current period; §5: negative money takes a true minus). Earlier, 2026-12-04 (§3: a draft over the per-account limit is a form error, not the banner). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §4's empty-period paragraph read against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney` and `SpendingFooter.vue`; their specs pass. Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -24,6 +24,17 @@ extraction pulled out of your documents, the facet labels on them, and the
 payment-identity rules that stop one payment documented twice from counting
 twice. [`charts.md`](charts.md) documents that engine; this document is about
 using it.
+
+**A viewer reads the charts and does not change them.** Saving, renaming,
+deleting, reordering and editing a chart's rule are a member's (the API
+refuses a viewer them with `403`), so for a viewer of the household, a
+visitor to the public demo included, the page leaves those controls out
+rather than offering buttons that fail: a card has no overflow menu and does
+not drag (§2), an empty board shows one sentence instead of proposals (§2),
+the question box drafts and previews but says that only a member, an admin
+or an owner can save a chart (§3), and the workspace has no **Edit rule**
+(§4). Grain, range, split, currency and the legend still work, since they
+change only what is shown.
 
 ## 2. The board (`/charts`)
 

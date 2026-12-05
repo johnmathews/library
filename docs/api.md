@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`). Before that, the same day (§1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with its two summary rows and the cross-site `403`). Before that, the same day (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the Ask image limit, `413` and `422` text in §1.11 read against `api/ask.py` and `app.py` (`AskBodyCap`, the validation handler), with `tests/test_ask_body_cap.py` passing; before that the same day, §1.9.10 and its summary rows read against `api/demo.py`, `demo/accounts.py` and `config.py`, with `tests/test_demo_login.py` passing; before that the same day, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1741,9 +1741,9 @@ new answer exists, in the same commit as the new turn, so a failed attempt
 (a `503`, say) leaves the thread exactly as it was. It requires `thread_id`
 (`422` without one), and a turn of another thread is `404`.
 
-**429** — the household has used its AI budget for this month
-([llm-backends.md §9.3](llm-backends.md)) before the turn's first call. Nothing
-was asked of the model, and nothing is saved:
+**429** — the household has used its AI budget for this month, or for today
+when it has a daily cap ([llm-backends.md §9.3](llm-backends.md)), before the
+turn's first call. Nothing was asked of the model, and nothing is saved:
 
 ```json
 {
@@ -1751,6 +1751,11 @@ was asked of the model, and nothing is saved:
   "code": "household_ai_budget_exhausted"
 }
 ```
+
+Over a daily cap (only the public demo's household has one) the `code` is the
+same and the `detail` names the day: `This household has used its AI budget
+for today ($1.97 of $2.00). It starts again at midnight, Amsterdam time; the
+operator can raise it.`
 
 `POST /api/spending/draft` answers the same `429` ([charts.md §11](charts.md)).
 Both also answer a `429` with no `code` over the per-account limit on AI
@@ -2694,7 +2699,9 @@ nothing changes.
 Every model call is a row of the AI spend ledger, and each household has a
 monthly cap ([llm-backends.md §9](llm-backends.md)). Amounts are US dollars;
 the month is the calendar month in Amsterdam time (`Europe/Amsterdam`), not
-UTC.
+UTC. A household may also have a daily cap (`households.daily_ai_cap_usd`;
+only the public demo's has one). These routes neither show nor set it, and
+over it Ask and chart drafting answer the `429` of §1.11 naming today.
 
 `GET /api/household/ai-usage` (a member or above) answers for the household
 the request works in:

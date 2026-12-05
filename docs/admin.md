@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1.8, new: the public demo, `library demo setup`, `seed`, `reset` and `remove`, its caps and the nightly `demo_reset`). Before that, the same day (§1.1.3: the two public `/api/auth/demo` routes in the route list, and their `404` while the demo is off; and §1.1.3: demo accounts and the routes refused to them, `DEMO_DENIED`; no recipient for a demo account in `service.py`'s `add_member`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.1.8 read against `demo/setup.py`, `demo/reset.py`, `demo/seed.py`, `cli.py`'s `demo` commands, `jobs.py`'s `demo_reset` and `api/households.py`'s `ai-cap` route, with `tests/test_demo_setup.py` and `tests/test_demo_reset.py` green. Before that the same day, §1.1.3's route list and the demo-route sentence under it read against `auth/route_policy.py` (`ROUTE_POLICY`, `DEMO_ALLOWED`) and `api/demo.py`, with `tests/test_route_policy.py` and `tests/test_demo_login.py` green. Before that the same day, scoped to §1.1.3: its demo-account paragraph and list read against `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py` (the list parsed against `DEMO_DENIED`, the route list against `ROUTE_POLICY`) and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.8: the api and the worker read `LIBRARY_DEMO_ENABLED` at start, so a change needs both recreated; a link to deployment.md §1.5.7 for the visitor limits; earlier the same day, §1.1.8, new: the public demo, `library demo setup`, `seed`, `reset` and `remove`, its caps and the nightly `demo_reset`; §1.1.3: the demo routes, demo accounts and `DEMO_DENIED`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.1.8 re-read as an operator against `cli.py`'s `demo` commands, `demo/setup.py` (the owner, the household, `DAILY_AI_CAP_USD` 2.00, `MONTHLY_AI_CAP_USD` 62.00, the refusals), `demo/reset.py` (the six steps, the log lines), `jobs.py` (`demo_reset` at 04:07 UTC, gated on the flag) and `config.py` (`get_settings` is cached, hence the recreate), with `tests/test_demo_setup.py` and `tests/test_demo_reset.py` green. Earlier the same day, §1.1.3's route list and demo-account text against `auth/route_policy.py` (`ROUTE_POLICY`, `DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `api/demo.py`, `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py`, `tests/test_demo_login.py` and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read (in this file's history).
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
@@ -429,9 +429,13 @@ It refuses while a demo household exists, or a user named `demo-owner`
 does, and says what to do.
 
 **Letting visitors in.** Visitors reach the demo only while
-`LIBRARY_DEMO_ENABLED` is on ([deployment.md](deployment.md)). With it off,
-the sign-in page offers no "Try the demo", `POST /api/auth/demo` answers
-`404`, and the nightly reset does nothing.
+`LIBRARY_DEMO_ENABLED` is on ([deployment.md §1.5.7](deployment.md), which
+also has the per-visitor limits and why they need the real client address).
+With it off, the sign-in page offers no "Try the demo", `POST /api/auth/demo`
+answers `404`, and the nightly reset does nothing. The api and the worker
+read the setting when they start, so recreate both after changing it
+(`docker compose up -d api worker`; a plain `restart` keeps the old
+environment).
 
 **The nightly reset.** The worker's `demo_reset` task runs at 04:07 UTC
 (05:07 in Amsterdam in winter, 06:07 in summer) while `LIBRARY_DEMO_ENABLED`
@@ -467,8 +471,8 @@ library demo seed     # seed the demo household again, once it is empty
 `library demo seed` refuses a demo household that holds a document or a
 chart; `library demo reset` empties it first.
 
-**Turning it off.** Set `LIBRARY_DEMO_ENABLED=false` and restart. New
-visitors get no demo, and the reset stops running. Accounts made before stay
+**Turning it off.** Set `LIBRARY_DEMO_ENABLED=false` and recreate the api
+and the worker. New visitors get no demo, and the reset stops running. Accounts made before stay
 until the demo is reset or removed, and each one's session lasts as any
 session does.
 

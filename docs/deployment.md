@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.7: the public demo's three settings and its demo household; earlier the same day §1.5.6, the isolation probe needs the HTTPS origin, §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.5.7 read against `config.py` (`demo_enabled`, `demo_logins_per_client_per_hour`, `demo_max_accounts`), `api/demo.py` and `demo/accounts.py`, with `tests/test_demo_login.py` passing; earlier the same day §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -236,6 +236,19 @@ instead, also default 1.
      counts, on either LLM backend
      ([llm-backends.md §9](llm-backends.md)). Set it very high to turn the
      caps off.
+   - `households.daily_ai_cap_usd` (optional, per household, no setting) — a
+     cap on one household's AI spend per day, counted from midnight in
+     Amsterdam, the same day as the instance's daily budgets
+     (`llm_spend_day_start`, migration 0092). It is null, meaning no daily
+     cap, for every household except the demo's, where `library demo setup`
+     sets $2.00 (§1.5.7). It is checked after the monthly cap, under the same
+     lock and with the same rule (spend so far plus the call's estimate must
+     not exceed it). A call over it is refused with the same `429`
+     `household_ai_budget_exhausted`, whose message says today's budget is
+     used up and starts again at midnight, Amsterdam time. A background stage
+     it stops records `reason: household_budget` with `"period": "day"`. No
+     admin route sets it: change it in the database
+     ([admin.md §1.1.8](admin.md)) or through `library demo setup`.
    - Leave `LIBRARY_COOKIE_SECURE=true` and plan for HTTPS (1.5); set it
      to `false` only while testing over plain HTTP.
 
@@ -733,6 +746,30 @@ behind an untrusted proxy every visitor counts as the proxy, and ten visits an
 hour from anyone would close the demo for everyone. The limit is counted in
 the api process, like the login limits, so a restart forgets it.
 
+To switch it on:
+
+1. Make the demo household once, in the worker:
+
+   ```console
+   docker compose exec worker library demo setup
+   ```
+
+   It makes the household "Demo library", its owner "Demo owner" (an
+   account that cannot sign in), its AI caps ($2.00 a day, $62.00 a month)
+   and the made-up archive, then queues the thumbnails and embeddings.
+2. Set `LIBRARY_DEMO_ENABLED=true` and recreate the api and the worker
+   (`docker compose up -d api worker`). The worker's `demo_reset` task then
+   resets the demo every night at 04:07 UTC.
+3. In a private window, press "Try the demo" on the sign-in page.
+
+A `POST /api/auth/demo` that the browser marks `Sec-Fetch-Site: cross-site`
+gets `403`, so a form on another site cannot swap a signed-in member's
+session for a demo one ([api.md §1.9.10](api.md)). To switch it off, set the flag back to `false` and
+recreate both; to take it away entirely, run
+`library demo remove --confirm "Demo library"` after that, which deletes the
+demo accounts and the owner and queues the household's erasure
+([admin.md §1.1.8](admin.md)).
+
 ## 1.6 Backups
 
 This section is the general guidance for a repo-based deploy. The **live
@@ -1088,7 +1125,9 @@ backup.
   ```
 
   It refuses while one of the household's jobs is running; run it again
-  when the worker is idle.
+  when the worker is idle. For the public demo's household use
+  `library demo reset` instead (§1.5.7): it deletes the visitors' accounts
+  first, waits for the household's jobs and seeds the archive again.
 
 ### 1.7.6 The secret key
 

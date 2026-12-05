@@ -11,4 +11,4 @@ A banner: one line across the top of a screen's content that says the owner has 
 
 ## You provide
 
-The kind, and the items, each a fact and a link or button. Today: `components/app/AppBanner.vue` and the attention row in `views/DocumentListView.vue`.
+The kind, and the items, each a fact and a link or button. Today: `components/app/AppBanner.vue`, the attention row in `views/DocumentListView.vue`, and `components/layout/DemoBanner.vue`, the information kind that tells a public-demo visitor the documents are made up and reset every night.

@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-05 (§6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier, 2026-12-03 (§4: the email-in mockup). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §6.4's two changed rows run: each guard red on its defect (`none` in the old `tokens.css`, a planted `color: white`) and green after; the design gate exits 0. The rest carries earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -103,6 +103,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261203-household-settings/` | Where a household is run, and what a new household's empty library offers | 1A, a Household item in the sidebar beside Settings; 2A, three start cards (Upload, Forward mail, Invite someone) |
 | `261203-account-pages/` | How a person makes and runs their own account: the signup check, confirming an address, and Settings → Account | 1A, a visible ALTCHA check above Create account; 2B, the signup password asked for only when the server needs it; 3A, Account as three cards with the delete card in view |
 | `261203-email-in/` | How a household's members see and run its mail-in address: the address, a new address, and who may send mail in | A, the senders as a list with Remove and an Add field, each change saving at once |
+| `261205-demo-banner/` | How a visitor inside the public demo learns it is one, and how a visitor on the sign-in page gets in | B, the information Banner as the first line of each page's content (Ask leaves it out); D, an "or" rule and a secondary "Try the demo" button under Sign in |
 
 ## 5. The icon
 

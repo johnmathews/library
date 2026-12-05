@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.6: the `src/library/demo/` row). Before that, 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role; `no_household_session()`, `household_of`'s order, the operator totals of migration 0083 and the `RefuseSystemRole` guard). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.6's `src/library/demo/` row read against the package's five modules, with `tests/test_check_docs.py::TestModuleMap` green. Before that, 2026-12-04, partial, §1.5.2's session paragraph and §1.5.3's last three paragraphs read against `db.py`, `tenancy.py`, `app.py`, `api/households.py`, `households/quota.py` and migration 0083, with `tests/test_definer_lookups.py`, `tests/test_db_roles.py`, `tests/test_tenancy_context.py` and both isolation passes run. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.5.1, "Demo accounts": the demo refusal in `enforce_route_policy`, `DEMO_DENIED` and `DEMO_ALLOWED`, and the MCP server's own refusal; §1.5: signup's terms and privacy pages are optional, all or none; earlier the same day, §1.6: the `src/library/demo/` row). Before that, 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the "Demo accounts" paragraph read against `auth/deps.py` (`enforce_route_policy`: the `DEMO_DENIED` check before the access check), `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`) and `mcp_server.py` (`_household_for_call`), with `tests/test_route_policy.py` and `tests/test_demo_lockdown.py` passing; the rest of the route-classes text re-read against the same `deps.py`, unchanged otherwise; §1.5's signup bullet against `accounts/signup.py` (`static_refusals`, `terms_apply`, `legal_refusals`). Earlier the same day, §1.6's `src/library/demo/` row against the package's five modules, with `tests/test_check_docs.py::TestModuleMap` green. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted document archive for one or more households. This document
@@ -606,9 +606,9 @@ or more households (§1.5.1). Each claim below names the test that holds it.
   (`tests/accounts/test_signup.py::test_every_signup_route_is_404_while_the_flag_is_off`).
   With it on, the api refuses to start while any precondition is missing
   (`tests/accounts/test_signup_seams.py::test_the_app_refuses_to_start_with_signup_on_and_a_precondition_missing`):
-  outbound mail, the ALTCHA secret, the terms and privacy pages, `Secure`
-  cookies, the trusted proxy, and no instance-wide unique left in the
-  database
+  outbound mail, the ALTCHA secret, `Secure` cookies, the trusted proxy,
+  the terms and privacy pages when any of them is set (they are optional,
+  all or none), and no instance-wide unique left in the database
   (`tests/accounts/test_signup_seams.py::test_a_global_unique_still_in_the_catalog_is_a_reason_to_refuse`).
   Production runs with it off. [accounts.md §1.7](accounts.md) has the
   list, and [roadmap.md](roadmap.md) what switching it on still needs.
@@ -668,6 +668,22 @@ Every route answers every role as the table says
 The MCP mount is one `VIEWER` entry. Its tools check the role themselves,
 and a viewer is refused every write tool
 (`tests/test_mcp_households.py::test_a_viewer_reads_and_is_refused_every_write_tool`).
+
+**Demo accounts.** A throwaway account of the public demo (`users.is_demo`,
+[ADR 0003](adr/0003-public-demo-throwaway-accounts.md)) is a viewer of the
+demo household, so the table above already keeps it from writing. On top,
+`enforce_route_policy` refuses it every route in `route_policy.DEMO_DENIED`
+with `403` "Not available in the demo.", before the access check: creating a
+household, accepting an invite, making tokens, approving an OAuth client,
+changing a password, the notification and email-triage settings, the LLM
+backend list and the mail-in address
+(`tests/test_demo_lockdown.py::test_a_demo_viewer_is_refused_every_denied_route`).
+Every `PUBLIC`, `SELF` and `VIEWER` route is in that set or in
+`DEMO_ALLOWED`, so a new one needs a decision
+(`tests/test_route_policy.py::test_every_route_a_demo_account_reaches_has_a_demo_decision`).
+The MCP mount is in the set too, but the `/api` gate does not run on it, so
+the MCP server refuses a demo account's token on every tool call itself
+(`tests/test_demo_lockdown.py::test_mcp_refuses_a_demo_account_s_bearer`).
 
 **Isolation: row-level security as the floor, app filters on top.**
 
@@ -1102,7 +1118,7 @@ top-level modules.
 | `src/library/accounts/` | An account's email and its passwords (docs/accounts.md). `tokens.py`: single-use, expiring tokens kept as digests. `mail.py`: the SMTP, memory and disabled transports. `templates.py`: the plain-text mails. `service.py`: verifying an email, resetting and changing a password, setting an email. `tasks.py`: the job that mints a token and mails it, and the invite mail. `limits.py`: the rate limits on the account routes. `signup.py`: public signup, its proof of work, daily limits, startup refusal and nightly purge. `cli.py`: `library user set-email`. |
 | `src/library/households/` | Households and their people. `seed.py`: what a household starts with (`seed_household` gives a new one the default kinds, the shipped facet vocabulary and, given a founding member, that member's recipient, idempotently). `service.py`: creating a household, adding members, changing roles, removing and leaving, with the last-owner lock and who may manage whom. `invites.py`: invites, their tokens and accepting them. `export.py`: exporting a household into a zip file, and deleting expired exports. `erase.py`: erasing a household, resetting one, deleting an account, and the tables erasure covers (§1.3.3). `pdf_passwords.py`: each household's PDF passwords, stored encrypted and tried at ingest on its own uploads only. `email_in.py`: each household's mail-in address token and allowed senders. `quota.py`: each household's storage quota, what it holds against it, and why a new file is refused. |
 | `src/library/importer/` | paperless-ngx importer: REST client, payload mapper, batch runner. |
-| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh; and `metering.py`, the one place a model is called from, which reserves, settles and releases each call in the AI spend ledger against the household's monthly cap. See [`llm-backends.md`](llm-backends.md). |
+| `src/library/llm/` | The subscription LLM backend: Claude Agent SDK adapter and OAuth credential refresh; and `metering.py`, the one place a model is called from, which reserves, settles and releases each call in the AI spend ledger against the household's monthly cap, and its daily cap when it has one. See [`llm-backends.md`](llm-backends.md). |
 | `src/library/markdown/` | Vision-model page-to-markdown conversion and its storage. |
 | `src/library/money/` | Payment identity: which documents describe one real-world payment (`amount_kind`, `reference`, the `payment_edges`/`payments` SQL views, and the override write path). `statistics.py` runs `ANALYZE` on the money tables after a backfill or `library import paperless`. |
 | `src/library/ocr/` | Routed OCR: text-layer extraction, OCRmyPDF/Tesseract, OpenCV+RapidOCR, and the pinned RapidOCR weights (`weights.py`). |
