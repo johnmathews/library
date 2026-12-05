@@ -47,6 +47,7 @@ import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
 import AiBudgetBanner from '@/components/household/AiBudgetBanner.vue'
 import { budgetExhausted } from '@/api/households'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ currency: string }>()
 const emit = defineEmits<{ saved: [chart: Chart] }>()
@@ -60,6 +61,9 @@ const budgetMessage = ref<string | null>(null)
 
 const saving = ref(false)
 const saveError = ref<string | null>(null)
+// Drafting and previewing are a viewer's too (route_policy: POST
+// /api/spending/draft is VIEWER); saving is a member's (POST /api/spending).
+const auth = useAuthStore()
 
 // The two guards the whole component turns on. `hasPreview` decides
 // expressible-or-approximate vs collapsed; `canSave` is independent of it
@@ -216,7 +220,11 @@ async function save(): Promise<void> {
         {{ saveError }}
       </p>
 
+      <p v-if="!auth.canWrite" class="text-sm text-ink-secondary" data-testid="question-draft-readonly">
+        Only a member, an admin or an owner can save a chart.
+      </p>
       <AppButton
+        v-else
         type="button"
         size="sm"
         class="self-start"

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 
 vi.mock('vue-chartjs', () => ({
@@ -105,9 +106,29 @@ async function drafted(overrides: Partial<Draft> = {}, currency = 'USD'): Promis
 beforeEach(() => {
   draftQuestion.mockReset()
   createChart.mockReset()
+  setActivePinia(createPinia())
+  signedIn('member')
 })
 
 describe('QuestionDraft', () => {
+  it('lets a viewer draft and preview a question, but not save it', async () => {
+    signedIn('viewer')
+    const wrapper = await drafted()
+    expect(draftQuestion).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="question-draft-result"]').exists()).toBe(true)
+    expect(previewChart(wrapper).exists()).toBe(true)
+    expect(wrapper.find('[data-testid="question-draft-save"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="question-draft-readonly"]').text()).toBe(
+      'Only a member, an admin or an owner can save a chart.',
+    )
+  })
+
+  it('offers a member Save chart', async () => {
+    const wrapper = await drafted()
+    expect(wrapper.find('[data-testid="question-draft-save"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="question-draft-readonly"]').exists()).toBe(false)
+  })
+
   it('does nothing on an empty question', async () => {
     const wrapper = mount(QuestionDraft, { props: { currency: 'USD' } })
     await wrapper.get('form').trigger('submit')

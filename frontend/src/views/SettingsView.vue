@@ -13,6 +13,8 @@
  *   - Connected apps: MCP clients (claude.ai, ChatGPT, Claude Code) approved
  *     over OAuth, each with an inline-confirmed Disconnect (GET/DELETE
  *     /api/oauth/grants, loaded lazily on first show; 404 = OAuth is off).
+ * A public-demo account (`auth.isDemo`) gets neither Notifications nor
+ * Connected apps, and the Account tab without its password and delete cards.
  * All preferences live per-user on the server and in the auth store. Since
  * the households work these tabs are the person's own only: Email triage moved to the
  * household page and LLM backend to the operator's Admin page.
@@ -540,7 +542,10 @@ const tabClass = (active: boolean): string =>
       >
         Ask
       </button>
+      <!-- Notifications and Connected apps are a person's own reach outside
+           the app, which a demo account may not set up (the server refuses). -->
       <button
+        v-if="!auth.isDemo"
         id="settings-tab-notifications"
         role="tab"
         type="button"
@@ -553,6 +558,7 @@ const tabClass = (active: boolean): string =>
         Notifications
       </button>
       <button
+        v-if="!auth.isDemo"
         id="settings-tab-connected-apps"
         role="tab"
         type="button"
@@ -909,6 +915,7 @@ const tabClass = (active: boolean): string =>
 
     <!-- Notifications tab -->
     <section
+      v-if="!auth.isDemo"
       id="settings-panel-notifications"
       v-show="tab === 'notifications'"
       role="tabpanel"
@@ -1010,6 +1017,7 @@ const tabClass = (active: boolean): string =>
 
     <!-- Connected apps tab: MCP clients approved over OAuth. -->
     <section
+      v-if="!auth.isDemo"
       id="settings-panel-connected-apps"
       v-show="tab === 'connected-apps'"
       role="tabpanel"

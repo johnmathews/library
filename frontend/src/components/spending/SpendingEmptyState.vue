@@ -56,6 +56,7 @@ import { createChart, type Chart, type Rule } from '@/api/spending'
 import { fetchFacetCounts, type FacetValueCount } from '@/api/facets'
 import { ApiError } from '@/api/client'
 import { formatDate } from '@/utils/documentFormat'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ currency: string }>()
 const emit = defineEmits<{ created: [chart: Chart] }>()
@@ -80,8 +81,16 @@ const MAX_PROPOSALS = 6
 const counts = ref<FacetValueCount[]>([])
 const loading = ref(true)
 const loadError = ref<string | null>(null)
+// Every proposal creates a chart, a member's write (route_policy: POST
+// /api/spending is MEMBER): a viewer gets one sentence and no proposals, so
+// the counts behind them are never asked for.
+const auth = useAuthStore()
 
 onMounted(async () => {
+  if (!auth.canWrite) {
+    loading.value = false
+    return
+  }
   try {
     counts.value = await fetchFacetCounts()
   } catch (err) {
@@ -167,7 +176,12 @@ async function choose(proposal: Proposal): Promise<void> {
 </script>
 
 <template>
-  <div class="flex flex-col gap-4" data-testid="spending-empty-state">
+  <div v-if="!auth.canWrite" data-testid="spending-empty-state">
+    <p class="text-sm text-ink-secondary" data-testid="spending-empty-readonly">
+      No charts yet. Only a member, an admin or an owner can save a chart.
+    </p>
+  </div>
+  <div v-else class="flex flex-col gap-4" data-testid="spending-empty-state">
     <p class="text-sm text-ink-secondary">
       No charts yet. Start with the aggregate view below, or chart one of these.
     </p>

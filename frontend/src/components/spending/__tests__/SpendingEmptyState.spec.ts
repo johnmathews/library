@@ -1,5 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 
 const createChart = vi.fn()
 vi.mock('@/api/spending', async (importOriginal) => ({
@@ -75,9 +77,22 @@ function proposal(wrapper: VueWrapper, label: string) {
 beforeEach(() => {
   fetchFacetCounts.mockReset()
   createChart.mockReset()
+  setActivePinia(createPinia())
+  signedIn('member')
 })
 
 describe('SpendingEmptyState', () => {
+  it('offers a viewer nothing to create, and says who can', async () => {
+    signedIn('viewer')
+    const wrapper = mount(SpendingEmptyState, { props: { currency: 'USD' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="spending-empty-proposal"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="spending-empty-readonly"]').text()).toBe(
+      'No charts yet. Only a member, an admin or an owner can save a chart.',
+    )
+    expect(fetchFacetCounts).not.toHaveBeenCalled()
+  })
+
   // §2.2: the seed is the owner clicking it, through the ordinary save path.
   it('offers All spending first and pinned', async () => {
     const wrapper = await mountEmpty(COUNTS)

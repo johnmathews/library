@@ -1,0 +1,181 @@
+<title>How the demo says it is a demo</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md). Fill in, top to bottom:
+  1. The question: one sentence, and what stays as it is.
+  2. One <section class="option"> per option, two to four, lettered A, B, C. Mark one
+     data-recommended. Each changes only what the question is about.
+  3. Every proposed value as a --candidate-* custom property on its option (see the style block); everything
+     else from the system's tokens (var(--ink)), type classes (.body, .caption) and real copy.
+  4. The stage: the real screen or component the change lands in, at its real size, once per
+     theme (the two .pane elements). Add a close-up only beside it, never instead of it.
+  5. Measures: one <li data-fg data-bg data-min> per new colour pairing; the page computes them.
+  The frame (.mockup-*) is plain on purpose; the options are the design.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); }
+  .mockup-page { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: var(--space-8, 32px) var(--space-16, 64px); max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px); }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option h2, .q h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option p { margin: 0; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .q { display: grid; gap: var(--space-8, 32px); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); overflow-x: auto; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* The product's own pieces, copied from the Banner, Button and AppShell cards. */
+  .lb-i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .lb-link { color: var(--brand); font-weight: 600; text-decoration: none; }
+  .lb-link.quiet { color: var(--ink); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+  .lb-btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; box-sizing: border-box; }
+  .lb-btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .lb-btn.wide { width: 100%; height: 38px; }
+  .lb-banner > span { flex: 1 1 0; min-width: 0; }
+  .lb-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px 14px; border-radius: var(--radius-md); font-size: 13.5px; line-height: 20px; background: var(--tile); color: var(--ink); }
+  .app { border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--canvas); font-size: 14px; line-height: 21px; }
+  .app-top { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .app-top h1 { margin: 0 auto 0 0; font-size: 20px; line-height: 26px; font-weight: 650; letter-spacing: -0.015em; }
+  .app-who { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-secondary); font-size: 13px; }
+  .app-avatar { width: 28px; height: 28px; border-radius: var(--radius-full); background: var(--brand-tint); color: var(--brand-on-tint); display: grid; place-items: center; font-weight: 650; font-size: 12px; }
+  .app-content { padding: 16px; display: grid; gap: 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 10px; display: grid; gap: 4px; }
+  .tile .thumb { height: 64px; border-radius: var(--radius-sm); background: var(--tile); }
+  .tile .t { font-size: 13px; line-height: 18px; font-weight: 600; }
+  .tile .s { font-size: 12px; line-height: 16px; color: var(--ink-secondary); }
+
+  /* A: a full-width strip above the header, on every page. */
+  #a, #a [data-theme] { --candidate-strip-bg: var(--tile); --candidate-strip-ink: var(--ink); }
+  .strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 10px; padding: 6px 16px; font-size: 13px; line-height: 18px; background: var(--candidate-strip-bg); color: var(--candidate-strip-ink); border-bottom: 1px solid var(--line); text-align: center; }
+  /* C: a chip beside the title, and a banner on Documents only. */
+  #c, #c [data-theme] { --candidate-chip-bg: var(--brand-tint); --candidate-chip-ink: var(--brand-on-tint); }
+  .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--radius-full); font-size: 12px; font-weight: 650; background: var(--candidate-chip-bg); color: var(--candidate-chip-ink); }
+
+  /* Sign-in card. */
+  .signin { max-width: 360px; margin: 8px auto; background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 22px; display: grid; gap: 12px; font-size: 14px; line-height: 21px; }
+  .signin h1 { margin: 0; font-size: 20px; line-height: 26px; font-weight: 650; }
+  .field { display: grid; gap: 4px; }
+  .field label { font-size: 13px; font-weight: 600; }
+  .field .input { height: 36px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); }
+  .or { display: flex; align-items: center; gap: 10px; color: var(--ink-secondary); font-size: 12px; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .hint { margin: 0; color: var(--ink-secondary); font-size: 13px; line-height: 18px; text-align: center; }
+  .foot { margin: 0; font-size: 13px; text-align: center; color: var(--ink-secondary); }
+  .demo-card { max-width: 360px; margin: 12px auto 8px; border-radius: var(--radius-md); background: var(--tile); padding: 14px 16px; display: grid; gap: 8px; font-size: 13.5px; line-height: 20px; }
+  .demo-card strong { font-weight: 650; }
+  #e, #e [data-theme] { --candidate-x: var(--ink); }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-05 · Library</p>
+    <h1 class="title-1">How the demo says it is a demo</h1>
+    <p class="body">Two questions for the public demo: how a visitor inside the demo learns it is one, and how a visitor on the sign-in page gets in. Everything else on both screens stays as it is.</p>
+  </header>
+
+  <section class="q" aria-labelledby="q1">
+    <h2 class="title-2" id="q1">1. The demo notice inside the app</h2>
+
+    <section class="option" id="a" aria-labelledby="a-h">
+      <div class="option-head"><h2 class="title-3" id="a-h">A. A strip above the header, on every page</h2><span class="label option-tag">Option A</span></div>
+      <p class="body">A 30px line across the whole app, <code>tile</code> ground, <code>ink</code> text. Always visible. Every full-height layout (Ask, the document page) has to subtract it.</p>
+      <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="app"><div class="strip" role="note"><span><strong>Demo library.</strong> The documents are made up, and everything resets every night.</span></div><div class="app-top"><h1>Documents</h1><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="app"><div class="strip" role="note"><span><strong>Demo library.</strong> The documents are made up, and everything resets every night.</span></div><div class="app-top"><h1>Documents</h1><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div></div>
+      <ul class="measures caption"><li data-fg="var(--candidate-strip-ink)" data-bg="var(--candidate-strip-bg)" data-min="4.5">Strip text on its ground</li></ul>
+    </section>
+
+    <section class="option" id="b" data-recommended aria-labelledby="b-h">
+      <div class="option-head"><h2 class="title-3" id="b-h">B. An information banner at the top of each page</h2><span class="label option-tag">Option B</span></div>
+      <p class="body">The system's existing Banner, information kind (<code>tile</code>, info icon), as the first line of every page's content. It scrolls away with the page. Ask's full-height layout leaves it out. Recommended because it adds no new component or colour, and shows on every page.</p>
+      <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="app"><div class="app-top"><h1>Documents</h1><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="lb-banner" role="note"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5v.01"/></svg><span><strong>Demo library.</strong> The documents are made up, and everything resets every night.</span></div><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="app"><div class="app-top"><h1>Documents</h1><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="lb-banner" role="note"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5v.01"/></svg><span><strong>Demo library.</strong> The documents are made up, and everything resets every night.</span></div><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div></div>
+      <ul class="measures caption"><li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Banner text on tile</li></ul>
+    </section>
+
+    <section class="option" id="c" aria-labelledby="c-h">
+      <div class="option-head"><h2 class="title-3" id="c-h">C. A "Demo" chip in the header, and a banner on Documents only</h2><span class="label option-tag">Option C</span></div>
+      <p class="body">A small chip beside the page title on every page (<code>brand-tint</code>, <code>brand-on-tint</code>), and the information banner only on the Documents page. The quietest option, and it changes no layout height.</p>
+      <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="app"><div class="app-top"><h1>Documents</h1><span class="chip" title="Made-up documents, reset every night">Demo</span><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="lb-banner" role="note"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5v.01"/></svg><span>Every document here is made up. The demo resets every night.</span></div><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="app"><div class="app-top"><h1>Documents</h1><span class="chip" title="Made-up documents, reset every night">Demo</span><span class="app-who"><span class="app-avatar">DV</span></span></div><div class="app-content"><div class="lb-banner" role="note"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.5v.01"/></svg><span>Every document here is made up. The demo resets every night.</span></div><div class="tiles">
+  <div class="tile"><div class="thumb"></div><div class="t">Energy bill, November</div><div class="s">Example Energy · 14 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Home insurance renewal</div><div class="s">Voorbeeld Verzekeringen · 2 Nov 2026</div></div>
+  <div class="tile"><div class="thumb"></div><div class="t">Dentist invoice</div><div class="s">Demo Dental · 28 Oct 2026</div></div>
+</div></div></div></div></div>
+      <ul class="measures caption"><li data-fg="var(--candidate-chip-ink)" data-bg="var(--candidate-chip-bg)" data-min="4.5">Chip text on its ground</li><li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Banner text on tile</li></ul>
+    </section>
+  </section>
+
+  <section class="q" aria-labelledby="q2">
+    <h2 class="title-2" id="q2">2. Try the demo on the sign-in page</h2>
+
+    <section class="option" id="d" data-recommended aria-labelledby="d-h">
+      <div class="option-head"><h2 class="title-3" id="d-h">D. A second button under Sign in</h2><span class="label option-tag">Option D</span></div>
+      <p class="body">An "or" rule, then "Try the demo" as a secondary button the width of the form, and one line saying what it opens. Recommended: one card, and the demo is found without scrolling on a phone.</p>
+      <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="signin"><h1>Sign in to Library</h1><div class="field"><label>Username or email</label><div class="input"></div></div><div class="field"><label>Password</label><div class="input"></div></div><span class="lb-btn primary wide">Sign in</span><div class="or">or</div><span class="lb-btn wide">Try the demo</span><p class="hint">A library of made-up documents. No account needed.</p></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="signin"><h1>Sign in to Library</h1><div class="field"><label>Username or email</label><div class="input"></div></div><div class="field"><label>Password</label><div class="input"></div></div><span class="lb-btn primary wide">Sign in</span><div class="or">or</div><span class="lb-btn wide">Try the demo</span><p class="hint">A library of made-up documents. No account needed.</p></div></div></div>
+    </section>
+
+    <section class="option" id="e" aria-labelledby="e-h">
+      <div class="option-head"><h2 class="title-3" id="e-h">E. A separate card below the sign-in card</h2><span class="label option-tag">Option E</span></div>
+      <p class="body">Sign-in stays exactly as it is. A <code>tile</code> card beneath it offers the demo, so the household's own sign-in comes first.</p>
+      <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="signin"><h1>Sign in to Library</h1><div class="field"><label>Username or email</label><div class="input"></div></div><div class="field"><label>Password</label><div class="input"></div></div><span class="lb-btn primary wide">Sign in</span></div><div class="demo-card"><span><strong>Just looking?</strong> Open a demo library of made-up documents. No account needed.</span><span class="lb-btn">Try the demo</span></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="signin"><h1>Sign in to Library</h1><div class="field"><label>Username or email</label><div class="input"></div></div><div class="field"><label>Password</label><div class="input"></div></div><span class="lb-btn primary wide">Sign in</span></div><div class="demo-card"><span><strong>Just looking?</strong> Open a demo library of made-up documents. No account needed.</span><span class="lb-btn">Try the demo</span></div></div></div>
+      <ul class="measures caption"><li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Card text on tile</li></ul>
+    </section>
+  </section>
+</main>
+
+<script>
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

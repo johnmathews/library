@@ -217,4 +217,21 @@ describe('AccountPanel', () => {
       )
     })
   })
+
+  describe('for a demo account', () => {
+    it('offers no password change and no deletion: it has no password, and the reset deletes it', () => {
+      const w = mountAs(person({ is_demo: true, email: null, email_verified: false }))
+      expect(w.find('[data-testid="account-password-form"]').exists()).toBe(false)
+      expect(w.find('#account-password-title').exists()).toBe(false)
+      expect(w.find('[data-testid="account-delete"]').exists()).toBe(false)
+      expect(w.find('[data-testid="account-delete-dialog"]').exists()).toBe(false)
+      expect(w.get('[data-testid="account-email"]').text()).toContain('This account has no email address.')
+    })
+
+    it('still offers both to an account that is not a demo one', () => {
+      const w = mountAs(person({ is_demo: false }))
+      expect(w.find('[data-testid="account-password-form"]').exists()).toBe(true)
+      expect(w.find('[data-testid="account-delete"]').exists()).toBe(true)
+    })
+  })
 })

@@ -8,11 +8,13 @@ import {
   changePassword,
   deleteAccount,
   forgotPassword,
+  getDemoConfig,
   getLegal,
   getSignupConfig,
   resendVerification,
   resetPassword,
   signUp,
+  startDemo,
   termsApply,
   verifyEmail,
 } from '../account'
@@ -88,6 +90,38 @@ describe('account API (docs/api.md §1.9)', () => {
   it('passes any other failure of the signup settings on', async () => {
     fetchMock.mockResolvedValue(json({ detail: 'boom' }, 500))
     await expect(getSignupConfig()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('reads the demo as on from a 200 (docs/api.md §1.9.10)', async () => {
+    fetchMock.mockResolvedValue(json({ enabled: true }))
+    await expect(getDemoConfig()).resolves.toEqual({ enabled: true })
+    expect(call().url).toBe('/api/auth/demo')
+  })
+
+  it('reads a 404 from the demo settings as the demo being off', async () => {
+    fetchMock.mockResolvedValue(json({ detail: 'Not Found' }, 404))
+    await expect(getDemoConfig()).resolves.toBeNull()
+  })
+
+  it('passes any other failure of the demo settings on', async () => {
+    fetchMock.mockResolvedValue(json({ detail: 'boom' }, 500))
+    await expect(getDemoConfig()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('starts a demo with a bodyless POST carrying the CSRF header, and answers the user', async () => {
+    const user = { id: 9, username: 'demo-x', display_name: 'Demo visitor', is_admin: false, is_demo: true }
+    fetchMock.mockResolvedValue(json(user))
+    await expect(startDemo()).resolves.toEqual(user)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/auth/demo')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBeUndefined()
+    expect((init.headers as Headers).get('X-CSRF-Token')).toBe('csrf-xyz')
+  })
+
+  it('passes a full demo on with the server\'s sentence', async () => {
+    fetchMock.mockResolvedValue(json({ detail: 'The demo is full. Try again tomorrow.' }, 503))
+    await expect(startDemo()).rejects.toMatchObject({ status: 503, detail: 'The demo is full. Try again tomorrow.' })
   })
 
   it('names the proof-of-work challenge route for the widget', () => {

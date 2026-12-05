@@ -35,16 +35,25 @@ describe('LoginView', () => {
   /** What the signup settings and the sign-in answer; signup is off unless a test turns it on. */
   let signup: Response
   let login: Response
+  /** What the demo settings and the demo's start answer; the demo is off unless a test turns it on. */
+  let demoConfig: Response
+  let demoStart: Response
   const loginCalls = (): unknown[][] => fetchMock.mock.calls.filter(([url]) => url === '/api/auth/login')
+  const demoStarts = (): unknown[][] =>
+    fetchMock.mock.calls.filter(([url, init]) => url === '/api/auth/demo' && (init as RequestInit | undefined)?.method === 'POST')
 
   beforeEach(async () => {
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockReset()
     signup = jsonResponse({ detail: 'Not Found' }, 404)
     login = jsonResponse({}, 500)
-    fetchMock.mockImplementation(async (url: string) =>
-      url === '/api/auth/signup/config' ? signup.clone() : login.clone(),
-    )
+    demoConfig = jsonResponse({ detail: 'Not Found' }, 404)
+    demoStart = jsonResponse({}, 500)
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/signup/config') return signup.clone()
+      if (url === '/api/auth/demo') return (init?.method === 'POST' ? demoStart : demoConfig).clone()
+      return login.clone()
+    })
     hardNavigateMock.mockReset()
     pinia = createPinia()
     setActivePinia(pinia)
@@ -191,5 +200,114 @@ describe('LoginView', () => {
     await flushPromises()
 
     expect(hardNavigateMock).toHaveBeenCalledWith('/')
+  })
+
+  describe('Try the demo', () => {
+    const DEMO_USER = {
+      id: 9,
+      username: 'demo-abc',
+      display_name: 'Demo visitor',
+      is_admin: false,
+      is_demo: true,
+      active_household: { id: 42, name: 'Demo library', role: 'viewer' },
+      preferences: { dashboard_fields: [] },
+    }
+
+    it('offers no demo while the server has it off (404)', async () => {
+      const w = mountView()
+      await flushPromises()
+      expect(w.find('#try-demo').exists()).toBe(false)
+      expect(w.text()).not.toContain('No account needed')
+    })
+
+    it('offers the demo under the form, with what it opens, while the server has it on', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      const w = mountView()
+      await flushPromises()
+      const button = w.get('#try-demo')
+      expect(button.text()).toBe('Try the demo')
+      expect(button.attributes('type')).toBe('button')
+      expect(w.get('[data-testid="login-demo-or"]').text()).toBe('or')
+      expect(w.get('[data-testid="login-demo-hint"]').text()).toBe('A library of made-up documents. No account needed.')
+      // Below the sign-in form, not inside it: Enter in a field still signs in.
+      expect(w.get('#login-form').find('#try-demo').exists()).toBe(false)
+    })
+
+    it('starts a demo, holds the demo account, and loads the dashboard fresh', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      demoStart = jsonResponse(DEMO_USER)
+      const w = mountView()
+      await flushPromises()
+
+      await w.get('#try-demo').trigger('click')
+      await flushPromises()
+
+      expect(demoStarts()).toHaveLength(1)
+      expect(loginCalls()).toHaveLength(0)
+      expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    })
+
+    it('says the demo is full in the server\'s words, and offers it again', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      demoStart = jsonResponse({ detail: 'The demo is full. Try again tomorrow.' }, 503)
+      const w = mountView()
+      await flushPromises()
+
+      await w.get('#try-demo').trigger('click')
+      await flushPromises()
+
+      expect(w.get('[role="alert"]').text()).toContain('The demo is full. Try again tomorrow.')
+      expect(hardNavigateMock).not.toHaveBeenCalled()
+      expect(w.get('#try-demo').attributes('disabled')).toBeUndefined()
+    })
+
+    it('says how long to wait after too many demo sessions, in the server\'s words', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      const detail = 'Too many demo sessions were started from your network in the last hour. Try again in 12 minutes.'
+      demoStart = jsonResponse({ detail }, 429)
+      const w = mountView()
+      await flushPromises()
+
+      await w.get('#try-demo').trigger('click')
+      await flushPromises()
+
+      expect(w.get('[role="alert"]').text()).toContain(detail)
+      expect(hardNavigateMock).not.toHaveBeenCalled()
+    })
+
+    it('says the service did not answer when the demo fails another way, never "Sorry"', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      demoStart = jsonResponse({ detail: 'Internal Server Error' }, 500)
+      const w = mountView()
+      await flushPromises()
+
+      await w.get('#try-demo').trigger('click')
+      await flushPromises()
+
+      const text = w.get('[role="alert"]').text()
+      expect(text).toContain('The service did not answer. Try again.')
+      expect(text).not.toContain('Internal Server Error')
+    })
+
+    it('disables the button while the demo starts, so a second press starts nothing', async () => {
+      demoConfig = jsonResponse({ enabled: true })
+      let answer: (r: Response) => void = () => {}
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/demo' && init?.method === 'POST') return new Promise<Response>((r) => { answer = r })
+        if (url === '/api/auth/demo') return Promise.resolve(demoConfig.clone())
+        return Promise.resolve(signup.clone())
+      })
+      const w = mountView()
+      await flushPromises()
+
+      await w.get('#try-demo').trigger('click')
+      expect(w.get('#try-demo').attributes('disabled')).toBeDefined()
+      await w.get('#try-demo').trigger('click')
+      expect(demoStarts()).toHaveLength(1)
+
+      answer(jsonResponse(DEMO_USER))
+      await flushPromises()
+      expect(hardNavigateMock).toHaveBeenCalledWith('/')
+    })
   })
 })

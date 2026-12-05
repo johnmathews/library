@@ -213,6 +213,15 @@ describe('AppHeader', () => {
       w.unmount()
     })
 
+    it('offers a demo account no Create household: it may not own one', async () => {
+      useAuthStore().user = { ...useAuthStore().user!, is_demo: true, active_household: { id: 1, name: 'Home', role: 'viewer' } }
+      const w = await openMenu()
+
+      expect(w.find('[data-testid="household-create"]').exists()).toBe(false)
+      expect(w.get('#header-user-menu-dropdown').findAll('[data-household-row]')).toHaveLength(3)
+      w.unmount()
+    })
+
     it('Sign out loads the sign-in page fresh', async () => {
       const w = await openMenu()
 

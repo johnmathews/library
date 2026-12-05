@@ -184,7 +184,11 @@ const heldEmailsLabel = computed(() => {
   return `${n} ${n === 1 ? 'email' : 'emails'} held`
 })
 // The attention row hosts both affordances; render it when either shows.
-const showAttentionRow = computed(() => showReviewButton.value || heldEmails.count > 0)
+// It is a to-do list, and every task on it (marking a document reviewed,
+// ingesting or dismissing a held email) is a member's: a viewer gets none.
+const showAttentionRow = computed(
+  () => auth.canWrite && (showReviewButton.value || heldEmails.count > 0),
+)
 
 let abortController: AbortController | null = null
 let generation = 0
@@ -248,8 +252,11 @@ watch(
       items.value = response.items
       total.value = response.total
       loading.value = false
-      void refreshReviewCount()
-      void heldEmails.refreshCount()
+      // The counts feed only the to-do strip, which a viewer never sees.
+      if (auth.canWrite) {
+        void refreshReviewCount()
+        void heldEmails.refreshCount()
+      }
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       if (gen !== generation) return

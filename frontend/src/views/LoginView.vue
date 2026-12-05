@@ -4,7 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { AppButton, AppErrorSummary, AppInput } from '@/components/app'
 import AppLogo from '@/components/layout/AppLogo.vue'
 import type { ErrorSummaryItem } from '@/components/app'
-import { getSignupConfig } from '@/api/account'
+import { getDemoConfig, getSignupConfig } from '@/api/account'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
@@ -22,13 +22,17 @@ const summaryErrors = ref<ErrorSummaryItem[]>([])
 const summaryTitle = ref<string | undefined>()
 /** Whether "Create an account" shows: only while the server has signup on. */
 const signupOn = ref(false)
+/** Whether "Try the demo" shows: only while the server has the demo on (mockup 261205-demo-banner, D). */
+const demoOn = ref(false)
+const startingDemo = ref(false)
 
-onMounted(async () => {
-  try {
-    signupOn.value = (await getSignupConfig()) !== null
-  } catch {
-    signupOn.value = false
-  }
+onMounted(() => {
+  void getSignupConfig()
+    .then((config) => { signupOn.value = config !== null })
+    .catch(() => { signupOn.value = false })
+  void getDemoConfig()
+    .then((config) => { demoOn.value = config !== null })
+    .catch(() => { demoOn.value = false })
 })
 
 /** The summary for a refused sign-in. Sign-in takes a verified email or a username. */
@@ -45,6 +49,33 @@ function refusal(error: unknown): { title?: string; errors: ErrorSummaryItem[] }
     return { errors: [{ text: error.detail }] }
   }
   return { errors: [{ text: 'The service did not answer. Try again.' }] }
+}
+
+/** The summary for a demo that did not start: the server's sentence for 429 and 503. */
+function demoRefusal(error: unknown): ErrorSummaryItem[] {
+  if (error instanceof ApiError && (error.status === 429 || error.status === 503) && error.detail) {
+    return [{ text: error.detail }]
+  }
+  if (error instanceof ApiError && error.status === 404) {
+    return [{ text: 'The demo is off. Reload the page.' }]
+  }
+  return [{ text: 'The service did not answer. Try again.' }]
+}
+
+async function onTryDemo(): Promise<void> {
+  if (startingDemo.value || submitting.value) return
+  startingDemo.value = true
+  summaryTitle.value = undefined
+  try {
+    await auth.startDemo()
+    summaryErrors.value = []
+    // A fresh page load, as after signing in (D13).
+    hardNavigate('/')
+  } catch (error: unknown) {
+    summaryErrors.value = demoRefusal(error)
+  } finally {
+    startingDemo.value = false
+  }
 }
 
 async function onSubmit(): Promise<void> {
@@ -119,6 +150,23 @@ async function onSubmit(): Promise<void> {
         </p>
         <AppButton type="submit" class="w-full" :disabled="submitting">Sign in</AppButton>
       </form>
+      <template v-if="demoOn">
+        <p class="login-or mt-4 flex items-center gap-2.5 text-xs text-ink-secondary" data-testid="login-demo-or">or</p>
+        <AppButton
+          id="try-demo"
+          type="button"
+          variant="secondary"
+          class="mt-4 w-full"
+          :disabled="startingDemo"
+          data-testid="login-try-demo"
+          @click="onTryDemo"
+        >
+          Try the demo
+        </AppButton>
+        <p class="mt-2 text-center text-[13px] leading-[18px] text-ink-secondary" data-testid="login-demo-hint">
+          A library of made-up documents. No account needed.
+        </p>
+      </template>
       <p v-if="signupOn" class="mt-5 text-center text-sm text-ink-secondary">
         New here?
         <RouterLink to="/signup" class="font-medium text-brand hover:underline" data-testid="login-signup">
@@ -134,5 +182,14 @@ async function onSubmit(): Promise<void> {
    sign-in page has no sidebar, so the name always shows here. */
 .login-logo :deep(.app-logo__name) {
   opacity: 1;
+}
+
+/* The "or" rule between Sign in and Try the demo: a hairline either side. */
+.login-or::before,
+.login-or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 </style>

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import ChooseHouseholdView from '../ChooseHouseholdView.vue'
 
 const hardNavigateMock = vi.hoisted(() => vi.fn())
@@ -66,6 +67,26 @@ describe('ChooseHouseholdView', () => {
     expect(w.text()).toContain('You belong to more than one household.')
     expect(w.findAll('button[data-testid^="household-option-"]')).toHaveLength(2)
     expect(w.find('[aria-current]').exists()).toBe(false)
+  })
+
+  it('offers Create household to a person who may make one', async () => {
+    const w = await mountAt('/households/choose')
+    expect(w.find('[data-testid="household-create"]').exists()).toBe(true)
+  })
+
+  it('offers a demo account no Create household', async () => {
+    useAuthStore().user = {
+      id: 9,
+      username: 'demo-abc',
+      display_name: 'Demo visitor',
+      is_admin: false,
+      is_demo: true,
+      active_household: null,
+      preferences: { dashboard_fields: [] },
+    }
+    const w = await mountAt('/households/choose')
+    expect(w.findAll('button[data-testid^="household-option-"]')).toHaveLength(2)
+    expect(w.find('[data-testid="household-create"]').exists()).toBe(false)
   })
 
   it('choosing one loads the page the person was going to, fresh', async () => {
