@@ -376,15 +376,16 @@ class SemanticHit:
     """One fused retrieval result: a document plus its best-matching chunk.
 
     ``score`` is the RRF score (higher is better). ``chunk_index``/``chunk_text``
-    are the nearest chunk by vector distance, or ``None`` when the document
-    surfaced only through full-text search (no chunk in the candidate pool).
-    ``page_number`` is the page of the best-matching chunk, or ``None`` when
-    not set on the chunk or when the document surfaced only via FTS.
+    are the document's chunk nearest the query by vector distance, whichever
+    leg found the document: a document only full-text search found gets its
+    nearest chunk fetched after fusion (#163). They are ``None`` only for a
+    document with no chunks at all (never embedded). ``page_number`` is that
+    chunk's page, or ``None`` when the chunk has none or there is no chunk.
 
     ``chunk_texts`` holds up to ``chunks_per_doc`` nearest passages (best-first)
     for long, multi-topic documents; it is ``(chunk_text,)`` for the single-chunk
-    default and ``()`` when the document surfaced only via FTS. ``chunk_text``
-    stays the single BEST chunk for citation back-compat.
+    default and ``()`` for a document with no chunks. ``chunk_text`` stays the
+    single BEST chunk for citation back-compat.
     """
 
     document: Document
@@ -719,12 +720,14 @@ async def _chunks_per_document(
     query_embedding: Sequence[float],
     document_ids: Sequence[int],
     per_doc: int,
-) -> dict[int, list[str]]:
-    """The ``per_doc`` nearest chunk texts per document (best-first by distance).
+) -> dict[int, list[tuple[int, str, int | None]]]:
+    """The ``per_doc`` nearest chunks per document (best-first by distance), each
+    as ``(chunk_index, text, page_number)``.
 
     ``ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY distance)`` ranks
     chunks within each document; rows with rownum <= ``per_doc`` are kept. Same
     ``conditions`` as the candidate retrievers, restricted to ``document_ids``.
+    A document with no chunks is absent from the result.
     """
     if not document_ids:
         return {}
@@ -737,7 +740,9 @@ async def _chunks_per_document(
     ranked = (
         select(
             DocumentChunk.document_id.label("document_id"),
+            DocumentChunk.chunk_index.label("chunk_index"),
             DocumentChunk.text.label("text"),
+            DocumentChunk.page_number.label("page_number"),
             rownum,
         )
         .join(Document, Document.id == DocumentChunk.document_id)
@@ -749,14 +754,14 @@ async def _chunks_per_document(
         .subquery()
     )
     statement = (
-        select(ranked.c.document_id, ranked.c.text)
+        select(ranked.c.document_id, ranked.c.chunk_index, ranked.c.text, ranked.c.page_number)
         .where(ranked.c.rownum <= per_doc)
         .order_by(ranked.c.document_id, ranked.c.rownum)
     )
-    texts: dict[int, list[str]] = {}
-    for document_id, text in (await session.execute(statement)).all():
-        texts.setdefault(document_id, []).append(text)
-    return texts
+    chunks: dict[int, list[tuple[int, str, int | None]]] = {}
+    for document_id, chunk_index, text, page_number in (await session.execute(statement)).all():
+        chunks.setdefault(document_id, []).append((chunk_index, text, page_number))
+    return chunks
 
 
 @dataclass(frozen=True, slots=True)
@@ -858,25 +863,28 @@ async def semantic_search(
     )
     by_id = {document.id: document for document in documents}
 
-    # For multi-passage retrieval, fetch the nearest chunks per ranked doc that
-    # has a vector best_chunk (FTS-only docs have no chunk in the candidate pool).
-    extra_texts: dict[int, list[str]] = {}
-    if chunks_per_doc > 1:
-        vector_ranked = [document_id for document_id in ranked if document_id in best_chunk]
-        extra_texts = await _chunks_per_document(
-            session, conditions, query_embedding, vector_ranked, chunks_per_doc
-        )
+    # Fetch the nearest chunks, by distance to the query, for every ranked
+    # document the vector pool did not supply: the ones full-text search found
+    # alone (#163), so Ask and MCP get a passage for them too. With
+    # chunks_per_doc > 1, the vector-pool documents' further passages as well.
+    # One query for both. A document with no chunks at all keeps none.
+    wanted = [
+        document_id for document_id in ranked if chunks_per_doc > 1 or document_id not in best_chunk
+    ]
+    nearest = await _chunks_per_document(
+        session, conditions, query_embedding, wanted, chunks_per_doc
+    )
 
     hits: list[SemanticHit] = []
     for document_id in ranked:
         document = by_id.get(document_id)
         if document is None:
             continue
-        chunk = best_chunk.get(document_id)
+        passages = nearest.get(document_id, [])
+        chunk = best_chunk.get(document_id) or (passages[0] if passages else None)
         chunk_text = chunk[1] if chunk else None
-        passages = extra_texts.get(document_id)
         if passages:
-            chunk_texts: tuple[str, ...] = tuple(passages)
+            chunk_texts: tuple[str, ...] = tuple(text for _, text, _ in passages)
         elif chunk_text is not None:
             chunk_texts = (chunk_text,)
         else:

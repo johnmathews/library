@@ -334,6 +334,72 @@ async def test_the_keyword_search_still_needs_every_word(session: AsyncSession) 
     assert (await session.execute(subject.count)).scalar_one() == 1
 
 
+async def test_a_document_only_full_text_search_found_carries_its_nearest_passage(
+    session: AsyncSession,
+) -> None:
+    """A full-text-only hit gets its passage and page, as a vector hit does (#163).
+
+    ``candidate_pool=2`` lets the vector leg keep only the two decoys, which sit
+    nearer the query than any of the target's chunks, so the target arrives
+    through full-text search alone (whose pool of two holds the two "kiln"
+    documents). Its nearer chunk is its SECOND one
+    (``graded_vector``: 0.5 against 0.3), so a fix that took the first chunk
+    instead of the nearest would fail. The unembedded document matches the same
+    words and has no chunk to give.
+    """
+    from sqlalchemy import update
+
+    decoy = await seed_document(
+        session, "w2-decoy", ocr_text="insurance", chunks=[("decoy", graded_vector(0.9))]
+    )
+    other_decoy = await seed_document(
+        session, "w2-decoy-2", ocr_text="pension", chunks=[("pension", graded_vector(0.8))]
+    )
+    target = await seed_document(
+        session,
+        "w2-target",
+        ocr_text="kiln relining report",
+        chunks=[("far passage", graded_vector(0.3)), ("near passage", graded_vector(0.5))],
+    )
+    unembedded = await seed_document(
+        session, "w2-unembedded", ocr_text="kiln relining invoice", chunks=[]
+    )
+    for chunk_index, page in ((1, 4), (2, 7)):
+        await session.execute(
+            update(DocumentChunk)
+            .where(DocumentChunk.document_id == target, DocumentChunk.chunk_index == chunk_index)
+            .values(page_number=page)
+        )
+    await session.commit()
+
+    hits = await semantic_search(
+        session, query="kiln", query_embedding=unit_vector(0), top_k=10, candidate_pool=2
+    )
+    by_id = {hit.document.id: hit for hit in hits}
+    assert set(by_id) == {decoy, other_decoy, target, unembedded}
+    assert (by_id[target].chunk_text, by_id[target].chunk_index) == ("near passage", 2)
+    assert by_id[target].page_number == 7
+    assert by_id[target].chunk_texts == ("near passage",)
+    assert by_id[unembedded].chunk_text is None
+    assert by_id[unembedded].chunk_index is None
+    assert by_id[unembedded].page_number is None
+    assert by_id[unembedded].chunk_texts == ()
+
+    several = await semantic_search(
+        session,
+        query="kiln",
+        query_embedding=unit_vector(0),
+        top_k=10,
+        candidate_pool=2,
+        chunks_per_doc=3,
+    )
+    by_id = {hit.document.id: hit for hit in several}
+    assert by_id[target].chunk_texts == ("near passage", "far passage")
+    assert by_id[target].chunk_text == "near passage"
+    assert by_id[decoy].chunk_texts == ("decoy",)
+    assert by_id[unembedded].chunk_texts == ()
+
+
 async def test_many_chunk_document_does_not_crowd_out_others(session: AsyncSession) -> None:
     """The candidate pool counts documents, not chunks: a doc with many near
     chunks must not consume the whole pool and hide other documents."""
