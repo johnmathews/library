@@ -284,6 +284,56 @@ async def test_hybrid_fuses_vector_and_fts(session: AsyncSession) -> None:
     assert ids[0] == fts_only  # appears in both retrievers → fused to the top
 
 
+@pytest.mark.parametrize(
+    ("question", "ocr_text"),
+    [
+        ("Find every document about the kiln", "Kiln firing log: the kiln was relined in May."),
+        ("Zoek alle documenten over de oven", "De oven is in mei opnieuw bekleed."),
+    ],
+)
+async def test_a_question_reaches_a_document_through_full_text_search(
+    session: AsyncSession, question: str, ocr_text: str
+) -> None:
+    """The full-text leg matches a question on its subject, not on its frame.
+
+    ``websearch_to_tsquery`` ANDs every word, so before ``fts_terms`` this
+    question needed "find", "every" and "document" in the text as well as
+    "kiln", and matched nothing (docs/ask.md §1.2). The target has no chunks,
+    so the vector leg cannot see it: it comes back only if full-text search
+    found it. The decoy is embedded and nearest the query, so the vector leg
+    alone returns something and a pass is not just "any hit at all".
+    """
+    target = await seed_document(session, "fts-question-target", ocr_text=ocr_text, chunks=[])
+    decoy = await seed_document(
+        session,
+        "fts-question-decoy",
+        ocr_text="An unrelated insurance letter.",
+        chunks=[("insurance", graded_vector(0.9))],
+    )
+
+    hits = await semantic_search(session, query=question, query_embedding=unit_vector(0), top_k=10)
+
+    ids = [hit.document.id for hit in hits]
+    assert target in ids, "the full-text leg missed the question's subject"
+    assert decoy in ids
+
+
+async def test_the_keyword_search_still_needs_every_word(session: AsyncSession) -> None:
+    """The web UI's keyword search keeps AND semantics: only semantic search's
+    full-text leg drops question words. The same question that semantic search
+    answers above finds nothing here, because "find" and "every" are absent."""
+    from library.search import build_document_query
+
+    await seed_document(
+        session, "fts-keyword-and", ocr_text="Kiln firing log: the kiln was relined.", chunks=[]
+    )
+    question = build_document_query("Find every document about the kiln", DocumentFilters())
+    subject = build_document_query("kiln", DocumentFilters())
+
+    assert (await session.execute(question.count)).scalar_one() == 0
+    assert (await session.execute(subject.count)).scalar_one() == 1
+
+
 async def test_many_chunk_document_does_not_crowd_out_others(session: AsyncSession) -> None:
     """The candidate pool counts documents, not chunks: a doc with many near
     chunks must not consume the whole pool and hide other documents."""

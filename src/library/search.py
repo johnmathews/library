@@ -11,6 +11,10 @@ Search semantics (see docs/api.md §1.3.3)
   columns (``dutch`` and ``english`` configs), OR-combined; the rank is
   ``greatest`` of the two ``ts_rank`` values so a document matching
   strongly in either language surfaces.
+- ``semantic_search``'s full-text leg first drops question and request words
+  (``fts_terms``): ``websearch_to_tsquery`` ANDs every word, so "find every
+  document about X" would otherwise need "find" and "every" in the document.
+  The web UI's keyword search (``build_document_query``) keeps every word.
 - Snippets come from ``ts_headline`` over ``coalesce(pages_markdown,
   ocr_text)`` — the same prefer-markdown source the tsvector columns index —
   using whichever config produced the higher rank, capped by
@@ -29,6 +33,7 @@ one way it keeps its GIN index under row-level security
 (docs/architecture.md §1.5.3).
 """
 
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -523,14 +528,175 @@ async def _vector_candidates(
     return order, best_chunk
 
 
+#: Question and request words in English that the full-text leg of
+#: :func:`semantic_search` drops (:func:`fts_terms`). ``websearch_to_tsquery``
+#: ANDs every word it keeps, and neither text-search config stops most of these
+#: (``find``, ``every``, ``document``, ``show``, ``list``, ...). The ``dutch``
+#: config stops none of the English ones, and the two parses are OR-ed, so each
+#: parse needs its own language's words gone. Left in, they turn a question into
+#: an AND no document satisfies: "Find every document about the solar panel
+#: installation" parsed to ``'find' & 'everi' & 'document' & 'solar' & 'panel' &
+#: 'instal'``, and six of the seven recall cases got no full-text hit at all
+#: (docs/ask.md §1.2). Three groups:
+#:
+#: - request verbs a question opens with: find, show, list, give, tell, get, got;
+#: - quantifiers and the object of the request: every, all, any, document(s),
+#:   doc(s), about;
+#: - question words, pronouns and auxiliaries of the question's frame: what,
+#:   which, who, when, where, how, did, do, does, have, has, can, say, says, i,
+#:   me, my, we, our, us, you, please.
+#:
+#: Most of the third group are English stopwords already; they are listed so the
+#: ``dutch`` parse loses them too.
+FTS_QUESTION_WORDS_EN: frozenset[str] = frozenset(
+    [
+        "find",
+        "show",
+        "list",
+        "give",
+        "tell",
+        "get",
+        "got",
+        "every",
+        "all",
+        "any",
+        "document",
+        "documents",
+        "doc",
+        "docs",
+        "about",
+        "what",
+        "which",
+        "who",
+        "when",
+        "where",
+        "how",
+        "did",
+        "do",
+        "does",
+        "have",
+        "has",
+        "can",
+        "say",
+        "says",
+        "i",
+        "me",
+        "my",
+        "we",
+        "our",
+        "us",
+        "you",
+        "please",
+    ]
+)
+
+#: The Dutch counterpart of :data:`FTS_QUESTION_WORDS_EN`, by the same three
+#: groups: request verbs (zoek, vind, toon, geef, laat, zien: "laat me ... zien"),
+#: quantifiers and the object (alle, elke, ieder, document(en), over), and the
+#: question's frame (wat, welke, wie, wanneer, waar, hoe, heb, heeft, hebben,
+#: ik, mij, me, mijn, we, wij, ons, onze, kun, kunt, zegt, graag). The ``english``
+#: config stops none of them.
+FTS_QUESTION_WORDS_NL: frozenset[str] = frozenset(
+    [
+        "zoek",
+        "vind",
+        "toon",
+        "geef",
+        "laat",
+        "zien",
+        "alle",
+        "elke",
+        "ieder",
+        "document",
+        "documenten",
+        "over",
+        "wat",
+        "welke",
+        "wie",
+        "wanneer",
+        "waar",
+        "hoe",
+        "heb",
+        "heeft",
+        "hebben",
+        "ik",
+        "mij",
+        "me",
+        "mijn",
+        "we",
+        "wij",
+        "ons",
+        "onze",
+        "kun",
+        "kunt",
+        "zegt",
+        "graag",
+    ]
+)
+
+_FTS_QUESTION_WORDS: frozenset[str] = FTS_QUESTION_WORDS_EN | FTS_QUESTION_WORDS_NL
+
+#: One ``websearch_to_tsquery`` token: a quoted phrase (to its closing quote, or
+#: to the end when it has none, as the parser reads it) or a run of anything
+#: else up to whitespace or a quote.
+_FTS_TOKEN = re.compile(r'"[^"]*(?:"|$)|[^\s"]+')
+
+#: Punctuation at either end of a word ("kiln?", "(all"), ignored when comparing.
+_FTS_EDGE_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$")
+
+
+def fts_terms(query: str) -> str:
+    """``query`` without its question and request words, for the full-text leg.
+
+    Drops every unquoted word whose letters, case folded and stripped of
+    surrounding punctuation, are in :data:`FTS_QUESTION_WORDS_EN` or
+    :data:`FTS_QUESTION_WORDS_NL`. A quoted phrase, a ``-negated`` word and the
+    ``or`` operator pass through untouched: they are the ``websearch_to_tsquery``
+    syntax a user typed on purpose. When no word or phrase to look for is left
+    ("what do I have?", "find -invoices"), the query comes back unchanged, so
+    the leg still runs on what the user wrote.
+
+    Only :func:`semantic_search` applies it (Ask, MCP, ``eval-recall``). The
+    vector leg embeds the whole question, and the web UI's keyword search
+    (:func:`build_document_query`) keeps every word, ANDed.
+    """
+    dropped: list[tuple[int, int]] = []
+    positive = False
+    for match in _FTS_TOKEN.finditer(query):
+        token = match.group()
+        if token.startswith('"'):
+            positive = positive or any(ch.isalnum() for ch in token)
+            continue
+        if token.startswith("-") or token.casefold() == "or":
+            continue
+        core = _FTS_EDGE_PUNCTUATION.sub("", token).casefold()
+        if core in _FTS_QUESTION_WORDS:
+            dropped.append(match.span())
+        elif core:
+            positive = True
+    if not dropped or not positive:
+        return query
+    kept: list[str] = []
+    cursor = 0
+    for start, end in dropped:
+        kept.append(query[cursor:start])
+        cursor = end
+    kept.append(query[cursor:])
+    return " ".join("".join(kept).split())
+
+
 async def _fts_candidates(
     session: AsyncSession, conditions: list[Any], query: str, pool: int
 ) -> list[int]:
-    """Document ids matching the bilingual FTS query, best rank first."""
+    """Document ids matching the bilingual FTS query, best rank first.
+
+    The query goes through :func:`fts_terms` first, so a natural-language
+    question matches on its subject words rather than on "find" or "every".
+    """
     dutch = cast("dutch", REGCONFIG)
     english = cast("english", REGCONFIG)
     # Fold as above — this is the second of the two query-side sites.
-    folded = func.public.immutable_unaccent(query)
+    folded = func.public.immutable_unaccent(fts_terms(query))
     tsq_nl = func.websearch_to_tsquery(dutch, folded)
     tsq_en = func.websearch_to_tsquery(english, folded)
     rank = func.greatest(
