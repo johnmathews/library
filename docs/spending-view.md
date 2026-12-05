@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-05 (§4: empty periods fill to the range's edges, stopping at the current period). Earlier, 2026-12-04 (§3: a draft over the per-account limit is a form error, not the banner). Earlier, 2026-12-03 (§3: the AI budget banner when a draft answers `429`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §4's empty-period paragraph read against `fillPeriods` and `SpendingChart.vue`, with `periods.spec.ts` and `SpendingChart.spec.ts` passing. Other sections were not re-checked; earlier verifications are in this file's history.
+**Status:** active. **Last updated:** 2026-12-05 (§4: empty periods fill to the range's edges, stopping at the current period; §5: negative money takes a true minus). Earlier, 2026-12-04 (§3: a draft over the per-account limit is a form error, not the banner). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §4's empty-period paragraph read against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney` and `SpendingFooter.vue`; their specs pass. Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -186,7 +186,7 @@ its total did **not** count. This is the part worth reading.
 
 ```
 EUR 1,155.18 across 15 payments from 18 documents
-  including 1 refund netted off              -EUR 49.00
+  including 1 refund netted off              −EUR 49.00
 
   excluded from the total
      2 coverage_limit                     EUR 20,000.00

@@ -17,7 +17,11 @@ export function toCents(amount: string): number {
   return sign === '-' ? -cents : cents
 }
 
-/** Render integer cents back as a 2dp decimal string. */
+/**
+ * Render integer cents back as a 2dp decimal string. Machine-readable, so a
+ * negative amount keeps the ASCII hyphen that `toCents` parses: this is the
+ * wire format, not a display one.
+ */
 export function fromCents(cents: number): string {
   const negative = cents < 0
   const abs = Math.abs(cents)
@@ -25,10 +29,12 @@ export function fromCents(cents: number): string {
 }
 
 /**
- * A money amount with its currency, grouped for reading: `EUR 1,284.50`.
- * Currency goes in front as a plain code rather than a symbol — the display
- * currency is a chart-level choice the toolbar names, and a symbol would imply
- * the underlying documents were in it.
+ * A money amount with its currency, grouped for reading: `EUR 1,284.50`,
+ * `−EUR 49.00`. Currency goes in front as a plain code rather than a symbol —
+ * the display currency is a chart-level choice the toolbar names, and a symbol
+ * would imply the underlying documents were in it. A negative amount takes a
+ * true minus (U+2212, voice.md), as `formatTick` does; nothing parses this
+ * string back.
  */
 export function formatMoney(amount: string, currency: string): string {
   const cents = toCents(amount)
@@ -38,10 +44,10 @@ export function formatMoney(amount: string, currency: string): string {
   // An empty `currency` (the null-currency amounts on the spending footer)
   // contributes no prefix AND no separating space — `${currency} ` alone
   // would leave a floating space that only the SIGN sits in front of once
-  // trimmed (`"- 45.00"`.trim() is still `"- 45.00"`, since trim only strips
+  // trimmed (`"− 45.00"`.trim() is still `"− 45.00"`, since trim only strips
   // the string's own leading/trailing edges, not an internal gap).
   const prefix = currency ? `${currency} ` : ''
-  return `${negative ? '-' : ''}${prefix}${whole}.${String(abs % 100).padStart(2, '0')}`
+  return `${negative ? '\u2212' : ''}${prefix}${whole}.${String(abs % 100).padStart(2, '0')}`
 }
 
 /**

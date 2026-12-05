@@ -35,6 +35,8 @@ describe('money', () => {
     expect(fromCents(-4900)).toBe('-49.00')
     expect(fromCents(-5)).toBe('-0.05')
     expect(fromCents(0)).toBe('0.00')
+    // fromCents is the wire format, so it keeps the ASCII hyphen toCents parses.
+    expect(toCents(fromCents(-4900))).toBe(-4900)
   })
 
   describe('formatMoney', () => {
@@ -46,8 +48,11 @@ describe('money', () => {
       expect(formatMoney('284.50', 'EUR')).toBe('EUR 284.50')
     })
 
-    it('puts the sign before the currency code', () => {
-      expect(formatMoney('-49.00', 'USD')).toBe('-USD 49.00')
+    // A true minus (U+2212, voice.md), written as an escape so the
+    // assertion cannot pass with a hyphen that merely looks like one.
+    it('puts a true minus before the currency code', () => {
+      expect(formatMoney('-49.00', 'USD')).toBe('\u2212USD 49.00')
+      expect(formatMoney('-49.00', 'USD')).not.toContain('-')
     })
 
     it('formats a sub-unit value', () => {
@@ -62,12 +67,12 @@ describe('money', () => {
     // calls `formatMoney(amount, '')`. §4.5's own "an unconvertible payment and
     // an equal unconvertible refund" case can net negative, so this must render
     // the bare digits with no floating space where the currency prefix would
-    // have gone — `"- 45.00"` reads as a stray leading space once the sign is
+    // have gone — `"− 45.00"` reads as a stray leading space once the sign is
     // in front of it, and `.trim()` cannot fix an INTERNAL gap, only the
     // string's own leading/trailing edges.
     it('formats an empty currency with no leading space, positive or negative', () => {
       expect(formatMoney('45.00', '')).toBe('45.00')
-      expect(formatMoney('-45.00', '')).toBe('-45.00')
+      expect(formatMoney('-45.00', '')).toBe('\u221245.00')
     })
   })
 })
