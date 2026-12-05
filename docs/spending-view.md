@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-04 (§3: a draft over the per-account limit is a form error, not the banner). Earlier, 2026-12-03 (§3: the AI budget banner when a draft answers `429`). Earlier, 2026-11-22 (§4: empty periods stay on the axis with a stub; y ticks as money; band order and the whole-bar tooltip; the chart's text sizes; §7: the stub's colour). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §3's last sentence read against `api/spending.py`'s new dependency and the frontend branch's `budgetExhausted`, which keys on the `code`, with `tests/test_usage_limits.py` passing. Earlier, 2026-12-03: partial, §3's AI budget paragraph read against `AiBudgetBanner.vue` and `QuestionDraft.vue` at commit `137ee43` (the frontend's household pages, not yet on main) and the `429` of `api/spending.py`. Before that the same day, partial, scoped to the covered `api/spending.py` change: the chart, spend-lines and footer routes now load and list only the caller's household's rows, and a rename onto a name the household uses is a 409 again rather than a 500. No response shape changed, so nothing in this file did. Ran `tests/test_api_spending.py`. Earlier, 2026-11-22: partial, scoped to the chart paragraphs of §4 and to §7. Other sections were not re-checked.
+**Status:** active. **Last updated:** 2026-12-05 (§4: empty periods fill to the range's edges, stopping at the current period). Earlier, 2026-12-04 (§3: a draft over the per-account limit is a form error, not the banner). Earlier, 2026-12-03 (§3: the AI budget banner when a draft answers `429`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §4's empty-period paragraph read against `fillPeriods` and `SpendingChart.vue`, with `periods.spec.ts` and `SpendingChart.spec.ts` passing. Other sections were not re-checked; earlier verifications are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -116,9 +116,13 @@ push a bucket below the line. Its ticks are money in the chart's currency:
 
 **A period with no documents** keeps its place on the axis and shows a 3px
 stub at the zero line, so a gap reads as empty rather than vanishing. The API
-sends no cell for such a period, so the chart fills every period from the
-first to the last at the chart's grain (`spending/periods.ts`). The stub has no
-tooltip and opens nothing when clicked.
+sends no cell for such a period, so the chart fills every period at the
+chart's grain (`spending/periods.ts`). With a range set, the axis runs to the
+range's edges: a year whose money starts in March still starts its axis in
+January. With no start date the axis begins at the first period with money.
+The axis never runs past the current period, even when the range ends later,
+since a stub for a period still to come would read as nothing spent. The stub
+has no tooltip and opens nothing when clicked.
 
 Bands are stacked **largest first from the baseline**, by their total over the
 range, with Other on top. Hovering a bar lists every band with money in that
