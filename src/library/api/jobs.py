@@ -29,6 +29,7 @@ from sqlalchemy.sql.elements import TextClause
 
 from library.auth.deps import current_user
 from library.db import get_session
+from library.jobs import erase_household, export_household
 from library.models import User
 from library.schemas import JobInfo
 from library.tenancy import household_of
@@ -109,11 +110,19 @@ _COLLAPSE_KEY = "COALESCE(CAST(j.args ->> 'document_id' AS bigint), -j.id)"
 _DISTINCT = f"DISTINCT ON ({_COLLAPSE_KEY})"
 _COLLAPSE_ORDER = f"ORDER BY {_COLLAPSE_KEY}, j.id DESC"
 
+# The document-less jobs a person starts and waits for: a household's export
+# and its erasure. Their successes stay in the default view (D4).
+_SHOWN_WHEN_FINISHED: tuple[str, ...] = (export_household.name, erase_household.name)
+
 # System/periodic tasks (e.g. the scheduled email poll) carry no document_id and
 # fire constantly, so their routine successes bury actual document work. Hide
 # them by default; keep any that failed or are still running, so a broken poller
-# stays visible.
-_HIDE_SYSTEM = "document_id IS NOT NULL OR status <> 'succeeded'"
+# stays visible, and the jobs above. Fixed names, never request values.
+_HIDE_SYSTEM = (
+    "document_id IS NOT NULL OR status <> 'succeeded' OR task_name IN ("
+    + ", ".join(f"'{name}'" for name in _SHOWN_WHEN_FINISHED)
+    + ")"
+)
 
 
 def _build_query(
@@ -183,7 +192,8 @@ async def list_jobs(
     The household's jobs only. Document-less system/periodic jobs (the email
     poll) belong to no household and are listed for the operator alone; even
     then they are hidden unless they failed or are still running; pass
-    ``include_system=true`` to list them all.
+    ``include_system=true`` to list them all. A household's export and erasure
+    have no document either, but show when finished: someone waits for them.
 
     ``document_id`` switches to history mode: every job for that one document,
     newest first (not collapsed), so a document's full processing history can be

@@ -15,14 +15,21 @@
  * Loads lazily exactly as `AdminMetadataPanel`/`FacetsPanel` do:
  * `watch(() => props.active, ..., { immediate: true })` with a `loaded` flag,
  * fetching on the first moment `active` is true.
+ *
+ * Setting a colour is a member's and above (route_policy.py); a viewer sees
+ * the list without the picker.
  */
 import { computed, ref, watch } from 'vue'
 import { listSenders, setSenderColour, type SenderOption } from '@/api/taxonomy'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import SplitColourPicker from '@/components/vocabulary/SplitColourPicker.vue'
 
 defineOptions({ name: 'SendersPanel' })
 const props = defineProps<{ active: boolean }>()
+
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
 
 const senders = ref<SenderOption[]>([])
 const loading = ref(false)
@@ -117,6 +124,10 @@ async function onColourChange(id: number, colour: string | null): Promise<void> 
         </div>
       </div>
 
+      <p v-if="!canEdit" class="mb-4 text-sm text-ink-secondary" data-testid="senders-readonly-note">
+        Only a member, an admin or an owner can change these.
+      </p>
+
       <p v-if="loading" class="text-sm text-ink-secondary" data-testid="senders-loading">
         Loading the senders…
       </p>
@@ -163,7 +174,7 @@ async function onColourChange(id: number, colour: string | null): Promise<void> 
             </div>
           </div>
 
-          <div class="mt-2">
+          <div v-if="canEdit" class="mt-2">
             <SplitColourPicker
               :model-value="sender.colour"
               :slot-key="String(sender.id)"

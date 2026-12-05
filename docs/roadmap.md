@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.1: switching public signup on, the public demo household and the small household follow-ups; §1.4: households shipped; §1.2: scale wording per household). Earlier entries are in this file's history. **Supersedes:** none.
-**Last verified:** 2026-12-04 — method: partial, §1.1 items 2–4 and the §1.4 households entry read against `config.py` (`signup_enabled`, `csp_enforce`, the ALTCHA, SMTP and legal-path settings), `accounts/signup.py`, `api/admin/users.py`, `frontend/src/api/admin.ts`, `households/email_in.py` and `frontend/e2e/csp.spec.ts`; issue #252 read. §1.1 item 1, §1.2, §1.3 and the older §1.4 entries carry their earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 4: the AI spend day, job pruning and event streams ending at sign-out done, leaving the document page's editors; earlier: the household picker, the Email-in empty address and the storage and PDF password pages done, and the viewer bullet narrowed to the document page's editors; earlier: §1.1: switching public signup on, the public demo household and the small household follow-ups; §1.4: households shipped; §1.2: scale wording per household). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-05 — method: partial, §1.1 item 4 read against the integration branch (`llm/metering.py`, `job_retention.py`, `api/events.py`) and earlier the screens branch (`AdminUsersPanel.vue`, `EmailInPanel.vue`, `StoragePanel.vue`, `PdfPasswordsPanel.vue`, `AdminStoragePanel.vue`, the Vocabulary panels, `router/index.ts`, `AppSidebar.vue`); the rest carries its earlier verification forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -47,21 +47,12 @@ they don't get lost between sessions. Most recent context lives in
 3. **A public read-only demo household** (issue #252). A household whose
    visitors are viewers. Until it exists, the public host shows the sign-in
    page.
-4. **Small household follow-ups**, each open:
-   - Admin → Users adds a new account to the household the operator works
-     in, with no way to pick another. The API (`POST /api/admin/users`) and
-     `library user add` already take one.
-   - After a secret-key change the Email-in tab shows an empty address with
-     no explanation ([deployment.md §1.7.6](deployment.md) has the fix on the
-     host).
-   - "AI spend today" counts the UTC day, not the household's.
-   - The web app has no page for a household's PDF passwords or its storage
-     use and quota, nor for the operator's view of every household's
-     storage; the API has all three. A viewer still sees most write
-     controls, and the server refuses the write with `403`.
-   - Nothing prunes finished Procrastinate jobs, and logging out does not end
-     an open event stream
-     ([jobs-and-notifications.md](jobs-and-notifications.md)).
+4. **A household follow-up, open:** on a document's page a viewer still sees
+   the editors (details, tags, notes, comments, delete), and the server
+   refuses the write with `403`. Upload, New note, the Vocabulary page and the
+   household pages already hide what a role cannot use
+   ([frontend.md](frontend.md), "Roles"). The public demo household (item 3)
+   hides these first, since its visitors are viewers.
 
 
 The **admin role + admin views** shipped in the 2026-06-28 cycle: a boolean

@@ -8,8 +8,9 @@ Two budgets skip extraction and markdown and leave the document ``indexed``
   ``markdown_skipped`` event with ``detail->>'reason' = 'budget'``. They reset
   every day, so a re-run on the next day fills the document in.
 * the household's monthly AI cap (docs/llm-backends.md §9.3): the same events
-  with ``reason = 'household_budget'``. It resets on the 1st of the month or
-  when the operator raises the cap, so such a document is re-run only once its
+  with ``reason = 'household_budget'``. It resets at midnight in Amsterdam on
+  the 1st of the month (:func:`library.llm.metering.month_start`), or when the
+  operator raises the cap, so such a document is re-run only once its
   household is under its cap again.
 
 These queries surface such documents so they can be counted (admin
@@ -28,10 +29,13 @@ recent** event for that stage is a budget skip — a later ``*_completed`` clear
 it, so a document that has since been filled in is not reported.
 """
 
+from datetime import datetime
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import get_settings
+from library.llm.metering import month_start
 
 # Per stage, keep only each document's latest event, then keep documents whose
 # latest is a budget skip. `id DESC` orders events chronologically (BigInteger
@@ -55,13 +59,15 @@ WITH latest AS (
 """
 
 #: The household's spend this month (settled plus reserved) is under its cap.
-#: ``CAST``, not ``::numeric``, as everywhere in this repo's SQL.
+#: The month starts at ``:month_start``, which only ``metering.month_start``
+#: computes, so the cap's month has one definition. ``CAST``, not
+#: ``::numeric``, as everywhere in this repo's SQL.
 _UNDER_CAP = """
 (SELECT coalesce(sum(CASE s.status WHEN 'settled' THEN s.cost_usd
                                    WHEN 'reserved' THEN s.reserved_usd ELSE 0 END), 0)
    FROM llm_spend s
   WHERE s.household_id = d.household_id
-    AND s.created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+    AND s.created_at >= :month_start)
 < coalesce((SELECT h.monthly_ai_cap_usd FROM households h WHERE h.id = d.household_id),
            CAST(:default_cap AS numeric))
 """
@@ -116,30 +122,36 @@ ORDER BY d.id
 )
 
 
-async def budget_skipped_documents(session: AsyncSession) -> list[tuple[int, int]]:
+def _cap_parameters(now: datetime | None) -> dict[str, object]:
+    """What :data:`_UNDER_CAP` binds: the default cap and the month's start at ``now``."""
+    return {
+        "default_cap": str(get_settings().household_monthly_ai_cap_usd),
+        "month_start": month_start(now),
+    }
+
+
+async def budget_skipped_documents(
+    session: AsyncSession, *, now: datetime | None = None
+) -> list[tuple[int, int]]:
     """``(id, household_id)`` of each non-deleted document worth re-running now.
 
     Skipped by the daily budget, or by its household's monthly cap when that
     household is under its cap again. For extraction or markdown, in id order,
     across every household the session can see: the daily backfill reads them
     on a system session and queues each document's jobs in its own household.
+    ``now`` (default: the current time) picks the month, for tests.
     """
-    rows = (
-        await session.execute(
-            _RUNNABLE_SQL, {"default_cap": str(get_settings().household_monthly_ai_cap_usd)}
-        )
-    ).all()
+    rows = (await session.execute(_RUNNABLE_SQL, _cap_parameters(now))).all()
     return [(int(row.id), int(row.household_id)) for row in rows]
 
 
-async def cap_skipped_matter_documents(session: AsyncSession) -> list[tuple[int, int]]:
+async def cap_skipped_matter_documents(
+    session: AsyncSession, *, now: datetime | None = None
+) -> list[tuple[int, int]]:
     """``(id, household_id)`` of each document whose matter classification the
-    household's cap skipped, now that the household is under its cap again."""
-    rows = (
-        await session.execute(
-            _MATTERS_SQL, {"default_cap": str(get_settings().household_monthly_ai_cap_usd)}
-        )
-    ).all()
+    household's cap skipped, now that the household is under its cap again.
+    ``now`` picks the month, as for :func:`budget_skipped_documents`."""
+    rows = (await session.execute(_MATTERS_SQL, _cap_parameters(now))).all()
     return [(int(row.id), int(row.household_id)) for row in rows]
 
 

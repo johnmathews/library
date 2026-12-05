@@ -115,6 +115,22 @@ for (const path of SIGNED_OUT) {
   })
 }
 
+// /verify-email asks for the signup password only after the server answers
+// 403 for the link alone; a made-up token gets a 400 and the broken-link page.
+// Answer for the server so axe audits the password step itself.
+test('/verify-email\'s password step (signed out) has no WCAG A/AA violations in light or dark', async ({ page }) => {
+  await page.route('**/api/auth/verify-email', (route) =>
+    route.fulfill({
+      status: 403,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: 'Enter the password chosen at signup to confirm this address.' }),
+    }),
+  )
+  await page.goto('/verify-email#token=e2e-password-step')
+  await expect(page.locator('#verify-password')).toBeVisible()
+  await auditBothThemes(page, '/verify-email#token=e2e-password-step')
+})
+
 for (const path of PAGES) {
   test(`${path} has no WCAG A/AA violations in light or dark`, async ({ page }) => {
     await signIn(page)

@@ -21,7 +21,7 @@ go over the limit by one file each; the next is refused.
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings
@@ -135,22 +135,35 @@ async def refusal(
     return None
 
 
+#: Every household's totals, through the function migration 0083 adds: the
+#: app role sees only its own household's documents.
+_STORAGE_BY_HOUSEHOLD = text(
+    "SELECT household_id, used_bytes, documents FROM public.document_storage_by_household()"
+)
+
+
+async def storage_by_household(session: AsyncSession) -> dict[int, StorageUse]:
+    """Each household's bytes and documents, for the operator, on any role.
+
+    Reads ``document_storage_by_household()`` (migration 0083), which returns
+    totals only. A household that holds nothing is absent.
+    """
+    return {
+        int(household_id): StorageUse(bytes=int(size), documents=int(count))
+        for household_id, size, count in (await session.execute(_STORAGE_BY_HOUSEHOLD)).all()
+    }
+
+
+async def operator_storage_use(session: AsyncSession, household_id: int) -> StorageUse:
+    """One household's use, for the operator, who usually works in another household."""
+    return (await storage_by_household(session)).get(household_id, StorageUse(bytes=0, documents=0))
+
+
 async def instance_storage(
     session: AsyncSession, settings: Settings
 ) -> list[tuple[int, str, StorageUse, StorageQuota]]:
-    """Every household's storage and limits, by id. Needs a session that sees every row."""
-    used = {
-        int(household_id): StorageUse(bytes=int(size), documents=int(count))
-        for household_id, size, count in (
-            await session.execute(
-                select(
-                    Document.household_id,
-                    func.coalesce(func.sum(Document.size_bytes), 0),
-                    func.count(Document.id),
-                ).group_by(Document.household_id)
-            )
-        ).all()
-    }
+    """Every household's storage and limits, by id, for the operator, on any role."""
+    used = await storage_by_household(session)
     households = (
         await session.execute(
             select(

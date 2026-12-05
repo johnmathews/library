@@ -82,7 +82,7 @@ class HouseholdErasingError(RuntimeError):
 _IN_BLOCK = "tenancy.transaction_household"
 
 
-def _session_household(session: Session) -> int | None:
+def _session_household(session: Session | AsyncSession) -> int | None:
     """The household ``session`` hands Postgres now.
 
     The :func:`transaction_in_household` block's, else the session's own, else
@@ -251,10 +251,27 @@ async def household_session(household_id: int) -> AsyncIterator[AsyncSession]:
 
 
 @asynccontextmanager
+async def no_household_session() -> AsyncIterator[AsyncSession]:
+    """A session on the app role that works in no household.
+
+    For the tables row-level security does not cover: the account tables
+    (``users``, the token, signup and membership tables, ``households``) and
+    Procrastinate's. The api uses it where it once used a system session
+    (docs/adr/0002). :data:`current_household` is ``None`` inside the block,
+    so a household table shows it no rows and refuses its writes.
+    """
+    with household_context(None):
+        async with get_sessionmaker()() as session:
+            yield session
+
+
+@asynccontextmanager
 async def system_session() -> AsyncIterator[AsyncSession]:
     """A session on the system role, for work across every household.
 
-    Marked ``session.info["system"]``: it has no household of its own.
+    The worker's and the CLI's only: inside the api it raises
+    :class:`library.db.SystemRoleRefusedError`. Marked
+    ``session.info["system"]``: it has no household of its own.
     :data:`current_household` is ``None`` inside the block, so a row written
     there must name its ``household_id`` (or be written inside
     :func:`household_context` or :func:`transaction_in_household`, whose
@@ -291,13 +308,13 @@ def require_household() -> int:
 def household_of(session: AsyncSession | Session) -> int:
     """The household ``session`` works in, for an app query's own household predicate.
 
-    The session's own (``session.info["household_id"]``, set by
-    :func:`apply_household`), else :data:`current_household`: the household
-    the ``after_begin`` listener hands Postgres, so an app filter and
-    row-level security agree. With neither it raises
-    :class:`NoHouseholdError` rather than let a query run unfiltered.
+    The :func:`transaction_in_household` block's, else the session's own
+    (``session.info["household_id"]``, set by :func:`apply_household`), else
+    :data:`current_household`: the same order :func:`_session_household` hands
+    Postgres, so an app filter and row-level security agree. With none it
+    raises :class:`NoHouseholdError` rather than let a query run unfiltered.
     """
-    household_id: int | None = session.info.get("household_id")
+    household_id = _session_household(session)
     return household_id if household_id is not None else require_household()
 
 
@@ -343,9 +360,9 @@ async def get_in_household[T](
     household's row comes back as ``None``, exactly like an id no row has,
     so a route's 404 does not tell the two apart.
 
-    The household is the session's own (``session.info["household_id"]``,
-    set by :func:`apply_household`), else :data:`current_household`. With
-    neither it raises :class:`NoHouseholdError` rather than load unfiltered.
+    The household is :func:`household_of`'s: a :func:`transaction_in_household`
+    block's, else the session's own, else :data:`current_household`. With
+    none it raises :class:`NoHouseholdError` rather than load unfiltered.
 
     Unlike ``session.get`` it always queries, even when the row is already
     in the session's identity map. ``options`` (loader options such as

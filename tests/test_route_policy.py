@@ -152,12 +152,22 @@ ROUTE_OWN_403: frozenset[str] = frozenset(
 )
 
 
-def _mismatch(want: str, status: int, detail: object, access: Access) -> bool:
+#: ``SELF`` routes that still need a household of their own, once let through:
+#: an API token is bound to the household it is made in. Every other ``SELF``
+#: route, the person's preferences among them, must answer a caller in no
+#: household.
+SELF_NEEDING_A_HOUSEHOLD: frozenset[tuple[str, str]] = frozenset({("POST", "/api/auth/tokens")})
+
+
+def _mismatch(want: str, status: int, detail: object, access: Access, key: tuple[str, str]) -> bool:
     if want == PASS:
         if status != 403 or detail in ROUTE_OWN_403:
             return False
-        # A self route may need a household of its own (creating an API token).
-        return not (access is Access.SELF and detail == NO_HOUSEHOLD_DETAIL)
+        return not (
+            access is Access.SELF
+            and detail == NO_HOUSEHOLD_DETAIL
+            and key in SELF_NEEDING_A_HOUSEHOLD
+        )
     return not (status == 403 and detail == want)
 
 
@@ -185,7 +195,7 @@ def _sweep(app: FastAPI, client: TestClient, tokens: dict[Caller, str]) -> tuple
                 continue
             status, detail = _call(client, token, method, path)
             checked += 1
-            if _mismatch(want, status, detail, access):
+            if _mismatch(want, status, detail, access, (method, path)):
                 mismatches.append(
                     f"{method} {path} as {caller.name} ({access}): got {status} {detail!r}, "
                     f"want {'the gate to let it through' if want == PASS else repr(want)}"

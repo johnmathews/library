@@ -28,7 +28,16 @@ _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ci_gate.sh"
 
 # Every job ci-gate needs besides `changes`. tests/test_ci_workflow.py pins the
 # workflow's own list to its argument list; this one only has to be realistic.
-_OTHERS = ("backend", "frontend", "e2e", "compose-smoke", "build", "docs-stamps", "typecheck")
+_OTHERS = (
+    "backend",
+    "frontend",
+    "e2e",
+    "compose-smoke",
+    "build",
+    "docs-stamps",
+    "typecheck",
+    "dependency-audit",
+)
 
 
 def _argv(changes: str = "success", *extra: str, **overrides: str) -> list[str]:
@@ -163,6 +172,27 @@ def test_gate_expect(case: str, argv: list[str], expected_exit: int) -> None:
     assert result.returncode == expected_exit, (
         f"{case}: argv={argv} exited {result.returncode}\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "result", "expected_exit"),
+    [
+        ("the audit passed", "success", 0),
+        ("a vulnerability was found", "failure", 1),
+        ("the audit was skipped", "skipped", 1),
+        ("the audit was cancelled", "cancelled", 1),
+    ],
+)
+def test_the_dependency_audit_must_succeed(case: str, result: str, expected_exit: int) -> None:
+    """The workflow always passes `expect.dependency-audit=true`: the job has no
+    `if:`, so only success passes; a skip means something is structurally wrong."""
+    argv = _argv("success", "expect.dependency-audit=true", dependency_audit=result)
+
+    outcome = _run(argv)
+
+    assert outcome.returncode == expected_exit, (
+        f"{case}: argv={argv} exited {outcome.returncode}\n{outcome.stdout}{outcome.stderr}"
     )
 
 

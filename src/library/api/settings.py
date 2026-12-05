@@ -1,5 +1,6 @@
-"""User settings: per-user display preferences, plus the read-only
-instance-wide email-triage configuration view (docs/api.md)."""
+"""User settings: per-user display preferences (:data:`preferences_router`, no
+household needed), plus the household's email-triage view and the LLM backend
+settings (:data:`router`) (docs/api.md)."""
 
 from typing import Annotated
 
@@ -41,10 +42,19 @@ from library.schemas import (
 )
 from library.tenancy import NoHouseholdError, household_of
 
+#: The household's settings and the instance's: mounted under the household router.
 router: APIRouter = APIRouter(tags=["settings"])
 
+#: The signed-in person's own preferences (``users.preferences``): mounted
+#: outside the household router, so a person in no household, or in several
+#: with none chosen, still reads and writes them (docs/api.md). The route
+#: policy classes them ``SELF``.
+preferences_router: APIRouter = APIRouter(tags=["settings"])
 
-@router.get("/settings", response_model=UserPreferences, summary="Your display preferences")
+
+@preferences_router.get(
+    "/settings", response_model=UserPreferences, summary="Your display preferences"
+)
 async def get_settings(
     user: Annotated[User, Depends(current_user)],
 ) -> UserPreferences:
@@ -186,7 +196,9 @@ async def get_email_triage_recent_skips(
     )
 
 
-@router.put("/settings", response_model=UserPreferences, summary="Update your dashboard fields")
+@preferences_router.put(
+    "/settings", response_model=UserPreferences, summary="Update your dashboard fields"
+)
 async def put_settings(
     payload: DashboardPreferences,
     db: Annotated[AsyncSession, Depends(get_session)],
@@ -203,7 +215,7 @@ async def put_settings(
     return resolve_preferences(user.preferences)
 
 
-@router.put(
+@preferences_router.put(
     "/settings/appearance",
     response_model=UserPreferences,
     summary="Update your page-canvas tone and tile preview",
@@ -226,7 +238,7 @@ async def put_appearance(
     return resolve_preferences(user.preferences)
 
 
-@router.put(
+@preferences_router.put(
     "/settings/ask-profile",
     response_model=UserPreferences,
     summary="Update the notes Ask reads about you",
@@ -249,7 +261,7 @@ async def put_ask_profile(
     return resolve_preferences(user.preferences)
 
 
-@router.put(
+@preferences_router.put(
     "/settings/kind-colors",
     response_model=UserPreferences,
     summary="Update your per-kind tile border colours",
@@ -269,7 +281,7 @@ async def put_kind_colors(
     return resolve_preferences(user.preferences)
 
 
-@router.put(
+@preferences_router.put(
     "/settings/notifications",
     response_model=UserPreferences,
     summary="Update your Pushover notification settings",

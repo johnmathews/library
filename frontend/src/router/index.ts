@@ -44,11 +44,14 @@ export const routes: RouteRecordRaw[] = [
     path: '/upload',
     name: 'upload',
     component: () => import('../views/UploadView.vue'),
+    // Only adds documents, which a viewer may not: see `authGuard`.
+    meta: { writerOnly: true },
   },
   {
     path: '/notes/new',
     name: 'note-new',
     component: () => import('../views/NewNoteView.vue'),
+    meta: { writerOnly: true },
   },
   {
     path: '/ask',
@@ -262,6 +265,11 @@ export async function authGuard(to: RouteLocationNormalized) {
   }
   const operatorRoute = Boolean(to.meta.operatorOnly)
   if (operatorRoute && !auth.isOperator) {
+    return { name: 'documents' }
+  }
+  // A page that only adds documents is no use to a viewer, whom the server
+  // refuses; the sidebar does not offer it to them either.
+  if (to.meta.writerOnly && user.active_household && !auth.canWrite) {
     return { name: 'documents' }
   }
   // `null`, not absent: an older server that does not name a household

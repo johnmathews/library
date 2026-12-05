@@ -115,6 +115,38 @@ describe('EmailInPanel', () => {
     expect(w.get('[data-testid="email-in-senders-card"] a').attributes('href')).toBe('/held-emails')
   })
 
+  describe('when mail-in is on but no address can be shown (#267)', () => {
+    beforeEach(() => {
+      state = mailIn({ address: null })
+    })
+
+    it('says there is no address yet instead of an empty box, and an admin gets one in one step', async () => {
+      const w = await mountAs('admin')
+      expect(w.find('[data-testid="email-in-address"]').exists()).toBe(false)
+      expect(w.find('[data-testid="email-in-copy"]').exists()).toBe(false)
+      const none = w.get('[data-testid="email-in-no-address"]').text()
+      expect(none).toContain('No address yet')
+      expect(none).toContain('Get a new address')
+
+      await w.get('[data-testid="email-in-rotate"]').trigger('click')
+      await flushPromises()
+      // Nothing to warn about losing: no confirmation, straight to the new one.
+      expect(w.find('[data-testid="email-in-rotate-dialog"][open]').exists()).toBe(false)
+      expect(w.get<HTMLInputElement>('[data-testid="email-in-address"]').element.value).toBe(
+        'dropbox+zyxwvutsrqponmlkjihgfedcba@example.com',
+      )
+      expect(w.find('[data-testid="email-in-no-address"]').exists()).toBe(false)
+    })
+
+    it.each(['member', 'viewer'] as const)('tells a %s who can get one, with no button', async (role) => {
+      const w = await mountAs(role)
+      const none = w.get('[data-testid="email-in-no-address"]').text()
+      expect(none).toContain('No address yet')
+      expect(none).toContain('An admin or an owner of the household can get a new address.')
+      expect(w.find('[data-testid="email-in-rotate"]').exists()).toBe(false)
+    })
+  })
+
   // C6: besides the list, every confirmed address of a member who can add
   // documents passes, so neither sentence may say all other mail is held.
   it('says the household’s own confirmed addresses pass too, with senders listed and with none', async () => {

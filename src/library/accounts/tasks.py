@@ -30,7 +30,7 @@ from library.config import get_settings
 from library.households.invites import INVITE_TTL, invite_link
 from library.jobs import PERIODIC_PRIORITY, defer_in_household, job_app
 from library.models import Household, User
-from library.tenancy import system_session, system_sessionmaker
+from library.tenancy import no_household_session, system_session, system_sessionmaker
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ async def queue_account_mail(email: str, purpose: TokenPurpose) -> None:
         if not limits.address_allows(purpose.value, email):
             logger.info("account mail: the per-address limit dropped a %s mail", purpose)
             return
-        async with system_session() as session:
+        async with no_household_session() as session:
             user = await user_by_email(session, email)
             if not wants_mail(user, purpose):
                 return
@@ -196,7 +196,7 @@ async def send_invite_mail(email: str, token: str, household_id: int) -> None:
     so invites cannot be used to mail strangers in bulk. Never raises.
     """
     try:
-        async with system_session() as session:
+        async with no_household_session() as session:
             household = await session.get(Household, household_id)
         name = household.name if household is not None else "a household"
         url = invite_link(token, get_settings().public_base_url)

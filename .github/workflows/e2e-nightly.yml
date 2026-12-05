@@ -66,7 +66,8 @@ jobs:
           "; do sleep 5; done'
       # Retrieval recall (Plan B #15). Here rather than in the PR gate for the
       # reason at the top of this file: it needs the embedder. `library
-      # eval-recall` runs as a CLI command inside the api container, seeding and
+      # eval-recall` runs as a CLI command inside the worker container (where
+      # every operator command runs: the api has no system URL), seeding and
       # querying the database directly — it needs no authenticated user and
       # makes no HTTP call through the app, so it needs nothing this job used to
       # set up for the (now-deleted) browser journey.
@@ -81,7 +82,7 @@ jobs:
       # here.
       - name: Measure retrieval recall
         continue-on-error: true
-        run: docker compose exec -T api library eval-recall
+        run: docker compose exec -T worker library eval-recall
       - name: Stack logs on failure
         if: failure()
         run: docker compose logs --tail 200

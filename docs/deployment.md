@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-04 (§1.8: browsers use the HTTPS origin, and production keeps the session cookie `Secure`; §1.7.6: a changed key leaves the mail-in tokens undecryptable, and how to store each household's address again). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, §1.8's plain-HTTP entry read against `config.py` (`cookie_secure` defaults to true) and the owner's decision of 2026-12-04; §1.7.6's changed-key bullet read against `households/email_in.py` (`address_of`, `rotate_token`), `email_routing.token_hash` and `cli.py`'s `household email-token`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.1: the order for taking the system URL out of an existing api's environment; earlier: §1.6 restore: the definer functions' owner, and re-applying migration 0090's role setting in a new cluster; the AI spend day and the cap's month are Amsterdam's; operator CLI commands, the evaluation commands among them, run in the worker container; §1.1.1 to §1.1.3, §1.7.2 point 6 and the troubleshooting entry: the api ignores `LIBRARY_SYSTEM_DATABASE_URL` and checks only its app role; compose blanks it for the api). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.1.1 to §1.1.3 read against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`, with `tests/test_rls.py`'s boot-check tests and `tests/test_db_roles.py`'s compose test run. The rest carries its earlier verifications forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -53,10 +53,25 @@ the cluster:
 |------|---------|----------------|
 | `library` | `migrate`, `db-roles`, backups | Owns every table and runs migrations. It is the image's `POSTGRES_USER`, so it is the cluster's bootstrap superuser, and that cannot be reassigned |
 | `library_app` | `api`, `worker`, the CLI's household commands (`LIBRARY_DATABASE_URL`) | Not a superuser, no `BYPASSRLS`. Reads and writes every table, uses every sequence, and may `ANALYZE` the tables the money views read. It cannot `TRUNCATE`, create or alter tables, or write `alembic_version` |
-| `library_system` | `LIBRARY_SYSTEM_DATABASE_URL` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
+| `library_system` | `worker`, the CLI's operator commands (`LIBRARY_SYSTEM_DATABASE_URL`), never the `api` | The same privileges plus `BYPASSRLS`, for work that must see every household. The worker's periodic tasks connect with it, and so does the query each household job makes for its document's household before it runs. So do the CLI's operator commands: accounts, the whole-corpus backfills and sweeps, and `eval-extractions` ([architecture.md §1.5.2](architecture.md)). Unset, it is `LIBRARY_DATABASE_URL` |
 
 Row-level security never applies to a superuser or a `BYPASSRLS` role, so
 any per-household policy needs the api and worker on `library_app`.
+
+The api never uses `library_system` ([ADR 0002](adr/0002-api-holds-no-system-role.md)).
+What it reads across households, the operator's AI-spend and storage pages,
+goes through `SECURITY DEFINER` functions on the app role
+([architecture.md §1.5.3](architecture.md)). It ignores
+`LIBRARY_SYSTEM_DATABASE_URL`, and logs a warning at startup when it is set
+and differs from `LIBRARY_DATABASE_URL`: take it out of the api's
+environment, and keep the `library_system` password out of it too, since a
+process holding the password can connect as that role itself. An env file
+that both containers load must therefore not carry it.
+`docker-compose.yml` sets the URL to an empty string for the `api` service,
+which also overrides any value in `.env`. On a host that already hands the
+api the URL, deploy an image that includes this first, then take the URL and
+password out of the api's environment: an older image refuses to start
+without a distinct system URL, so the other order takes the api down.
 
 **Who creates what.**
 
@@ -87,7 +102,7 @@ passwords: change one and the next `up` applies it.
 | Variable | Read by | Compose default | When unset |
 |----------|---------|-----------------|------------|
 | `LIBRARY_DATABASE_URL` | api, worker, CLI | `library_app:library_app@db` | The app default, `library:library@db` |
-| `LIBRARY_SYSTEM_DATABASE_URL` | api, worker, CLI | `library_system:library_system@db` | Falls back to `LIBRARY_DATABASE_URL` |
+| `LIBRARY_SYSTEM_DATABASE_URL` | worker, CLI (the api ignores it) | `library_system:library_system@db` for the worker, empty for the api | Falls back to `LIBRARY_DATABASE_URL` |
 | `LIBRARY_MIGRATE_DATABASE_URL` | `migrate` (`migrations/env.py`) | `library:library@db` | Falls back to `LIBRARY_DATABASE_URL` |
 | `DB_APP_ROLE_PASSWORD` | `db-roles` | `library_app` | Required by `db-roles` |
 | `DB_SYSTEM_ROLE_PASSWORD` | `db-roles` | `library_system` | Required by `db-roles` |
@@ -103,12 +118,12 @@ and worker. A deployment that wants the owner's password kept from them
 sets `LIBRARY_MIGRATE_DATABASE_URL` in the `migrate` service's own
 `environment:` instead.
 
-**Both URLs are required.** A deployment that sets only
-`LIBRARY_DATABASE_URL` runs the api, the worker and the system URL as that
-one role, and the api and the worker refuse to start that way: one role
-cannot both be bound by row-level security and bypass it (§1.1.3). Set
-`LIBRARY_DATABASE_URL` to `library_app` and `LIBRARY_SYSTEM_DATABASE_URL`
-to `library_system`. Migrations still fall back to `LIBRARY_DATABASE_URL`
+**The worker needs both URLs; the api needs only the first.** A worker
+given only `LIBRARY_DATABASE_URL` runs its system work as that one role, and
+refuses to start that way: one role cannot both be bound by row-level
+security and bypass it (§1.1.3). Set `LIBRARY_DATABASE_URL` to `library_app`
+for both, and `LIBRARY_SYSTEM_DATABASE_URL` to `library_system` for the
+worker and the CLI. Migrations still fall back to `LIBRARY_DATABASE_URL`
 when `LIBRARY_MIGRATE_DATABASE_URL` is unset, which works only if that is
 the owner. `/healthz` reports which kind of role the api connected as
 (§1.4.1).
@@ -117,13 +132,15 @@ the owner. `/healthz` reports which kind of role the api connected as
 
 Every household table has row-level security
 ([architecture.md §1.5.3](architecture.md)), and it binds only a role that is
-neither a superuser nor `BYPASSRLS`. So the api and the worker check both
-roles once, at startup, before serving a request or taking a job:
+neither a superuser nor `BYPASSRLS`. So the api and the worker check the
+roles once, at startup, before serving a request or taking a job. The worker
+checks both; the api checks only `LIBRARY_DATABASE_URL`, because it never
+uses the system role:
 
 | URL | Must be | If not |
 |-----|---------|---------|
 | `LIBRARY_DATABASE_URL` | not a superuser, not `BYPASSRLS` | every request would see every household's data |
-| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset) | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
+| `LIBRARY_SYSTEM_DATABASE_URL` (or `LIBRARY_DATABASE_URL` when unset), worker only | `BYPASSRLS` | the work that spans households, such as purging deleted documents and the periodic sweeps, would find no rows and silently do nothing |
 
 If either is wrong, or the database cannot be reached within 5 seconds to
 ask, the process logs why and exits instead of starting. The message names
@@ -143,7 +160,12 @@ The operator's CLI commands that work across households (`library user ...`,
 `library household ...` and the others that run on the system role) run on
 the system URL, and check it the same way before they touch anything: on a role
 without `BYPASSRLS` they stop with the same message, instead of finding no
-household and doing nothing.
+household and doing nothing. Run them in the worker container
+(`docker compose exec worker library ...`), the only one given the system URL.
+In the api container they stop with a message that names the worker. The
+evaluation commands (`eval-extractions`, `eval-disclosure`, `eval-recall`)
+run there too: they record their AI spend, which belongs to no household, on
+the system role.
 
 **Before upgrading an instance that still runs as the owner**, give it the
 two roles first (§1.1.1, and §1.7.2 point 6 for the live instance): set
@@ -208,7 +230,7 @@ instead, also default 1.
      Set an organisation spend limit for the key in the Anthropic Console too,
      as a backstop to the caps below.
    - `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` — each household's AI spend cap
-     per calendar month (UTC), for a household whose own cap the operator has
+     per calendar month (in Amsterdam time), for a household whose own cap the operator has
      not set (`PATCH /api/admin/households/{id}/ai-cap`). Household 1 gets its
      own cap of $50 at the upgrade (migration 0060), unless it already has one. Every model call
      counts, on either LLM backend
@@ -241,7 +263,7 @@ instead, also default 1.
    users from the UI:
 
    ```console
-   docker compose exec api library user add anna --display-name "Anna" --admin --household 1
+   docker compose exec worker library user add anna --display-name "Anna" --admin --household 1
    # or promote an existing user: library user set-admin anna
    # prompts for a password; `library user --help` for passwd/disable/list
    ```
@@ -726,11 +748,19 @@ docker compose up -d
 The dump carries the grants to `library_app` and `library_system`
 (§1.1.1), and `pg_restore` reports an error for each grant whose role is
 missing. Bringing the stack up first, as above, runs `db-roles`, which
-creates both roles before the restore. It also carries the owner of
-`documents_matching`, the function full-text search runs through
+creates both roles before the restore. It also carries the owner of the
+`SECURITY DEFINER` functions: `documents_matching`, which full-text search
+runs through, and the others the app role calls to read across households
 ([architecture.md §1.5.3](architecture.md)). Restored without
-`library_system`, that function would stay owned by whoever ran the
-restore; check `\df+ documents_matching` names `library_system` as owner.
+`library_system`, they would stay owned by whoever ran the restore; check
+`\df+ documents_matching` and `\df+ document_storage_by_household` name
+`library_system` as owner.
+
+The dump does not carry settings made with `ALTER ROLE ... IN DATABASE`,
+which live in the cluster, not the database. Migration 0090 turns JIT off
+for `library_app` that way, so after restoring into a new cluster run, as
+the owner, `ALTER ROLE library_app IN DATABASE library SET jit = off`, and
+check that `SELECT * FROM pg_db_role_setting` lists it.
 
 Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
 originals (`households/<h>/originals/`, and the legacy `originals/` until it
@@ -794,7 +824,7 @@ see 1.7.2 for that instance's exact shape):
 7. **Backfill embeddings** for documents indexed before this release:
 
    ```console
-   docker compose exec api library backfill-embeddings
+   docker compose exec worker library backfill-embeddings
    ```
 
    Idempotent and throttleable (`--limit N`); the worker embeds on CPU
@@ -803,7 +833,7 @@ see 1.7.2 for that instance's exact shape):
    summary:
 
    ```console
-   docker compose exec api library backfill-summaries
+   docker compose exec worker library backfill-summaries
    ```
 
    Re-runs extraction (honours user edits + the daily budget) for indexed docs
@@ -879,9 +909,11 @@ image; proxmox-setup owns how it is run. Concrete details:
       `ALTER ROLE library_system LOGIN PASSWORD '…'` (the same statements
       as `docker/db-roles.sql`, which an ansible task can run on every
       apply);
-   2. set `LIBRARY_DATABASE_URL` to `library_app` and
+   2. set `LIBRARY_DATABASE_URL` to `library_app` for
+      `library-webserver` and `library-worker`, and
       `LIBRARY_SYSTEM_DATABASE_URL` to `library_system` for
-      `library-webserver` and `library-worker`;
+      `library-worker` only: since migration 0083 the webserver ignores it
+      and warns when it is set ([ADR 0002](adr/0002-api-holds-no-system-role.md));
    3. set `LIBRARY_MIGRATE_DATABASE_URL` to the owner URL for
       `library-migrate`, which the WUD deploy script and
       `scripts/deploy.sh --deploy` both run;
@@ -899,9 +931,9 @@ image; proxmox-setup owns how it is run. Concrete details:
 
    ```console
    ssh library
-   docker exec library-webserver library storage adopt-legacy --check   # counts the legacy files, exits 1
-   docker exec library-webserver library storage adopt-legacy           # moves them
-   docker exec library-webserver library storage adopt-legacy --check   # exits 0: none left
+   docker exec library-worker library storage adopt-legacy --check   # counts the legacy files, exits 1
+   docker exec library-worker library storage adopt-legacy           # moves them
+   docker exec library-worker library storage adopt-legacy --check   # exits 0: none left
    ```
 
    `/data` is the `data/` directory of the TrueNAS NFS dataset, and
@@ -951,9 +983,9 @@ the command in a one-off container, `docker compose run --rm --no-deps api
 library storage adopt-legacy`, instead of `exec`:
 
 ```console
-docker compose exec api library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
-docker compose exec api library storage adopt-legacy           # move them into /data/households/1/
-docker compose exec api library storage adopt-legacy --check   # exit 0
+docker compose exec worker library storage adopt-legacy --check   # how many legacy files remain; exit 1 while any do
+docker compose exec worker library storage adopt-legacy           # move them into /data/households/1/
+docker compose exec worker library storage adopt-legacy --check   # exit 0
 ```
 
 - **It renames, it never copies.** Each file moves to the same relative path
@@ -984,8 +1016,8 @@ legacy paths. Before deploying it, move household 1's files back with the
 same command run backwards:
 
 ```console
-docker compose exec api library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
-docker compose exec api library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
+docker compose exec worker library storage adopt-legacy --reverse           # households/1/ back to originals/ and derived/
+docker compose exec worker library storage adopt-legacy --reverse --check   # exit 0 once households/1/ is empty
 ```
 
 `--reverse` follows the same rules (same device, one file at a time, no file
@@ -1017,7 +1049,7 @@ backup.
   system role like the other operator commands:
 
   ```console
-  docker compose exec api library household reset --household 7 --confirm "Example household"
+  docker compose exec worker library household reset --household 7 --confirm "Example household"
   ```
 
   It refuses while one of the household's jobs is running; run it again
@@ -1030,7 +1062,7 @@ its PDF passwords, and its mail-in address token (§1.7.7). Make one once and ke
 (the vault behind the `.env`):
 
 ```console
-docker compose exec api library secret-key
+docker compose exec worker library secret-key
 ```
 
 The api and the worker both read it. The database holds only ciphertext, so
@@ -1085,12 +1117,12 @@ Upgrading an instance that already receives mail at a plus-address:
 1. Create the Rejected folder in the mailbox.
 2. Set `LIBRARY_EMAIL_ADDRESS` and `LIBRARY_SECRET_KEY` in the `.env`, and
    restart the api and the worker. From here the worker's polls wait.
-3. Keep the address in use: `docker compose exec api library household
+3. Keep the address in use: `docker compose exec worker library household
    email-token --household 1 --adopt <tag>`, where `<tag>` is what follows the
    `+` in the address mail is forwarded to today. It prints the address. Run
    it on the server only: the tag picks the household, so it belongs in no
    file, commit or ticket. The next poll routes the mail that waited.
-4. Move the sender allowlist: `docker compose exec api library household
+4. Move the sender allowlist: `docker compose exec worker library household
    import-email-senders --household 1`, then remove
    `LIBRARY_EMAIL_ALLOWED_SENDERS` from the `.env`. Until it is removed the
    list still counts for household 1, so this step can come at any time.
@@ -1119,7 +1151,7 @@ After the upgrade, record the size of every document filed before sizes were
 kept; until then they count as 0 bytes:
 
 ```
-docker compose exec api library storage backfill-sizes
+docker compose exec worker library storage backfill-sizes
 ```
 
 It reads each such document's original and prints how many it sized, and the
@@ -1187,7 +1219,8 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
 - **Extraction skipped** — the document's audit trail says why:
   `missing_api_key` (set `LIBRARY_ANTHROPIC_API_KEY`), `disabled`
   (`LIBRARY_EXTRACTION_ENABLED`), `budget` (raise
-  `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next UTC day),
+  `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next day, at midnight in
+  Amsterdam),
   `household_budget` (the household's monthly AI cap is used up: raise it with
   `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
   daily budget backfill re-queues the document once the household is under
@@ -1226,9 +1259,9 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
 - **api or worker exits at startup with `Library cannot start:`** — the
   database role check refused the configured roles (§1.1.3). The line names
   the variable: `LIBRARY_DATABASE_URL` connects as a superuser or a
-  `BYPASSRLS` role, or `LIBRARY_SYSTEM_DATABASE_URL` (or, when it is unset,
-  `LIBRARY_DATABASE_URL`) connects as a role without `BYPASSRLS`, or the
-  database did not answer within 5 seconds. Fix the URL in `.env`, or bring
+  `BYPASSRLS` role, or, for the worker, `LIBRARY_SYSTEM_DATABASE_URL` (or,
+  when it is unset, `LIBRARY_DATABASE_URL`) connects as a role without
+  `BYPASSRLS`, or the database did not answer within 5 seconds. Fix the URL in `.env`, or bring
   the database up, and the container starts on its next restart.
 - **`password authentication failed for user "library_app"` or `role
   "library_app" is not permitted to log in`** — the role has no login or a

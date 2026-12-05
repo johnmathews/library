@@ -6,6 +6,21 @@ import { ApiError } from '@/api/client'
 
 vi.mock('@/api/facets', () => ({ fetchFacets: vi.fn(), mergeValue: vi.fn() }))
 import * as api from '@/api/facets'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
+
+/** Sign in with `role` in the household this session works in. */
+function signInAs(role: HouseholdRole): void {
+  useAuthStore().user = {
+    id: 1,
+    username: 'robin',
+    display_name: 'Robin Example',
+    is_operator: false,
+    is_admin: false,
+    active_household: { id: 1, name: 'Home', role },
+    preferences: { dashboard_fields: [] },
+  }
+}
 
 const push = vi.fn()
 vi.mock('vue-router', () => ({
@@ -15,6 +30,8 @@ vi.mock('vue-router', () => ({
 }))
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  signInAs('owner')
   push.mockClear()
   vi.mocked(api.fetchFacets).mockResolvedValue([
     {
@@ -214,5 +231,30 @@ describe('ValueMergeView', () => {
     await wrapper.find('[data-testid="merge-apply"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="merge-error"]').text()).toBe('invented-conflict-detail')
+  })
+
+  for (const role of ['viewer', 'member'] as const) {
+    it(`a ${role} is told only an admin or an owner merges, gets a way back, and no Apply`, async () => {
+      signInAs(role)
+      vi.mocked(api.fetchFacets).mockClear()
+      vi.mocked(api.mergeValue).mockClear()
+      const wrapper = await open()
+      expect(wrapper.find('[data-testid="merge-not-allowed"]').text()).toContain(
+        'Only an admin or an owner can merge values.',
+      )
+      expect(wrapper.find('[data-testid="merge-apply"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="merge-target"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('Back to vocabulary')
+      // The dry run is an admin's route too: nothing is asked of the server.
+      expect(api.fetchFacets).not.toHaveBeenCalled()
+      expect(api.mergeValue).not.toHaveBeenCalled()
+    })
+  }
+
+  it('an admin may merge', async () => {
+    signInAs('admin')
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="merge-not-allowed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="merge-apply"]').exists()).toBe(true)
   })
 })

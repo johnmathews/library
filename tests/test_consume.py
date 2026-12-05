@@ -43,7 +43,13 @@ from library.models import (
 )
 from tests.docx_fixtures import make_docx
 
-pytestmark = pytest.mark.integration
+# runtime_engines: ingesting queues a job, and ranking it reads the household's
+# backlog on a system session (jobs.household_backlog). Without the fixture
+# that session caches a process-wide engine on the default URL (host "db"),
+# the count fails on DNS and is swallowed, and the next test to use
+# library.db inherits the dead engine (#270). The fixture points the engines
+# at the test database and disposes them on both sides.
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("runtime_engines")]
 
 
 @pytest.fixture

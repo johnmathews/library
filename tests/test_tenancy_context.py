@@ -639,6 +639,32 @@ async def test_a_savepoint_inside_transaction_in_household_keeps_the_blocks_hous
     assert kinds[0][0] > 0
 
 
+async def test_household_of_inside_transaction_in_household_is_the_blocks_household(
+    household_sessions: None, second_household: int
+) -> None:
+    """A session bound to household 1 works in household 2 for a block.
+
+    Postgres is handed the block's household (``_session_household``), so the
+    app's own filter (``household_of``, through ``get_in_household``) must use
+    it too. With the session's own household it filters on household 1, and a
+    row the block just wrote in household 2 comes back as ``None``.
+    """
+    marker = f"tenancy-block-of-{uuid.uuid4().hex[:8]}"
+    async with tenancy.household_session(1) as session:
+        assert tenancy.household_of(session) == 1
+        async with tenancy.transaction_in_household(session, second_household):
+            assert tenancy.household_of(session) == second_household
+            document = _document(marker)
+            session.add(document)
+            await session.flush()
+            found = await tenancy.get_in_household(session, Document, document.id)
+            assert found is document
+            assert found.household_id == second_household
+        assert tenancy.household_of(session) == 1
+        assert await tenancy.get_in_household(session, Document, document.id) is None
+        await session.rollback()
+
+
 async def test_a_session_without_a_household_follows_the_context_within_a_transaction(
     household_sessions: None, api_database_url: str, second_household: int
 ) -> None:

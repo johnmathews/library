@@ -9,6 +9,10 @@
  * account someone else made with this address: the server answers 403 and
  * only then does the page ask for it. The link keeps working meanwhile. On
  * success the spent token leaves the address bar.
+ *
+ * A signed-in person may open a link meant for another account. The answer
+ * does not say whose address it confirmed, so the page asks the server again
+ * before it calls the signed-in person's address confirmed.
  */
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -17,8 +21,8 @@ import AccountCard from '@/components/account/AccountCard.vue'
 import ResendLinkForm from '@/components/account/ResendLinkForm.vue'
 import { refusal } from '@/components/account/refusal'
 import { verifyEmail } from '@/api/account'
-import { ApiError } from '@/api/client'
-import { useAuthStore } from '@/stores/auth'
+import { ApiError, apiFetch } from '@/api/client'
+import { useAuthStore, type User } from '@/stores/auth'
 import { tokenFromHash } from '@/utils/inviteToken'
 
 const route = useRoute()
@@ -34,6 +38,20 @@ const summary = ref<ErrorSummaryItem[]>([])
 const summaryTitle = ref<string | undefined>()
 const sending = ref(false)
 const signedIn = computed(() => auth.user !== null)
+/** Whether the server, asked after the link worked, says the signed-in person's address is confirmed. */
+const ownConfirmed = ref(false)
+
+/** Ask the server whose address is confirmed now; on any failure, claim nothing. */
+async function refreshOwnAddress(): Promise<void> {
+  if (!auth.user) return
+  try {
+    const me = await apiFetch<User>('/api/auth/me')
+    ownConfirmed.value = me.id === auth.user.id && me.email_verified === true
+  } catch {
+    ownConfirmed.value = false
+  }
+  if (ownConfirmed.value && auth.user) auth.user = { ...auth.user, email_verified: true }
+}
 
 async function confirm(withPassword?: string): Promise<void> {
   sending.value = true
@@ -42,8 +60,8 @@ async function confirm(withPassword?: string): Promise<void> {
   try {
     await verifyEmail(token, withPassword)
     state.value = 'done'
-    if (auth.user) auth.user = { ...auth.user, email_verified: true }
     void router.replace({ hash: '' })
+    void refreshOwnAddress()
   } catch (error: unknown) {
     if (error instanceof ApiError && error.status === 403) {
       if (withPassword !== undefined) passwordError.value = 'That is not the password chosen at signup.'
@@ -83,7 +101,13 @@ onMounted(() => {
     <template v-if="state === 'done'">
       <h1 class="text-2xl font-[650] text-ink mb-2">Address confirmed</h1>
       <p class="text-ink-secondary mb-6">
-        {{ signedIn ? 'Your email address is confirmed.' : 'Your account is ready. Sign in to start.' }}
+        {{
+          !signedIn
+            ? 'Your account is ready. Sign in to start.'
+            : ownConfirmed
+              ? 'Your email address is confirmed.'
+              : 'The address on this link is confirmed.'
+        }}
       </p>
       <AppButton :to="signedIn ? '/' : '/login'" class="w-full" data-testid="verify-next">
         {{ signedIn ? 'Back to Library' : 'Sign in' }}

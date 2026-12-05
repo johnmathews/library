@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp.types import CallToolResult, TextContent
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +22,7 @@ from library.ask import engine as engine_mod
 from library.ask.engine import _run_semantic_search
 from library.config import get_settings
 from library.models import EMBEDDING_DIM
-from tests.test_mcp import error_text, payload
+from tests.test_mcp import payload
 from tests.test_mcp_semantic import Connector, connect, embeds_to_e0, token
 
 pytestmark = pytest.mark.integration
@@ -84,9 +85,31 @@ async def test_mcp_searches_past_the_cap_are_tool_errors_and_the_session_goes_on
         keyword = await session.call_tool("search_documents", {"query": TOO_MANY})
         semantic = await session.call_tool("semantic_search", {"query": TOO_MANY})
         following = await session.call_tool("search_documents", {"query": "invoice"})
-    assert error_text(keyword) == MESSAGE
-    assert error_text(semantic) == MESSAGE
-    assert payload(following)["results"] == []
+    # This failed once in a full run and never alone (#270), and error_text's
+    # own message ("expected a tool error") hid what came back instead. So a
+    # failure prints all three results, whichever assertion trips.
+    report = "\n".join(
+        _describe(name, result)
+        for name, result in (("keyword", keyword), ("semantic", semantic), ("following", following))
+    )
+    assert (keyword.isError, _first_text(keyword)) == (True, MESSAGE), report
+    assert (semantic.isError, _first_text(semantic)) == (True, MESSAGE), report
+    assert not following.isError, report
+    assert payload(following)["results"] == [], report
+
+
+def _first_text(result: CallToolResult) -> str | None:
+    """The first text block of a tool result, or ``None`` if it has none."""
+    texts = [block.text for block in result.content if isinstance(block, TextContent)]
+    return texts[0] if texts else None
+
+
+def _describe(name: str, result: CallToolResult) -> str:
+    """One line per tool call for a failure report: error flag, text, structure."""
+    return (
+        f"{name}: isError={result.isError} text={_first_text(result)!r:.400} "
+        f"structured={result.structuredContent!r:.400}"
+    )
 
 
 # ---------------------------------------------------------------------- Ask

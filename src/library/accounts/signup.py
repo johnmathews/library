@@ -230,9 +230,9 @@ async def check_signup_or_refuse(settings: Settings) -> None:
     """At startup: with signup on, refuse to start while a precondition is missing."""
     if not settings.signup_enabled:
         return
-    from library.tenancy import system_session
+    from library.tenancy import no_household_session
 
-    async with system_session() as session:
+    async with no_household_session() as session:
         refusals = await signup_refusals(settings, session)
     if refusals:
         message = "LIBRARY_SIGNUP_ENABLED is on, but " + "; ".join(refusals) + "."
@@ -384,13 +384,13 @@ async def complete_signup(form: SignupForm) -> None:
     """
     from library.accounts.models import TokenPurpose
     from library.accounts.tasks import ACCOUNT_EXISTS, queue_mail_to_user
-    from library.tenancy import system_session
+    from library.tenancy import no_household_session
 
     try:
         if not limits.address_allows("signup", form.email):
             logger.info("signup: the per-address limit dropped a signup mail")
             return
-        async with system_session() as session:
+        async with no_household_session() as session:
             existing = await user_by_email(session, form.email)
             if existing is None:
                 now = _now()

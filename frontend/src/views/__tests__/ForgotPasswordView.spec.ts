@@ -78,6 +78,18 @@ describe('ForgotPasswordView', () => {
     expect(w.find('#email-error').text()).toContain('That does not look like an email address.')
   })
 
+  it('reads a validation error\'s list as a sentence, never as raw JSON', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ detail: [{ type: 'string_too_long', loc: ['body', 'email'], msg: 'String should have at most 254 characters' }] }, 422),
+    )
+    const w = mountView()
+    await send(w)
+    const error = w.find('#email-error').text()
+    expect(error).toContain('Email: string should have at most 254 characters.')
+    expect(error).not.toContain('[')
+    expect(error).not.toContain('loc')
+  })
+
   it('says how long to wait after too many requests', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ detail: 'Too many requests. Wait an hour, then try again.' }, 429))
     const w = mountView()

@@ -1,6 +1,6 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-04 (households audit: §1.9.5 gains one table of what is per user, per household and per instance, linked from §1.10; the routes open without sign-in named; §1.1 lists the missing settings and LLM-backend routes and the household-admin routes; signup is built and off; household scoping in §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26; plan ids removed). Earlier entries are in this file's history.
+**Status:** active. **Last updated:** 2026-12-04 (§1.9.5 and §1.10: your preferences need no household; §1.8: a household's export and erasure stay in the jobs list; §1.26.6: the cap's month is Amsterdam's; households audit: §1.9.5 gains one table of what is per user, per household and per instance, linked from §1.10; the routes open without sign-in named; §1.1 lists the missing settings and LLM-backend routes and the household-admin routes; signup is built and off; household scoping in §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26; plan ids removed). Earlier entries are in this file's history.
 **Last verified:** 2026-12-04 — method: partial, §1.1, §1.9, §1.10, §1.12, §1.16, §1.18, §1.21, §1.22 and §1.26 read against `auth/route_policy.py`, `auth/deps.py`, `auth/service.py`, `app.py`, `api/auth.py`, `api/settings.py`, `api/households.py`, `api/admin/`, `api/jobs.py`, `models.py` (`TENANT_TABLES` and every table the new table names), `households/`, `email_ingest.py` and `notifications.py`; §1.1's levels compared with `ROUTE_POLICY` by a script. Field-level detail elsewhere carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
@@ -190,7 +190,7 @@ The chart routes (`/api/spending` and `/api/documents/{id}/spend-lines`) are
 listed in [charts.md §11](charts.md); §1.25 has two of them. Where a row
 names no role, a read needs a viewer and a write a member of the household,
 except: `/api/auth/*`, `/api/oauth/*`, `/api/households` and `/api/invites/*`
-need only a sign-in; your own preferences under `/api/settings` need any role
+need only a sign-in, and so do your own preferences under `/api/settings`
 (§1.10); and Ask, its threads, saved views and leaving the household take a
 viewer. [admin.md §1.1.3](admin.md) lists every route's access.
 Soft-deleted documents return **404** from every per-document read endpoint and
@@ -575,7 +575,9 @@ so the UI can show a timestamp and compute a run duration.
 
 By default, document-less system/periodic jobs (the scheduled email poll) are
 omitted when they succeeded — they fire constantly and would bury document work
-— while any that **failed or are still running** are kept, so a broken poller
+— except a household's export and erasure (`library.jobs.export_household`,
+`library.jobs.erase_household`), which stay in the default view, and any that
+**failed or are still running** are kept, so a broken poller
 stays visible. Pass `include_system=true` to list them too (still one row per
 document; system jobs are not deduplicated, having no document to group by).
 
@@ -1029,9 +1031,12 @@ first.
 Every `/api` route except `/api/auth/*`, `/api/oauth/*`, `/api/households`,
 `/api/invites/*` and the routes that need no sign-in works in one household,
 chosen after authentication (the operator's routes work in one when there is
-one, §1.9.6). `/api/settings` is among them: a user's preferences are their
-own, yet reading or saving them needs a household to work in. The household
-is chosen this way:
+one, §1.9.6). Your own preferences (`GET`/`PUT /api/settings` and the `PUT`
+routes under it for appearance, kind colours, notifications and the Ask
+profile) are not among them: they are yours, not a household's, so a user in
+no household, or in several with none chosen, still reads and saves them. The
+household settings beside them (the email triage reads, the LLM backends)
+work in one. The household is chosen this way:
 
 - a browser session uses the household it has selected, when the user is
   still a member of it, and otherwise the user's only household;
@@ -1278,8 +1283,10 @@ where the document-detail page's floating action dock sits on screen, the
 per-kind tile border colours, Pushover notification settings (incl.
 email forwarding addresses) and the Ask "About you" notes. They are the user's
 own and the same in every household; the table in §1.9.5 says what is per
-user, per household and per instance. Every route here still works in a
-household (§1.9.5), so a user in none gets its `403`. Auth and CSRF rules are
+user, per household and per instance. The preference routes need no household
+(§1.9.5): a user in none, or in several with none chosen, reads and saves
+them. The email triage reads and the LLM backend routes work in a household,
+so there a user in none gets §1.9.5's `403`. Auth and CSRF rules are
 identical to the rest of `/api` (§1.9). All preferences live in one JSONB
 `preferences` blob on the user row; writes are split per concern (fields vs
 appearance vs kind-colours vs notifications vs Ask profile) so each Settings
@@ -2626,7 +2633,8 @@ nothing changes.
 
 Every model call is a row of the AI spend ledger, and each household has a
 monthly cap ([llm-backends.md §9](llm-backends.md)). Amounts are US dollars;
-the month is the calendar month in UTC.
+the month is the calendar month in Amsterdam time (`Europe/Amsterdam`), not
+UTC.
 
 `GET /api/household/ai-usage` (a member or above) answers for the household
 the request works in:

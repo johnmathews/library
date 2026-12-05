@@ -334,6 +334,73 @@ jobs:
         # gate in disguise and would red on legitimately quiet weeks.
         run: uv run python scripts/build_journal_index.py --check
 
+  # Known vulnerabilities in the two lockfiles (#166): uv.lock through
+  # pip-audit, frontend/package-lock.json through npm audit. Any finding fails
+  # the job, and ci-gate requires it to succeed (`expect.dependency-audit=true`
+  # below), so a skip cannot pass for green.
+  #
+  # No path filter and no `needs: changes`, like docs-stamps: an advisory is
+  # published against a lockfile that has not changed, so the check is over
+  # the repo's state, not the diff. The cost is that a new advisory turns every
+  # PR red until it is fixed or allowlisted; that is the point of a gate. Both
+  # tools ask a public advisory service, so an outage of OSV or the npm
+  # registry fails the job too: rerun it (`gh run rerun <id> --failed`).
+  #
+  # Python: `uv export` writes the lockfile's whole pinned closure (every
+  # group, the dev tools included, as Dependabot covers them), and pip-audit
+  # reads it with `--no-deps --disable-pip`: no resolution, no virtualenv,
+  # exactly the pins in uv.lock. `--no-hashes` because the opencv-python line
+  # that [tool.uv] excludes with an impossible marker is exported without one,
+  # and `--disable-pip` refuses a partly hashed file. OSV is the service: it
+  # carries GitHub's advisories, the ones Dependabot raises. pip-audit is
+  # pinned here, since Dependabot does not bump a `uvx` pin; move it on
+  # deliberately, after reading its changelog.
+  #
+  # npm: `npm audit --package-lock-only` reads the lockfile alone (no
+  # install), dev dependencies included, and fails at any severity. npm has
+  # no per-advisory ignore: an advisory with no fix is handled in
+  # frontend/package.json (`overrides`) or by dropping the package, never by
+  # raising the level (docs/testing.md §1.6).
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # The allowlist: advisories that are known, read and held, one comment
+      # per hold. tests/test_ci_workflow.py fails once a held package moves
+      # off its held version, so the entry cannot outlive its reason.
+      #
+      # mcp is held on 1.28.1 (docs/mcp.md §1.2). mcp 1.30 fixes these five,
+      # and none reaches this server: it runs stateless, its authorization
+      # server issues tokens only for itself, and three are in the client
+      # side, which Library uses only in tests/test_mcp_oauth.py. The
+      # Dependabot alerts for them are dismissed with the same pointer.
+      PIP_AUDIT_IGNORE: >-
+        GHSA-qx49-fqc8-xw99
+        GHSA-5h93-6whr-6q8j
+        GHSA-w4fh-qvv9-3v23
+        GHSA-84m7-p3x7-pcfv
+        GHSA-rwrf-2pqf-9j8j
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Audit the Python lockfile
+        run: |
+          uv export --frozen --format requirements.txt --all-groups --no-emit-project \
+            --no-hashes --quiet -o "$RUNNER_TEMP/requirements-audit.txt"
+          set --
+          for id in $PIP_AUDIT_IGNORE; do set -- "$@" --ignore-vuln "$id"; done
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements-audit.txt" \
+            --no-deps --disable-pip --strict --vulnerability-service osv \
+            --progress-spinner off "$@"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Audit the frontend lockfile
+        working-directory: frontend
+        run: npm audit --package-lock-only --audit-level=low
+
   # Static type checking. Its own job rather than a step in `backend` because it
   # needs neither Postgres nor the OCR system packages, so it returns a verdict in
   # under a minute instead of waiting behind a twelve-minute suite — and a type
@@ -538,11 +605,11 @@ jobs:
         run: timeout 180 bash -c 'until curl -fsS http://localhost:8000/healthz; do sleep 3; done'
       - name: Create the e2e user
         run: |
-          echo 'e2e-password-123' | docker compose exec -T api \
+          echo 'e2e-password-123' | docker compose exec -T worker \
             library user add e2e --display-name "E2E" --household 1 --password-stdin
       - name: Create the e2e admin user
         run: |
-          echo 'e2e-admin-password-123' | docker compose exec -T api \
+          echo 'e2e-admin-password-123' | docker compose exec -T worker \
             library user add e2e-admin --display-name "E2E Admin" --admin --household 1 \
               --password-stdin
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -747,7 +814,7 @@ jobs:
       - name: Create a user
         run: |
           echo 'smoke-password-123' | docker compose exec -T \
-            -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
+            -e LIBRARY_PASSWORD_BREACH_CHECK=false worker \
             library user add smoke --display-name "Smoke" --household 1 --password-stdin
       - name: Log in (cookie) and list documents
         run: |
@@ -789,7 +856,7 @@ jobs:
         run: |
           for side in a b; do
             echo "probe-password-$side-123" | docker compose exec -T \
-              -e LIBRARY_PASSWORD_BREACH_CHECK=false api \
+              -e LIBRARY_PASSWORD_BREACH_CHECK=false worker \
               library user add "probe-$side" --display-name "Probe $side" \
               --new-household "Probe $side" --password-stdin
           done
@@ -935,7 +1002,8 @@ jobs:
   # The logic lives in scripts/ci_gate.sh so it is unit-tested
   # (tests/test_ci_gate.py) rather than only exercised in anger.
   ci-gate:
-    needs: [changes, backend, frontend, e2e, compose-smoke, build, docs-stamps, typecheck]
+    needs:
+      [changes, backend, frontend, e2e, compose-smoke, build, docs-stamps, typecheck, dependency-audit]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5 # median 6 s
@@ -957,4 +1025,6 @@ jobs:
             "compose-smoke=${{ needs.compose-smoke.result }}" \
             "build=${{ needs.build.result }}" \
             "docs-stamps=${{ needs.docs-stamps.result }}" \
-            "typecheck=${{ needs.typecheck.result }}"
+            "typecheck=${{ needs.typecheck.result }}" \
+            "dependency-audit=${{ needs.dependency-audit.result }}" \
+            "expect.dependency-audit=true"

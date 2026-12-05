@@ -13,13 +13,15 @@ trailing `/**`) the two agree.
 """
 
 import re
+import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
 import yaml
 
-_WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+_ROOT = Path(__file__).resolve().parent.parent
+_WORKFLOW = _ROOT / ".github" / "workflows" / "ci.yml"
 
 # `"name=${{ needs.<job>.result }}"` arguments in ci-gate's run block.
 _RESULT_ARG = re.compile(r'"([\w-]+)=\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}"')
@@ -162,3 +164,72 @@ def test_apt_steps_use_the_retry_script(step_name: str) -> None:
     assert len(runs) == 1, f"expected one '{step_name}' step, found {len(runs)}"
     assert "scripts/ci_apt_retry.sh" in runs[0], runs[0]
     assert "for attempt in" not in runs[0], "the retry loop belongs in the script"
+
+
+#: Each package whose advisories the dependency audit ignores, and the version
+#: it is held on. An allowlist entry is only true of that version: once the
+#: package moves, its entries must go (docs/testing.md §1.6).
+HOLDS: dict[str, str] = {"mcp": "1.28.1"}
+
+#: The advisories each hold covers, as the job's allowlist names them.
+HELD_ADVISORIES: dict[str, set[str]] = {
+    "mcp": {
+        "GHSA-qx49-fqc8-xw99",
+        "GHSA-5h93-6whr-6q8j",
+        "GHSA-w4fh-qvv9-3v23",
+        "GHSA-84m7-p3x7-pcfv",
+        "GHSA-rwrf-2pqf-9j8j",
+    },
+}
+
+
+def _audit_job() -> dict[str, Any]:
+    job: dict[str, Any] = _jobs()["dependency-audit"]
+    return job
+
+
+def _locked_version(package: str) -> str:
+    lock = tomllib.loads((_ROOT / "uv.lock").read_text())
+    versions = [entry["version"] for entry in lock["package"] if entry["name"] == package]
+    assert len(versions) == 1, f"{package}: {versions} in uv.lock"
+    return str(versions[0])
+
+
+def test_the_dependency_audit_runs_on_every_push_and_the_gate_requires_it() -> None:
+    """No `if:` and no `needs:`: an advisory lands on a lockfile nobody changed.
+
+    The gate needs it and is told it must succeed, so a skip is not a pass.
+    """
+    job = _audit_job()
+    assert "if" not in job and "needs" not in job, job
+    assert "dependency-audit" in _jobs()["ci-gate"]["needs"]
+    assert '"expect.dependency-audit=true"' in _gate_run()
+
+
+def test_the_dependency_audit_reads_both_lockfiles() -> None:
+    runs = " ".join(step.get("run", "") for step in _audit_job()["steps"])
+
+    assert "uv export --frozen" in runs and "--all-groups" in runs, runs
+    assert "pip-audit==" in runs, "pip-audit must be pinned: Dependabot does not bump uvx pins"
+    assert "--ignore-vuln" in runs and "$PIP_AUDIT_IGNORE" in runs, runs
+    npm = [s for s in _audit_job()["steps"] if "npm audit" in s.get("run", "")]
+    assert len(npm) == 1 and npm[0]["working-directory"] == "frontend", npm
+    assert "--audit-level=low" in npm[0]["run"], "any severity must fail the job"
+    assert "--omit" not in npm[0]["run"], "dev dependencies are audited too"
+
+
+def test_the_allowlist_is_exactly_the_documented_holds() -> None:
+    """Every ignored advisory belongs to a hold, and every hold is still in force.
+
+    When this fails because a held package moved (an upgrade): delete its
+    entries from the job's PIP_AUDIT_IGNORE and from HOLDS and HELD_ADVISORIES.
+    """
+    allowlist = set(str(_audit_job()["env"]["PIP_AUDIT_IGNORE"]).split())
+
+    assert allowlist == set().union(*HELD_ADVISORIES.values()), allowlist
+    assert set(HELD_ADVISORIES) == set(HOLDS)
+    for package, version in HOLDS.items():
+        assert _locked_version(package) == version, (
+            f"{package} is no longer on {version}, the version its allowlisted advisories "
+            "were judged for: remove them from the dependency-audit job"
+        )

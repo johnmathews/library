@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from library import notifications
+from library.auth.deps import NO_HOUSEHOLD_DETAIL
 from library.config import get_settings
 from library.email_ingest import BODY_MIN_CHARS, BODY_MIN_WORDS
 from library.email_label import PROMPT_VERSION
 from library.jobs import job_app, procrastinate_conninfo
 from library.notifications import PushoverValidation
 from tests.conftest import AuthUser, create_user, fetch_all, login
+from tests.test_tenancy_context import leave
 
 
 @pytest.fixture
@@ -879,3 +881,37 @@ def test_get_settings_clips_an_over_long_stored_ask_profile(
     )
     stored = api_client.get("/api/settings").json()["ask_profile"]
     assert len(stored) == MAX_ASK_PROFILE_CHARS
+
+
+# ------------------------------------------------- a person in no household
+
+
+def test_a_person_in_no_household_reads_and_writes_their_preferences(
+    anon_client: TestClient, api_database_url: str, stub_pushover_validate: list[object]
+) -> None:
+    """Preferences are the person's own (``users.preferences``), not a
+    household's: they work with no household at all, and the household's
+    settings next to them still need one."""
+    user = create_user(api_database_url)
+    leave(api_database_url, user, 1)
+    login(anon_client, user)
+
+    assert anon_client.get("/api/documents").json() == {"detail": NO_HOUSEHOLD_DETAIL}
+    writes = {
+        "/api/settings": {"dashboard_fields": ["sender"]},
+        "/api/settings/appearance": {"background_tone": "warm"},
+        "/api/settings/ask-profile": {"ask_profile": "Prefers short answers."},
+        "/api/settings/kind-colors": {"kind_colors": {}},
+        "/api/settings/notifications": {"enabled": False, "events": []},
+    }
+    for path, body in writes.items():
+        response = anon_client.put(path, json=body)
+        assert response.status_code == 200, (path, response.text)
+    read = anon_client.get("/api/settings")
+    assert read.status_code == 200, read.text
+    assert read.json()["dashboard_fields"] == ["sender"]
+    assert read.json()["ask_profile"] == "Prefers short answers."
+
+    for path in ("/api/settings/email-triage", "/api/settings/email-triage/recent-skips"):
+        refused = anon_client.get(path)
+        assert (refused.status_code, refused.json()) == (403, {"detail": NO_HOUSEHOLD_DETAIL}), path

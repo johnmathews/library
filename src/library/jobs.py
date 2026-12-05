@@ -69,7 +69,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from library import thumbnails
+from library import job_retention, thumbnails
 from library.config import get_settings
 from library.db import get_sessionmaker
 from library.document_reads import load_comments, load_pages
@@ -103,7 +103,9 @@ from library.storage import remove as remove_stored_files
 from library.tenancy import (
     HouseholdErasingError,
     current_household,
+    get_in_household,
     household_context,
+    no_household_session,
     system_session,
     system_sessionmaker,
 )
@@ -246,16 +248,18 @@ async def household_backlog(household_id: int, session: AsyncSession | None = No
     """How many of ``household_id``'s jobs are waiting, at most :data:`BACKLOG_CAP`.
 
     Read through ``session`` when given (a CLI command's own connection), else
-    on a system session. ``procrastinate_jobs`` has no row-level security. On
-    the caller's session the count runs in a savepoint, so a count that fails
-    rolls back only itself and leaves the caller's transaction usable.
+    on a session of the app role in no household: ``procrastinate_jobs`` has
+    no row-level security, and the api, which queues most jobs, may not use
+    the system role (docs/adr/0002). On the caller's session the count runs
+    in a savepoint, so a count that fails rolls back only itself and leaves
+    the caller's transaction usable.
     """
     parameters = {"household_id": household_id, "cap": BACKLOG_CAP}
     if session is not None:
         async with session.begin_nested():
             return int((await session.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
-    async with system_session() as system:
-        return int((await system.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
+    async with no_household_session() as own:
+        return int((await own.execute(_HOUSEHOLD_BACKLOG, parameters)).scalar_one())
 
 
 async def job_priority(
@@ -899,7 +903,7 @@ async def advance_pipeline(
     re-raises so the job is also marked failed in Procrastinate.
     """
     async with session_factory() as session:
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         if document.status in _TERMINAL_STATUSES:
@@ -995,7 +999,7 @@ async def run_generate_thumbnail(
     (plain text) record a ``thumbnail_skipped`` event instead.
     """
     async with session_factory() as session:
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         target = await asyncio.to_thread(
@@ -1042,7 +1046,7 @@ async def extract_document(document_id: int, *, household_id: int) -> None:
         _in_household_of_document("extract_document", document_id, household_id),
         get_sessionmaker()() as session,
     ):
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         await apply_extraction(session, document, get_settings(), force=True)
@@ -1080,7 +1084,7 @@ async def classify_document_matters(
         _in_household_of_document("classify_document_matters", document_id, household_id),
         get_sessionmaker()() as session,
     ):
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         if skip_if_classified:
@@ -1111,7 +1115,7 @@ async def embed_document(document_id: int, *, household_id: int) -> None:
         _in_household_of_document("embed_document", document_id, household_id),
         get_sessionmaker()() as session,
     ):
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         await run_embed(session, document)
@@ -1133,7 +1137,7 @@ async def markdown_document(document_id: int, *, household_id: int) -> None:
         _in_household_of_document("markdown_document", document_id, household_id),
         get_sessionmaker()() as session,
     ):
-        document = await session.get(Document, document_id)
+        document = await get_in_household(session, Document, document_id)
         if document is None:
             raise ValueError(f"document {document_id} not found")
         settings = get_settings()
@@ -1515,6 +1519,19 @@ async def resume_household_erasures(timestamp: int) -> None:
                 timestamp,
                 household_id,
             )
+
+
+@job_app.periodic(cron="29 4 * * *")
+@job_app.task(name="library.jobs.prune_finished_jobs", priority=PERIODIC_PRIORITY)
+async def prune_finished_jobs(timestamp: int) -> None:
+    """Daily task: delete the jobs that finished more than a month ago (#269).
+
+    Waiting and running jobs stay, however old. Across every household's jobs,
+    on the system role (``procrastinate_jobs`` has no row-level security);
+    :mod:`library.job_retention` says what goes and why.
+    """
+    deleted = await job_retention.prune_finished_jobs(system_sessionmaker())
+    logger.info("prune_finished_jobs (scheduled for %s): deleted %s job(s)", timestamp, deleted)
 
 
 # The account mail job lives with the accounts code; importing it here

@@ -1,8 +1,8 @@
 # Money facts and payment identity
 
-**Status:** active. **Last updated:** 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
-**Last verified:** 2026-12-03 — method: partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
-**Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py
+**Status:** active. **Last updated:** 2026-12-04 (§6.3: the app role runs without JIT, migration 0090; §4.4 points to it). Before that, 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
+**Last verified:** 2026-12-04 — method: partial, scoped to §6.3: ran a throwaway timing probe (4,000 synthetic documents, as `library_app`, JIT on, `SET LOCAL jit = off` and the role setting, before and after 0090), and `tests/test_money_jit.py` green with 0090 and red with its upgrade emptied. Before that, 2026-12-03, partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
+**Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py, migrations/versions/0090_app_role_no_jit.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
 > reference number below is invented.
@@ -347,7 +347,7 @@ back before and after migration 0051:
 | `sum_amount` rows | 42 docs | 7.9 → 9.1 ms | 7.7 → 8.8 ms |
 
 That is 1.1 to 1.2 times what they cost before (one earlier run measured up
-to 1.25). The planner's estimates fall slightly, and JIT fires where it did
+to 1.25). Since migration 0090 the app role runs these without JIT (§6.3). The planner's estimates fall slightly, and JIT fires where it did
 before and nowhere new: on every 4,000-document total, where it is most of
 the time and predates this migration, and on none of the small household's.
 Writing the household as a scalar subquery, `(SELECT app_household_id())`,
@@ -658,6 +658,44 @@ the window by itself, within 45 s in a test container, so the hang is a
 question asked straight after a bulk write. A backfill that classified nothing
 skips the `ANALYZE`. `tests/test_money_statistics.py` pins that the table list
 covers every base table of `payments` and `spend_facts`.
+
+### 6.3 No JIT for the app role
+
+Postgres compiles a statement with JIT once its estimated cost passes
+`jit_above_cost` (100,000). The recursive `payments` view puts
+`sum_amount`'s two statements over that line at a few thousand documents,
+and there compiling costs more than it saves. Migration 0090 therefore sets
+`jit = off` for `library_app` in the database, the role the api and worker
+run as. One setting covers every money reader (routes, charts, MCP's
+`money_query`, Ask), including readers added later.
+
+Measured on 4,000 synthetic documents in household 1 (2,000 monthly bills
+from 120 senders, each paid five days after it fell due; 1,500 labelled
+lines), after `ANALYZE`, as the app role, median of seven runs:
+
+| Statement | Estimated cost | JIT on | JIT off |
+| --- | --- | --- | --- |
+| `sum_amount` rows | 163k | 899 ms (484 ms of it JIT) | 417 ms |
+| `sum_amount` coverage | 116k | 506 ms (279 ms of it JIT) | 213 ms |
+| `sum_amount`, end to end | | 1,257 ms | 493 ms |
+| Canonical sum over `spend_facts` | 81k | 202 ms, no JIT | 201 ms |
+
+The estimates sit near the threshold: a reshaped set of the same size put
+the rows statement at 99.9k, under it. So without the setting, whether a
+money query pays for JIT depends on which side of the line the statistics
+land. `tests/test_money_jit.py` forces every statement to qualify
+(`jit_above_cost = 0`) and checks that the owner's plan shows JIT and the
+app role's does not. The system role and the owner keep the server default.
+
+- **Scope.** The setting covers every statement `library_app` runs, not only
+  the money ones; nothing else it runs is large enough to gain from JIT.
+- **Running services.** A setting on the role applies when a connection opens,
+  so pooled connections pick it up when they reconnect (a restart after the
+  migration).
+- **Restores.** A plain `pg_dump` does not carry it (`pg_dump --create` and
+  `pg_dumpall` do), so a database restored from one into a new cluster runs
+  with JIT again: re-run `ALTER ROLE library_app IN DATABASE <name> SET jit =
+  off` there.
 
 ## 7. Human corrections: `payment_overrides`
 

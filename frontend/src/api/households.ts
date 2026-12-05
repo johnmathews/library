@@ -144,6 +144,33 @@ export interface AdminAiUsage {
   eval_usd: number
 }
 
+/**
+ * A household’s storage against its quota (docs/api.md §1.26.9). A limit of `0` is none;
+ * `*_is_default` says the limit is the instance's default. `name` comes only
+ * in the operator's list, and is null there for an erased household.
+ */
+export interface HouseholdStorage {
+  household_id: number
+  name?: string | null
+  used_bytes: number
+  documents: number
+  max_bytes: number
+  max_documents: number
+  bytes_is_default: boolean
+  documents_is_default: boolean
+}
+
+/** GET /api/admin/storage: every household's storage, and the defaults. */
+export interface AdminStorage {
+  default_max_bytes: number
+  default_max_documents: number
+  households: HouseholdStorage[]
+}
+
+/** How many passwords the household's list holds at most, and how long each may be. */
+export const MAX_PDF_PASSWORDS = 50
+export const MAX_PDF_PASSWORD_LENGTH = 256
+
 export function getHousehold(): Promise<Household> {
   return apiFetch<Household>('/api/household')
 }
@@ -231,6 +258,47 @@ export function setHouseholdAiCap(householdId: number, capUsd: number | null): P
     method: 'PATCH',
     body: { monthly_ai_cap_usd: capUsd },
   })
+}
+
+/** GET /api/household/storage: any member but a viewer. */
+export function getHouseholdStorage(): Promise<HouseholdStorage> {
+  return apiFetch<HouseholdStorage>('/api/household/storage')
+}
+
+/** GET /api/admin/storage: the operator. */
+export function getAdminStorage(): Promise<AdminStorage> {
+  return apiFetch<AdminStorage>('/api/admin/storage')
+}
+
+/**
+ * The operator sets a household's limits: `null` puts one back on the
+ * default, `0` is no limit. Lowering one below the use removes nothing.
+ */
+export function setHouseholdStorageQuota(
+  householdId: number,
+  limits: { storage_quota_bytes: number | null; document_quota: number | null },
+): Promise<HouseholdStorage> {
+  return apiFetch<HouseholdStorage>(`/api/admin/households/${householdId}/storage-quota`, {
+    method: 'PATCH',
+    body: { ...limits },
+  })
+}
+
+/** GET /api/household/pdf-passwords: how many there are (admins); a password is never read back. */
+export function getPdfPasswordCount(): Promise<number> {
+  return apiFetch<{ count: number }>('/api/household/pdf-passwords').then((r) => r.count)
+}
+
+/**
+ * PUT /api/household/pdf-passwords: make these the household's whole list, in
+ * the order ingest tries them; `[]` clears it. Answers the new count. 503
+ * when the server has no `LIBRARY_SECRET_KEY` to store them with.
+ */
+export function setPdfPasswords(passwords: string[]): Promise<number> {
+  return apiFetch<{ count: number }>('/api/household/pdf-passwords', {
+    method: 'PUT',
+    body: { passwords },
+  }).then((r) => r.count)
 }
 
 /** Ask and chart drafts answer 429 with this code once the month's AI budget is spent. */
