@@ -14,7 +14,7 @@
  *     over OAuth, each with an inline-confirmed Disconnect (GET/DELETE
  *     /api/oauth/grants, loaded lazily on first show; 404 = OAuth is off).
  * All preferences live per-user on the server and in the auth store. Since
- * W35 these tabs are the person's own only: Email triage moved to the
+ * the households work these tabs are the person's own only: Email triage moved to the
  * household page and LLM backend to the operator's Admin page.
  */
 import { computed, onMounted, ref, watch } from 'vue'

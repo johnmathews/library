@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.4: the terms and privacy notice are optional, all three legal settings or none; earlier the same day: §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.5.4 read against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (§1.5.6: the isolation probe needs the HTTPS origin; earlier the same day §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -656,6 +656,13 @@ reach each other. It needs two accounts, each working in a household of its
 own, and talks to the site over HTTP as a browser and an MCP client do. It
 needs Python 3 and nothing else. An account made by signup signs in with its
 email, so give the email as `--user-a` or `--user-b`.
+
+Give it the HTTPS origin, never the plain-HTTP LAN one. The session cookies are
+`Secure` (`LIBRARY_COOKIE_SECURE`, on by default), and the probe keeps them in
+Python's standard `CookieJar`, which sends a `Secure` cookie only over HTTPS.
+Over plain HTTP the login succeeds and every request after it answers `401`.
+CI's compose-smoke runs it over plain HTTP only because that job sets
+`LIBRARY_COOKIE_SECURE=false`; production keeps the default.
 
 ```sh
 export ISOLATION_PROBE_PASSWORD_A='...' ISOLATION_PROBE_PASSWORD_B='...'

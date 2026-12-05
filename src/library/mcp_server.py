@@ -1,4 +1,4 @@
-"""MCP server (W13): FastMCP 3.x tools over the Library archive.
+"""MCP server: FastMCP 3.x tools over the Library archive.
 
 Mounted into the FastAPI app at ``/mcp`` (Streamable HTTP, stateless,
 JSON responses) by ``create_app`` in app.py, which also runs this app's

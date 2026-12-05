@@ -1,5 +1,5 @@
 /**
- * Step-through review queue (W6).
+ * Step-through review queue.
  *
  * Holds an ordered list of document ids that need review plus a cursor, so the
  * user can fix + verify flagged documents one after another without bouncing
@@ -9,7 +9,7 @@
  *
  * The store holds only ids (the detail page loads each document itself), so it
  * survives navigation within the session. Editing is per-field autosave on the
- * detail page (already revalidated server-side, W1), so there is no separate
+ * detail page (already revalidated server-side on save), so there is no separate
  * "save" here — a document leaves the queue when its flag clears or it is
  * verified.
  */

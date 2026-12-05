@@ -1794,7 +1794,7 @@ describe('DocumentDetailView', () => {
     expect(link.attributes('href')).toBe('/jobs?document_id=12')
   })
 
-  it('links "Ask about this document" to /ask in a new tab, seeding the title (W1)', async () => {
+  it('links "Ask about this document" to /ask in a new tab, seeding the title', async () => {
     const w = await mountView()
     const button = w.find('[data-testid="ask-about-document"]')
     expect(button.exists()).toBe(true)
@@ -1815,7 +1815,7 @@ describe('DocumentDetailView', () => {
     expect(w.findAll('[data-testid="ask-about-document"]')).toHaveLength(1)
   })
 
-  it('omits the parenthetical entirely when kind/sender/date are all missing (W1)', async () => {
+  it('omits the parenthetical entirely when kind/sender/date are all missing', async () => {
     detail = makeDetail({ kind: null, sender: null, document_date: null })
     const w = await mountView()
     const href = w.find('[data-testid="ask-about-document"]').attributes('href') ?? ''
@@ -1962,7 +1962,7 @@ describe('DocumentDetailView', () => {
     })
   })
 
-  // --- Layout customisation: hero fields (W5) + section cards (W6) ------------
+  // --- Layout customisation: hero fields + section cards --------------------
 
   describe('layout customisation (Edit layout)', () => {
     /** Ordered hero-field testids currently in the hero (read or edit mode). */
@@ -1978,7 +1978,7 @@ describe('DocumentDetailView', () => {
         .filter((id) => id !== 'row-value')
     }
 
-    it('renders the recipient field in the hero when present (added in W5)', async () => {
+    it('renders the recipient field in the hero when present', async () => {
       detail = makeDetail({ recipient: { id: 5, name: 'John' } })
       const w = await mountView()
       const field = w.find('[data-testid="hero-fields"] [data-testid="row-recipient"]')

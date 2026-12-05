@@ -808,7 +808,7 @@ def create_app() -> FastAPI:
     # routing.
     # McpRejectedLog logs why a 4xx (not 401) was answered: the 400 a client on a
     # newer MCP revision gets on its first request (docs/mcp.md 1.2).
-    # McpBodyCap answers 413 to a body over the cap (W29, docs/mcp.md §1.4).
+    # McpBodyCap answers 413 to a body over the cap (docs/mcp.md §1.4).
     app.mount(MCP_MOUNT_PATH, McpBodyCap(McpRejectedLog(mcp_http)))
     # Added first = innermost: the slash rewrite (added next, outer) runs
     # before it, and it sees the path the mount will route on.
@@ -819,7 +819,7 @@ def create_app() -> FastAPI:
     # Before the SPA's catch-all below, which would otherwise shadow them.
     app.router.routes.extend(mcp_auth.get_well_known_routes())
 
-    # Production frontend (W17): when a built SPA is present (the Docker
+    # Production frontend: when a built SPA is present (the Docker
     # image bakes it into /app/frontend/dist), serve it from this process.
     # Registered last, so every /api, /mcp, /healthz and /docs route above
     # wins; without a build (dev: Vite proxies /api) nothing is mounted.

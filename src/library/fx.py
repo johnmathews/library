@@ -1,6 +1,6 @@
 """Reference foreign-exchange conversion, base = USD.
 
-Backs cross-currency series-membership pins (W8): a document pinned into a
+Backs cross-currency series-membership pins: a document pinned into a
 series whose currency differs is converted, *date-aware*, into the series
 currency using the seeded ``fx_rates`` snapshot. The rate for a date is the row
 with the greatest ``as_of`` on-or-before it, falling back to the earliest known

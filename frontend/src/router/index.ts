@@ -80,8 +80,9 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     // The facet vocabulary: the closed set every chart splits by, plus the
-    // split colours. Its CRUD routes are authenticated but not admin-gated, so
-    // neither is this (docs/facets.md).
+    // split colours. Every role may open it; the server lets a member create
+    // and a household admin curate, and the page hides each control from a
+    // role that cannot use it (docs/facets.md §8, frontend.md "Roles").
     path: '/vocabulary',
     name: 'vocabulary',
     component: () => import('../views/VocabularyView.vue'),
@@ -130,7 +131,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin',
     name: 'admin',
     component: () => import('../views/AdminView.vue'),
-    // The operator's: it runs the server, not a household (W35). An operator
+    // The operator's: it runs the server, not a household. An operator
     // in no household still reaches it.
     meta: { operatorOnly: true },
   },

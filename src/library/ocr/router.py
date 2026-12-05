@@ -19,13 +19,14 @@ Routing (see docs/ingestion.md):
 - ``image/heic``/``image/heif``   -> photo path on the derived converted.jpg
 
 Scan-likeness matters because iOS Notes scan exports (the primary input
-type, per the W5 benchmark) embed Apple's own mediocre OCR text — a router
-that trusts any text layer would never OCR them.
+type, per the OCR benchmark in ``docs/benchmarks/260610-ocr-benchmark.md``) embed Apple's
+own mediocre OCR text — a router that trusts any text layer would never OCR
+them.
 
 Confidence gate: a Tesseract result below ``ocr_confidence_threshold`` (or
 with no measurable confidence) is retried through the photo path on the
 rasterized pages. Tesseract word confidence and RapidOCR box confidence are
-not comparable (W5 measured RapidOCR near-constant at 97-99), so the retry
+not comparable (the OCR benchmark measured RapidOCR near-constant at 97-99), so the retry
 wins on TEXT YIELD only: it is kept iff it produced at least
 ``RETRY_MIN_TEXT_RATIO`` x Tesseract's character count. The Tesseract
 ``searchable.pdf`` artifact is kept as the viewing artifact either way, and

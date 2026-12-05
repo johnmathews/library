@@ -77,7 +77,7 @@ LIMIT_RETRY_AFTER: int = 3600
 #: The shortest ALTCHA secret the api starts with.
 MIN_SECRET_LENGTH: int = 32
 
-#: The instance-wide uniques the contract migration (W37) drops. While one is
+#: The instance-wide uniques the households contract migration drops. While one is
 #: still in the catalog, a second household cannot hold the same value, and
 #: signup would fail strangers in confusing ways.
 GLOBAL_UNIQUES: tuple[str, ...] = (

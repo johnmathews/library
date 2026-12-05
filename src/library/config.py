@@ -123,10 +123,13 @@ class Settings(BaseSettings):
     ocr_languages: str = "nld+eng"
     ocr_confidence_threshold: float = 65.0
     text_layer_min_chars_per_page: int = 50
-    # Passwords tried (in order) to unlock an encrypted PDF at ingest; the empty
+    # Deprecated: the instance-wide list from before households kept their own
+    # PDF passwords (library.households.pdf_passwords). Tried at ingest for
+    # household 1 only, after that household's stored passwords, until it has
+    # imported this list; every other household tries its own alone. The empty
     # password is always tried too (library.pdf_unlock). A success stores the
-    # decrypted PDF as the source of truth — safe because the app is behind auth.
-    # Comma-separated in the env (LIBRARY_PDF_UNLOCK_PASSWORDS); case-sensitive.
+    # decrypted PDF as the source of truth. Comma-separated in the env
+    # (LIBRARY_PDF_UNLOCK_PASSWORDS); case-sensitive.
     #
     # Empty by default: this previously shipped a real four-digit personal
     # document password as the committed default, in a public repository. Set it

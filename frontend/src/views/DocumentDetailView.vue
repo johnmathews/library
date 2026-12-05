@@ -722,7 +722,7 @@ async function reloadDocument(): Promise<void> {
   }
 }
 
-// --- Section-card reorder (W6 / Task 1: free-form cross-column drag) --------
+// --- Section-card reorder (free-form cross-column drag) ---------------------
 //
 // The two-column grid renders its cards from the persisted `cardColumns`
 // (`{ left, right }`). Both columns share one SortableJS `group`, so a card

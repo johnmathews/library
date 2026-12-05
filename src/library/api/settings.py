@@ -352,8 +352,8 @@ _SURFACE_COPY: dict[str, tuple[str, str]] = {
         "Ask",
         "The question-answering tool loop and the model that names new "
         "conversations. The subscription backend removes the per-token bill but "
-        "spends subscription quota — roughly 135k tokens for a two-tool turn, "
-        "because the Claude Code preamble is re-sent on each step of the loop.",
+        "spends subscription quota, and more of it per turn than the API "
+        "backend: the Claude Code preamble is re-sent on each step of the loop.",
     ),
 }
 

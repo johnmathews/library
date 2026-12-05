@@ -5,8 +5,8 @@
  * ("document_date is in the future"). The UI wants a short, friendly *title*
  * for scanning (dashboard rows, panel headings) plus the fuller message as
  * detail. This is the single source of that wording, shared by the detail
- * page's "Why this needs review" panel (W4), the dashboard row reasons (W5),
- * and the review queue (W6).
+ * page's "Why this needs review" panel, the dashboard row reasons and the
+ * review queue.
  */
 import type { ValidationFindingSummary } from '@/api/documents'
 

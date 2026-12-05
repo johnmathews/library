@@ -202,8 +202,11 @@ async def ask(
     it used. Requires an Anthropic API key on the ``api`` backend (503
     otherwise); the ``subscription`` backend authenticates through the Claude
     CLI instead. Each model call is metered against the household's monthly
-    AI cap, on either backend (docs/llm-backends.md §9): over it the answer is
-    ``429`` (``household_ai_budget_exhausted``) and nothing is saved.
+    AI cap, on either backend (docs/llm-backends.md §9). A turn refused before
+    its first model call answers ``429`` (``household_ai_budget_exhausted``)
+    and saves nothing. A turn the cap stops part-way is saved: the engine ends
+    it with an answer that says why (``budget_stopped``), and only the
+    thread-title call is skipped.
 
     A viewer may ask, but their Ask is not given the tool that edits
     documents (docs/ask.md §1.8).
@@ -305,9 +308,11 @@ async def ask(
                 raise HTTPException(status_code=503, detail=f"Ask is unavailable: {exc}") from exc
             except HouseholdBudgetExhausted:
                 # Not a fault: the household's month is used up, and the app
-                # answers 429 (app.py). The refused call was not made, but a
-                # turn refused part-way through its tool loop keeps the calls
-                # it already made in the ledger; no ask_turns row is saved.
+                # answers 429 (app.py). Only a turn refused before its first
+                # model call gets here, so nothing was spent and no ask_turns
+                # row is saved. A turn stopped part-way never raises: the
+                # engine catches it, sets `budget_stopped` and returns the
+                # turn, which is saved below like any other.
                 raise
             except Exception:
                 # Anything else is a real fault. Recorded before re-raising so a

@@ -1,7 +1,7 @@
 """Each household's storage quota: how much it may keep, and how much it does.
 
 A household may hold at most so many bytes of originals and so many documents
-(W30, docs/admin.md §1.1.7). The instance's defaults are the settings
+(docs/admin.md §1.1.7). The instance's defaults are the settings
 ``LIBRARY_HOUSEHOLD_STORAGE_QUOTA_BYTES`` and
 ``LIBRARY_HOUSEHOLD_DOCUMENT_QUOTA``; the operator overrides either for one
 household (``households.storage_quota_bytes`` and ``document_quota``), and

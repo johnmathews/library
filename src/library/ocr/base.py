@@ -10,10 +10,10 @@ class GateRetry:
     """Both engines' confidences when the confidence gate triggered a retry.
 
     Tesseract word confidence and RapidOCR box confidence are NOT comparable
-    (the W5 benchmark measured RapidOCR near-constant at 97-99 while
-    Tesseract spanned 83-95 on the same scans), so both raw values are
-    recorded for the audit trail instead of being compared against each
-    other. The kept engine is named by ``OcrResult.engine``.
+    (the OCR benchmark, ``docs/benchmarks/260610-ocr-benchmark.md``, measured RapidOCR
+    near-constant at 97-99 while Tesseract spanned 83-95 on the same scans), so
+    both raw values are recorded for the audit trail instead of being compared
+    against each other. The kept engine is named by ``OcrResult.engine``.
     """
 
     tesseract_confidence: float | None

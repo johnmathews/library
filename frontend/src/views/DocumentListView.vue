@@ -352,8 +352,8 @@ function tileAccentStyle(id: number): { '--card-accent': string } | undefined {
   return accent ? { '--card-accent': accent } : undefined
 }
 
-// Tiles-per-row preference. 'auto' keeps the responsive breakpoints (the W16
-// contract default); a number pins the desktop column count. Per-machine, since
+// Tiles-per-row preference. 'auto' keeps the responsive breakpoints (the
+// responsive contract's default); a number pins the desktop column count. Per-machine, since
 // it's a display-size choice (docs/frontend-view-principles.md §4): persisted in
 // localStorage and surfaced to .app-doc-grid as the --doc-grid-cols CSS var.
 const GRID_COLS_OPTIONS = ['auto', '3', '4', '5', '6'] as const

@@ -1,1 +1,1 @@
-"""Claude metadata extraction (W6): schema, extractor, and pipeline glue."""
+"""Claude metadata extraction: schema, extractor, and pipeline glue."""
