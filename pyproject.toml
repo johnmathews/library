@@ -74,6 +74,11 @@ dependencies = [
     "mammoth>=1.12.0",
     "cryptography>=50.0.0",
     "altcha==2.5.0",
+    # Renders the public demo's made-up documents as born-digital PDFs at seed
+    # time (library.demo.seed). Already present through ocrmypdf; pinned
+    # directly because the demo imports it and must not lose it to a change in
+    # ocrmypdf's own dependencies.
+    "fpdf2>=2.9.0",
 ]
 
 [dependency-groups]

@@ -10,7 +10,10 @@
   household 1, an operator who belongs to no household, and an operator who
   is only a member (the operator flag gives no household role);
 - the production shape: the operator who is an owner of household 1, as
-  today's instance has, still reaches every route.
+  today's instance has, still reaches every route;
+- every route a demo account can reach (``public``, ``self``, ``viewer``) is
+  in exactly one of ``DEMO_DENIED`` and ``DEMO_ALLOWED``, and the docs list
+  the denied ones. What the gate does with them: tests/test_demo_lockdown.py.
 
 A request "passes" when the gate let it through: its answer may still be a
 ``404`` (every path id names nothing), a ``422`` (every body is a JSON
@@ -39,7 +42,13 @@ from library.auth.deps import (
     operator_refusal,
     unlisted_route_refusal,
 )
-from library.auth.route_policy import HOUSEHOLD_MINIMUM, ROUTE_POLICY, Access
+from library.auth.route_policy import (
+    DEMO_ALLOWED,
+    DEMO_DENIED,
+    HOUSEHOLD_MINIMUM,
+    ROUTE_POLICY,
+    Access,
+)
 from library.db import get_session
 from library.jobs import job_app, procrastinate_conninfo
 from library.models import HouseholdRole, User
@@ -284,6 +293,44 @@ def test_the_admin_doc_lists_the_route_policy() -> None:
         for name, keys in table.items()
     )
     assert documented == table, f"docs/admin.md §1.1.3 should read:\n{rendered}"
+
+
+#: The accesses a demo account (``users.is_demo``, a viewer) can hold: every
+#: route needing one of these has a demo decision.
+DEMO_REACHABLE: frozenset[Access] = frozenset({Access.PUBLIC, Access.SELF, Access.VIEWER})
+
+
+def test_every_route_a_demo_account_reaches_has_a_demo_decision() -> None:
+    """Each ``public``, ``self`` and ``viewer`` route is in exactly one demo list.
+
+    So a new route a viewer can reach is refused to demo accounts or allowed
+    to them by a decision, never by default. And neither list names a route
+    the table does not have, or one a viewer cannot reach anyway.
+    """
+    reachable = {key for key, access in ROUTE_POLICY.items() if access in DEMO_REACHABLE}
+    undecided = sorted(reachable - DEMO_DENIED - DEMO_ALLOWED)
+    both = sorted(DEMO_DENIED & DEMO_ALLOWED)
+    assert undecided == [], "routes with no demo decision (DEMO_DENIED or DEMO_ALLOWED)"
+    assert both == [], "routes both denied and allowed to demo accounts"
+    assert sorted((DEMO_DENIED | DEMO_ALLOWED) - reachable) == [], (
+        "demo lists naming a route that is not in ROUTE_POLICY as public, self or viewer"
+    )
+
+
+def test_the_demo_lists_are_read_only() -> None:
+    assert isinstance(DEMO_DENIED, frozenset)
+    assert isinstance(DEMO_ALLOWED, frozenset)
+
+
+def test_the_admin_doc_lists_the_demo_refusals() -> None:
+    """docs/admin.md §1.1.3 names every route refused to demo accounts, and no other."""
+    text = DOCS_ADMIN.read_text(encoding="utf-8")
+    block = text.split("<!-- demo-denied:start -->", 1)[1].split("<!-- demo-denied:end -->")[0]
+    documented = set(re.findall(r"`([A-Z]+ [^`]+)`", block))
+    table = {f"{method} {path}" for method, path in DEMO_DENIED}
+    assert documented == table, "docs/admin.md §1.1.3 should list:\n" + "\n".join(
+        f"- `{key}`" for key in sorted(table)
+    )
 
 
 def test_household_roles_are_ordered() -> None:

@@ -434,6 +434,10 @@ class Household(Base):
     """One household: the unit that owns documents and taxonomy."""
 
     __tablename__ = "households"
+    __table_args__ = (
+        # At most one demo household (migration 0093).
+        Index("uq_households_one_demo", "is_demo", unique=True, postgresql_where=text("is_demo")),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     name: Mapped[str] = mapped_column(Text)
@@ -459,6 +463,13 @@ class Household(Base):
     allow_subscription: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
     )
+    #: The public demo's household (migration 0093): strangers' throwaway
+    #: accounts are its viewers. It gets no mail-in address
+    #: (``households.email_in.ensure_token``), and at most one household is it.
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    #: The household's AI spend cap per Amsterdam day, in USD (migration
+    #: 0093), beside the monthly one. ``None``: no daily cap.
+    daily_ai_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
 
 
 class HouseholdMembership(Base):
@@ -789,6 +800,11 @@ class User(Base):
     #: signs in only once its email is verified, and is deleted unverified
     #: after 7 days. ``NULL`` for an account the operator made.
     signed_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: A throwaway account of the public demo, made for one visit (migration
+    #: 0093). The route gate refuses it ``auth.route_policy.DEMO_DENIED``, it
+    #: gets no recipient in a household it joins, and the nightly reset
+    #: deletes it.
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
     @property
     def is_operator(self) -> bool:

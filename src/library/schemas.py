@@ -1166,6 +1166,10 @@ class UserOut(BaseModel):
         default=False,
         description="Whether that address is confirmed; false when there is no address.",
     )
+    is_demo: bool = Field(
+        description="Whether this is a throwaway account of the public demo, refused the "
+        "routes docs/admin.md §1.1.3 lists for demo accounts.",
+    )
 
 
 class TokenCreateRequest(BaseModel):

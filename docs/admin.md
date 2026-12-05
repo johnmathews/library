@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-05 (re-stamp only: the comments in `households/erase.py`, `quota.py` and `service.py` were corrected, no text here changed). Before that, 2026-12-04 (§1.1.6: the cap's month and the daily budgets' day start at midnight in Amsterdam). Before that, the same day (households audit: create-user's household is the one named or the operator's own, never household 1 by default; the missing operator routes in §1.2.2; signup's routes answer 404 while off; the Email-in tab in §1.3; operator wording in §1.2.4). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, scoped to §1.1.5's reset paragraph and §1.1.7: read against `households/erase.py` (`reset_household`, `storage.remove`: the household's root only) and `households/quota.py`; the edits there were to comments. Before that, 2026-12-04, scoped to §1.1.6's last paragraph: read `llm/metering.py` and migration 0092, with `tests/test_llm_metering.py` green. Before that the same day, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.3: demo accounts and the routes refused to them, `DEMO_DENIED`; no recipient for a demo account in `service.py`'s `add_member`). Before that, the same day (re-stamp only: the comments in `households/erase.py`, `quota.py` and `service.py` were corrected, no text here changed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, scoped to §1.1.3: its demo-account paragraph and list read against `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py` (the list parsed against `DEMO_DENIED`, the route list against `ROUTE_POLICY`) and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
 
 Library has two kinds of authority, and they do not mix:
@@ -166,6 +166,32 @@ enforces:
 
 The three `/api/auth/signup` routes answer `404` while `LIBRARY_SIGNUP_ENABLED`
 is off, its default ([accounts.md §1.7](accounts.md)).
+
+**Demo accounts.** A demo account (`users.is_demo`) is a throwaway viewer of
+the public demo's household (`households.is_demo`, at most one), made for one
+visit. On top of a viewer's role, the gate refuses it these routes with
+`403` and `{"detail": "Not available in the demo."}`, before its role is
+checked (`DEMO_DENIED` in `route_policy.py`):
+
+<!-- demo-denied:start -->
+- `POST /api/households`, `POST /api/invites/accept`: owning or joining
+  another household.
+- `POST /api/auth/tokens`, `POST /api/oauth/requests/{request_id}/approve`,
+  `MOUNT /mcp`: a credential that outlives the visit. The MCP server refuses
+  a demo account's token on every tool call too.
+- `POST /api/auth/password`: a reusable login.
+- `PUT /api/settings/notifications`: outbound push notifications.
+- `GET /api/settings/email-triage`, `GET /api/settings/llm-backends`: the
+  instance's mail-in and model set-up.
+- `GET /api/household/email`: the demo household's mail-in address. It has
+  none in any case: no address is made for the demo household, so its other
+  members read `null`.
+<!-- demo-denied:end -->
+
+Every other `public`, `self` and `viewer` route is in `DEMO_ALLOWED`, and
+`tests/test_route_policy.py` fails while one of them is in neither list, so a
+new route needs a demo decision. A demo account added to a household gets no
+recipient in its vocabulary.
 
 ### 1.1.4 Members, invites and the last owner
 

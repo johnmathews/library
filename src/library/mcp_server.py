@@ -126,6 +126,7 @@ import library
 from library import comments_service, matters, notes_service, projects, taxonomy, telemetry
 from library.ask.context import load_archive_context, render_archive_context
 from library.auth.oauth_provider import LibraryOAuthProvider
+from library.auth.route_policy import DEMO_REFUSAL
 from library.auth.service import validate_api_token_record
 from library.auth.usage_limits import REFUSALS as USAGE_REFUSALS
 from library.auth.usage_limits import UsageAction, usage_wait
@@ -772,6 +773,11 @@ async def _household_for_call() -> tuple[int, HouseholdRole]:
     only household, which its verifier has normally tied it to already.
     Membership is read on every call, so leaving a household cuts off its
     tokens at the next call.
+
+    A demo account (``users.is_demo``) is refused every call with
+    ``DEMO_REFUSAL``: the route gate refuses it ``/mcp`` and the routes that
+    make a token, and this refuses any token it holds all the same, static
+    or OAuth (``route_policy.DEMO_DENIED``).
     """
     token = get_access_token()
     claims: dict[str, Any] = getattr(token, "claims", None) or {}
@@ -779,6 +785,8 @@ async def _household_for_call() -> tuple[int, HouseholdRole]:
     if user_id is None:
         raise ToolError(NO_USER_ERROR)
     async with _auth_session() as session:
+        if await session.scalar(select(User.is_demo).where(User.id == user_id)):
+            raise ToolError(DEMO_REFUSAL)
         # A household being erased is no one's to work in (``auth.deps.memberships_of``).
         rows = await session.execute(
             select(HouseholdMembership.household_id, HouseholdMembership.role)

@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.9.9: with no terms set up, the signup config's terms fields are `null` and a signup sends none). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.9.9 and its summary row read against `api/auth.py` (`SignupConfigOut`, `SignupIn`, `create_signup`) with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (demo accounts: `is_demo` on the user in §1.9.1, their `403` in §1.9.6, and no mail-in address for the demo household in §1.26.8). Before that, the same day (§1.9.9: with no terms set up, the signup config's terms fields are `null` and a signup sends none). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the demo-account text in §1.9.1, §1.9.6 and §1.26.8 read against `api/auth.py` (`user_out`), `schemas.py` (`UserOut`), `auth/deps.py` (`enforce_route_policy`), `auth/route_policy.py` (`DEMO_DENIED`), `mcp_server.py` and `households/email_in.py` (`ensure_token`), with `tests/test_demo_lockdown.py` and `tests/test_household_email_api.py` passing; before that the same day, §1.9.9 and its summary row against `api/auth.py` with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -871,7 +871,8 @@ cookies.
   "active_household": {"id": 1, "name": "Household", "role": "member"},
   "preferences": {"...": "..."},
   "email": "anna@example.com",
-  "email_verified": true
+  "email_verified": true,
+  "is_demo": false
 }
 ```
 
@@ -886,6 +887,8 @@ cookies.
 - `email`: the account's own address, or `null` when it has none.
   `email_verified` says whether that address is confirmed, and is `false`
   when there is none. No route shows one member's address to another.
+- `is_demo`: whether this is a throwaway account of the public demo. Such an
+  account is refused some routes (§1.9.6), so the web app hides them.
 
 The login response (`POST /api/auth/login`) returns the same shape, for the
 new session. `preferences` is the resolved
@@ -1157,6 +1160,13 @@ request (the route's summary, in quotes), why, and who can do it:
 - a route the table does not list: `{"detail": "Library refused GET
   /api/...: the route has no access rule, so it is refused until it gets one.
   This is a fault in Library; tell whoever runs it."}`
+- a demo account (`is_demo` on `GET /api/auth/me`) on a route refused to
+  demo accounts: `{"detail": "Not available in the demo."}`, before the role
+  is checked. The routes are listed in [admin.md §1.1.3](admin.md): owning or
+  joining a household, API tokens and OAuth approval, the password,
+  notification settings, the instance's email-triage and LLM-backend
+  settings, and the mail-in address. `/mcp` refuses a demo account's token
+  with the same text as a tool error.
 
 The operator flag is not a household role: an operator who is a member of a
 household is refused that household's admin routes, and an operator who
@@ -2740,7 +2750,9 @@ body:
   review as `sender_unknown`. Members' addresses are not listed here.
 
 `GET /api/household/email` (any member, a viewer included): a household with
-no address yet gets one on this read, when `enabled`.
+no address yet gets one on this read, when `enabled`. The public demo's
+household never gets one, so `address` stays `null` there, and demo accounts
+are refused the route (§1.9.6).
 
 `POST /api/household/email/rotate` (a household admin), no body: a new
 address. The old one keeps routing mail for 7 days. `503` when mail-in is not

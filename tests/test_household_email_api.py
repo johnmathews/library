@@ -14,12 +14,15 @@ from datetime import UTC, datetime
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from library.config import get_settings
 from library.email_routing import TOKEN_LENGTH, token_hash
 from library.households import email_in
 from library.models import HouseholdRole
-from tests.conftest import AuthUser, OpenClient, create_user, fetch_all
+from tests.conftest import AuthUser, OpenClient, _fetch_all, create_user, fetch_all
 from tests.test_tenancy_context import execute
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("created_households")]
@@ -97,6 +100,54 @@ def test_a_member_s_first_read_gives_the_household_its_address(
     [(stored_hash, ciphertext, state)] = _tokens(api_database_url, household)
     assert (stored_hash, state) == (token_hash(match.group(1)), "active")
     assert match.group(1) not in ciphertext
+
+
+@pytest.mark.usefixtures("mail_in_on")
+def test_the_demo_household_gets_no_address(client_for: OpenClient, api_database_url: str) -> None:
+    """Strangers use the demo household, so it never has an address to mail (F2).
+
+    A member who is not a demo account (demo accounts are refused the route
+    outright) reads it with mail-in set up: no address, and no token stored,
+    on the first read or any later one. The control is the first test above.
+    """
+    client, household = _working_in(client_for, api_database_url, HouseholdRole.OWNER)
+    execute(api_database_url, "UPDATE households SET is_demo = true WHERE id = :h", h=household)
+
+    first = client.get("/api/household/email")
+    again = client.get("/api/household/email")
+
+    assert first.status_code == 200, first.text
+    assert first.json() == {
+        "enabled": True,
+        "address": None,
+        "previous_address_until": None,
+        "senders": [],
+    }
+    assert again.json() == first.json()
+    assert _tokens(api_database_url, household) == []
+
+
+async def test_ensure_token_leaves_the_demo_household_without_one(
+    api_database_url: str, mail_in_on: None
+) -> None:
+    """The service itself, which the CLI calls too: a no-op for the demo household."""
+    engine = create_async_engine(api_database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as session:
+            household = await session.scalar(
+                text("INSERT INTO households (name, is_demo) VALUES (:n, true) RETURNING id"),
+                {"n": f"Demo {uuid.uuid4().hex[:8]}"},
+            )
+            await email_in.ensure_token(session, int(household), get_settings())
+            await session.commit()
+    finally:
+        await engine.dispose()
+    rows = await _fetch_all(
+        api_database_url,
+        "SELECT count(*) FROM household_email_tokens WHERE household_id = :h",
+        h=household,
+    )
+    assert rows == [(0,)]
 
 
 def test_without_mail_in_set_up_there_is_no_address_and_no_rotation(

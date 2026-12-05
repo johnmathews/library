@@ -108,6 +108,7 @@ async def user_out(db: AsyncSession, user: User, credential: object) -> UserOut:
         preferences=resolve_preferences(user.preferences),
         email=user.email,
         email_verified=user.email is not None and user.email_verified_at is not None,
+        is_demo=user.is_demo,
     )
 
 

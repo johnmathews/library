@@ -30,6 +30,26 @@ saved views), or compute an answer without saving it.
 ``tests/isolation/route_classes.py`` derives the isolation harness's classes
 from this table, and docs/admin.md §1.1.3 lists it; a test checks that list
 against the table.
+
+**Demo accounts.** A demo account (``users.is_demo``) is a throwaway viewer
+of the public demo's household, made for one visit. Every route it can reach
+(``PUBLIC``, ``SELF`` and ``VIEWER``) is in exactly one of two read-only sets:
+
+- :data:`DEMO_DENIED`: the gate refuses a demo account these with ``403``
+  and :data:`DEMO_REFUSAL`, before any other check. They would let a
+  stranger outlast the visit or reach past the demo's made-up documents:
+  own a household, join one by invite, mint an API token or approve an
+  OAuth client (the MCP mount is listed too, and refuses a demo bearer
+  itself), set a password, send push notifications, read the instance's AI
+  and mail-in set-up, or learn the demo household's mail-in address.
+- :data:`DEMO_ALLOWED`: everything else a viewer has: reading the
+  documents, and what is the caller's alone (their Ask conversations, saved
+  views and display preferences), which the nightly reset deletes with
+  the account.
+
+``tests/test_route_policy.py`` fails while a ``PUBLIC``, ``SELF`` or
+``VIEWER`` route is in neither set, so a new one needs a demo decision, and
+docs/admin.md §1.1.3 lists :data:`DEMO_DENIED`, checked by a test too.
 """
 
 import enum
@@ -305,6 +325,132 @@ _POLICY: dict[tuple[str, str], Access] = {
 
 #: Every route's access, keyed by ``(method, path)``. Read-only.
 ROUTE_POLICY: Final[MappingProxyType[tuple[str, str], Access]] = MappingProxyType(_POLICY)
+
+#: The ``403`` detail for a demo account on a :data:`DEMO_DENIED` route.
+DEMO_REFUSAL: Final[str] = "Not available in the demo."
+
+#: The routes a demo account may not call, though a viewer may (module docstring).
+DEMO_DENIED: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        # An owned household is a demo no longer: uploads, Ask on the API key,
+        # invite mail, disk.
+        ("POST", "/api/households"),
+        # A throwaway account has no email, so it would take any invite.
+        ("POST", "/api/invites/accept"),
+        # A credential outliving the visit, past CSRF.
+        ("POST", "/api/auth/tokens"),
+        ("POST", "/api/oauth/requests/{request_id}/approve"),
+        ("MOUNT", "/mcp"),
+        # A throwaway account turned into a reusable login.
+        ("POST", "/api/auth/password"),
+        # Outbound Pushover calls with stored, visitor-chosen credentials.
+        ("PUT", "/api/settings/notifications"),
+        # The instance's mail-in and model set-up.
+        ("GET", "/api/settings/email-triage"),
+        ("GET", "/api/settings/llm-backends"),
+        # The demo household's mail-in address: mail to it reaches every visitor.
+        ("GET", "/api/household/email"),
+    }
+)
+
+#: The ``PUBLIC``, ``SELF`` and ``VIEWER`` routes a demo account may call:
+#: every one not in :data:`DEMO_DENIED`, each listed by decision.
+DEMO_ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        # ---- outside /api, and signing in or out
+        ("GET", "/healthz"),
+        ("GET", "/metrics"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-authorization-server/mcp"),
+        ("GET", "/.well-known/oauth-authorization-server"),
+        ("GET", "/.well-known/openid-configuration/mcp"),
+        ("GET", "/.well-known/openid-configuration"),
+        ("POST", "/api/auth/login"),
+        ("POST", "/api/auth/verify-email"),
+        ("POST", "/api/auth/verify-email/resend"),
+        ("POST", "/api/auth/forgot-password"),
+        ("POST", "/api/auth/reset-password"),
+        ("GET", "/api/auth/signup/config"),
+        ("GET", "/api/auth/signup/challenge"),
+        ("POST", "/api/auth/signup"),
+        ("GET", "/api/legal/terms"),
+        ("GET", "/api/legal/privacy"),
+        # ---- the account itself: its own, gone with it at the reset
+        ("POST", "/api/auth/logout"),
+        ("GET", "/api/auth/me"),
+        ("DELETE", "/api/auth/me"),
+        ("GET", "/api/auth/tokens"),
+        ("DELETE", "/api/auth/tokens/{token_id}"),
+        ("GET", "/api/oauth/requests/{request_id}"),
+        ("POST", "/api/oauth/requests/{request_id}/deny"),
+        ("GET", "/api/oauth/grants"),
+        ("DELETE", "/api/oauth/grants/{grant_id}"),
+        ("POST", "/api/auth/active-household"),
+        ("GET", "/api/households"),
+        ("POST", "/api/invites/preview"),
+        ("GET", "/api/settings"),
+        ("PUT", "/api/settings"),
+        ("PUT", "/api/settings/appearance"),
+        ("PUT", "/api/settings/ask-profile"),
+        ("PUT", "/api/settings/kind-colors"),
+        # ---- the demo household: reading it, and leaving (only the leaver's)
+        ("GET", "/api/household"),
+        ("POST", "/api/household/leave"),
+        ("GET", "/api/documents"),
+        ("GET", "/api/documents/deleted"),
+        ("GET", "/api/documents/{document_id}"),
+        ("GET", "/api/documents/{document_id}/markdown"),
+        ("GET", "/api/documents/{document_id}/original"),
+        ("GET", "/api/documents/{document_id}/searchable.pdf"),
+        ("GET", "/api/documents/{document_id}/thumbnail"),
+        ("GET", "/api/notes/{document_id}/versions"),
+        ("GET", "/api/documents/{document_id}/payment"),
+        ("GET", "/api/payments/duplicates"),
+        ("GET", "/api/spending"),
+        ("GET", "/api/spending/{chart_id}"),
+        ("GET", "/api/spending/{chart_id}/data"),
+        ("GET", "/api/spending/{chart_id}/cell"),
+        ("GET", "/api/spending/{chart_id}/footer/{bucket}"),
+        ("POST", "/api/spending/preview"),
+        # Drafts a chart with a model call: the household's AI caps bound it.
+        ("POST", "/api/spending/draft"),
+        ("GET", "/api/documents/{document_id}/spend-lines"),
+        ("GET", "/api/documents/{document_id}/comments"),
+        ("GET", "/api/facets"),
+        ("GET", "/api/facets/counts"),
+        ("GET", "/api/facets/label-counts"),
+        ("GET", "/api/documents/{document_id}/labels"),
+        ("GET", "/api/facet-suggestions"),
+        ("GET", "/api/kinds"),
+        ("GET", "/api/senders"),
+        ("GET", "/api/recipients"),
+        ("GET", "/api/tags"),
+        ("GET", "/api/projects"),
+        ("GET", "/api/projects/{slug}"),
+        ("GET", "/api/matters"),
+        ("GET", "/api/matters/{slug}"),
+        ("GET", "/api/jobs"),
+        ("GET", "/api/jobs/task-names"),
+        ("GET", "/api/held-emails"),
+        ("GET", "/api/held-emails/{held_email_id}"),
+        ("GET", "/api/events"),
+        ("GET", "/api/settings/email-triage/recent-skips"),
+        ("GET", "/api/admin/fx-rates"),
+        # ---- the caller's own, in the household: saved views and Ask
+        ("GET", "/api/saved-views"),
+        ("POST", "/api/saved-views"),
+        ("PATCH", "/api/saved-views/{view_id}"),
+        ("DELETE", "/api/saved-views/{view_id}"),
+        ("POST", "/api/saved-views/reorder"),
+        # Asks with a model call: the household's AI caps bound it.
+        ("POST", "/api/ask"),
+        ("GET", "/api/ask/threads"),
+        ("GET", "/api/ask/threads/{thread_id}"),
+        ("PATCH", "/api/ask/threads/{thread_id}"),
+        ("DELETE", "/api/ask/threads/{thread_id}"),
+    }
+)
 
 
 def access_counts() -> Counter[Access]:
