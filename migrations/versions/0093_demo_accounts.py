@@ -24,7 +24,10 @@ a column or the index already exists, and changes nothing. The previous image
 runs against the result: it never reads the columns, and their defaults fill
 the rows it writes.
 
-``downgrade`` drops the index and the three columns, with their values.
+``downgrade`` drops the index and the three columns, with their values. It
+refuses while any demo account exists: without ``users.is_demo`` one would be
+an ordinary account. For the same reason, before rolling the image back past
+this revision, remove the demo (docs/runbooks/deploy.md §1.6).
 """
 
 from collections.abc import Sequence
@@ -95,6 +98,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Without ``users.is_demo`` a demo account is an ordinary signed-in account
+    # that no gate refuses and no reset deletes: refuse while any is left.
+    demo_accounts = op.get_bind().scalar(sa.text("SELECT count(*) FROM users WHERE is_demo"))
+    if demo_accounts:
+        raise RuntimeError(
+            f"{demo_accounts} demo account(s) still exist, and this downgrade would "
+            "make them ordinary accounts. Run `library demo remove --confirm "
+            '"Demo library"` in the worker first, then downgrade again.'
+        )
     op.drop_index(ONE_DEMO_INDEX, table_name="households")
     op.drop_column("households", "daily_ai_cap_usd")
     op.drop_column("households", "is_demo")

@@ -2798,3 +2798,29 @@ def test_at_head_no_instance_wide_unique_is_left_and_signup_may_start(
         == []
     )
     assert asyncio.run(refusals(url)) == []
+
+
+def test_0093_downgrade_refuses_while_demo_accounts_exist(admin_database_url: str) -> None:
+    """The way back drops ``users.is_demo``, after which a demo account is an
+    ordinary one no gate refuses: the downgrade refuses while any exists, names
+    the command that removes them, and changes nothing."""
+    url = create_database(admin_database_url, "library_demo_downgrade")
+    config = alembic_config(url)
+    command.upgrade(config, "0093")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO users (username, display_name, password_hash, is_demo) "
+                "VALUES ('demo-visitor', 'Demo visitor', 'x', true)"
+            ],
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="library demo remove"):
+        command.downgrade(config, "0092")
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0093",)]
+
+    asyncio.run(_execute(url, ["DELETE FROM users WHERE is_demo"]))
+    command.downgrade(config, "0092")
+    assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0092",)]

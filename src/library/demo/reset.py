@@ -202,6 +202,7 @@ async def reset_demo(
 
     # 3. and 4., in one transaction: reset_household commits it.
     async with sessions.system() as session:
+        before_second_round = (tally.accounts, tally.refused, len(erased))
         erased += await _delete_demo_accounts(session, household_id, tally, data_dir=data_dir)
         mail_in = 0
         for model in (HouseholdEmailToken, HouseholdEmailSender):
@@ -211,6 +212,13 @@ async def reset_demo(
             reset = await reset_household(session, household_id, confirm=name, data_dir=data_dir)
         except ErasureRefused as error:
             await session.rollback()
+            # The rollback undid the second round of deletions with the reset, so
+            # visitors who arrived during the wait would live another day. Delete
+            # them again, on their own, and count only what is committed.
+            tally.accounts, tally.refused, kept = before_second_round
+            del erased[kept:]
+            erased += await _delete_demo_accounts(session, household_id, tally, data_dir=data_dir)
+            await session.commit()
             logger.error(
                 "demo reset: refused for household_id=%s after waiting %.0f s for its "
                 "running jobs; the demo accounts are deleted, the content is not reset",

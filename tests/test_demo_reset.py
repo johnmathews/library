@@ -375,6 +375,28 @@ async def test_a_job_that_outlasts_the_wait_stops_the_reset_and_fails_the_task(
         await jobs.demo_reset(timestamp=0)
 
 
+async def test_a_visitor_who_arrives_during_the_wait_is_gone_after_a_refused_reset(
+    demo: SetupReport, api_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reset deletes demo accounts again after the wait. When the reset is then
+    refused, that second round must not be rolled back with it."""
+    household_id = demo.household_id
+    await _running_job(api_database_url, household_id)
+    real_wait = demo_reset_module._wait_for_jobs
+
+    async def wait_while_a_visitor_arrives(*args: Any, **kwargs: Any) -> float:
+        await _a_visitors_night(api_database_url, household_id)
+        return await real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(demo_reset_module, "_wait_for_jobs", wait_while_a_visitor_arrives)
+
+    report = await reset_demo(today=TODAY, job_wait=timedelta(seconds=0.3), poll_seconds=0.1)
+
+    assert report.outcome is DemoResetOutcome.REFUSED
+    assert await _fetch(api_database_url, "SELECT count(*) FROM users WHERE is_demo") == [(0,)]
+    assert report.demo_accounts_deleted == 2
+
+
 async def test_with_no_demo_household_a_reset_does_nothing(
     created_households: None, api_database_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
