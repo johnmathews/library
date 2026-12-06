@@ -41,6 +41,7 @@ from library.api import (
     saved_views,
     settings,
     spending,
+    stats,
     taxonomy,
 )
 from library.auth.deps import (
@@ -718,6 +719,7 @@ def create_app() -> FastAPI:
     household_router.include_router(notes.router)
     household_router.include_router(payments.router)
     household_router.include_router(spending.router)
+    household_router.include_router(stats.router)
     household_router.include_router(comments.router)
     household_router.include_router(facets.router)
     household_router.include_router(taxonomy.router)

@@ -22,15 +22,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     CTE,
     ColumnElement,
+    Date,
+    DateTime,
     FromClause,
     Integer,
+    SQLColumnExpression,
     and_,
     case,
     cast,
@@ -89,8 +93,29 @@ CONCEPT_TO_KIND: dict[str, str] = {
     "estimate": "quote",
 }
 
-Aggregate = Literal["list", "distinct_senders", "sum_amount"]
+#: The aggregates over documents and their money, which ``money_query`` offers.
+MoneyAggregate = Literal["list", "distinct_senders", "sum_amount"]
+#: Every aggregate ``query_documents`` dispatches.
+Aggregate = Literal["list", "distinct_senders", "sum_amount", "count_over_time"]
+#: What ``sum_amount`` may be grouped by.
 GroupBy = Literal["sender", "kind"]
+#: What ``count_over_time`` may be split by.
+SeriesGroupBy = Literal["source"]
+
+#: A ``count_over_time`` period: calendar months, ISO weeks (from Monday), days.
+Interval = Literal["month", "week", "day"]
+#: Which date places a document on the timeline: when it was added to the
+#: archive (``created_at``, ADR 0004), or the date printed on it.
+DateField = Literal["added", "document_date"]
+
+#: Periods are calendar periods here, as Ask's AI spend is (``SPEND_TIME_ZONE``).
+TIMELINE_ZONE: str = "Europe/Amsterdam"
+
+#: The most periods ``count_over_time`` returns: the most recent are kept, and
+#: the documents of earlier periods are reported as ``over_limit``. A day
+#: series over a few years would otherwise outgrow any model's context. Read
+#: at call time, so a test can lower it.
+MAX_PERIODS: int = 400
 
 # How to read a result, worded for a model. Ask's `query_documents` tool and
 # the MCP `money_query` tool both quote these, so the two LLM surfaces over
@@ -133,6 +158,23 @@ COVERAGE_GUIDE: str = (
 )
 
 
+#: How to read a ``count_over_time`` series, for every surface that offers it
+#: (Ask's ``query_documents``, the MCP ``documents_over_time`` tool).
+COUNT_OVER_TIME_GUIDE: str = (
+    "count_over_time: how many documents fall in each period, one row per "
+    "period with empty periods as 0. date_field='added' counts when documents "
+    "were added to the archive (for documents imported from Paperless, when "
+    "they were added to Paperless); date_field='document_date' counts by the "
+    "date printed on them. date_from/date_to bound the field you count on. "
+    "Periods are calendar months, ISO weeks or days in Europe/Amsterdam time. "
+    "`timeline.partial_last_period` true means the last period is still "
+    "running: compare complete periods, or say the last one is partial. "
+    "group_by='source' splits each period by how documents arrived (email, "
+    "upload, consume, import, note, api, mcp). Undated documents are reported "
+    "as `coverage.excluded.no_document_date`."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class DocumentRef:
     """A document summary row for ``list`` results and citations."""
@@ -166,6 +208,31 @@ class AmountGroup:
     currency: str | None
     document_count: int
     document_ids: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodCount:
+    """One period of a ``count_over_time`` series."""
+
+    period: str  # a month "2026-11", an ISO week "YYYY-Www", or a day "2026-11-30"
+    period_start: date
+    count: int
+    #: Counts per ``DocumentSource`` value, when split by source; else None.
+    #: Sources with no documents in the period are left out.
+    by_source: dict[str, int] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Timeline:
+    """What a ``count_over_time`` series counts, and whether it is complete."""
+
+    date_field: DateField
+    interval: Interval
+    time_zone: str
+    first_period: str | None
+    last_period: str | None
+    #: The last period includes today, so its count is still growing.
+    partial_last_period: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +270,15 @@ class Aggregated[T]:
 
     rows: list[T]
     coverage: Coverage
+
+
+@dataclass(frozen=True, slots=True)
+class Series:
+    """A ``count_over_time`` result: its periods, coverage and timeline."""
+
+    rows: list[PeriodCount]
+    coverage: Coverage
+    timeline: Timeline
 
 
 async def count_coverage(
@@ -834,6 +910,174 @@ async def sum_amount(
     return Aggregated(rows=groups, coverage=coverage)
 
 
+def _period_start(day: date, interval: Interval) -> date:
+    """The first day of the period ``day`` falls in."""
+    if interval == "month":
+        return day.replace(day=1)
+    if interval == "week":
+        return day - timedelta(days=day.weekday())
+    return day
+
+
+def _next_period(start: date, interval: Interval) -> date:
+    if interval == "month":
+        return date(start.year + start.month // 12, start.month % 12 + 1, 1)
+    return start + timedelta(days=7 if interval == "week" else 1)
+
+
+def _previous_period(start: date, interval: Interval) -> date:
+    if interval == "month":
+        return date(start.year - (start.month == 1), (start.month - 2) % 12 + 1, 1)
+    return start - timedelta(days=7 if interval == "week" else 1)
+
+
+def _period_label(start: date, interval: Interval) -> str:
+    if interval == "month":
+        return f"{start.year:04d}-{start.month:02d}"
+    if interval == "week":
+        year, week, _ = start.isocalendar()
+        return f"{year:04d}-W{week:02d}"
+    return start.isoformat()
+
+
+def _timeline_day(column: SQLColumnExpression[datetime]) -> ColumnElement[date]:
+    """A timestamp's calendar day in ``TIMELINE_ZONE``."""
+    return cast(func.timezone(TIMELINE_ZONE, column), Date)
+
+
+def _bucket(field: SQLColumnExpression[date | None], interval: Interval) -> ColumnElement[date]:
+    """The first day of ``field``'s period. ``date_trunc`` on a ``timestamp``
+    without a zone, so the session's time zone cannot move a day."""
+    return cast(func.date_trunc(interval, cast(field, DateTime(timezone=False))), Date)
+
+
+async def count_over_time(
+    session: AsyncSession,
+    *,
+    filters: DocumentFilters,
+    interval: Interval = "month",
+    date_field: DateField = "added",
+    split_by_source: bool = False,
+    today: date | None = None,
+) -> Series:
+    """How many matching documents fall in each period, zero-filled.
+
+    ``date_field='added'`` places a document by ``created_at``, the moment it
+    was added to the archive, in Amsterdam time. ``'document_date'`` places it
+    by its own date. ``filters.date_from``/``date_to`` bound that same field
+    rather than always ``document_date``, so "the last three months" means the
+    same thing as the series it scopes.
+
+    The series runs from ``date_from``'s period (else the first period with a
+    document) to ``date_to``'s (else the current period for ``added``, the
+    last dated one for ``document_date``), one row per period, so an empty
+    period reads as 0 rather than as a missing row. ``today`` is the
+    Amsterdam date, a parameter only so tests can fix it.
+
+    Coverage, partitioning ``matched``:
+
+    * ``no_document_date``: on ``document_date``, a document with none cannot
+      be placed. It is matched whatever the window, so the answer can say how
+      many documents the series could not show.
+    * ``over_limit``: in a period before the ``MAX_PERIODS`` most recent ones.
+
+    ``created_at`` is never NULL, so an ``added`` series places every
+    matched document it does not cut.
+    """
+    zone_today = today if today is not None else datetime.now(ZoneInfo(TIMELINE_ZONE)).date()
+    household_id = household_of(session)
+    field: SQLColumnExpression[date | None] = (
+        _timeline_day(Document.created_at) if date_field == "added" else Document.document_date
+    )
+    bucket = _bucket(field, interval)
+    # The window moves off `document_date` onto the counted field.
+    other_filters = replace(filters, date_from=None, date_to=None)
+    bounds: list[ColumnElement[bool]] = []
+    if filters.date_from is not None:
+        bounds.append(field >= filters.date_from)
+    if filters.date_to is not None:
+        bounds.append(field <= filters.date_to)
+    in_window: ColumnElement[bool] = and_(*bounds) if bounds else true()
+    placed: ColumnElement[bool] = field.isnot(None) & in_window
+    # An undated document is matched whatever the window (see the docstring).
+    matched_condition: ColumnElement[bool] = (
+        placed | field.is_(None) if date_field == "document_date" else placed
+    )
+
+    statement = (
+        select(bucket, Document.source, func.count(Document.id))
+        .where(*household_conditions(household_id, other_filters), placed)
+        .group_by(bucket, Document.source)
+    )
+    counts: dict[date, dict[str, int]] = {}
+    for start, source, count in (await session.execute(statement)).all():
+        counts.setdefault(start, {})[source.value] = int(count)
+
+    rows: list[PeriodCount] = []
+    cutoff: date | None = None
+    if counts or filters.date_from is not None:
+        first = (
+            _period_start(filters.date_from, interval)
+            if filters.date_from is not None
+            else min(counts)
+        )
+        if filters.date_to is not None:
+            last = _period_start(filters.date_to, interval)
+        elif date_field == "added":
+            last = max([_period_start(zone_today, interval), *counts])
+        else:
+            last = max(counts) if counts else first
+        # Walked back from the last period, so a window of centuries costs
+        # MAX_PERIODS steps rather than one per day, and never steps past
+        # either end of the calendar.
+        starts: list[date] = []
+        if first <= last:
+            starts.append(last)
+            while starts[-1] > first and len(starts) <= MAX_PERIODS:
+                starts.append(_previous_period(starts[-1], interval))
+            starts.reverse()
+        if len(starts) > MAX_PERIODS:
+            starts = starts[-MAX_PERIODS:]
+            cutoff = starts[0]
+        rows = [
+            PeriodCount(
+                period=_period_label(start, interval),
+                period_start=start,
+                count=sum(counts.get(start, {}).values()),
+                by_source=dict(sorted(counts.get(start, {}).items())) if split_by_source else None,
+            )
+            for start in starts
+        ]
+
+    include: ColumnElement[bool] = placed
+    exclusions: dict[str, ColumnElement[bool]] = {}
+    if date_field == "document_date":
+        exclusions["no_document_date"] = field.is_(None)
+    if cutoff is not None:
+        exclusions["over_limit"] = placed & (bucket < cutoff)
+        include = placed & (bucket >= cutoff)
+    coverage = await count_coverage(
+        session,
+        filters=other_filters,
+        include_condition=include,
+        exclusions=exclusions,
+        match_conditions=[matched_condition],
+    )
+
+    partial = bool(rows) and (
+        rows[-1].period_start <= zone_today < _next_period(rows[-1].period_start, interval)
+    )
+    timeline = Timeline(
+        date_field=date_field,
+        interval=interval,
+        time_zone=TIMELINE_ZONE,
+        first_period=rows[0].period if rows else None,
+        last_period=rows[-1].period if rows else None,
+        partial_last_period=partial,
+    )
+    return Series(rows=rows, coverage=coverage, timeline=timeline)
+
+
 class QueryResult(TypedDict):
     """The shape every ``query_documents`` branch returns.
 
@@ -854,6 +1098,8 @@ class QueryResult(TypedDict):
     result_type: Aggregate
     rows: list[dict[str, Any]]
     coverage: dict[str, Any]
+    #: ``count_over_time`` only: a serialised :class:`Timeline`.
+    timeline: NotRequired[dict[str, Any]]
 
 
 async def query_documents(
@@ -861,15 +1107,39 @@ async def query_documents(
     *,
     filters: DocumentFilters,
     aggregate: Aggregate = "list",
-    group_by: GroupBy | None = None,
+    group_by: GroupBy | SeriesGroupBy | None = None,
     limit: int = 50,
+    interval: Interval = "month",
+    date_field: DateField = "added",
 ) -> QueryResult:
     """Dispatch a structured query and return a JSON-friendly result.
 
     The single entry point the ``/ask`` tool-use loop calls. ``result_type``
     echoes the aggregate so the caller can interpret ``rows``; ``coverage``
     says how much of the filtered set those rows account for.
+
+    ``group_by='source'`` belongs to ``count_over_time``, and
+    ``count_over_time`` takes no other: either mismatch raises ``ValueError``
+    rather than answer ungrouped under a grouped-sounding call.
     """
+    if aggregate == "count_over_time":
+        if group_by not in (None, "source"):
+            raise ValueError(f"group_by {group_by!r} does not apply to count_over_time")
+        series = await count_over_time(
+            session,
+            filters=filters,
+            interval=interval,
+            date_field=date_field,
+            split_by_source=group_by == "source",
+        )
+        return {
+            "result_type": "count_over_time",
+            "rows": [_serialise_period(row) for row in series.rows],
+            "coverage": asdict(series.coverage),
+            "timeline": asdict(series.timeline),
+        }
+    if group_by == "source":
+        raise ValueError(f"group_by 'source' applies only to count_over_time, not {aggregate}")
     if aggregate == "distinct_senders":
         senders = await distinct_senders(session, filters=filters)
         return {
@@ -890,6 +1160,18 @@ async def query_documents(
         "rows": [_serialise_ref(ref) for ref in documents.rows],
         "coverage": asdict(documents.coverage),
     }
+
+
+def _serialise_period(row: PeriodCount) -> dict[str, Any]:
+    """A PeriodCount as a JSON-friendly dict; ``by_source`` only when split."""
+    serialised: dict[str, Any] = {
+        "period": row.period,
+        "period_start": row.period_start.isoformat(),
+        "count": row.count,
+    }
+    if row.by_source is not None:
+        serialised["by_source"] = row.by_source
+    return serialised
 
 
 def _serialise_ref(ref: DocumentRef) -> dict[str, object]:

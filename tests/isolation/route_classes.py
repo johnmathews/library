@@ -91,6 +91,7 @@ MCP_TOOL_IDS: frozenset[str] = frozenset(
     for tool in (
         "add_comment",
         "create_note",
+        "documents_over_time",
         "get_document",
         "get_document_file",
         "get_library_context",

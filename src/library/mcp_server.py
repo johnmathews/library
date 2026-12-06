@@ -113,7 +113,15 @@ from mcp.types import (
     TextResourceContents,
     ToolAnnotations,
 )
-from pydantic import AnyHttpUrl, AnyUrl, BaseModel, Field, StringConstraints
+from pydantic import (
+    AnyHttpUrl,
+    AnyUrl,
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 from pydantic_core import to_jsonable_python
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -196,14 +204,18 @@ from library.search import (
 from library.spend_lines import AllocationError
 from library.storage import derived_file, path_for
 from library.structured_query import (
+    COUNT_OVER_TIME_GUIDE,
     COVERAGE_GUIDE,
     SUM_AMOUNT_GUIDE,
-    Aggregate,
     AmountGroup,
     Coverage,
+    DateField,
     DocumentRef,
     GroupBy,
+    Interval,
+    MoneyAggregate,
     SenderGroup,
+    Timeline,
     query_documents,
 )
 from library.tenancy import get_in_household, household_context, household_of, require_household
@@ -276,9 +288,11 @@ it and whether its details are trusted (`review_status`). Long documents
 come in pages: follow `next_start_page`. `list_kinds`, `list_senders`,
 `list_recipients`, `list_tags`, `list_projects`, and `list_matters` list
 filter values with document counts, and `library_stats` gives an
-overview. Call `get_document_file` whenever the user asks to see, show,
-open, download or be sent a document, whatever the file type. An image
-comes back as an image, and clients such as claude.ai show it to the user
+overview. `documents_over_time` counts documents per month, week or day,
+by when they were added or by their own date: use it for "how many" over
+time and for whether the rate is rising. Call `get_document_file` whenever
+the user asks to see, show, open, download or be sent a document, whatever
+the file type. An image comes back as an image, and clients such as claude.ai show it to the user
 as well, so never tell the user it cannot be shown. A PDF or other file
 comes back as a resource the user may not see: give the user
 `download_url`, which opens in their browser, where they are signed in to
@@ -986,7 +1000,7 @@ class MoneyQueryResult(BaseModel):
     """The result of money_query: ``structured_query.query_documents``'s,
     field for field, with its row and coverage types."""
 
-    result_type: Aggregate = Field(description="The aggregate the rows answer.")
+    result_type: MoneyAggregate = Field(description="The aggregate the rows answer.")
     rows: list[AmountGroup | SenderGroup | DocumentRef] = Field(
         description=(
             "sum_amount: one {key, total, currency, document_count, document_ids} per "
@@ -1001,6 +1015,58 @@ class MoneyQueryResult(BaseModel):
             "account for; excluded: reason -> documents dropped for it (empty when "
             "the rows are the whole story); needs_review: included documents whose "
             "extracted details validation flagged."
+        )
+    )
+
+
+class PeriodRow(BaseModel):
+    """One period of a documents_over_time series, as ``structured_query``
+    serialises it: ``by_source`` is absent, not null, unless the series is split."""
+
+    period: str
+    period_start: date
+    count: int
+    by_source: dict[str, int] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unsplit_by_source(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("by_source") is None:
+            data.pop("by_source", None)
+        return data
+
+
+class DocumentsOverTimeResult(BaseModel):
+    """The result of documents_over_time: ``structured_query.query_documents``'s
+    ``count_over_time`` result, field for field, with its row, coverage and
+    timeline types."""
+
+    result_type: Literal["count_over_time"] = Field(description="Always 'count_over_time'.")
+    rows: list[PeriodRow] = Field(
+        description=(
+            "One {period, period_start, count} per period from the first to the last, "
+            "an empty period with count 0. period is 'YYYY-MM' (month), 'YYYY-Www' "
+            "(ISO week) or an ISO date (day); period_start is that period's first day. "
+            "With group_by_source each row also has by_source: {source: count}, "
+            "leaving out sources with no documents in the period. At most 400 periods, "
+            "the most recent."
+        )
+    )
+    coverage: Coverage = Field(
+        description=(
+            "matched: documents your filters let through; included: those the rows "
+            "account for; excluded: reason -> documents dropped for it (no_document_date: "
+            "date_field='document_date' and the document has none; over_limit: in a "
+            "period older than the 400 shown; filtered_review_status); needs_review: "
+            "included documents whose extracted details validation flagged."
+        )
+    )
+    timeline: Timeline = Field(
+        description=(
+            "What the series counts: date_field, interval, time_zone (periods are "
+            "calendar periods in it), first_period, last_period (null when there are "
+            "no rows), and partial_last_period: true when the last period is still "
+            "running, so its count is not yet a full period's."
         )
     )
 
@@ -1544,7 +1610,7 @@ MONEY_QUERY_DESCRIPTION: str = (
 @mcp.tool(title="Money query", annotations=READ_ONLY, description=MONEY_QUERY_DESCRIPTION)
 async def money_query(
     aggregate: Annotated[
-        Aggregate,
+        MoneyAggregate,
         Field(
             description=(
                 "'sum_amount' (default) totals the money; 'distinct_senders' lists the "
@@ -1614,6 +1680,133 @@ async def money_query(
             session, filters=filters, aggregate=aggregate, group_by=group_by
         )
     return MoneyQueryResult.model_validate(result)
+
+
+#: documents_over_time's description. The series and coverage sentences are
+#: ``structured_query``'s, the same ones Ask's ``query_documents`` tool quotes.
+DOCUMENTS_OVER_TIME_DESCRIPTION: str = (
+    "Count documents per month, week or day, to answer how many were added, or "
+    "dated, in each period and whether that is rising: the way to see a rate or a "
+    "trend over time. Returns {result_type, rows, coverage, timeline}. "
+    + COUNT_OVER_TIME_GUIDE
+    + " The filters mean what they mean in search_documents, except date_from and "
+    "date_to, which bound the date you count on (date_field). "
+    + COVERAGE_GUIDE
+    + " Compare complete periods only, and say what `excluded` left out."
+)
+
+_SERIES_DATE_FROM = Annotated[
+    date | None,
+    Field(
+        description=(
+            "First day counted, an ISO date, on the field you count by (date_field): "
+            "the Amsterdam day a document was added, or its document_date."
+        )
+    ),
+]
+_SERIES_DATE_TO = Annotated[
+    date | None,
+    Field(
+        description=(
+            "Last day counted, an ISO date, inclusive, on the field you count by "
+            "(date_field). Omit it to end at the current period (added) or at the "
+            "latest dated period (document_date)."
+        )
+    ),
+]
+
+
+@mcp.tool(
+    title="Documents over time",
+    annotations=READ_ONLY,
+    description=DOCUMENTS_OVER_TIME_DESCRIPTION,
+)
+async def documents_over_time(
+    interval: Annotated[
+        Interval,
+        Field(description="Period length: 'month' (default), 'week' (ISO, from Monday) or 'day'."),
+    ] = "month",
+    date_field: Annotated[
+        DateField,
+        Field(
+            description=(
+                "'added' (default) counts when documents entered the archive (for a "
+                "Paperless import, when it was added to Paperless); 'document_date' "
+                "counts by the date printed on each document."
+            )
+        ),
+    ] = "added",
+    group_by_source: Annotated[
+        bool,
+        Field(
+            description=(
+                "Split each period's count by how documents arrived (email, upload, "
+                "consume, import, note, api, mcp): adds by_source to every row."
+            )
+        ),
+    ] = False,
+    kind: KindFilter = None,
+    sender: SenderFilter = None,
+    recipient: RecipientFilter = None,
+    tags: TagsFilter = None,
+    projects: ProjectsFilter = None,
+    matters: MattersFilter = None,
+    facets: FacetsFilter = None,
+    source: Annotated[
+        DocumentSource | None,
+        Field(description="Only documents that entered the archive this way."),
+    ] = None,
+    review_status: Annotated[
+        ReviewStatus | None,
+        Field(
+            description=(
+                "Only documents whose extracted details are 'verified', 'needs_review' "
+                "or 'unreviewed'. Omit (usually right) to include everything."
+            )
+        ),
+    ] = None,
+    date_from: _SERIES_DATE_FROM = None,
+    date_to: _SERIES_DATE_TO = None,
+) -> DocumentsOverTimeResult:
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise ToolError(f"date_from {date_from} is after date_to {date_to}.")
+    filters = DocumentFilters(
+        kind_slug=kind,
+        sender_contains=sender,
+        recipient_contains=recipient,
+        tag_slugs=tuple(tags or ()),
+        project_slugs=tuple(projects or ()),
+        matter_slugs=tuple(matters or ()),
+        facets=dict(facets or {}),
+        source=source,
+        date_from=date_from,
+        date_to=date_to,
+        review_status=review_status,
+    )
+    async with _session() as session:
+        unknown = await unknown_filter_values(session, filters)
+        if unknown.kind is not None:
+            hint = (
+                f"; did you mean kind='{unknown.kind_suggestion}'?"
+                if unknown.kind_suggestion
+                else "."
+            )
+            raise ToolError(f"unknown kind '{unknown.kind}'{hint} list_kinds lists the kind slugs.")
+        if unknown.others:
+            raise ToolError(
+                "; ".join(unknown.others) + ". get_library_context lists the tags, projects, "
+                "matters and facet values the filters take; list_tags, list_projects and "
+                "list_matters list them with document counts."
+            )
+        result = await query_documents(
+            session,
+            filters=filters,
+            aggregate="count_over_time",
+            group_by="source" if group_by_source else None,
+            interval=interval,
+            date_field=date_field,
+        )
+    return DocumentsOverTimeResult.model_validate(result)
 
 
 def _utf8_or_none(data: bytes) -> str | None:

@@ -209,6 +209,8 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("POST", "/api/payments/merge"): M,
     ("POST", "/api/payments/split"): M,
     ("GET", "/api/payments/duplicates"): V,
+    # The documents-added series: read-only counts, as a viewer reads the list.
+    ("GET", "/api/stats/documents-over-time"): V,
     ("GET", "/api/spending"): V,
     ("GET", "/api/spending/{chart_id}"): V,
     ("POST", "/api/spending"): M,
@@ -412,6 +414,7 @@ DEMO_ALLOWED: Final[frozenset[tuple[str, str]]] = frozenset(
         ("GET", "/api/notes/{document_id}/versions"),
         ("GET", "/api/documents/{document_id}/payment"),
         ("GET", "/api/payments/duplicates"),
+        ("GET", "/api/stats/documents-over-time"),
         ("GET", "/api/spending"),
         ("GET", "/api/spending/{chart_id}"),
         ("GET", "/api/spending/{chart_id}/data"),

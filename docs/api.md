@@ -1,8 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-06 (§1.8.5: the events stream closes its request's session before it starts, #287). Before that, 2026-12-05 (§1.11's Errors line names the daily cap). Before that, 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
-**Last verified:** 2026-12-06 — method: partial, §1.8.5's session sentence read against `api/events.py` (`stream_events` closes `db` before returning), with `tests/test_events_sse.py::test_an_open_stream_holds_no_transaction` seen red before the fix and green after. Before that, 2026-12-05 — method: partial, §1.11's Errors line read against `llm/metering.py`; before that, 2026-12-05: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
-**Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
+**Status:** active. **Last updated:** 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py, src/library/api/stats.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
@@ -142,6 +142,7 @@ database access). Unauthenticated requests get `401` with the generic body
 | POST   | `/api/payments/merge` | Record that two documents are one payment |
 | POST   | `/api/payments/split` | Record that two documents are separate payments |
 | GET    | `/api/payments/duplicates` | Groups of ≥2 documents describing one payment, largest first, capped at 100 |
+| GET    | `/api/stats/documents-over-time` | Documents per month, week or day, zero-filled, with coverage (§1.27) |
 | GET    | `/api/spending/{id}` | One saved spending question, by id |
 | GET    | `/api/spending/{id}/footer/{bucket}` | The documents behind one footer count, paged, `limit` ≤ 100 |
 | GET    | `/api/jobs` | Recent background jobs (enriched with document state); filter by `task_name`/`document_id` |
@@ -2850,3 +2851,50 @@ household's limits: a number (`0` for none), or `null` for the default. Both
 fields are required. The answer is `200` with the household's entry. A
 negative limit or an unknown field is a `422`, and a household that does not
 exist a `404`. Lowering a limit removes nothing.
+
+## 1.27 Statistics — `GET /api/stats/documents-over-time`
+
+How many documents the household added, or dated, in each period: the series
+behind the documents-added chart, and the same one Ask and MCP answer from
+(`structured_query.count_over_time`). Read-only. **Who may call it:** any
+member of the household, a viewer and a demo account included. The route
+counts only the active household's documents ([§1.9.5](#195-household)).
+
+Query parameters (all optional). Any other parameter is a `422`, not ignored.
+
+| Parameter | Values | Meaning |
+|-----------|--------|---------|
+| `interval` | `month` (default), `week`, `day` | The period. Months and ISO weeks (Monday first) are calendar periods in Europe/Amsterdam. |
+| `date_field` | `added` (default), `document_date` | What is counted by. `added` is when the document entered the archive (`created_at`; for a Paperless import, its Paperless added date), `document_date` the date on the document. |
+| `split` | `source` | Adds `by_source` to each row. |
+| `date_from`, `date_to` | ISO dates | Inclusive window on the counted field. Without them the series starts at the earliest period with a document and ends at the current period (`added`) or the latest dated one (`document_date`). |
+| `kind` | kind slug | Only documents of this kind. |
+| `source` | `upload`, `email`, `consume`, `import`, `note`, `api`, `mcp` | Only documents that came in this way. |
+
+```json
+{
+  "result_type": "count_over_time",
+  "rows": [
+    {"period": "2031-01", "period_start": "2031-01-01", "count": 1, "by_source": {"email": 1}},
+    {"period": "2031-02", "period_start": "2031-02-01", "count": 0, "by_source": {}}
+  ],
+  "coverage": {"matched": 2, "included": 2, "excluded": {}, "needs_review": 0},
+  "timeline": {"date_field": "added", "interval": "month", "time_zone": "Europe/Amsterdam",
+               "first_period": "2031-01", "last_period": "2031-02", "partial_last_period": false}
+}
+```
+
+- Every period from the first to the last is a row; an empty one has
+  `count: 0`. `period` is `YYYY-MM`, `YYYY-Www` or `YYYY-MM-DD`.
+- `by_source` is present only with `split=source`, and leaves out sources
+  with no documents in the period.
+- `coverage.excluded` names what the rows leave out and why:
+  `no_document_date` (with `date_field=document_date`), `over_limit` (at most
+  400 periods are returned, the most recent) and `filtered_review_status`.
+  `included` plus the excluded counts equals `matched`.
+- `timeline.partial_last_period` is true while the last period includes today,
+  so its count is still growing.
+- **Errors.** `401` signed out; `403` with no household; `422` for a value
+  outside the tables above, an unparseable date, a `date_from` after
+  `date_to` (which would otherwise answer with no rows), or an unknown parameter
+  (`{"detail": [{"type": "extra_forbidden", "loc": ["query", "date_form"], ...}]}`).

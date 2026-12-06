@@ -1,7 +1,7 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.3: the two demo-login routes, `PUBLIC` 20; the counts the storage-quota routes had already moved, `HOUSEHOLD` 90 and `OPERATOR` 18; 183 keys, 171 `/api` pairs). Before that, 2026-12-04 (§1.6: the `dependency-audit` job; §1.1 and §1.2: no `STRICT` switch; §1.3 and §1.4: the mail-in routes and the empty ledger). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` in `tests/isolation/test_route_classification.py` (20, 23, 90, 32, 18; 171 pairs plus the 12 non-`/api` keys) and the storage routes added to `auth/route_policy.py` by #262, with the classification test passing. Before that, 2026-12-04, partial, §1.6 read against the `dependency-audit` job in `ci.yml` and `tests/test_ci_workflow.py`, §1.1 and §1.2 against `tests/conftest.py`, `tests/isolation/conftest.py` and migration 0082, and §1.4's ledger paragraph against `tests/isolation/ledger.py`. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (§1.3: `GET /api/stats/documents-over-time`, `HOUSEHOLD` 91, 184 keys, 172 `/api` pairs; the bypass-pass list: the MCP `documents_over_time` tool and that route, 18 MCP tools). Before that, 2026-12-05 (§1.3: the two demo-login routes, `PUBLIC` 20; the counts the storage-quota routes had already moved, `HOUSEHOLD` 90 and `OPERATOR` 18; 183 keys, 171 `/api` pairs). Before that, 2026-12-04 (§1.6: the `dependency-audit` job; §1.1 and §1.2: no `STRICT` switch; §1.3 and §1.4: the mail-in routes and the empty ledger). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` (20, 23, 91, 32, 18; 172 pairs plus the 12 non-`/api` keys) with the classification test passing, and the new probes in `recipes_documents.py` and `recipes_mcp.py` seen red in the `bypass` pass with the household condition taken out of the series query. Before that, 2026-12-05, partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` in `tests/isolation/test_route_classification.py` (20, 23, 90, 32, 18; 171 pairs plus the 12 non-`/api` keys) and the storage routes added to `auth/route_policy.py` by #262, with the classification test passing. Before that, 2026-12-04, partial, §1.6 read against the `dependency-audit` job in `ci.yml` and `tests/test_ci_workflow.py`, §1.1 and §1.2 against `tests/conftest.py`, `tests/isolation/conftest.py` and migration 0082, and §1.4's ledger paragraph against `tests/isolation/ledger.py`. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** tests/conftest.py, tests/isolation/
 
 > Purpose
@@ -124,12 +124,12 @@ routes are `HOUSEHOLD`, `household_admin` and `household_owner` routes
 | --- | --- | --- |
 | `PUBLIC` | No sign-in; holds no household's data: signing in, the demo login, the account email and password links, signup and the legal pages | 20 |
 | `SELF` | The signed-in user's own account: who am I, sign out, changing its password, deleting it, tokens, OAuth consent, display preferences, its households and invites | 23 |
-| `HOUSEHOLD` | One household's data, for any member (some routes only for members who are not viewers) | 90 |
+| `HOUSEHOLD` | One household's data, for any member (some routes only for members who are not viewers) | 91 |
 | `HOUSEHOLD_ADMIN` | One household's data, for its admins and owners: members and invites, rename, merge and delete of shared taxonomy, permanent delete, currencies, the PDF passwords, the mail-in address and allowed senders; or for its owners only: export and erasure | 32 |
 | `OPERATOR` | The instance: system pages, accounts, LLM backends, FX rate writes, every household's AI spend and cap, every household's storage and quota, and the API docs | 18 |
 
 A route key is `"<METHOD> <path>"`, or `"MOUNT <path>"` for a mounted app.
-The 183 keys are the 171 `/api` method and path pairs, `/healthz`,
+The 184 keys are the 172 `/api` method and path pairs, `/healthz`,
 `/metrics`, the three OpenAPI pages, the six OAuth discovery routes under
 `/.well-known/` (the isolation app runs with OAuth on) and the MCP mount.
 
@@ -161,7 +161,7 @@ with 124 of the 126 surfaces. Row-level security took out the catalog check
 and, as probes were written for them, 36 routes of the documents, notes,
 comments, held-mail, Ask and saved-views routers, 51 of the taxonomy,
 projects, matters, facets, payments, spending, settings and admin routers,
-and 16 of the 17 MCP tools. The storage purge left too: its probe passes in
+and 16 of the 17 MCP tools there were then. The storage purge left too: its probe passes in
 both passes (below). File-hash dedup and the MCP `ingest_document` tool left
 once dedup and storage became per household, the two chart-name
 collisions once a chart's name became unique per household, and the ten
@@ -439,10 +439,12 @@ other surface:
   household in every statement: the document query, both legs of the hybrid
   retrieval, its coverage counts and the vocabulary.
 - The MCP `get_document`, `get_document_file`, `update_document_metadata`,
-  `library_stats` and `money_query` tools. The first three load the document
-  through `get_in_household`; the statistics and every `money_query` answer
-  (the total, the senders and the list) count only the household's
-  documents. So all 17 MCP tools are isolated by the app's own filters.
+  `library_stats`, `money_query` and `documents_over_time` tools, and
+  `GET /api/stats/documents-over-time`. The first three load the document
+  through `get_in_household`; the statistics, every `money_query` answer
+  (the total, the senders and the list) and the documents-over-time series
+  (on either date, split by source) count only the household's documents.
+  So all 18 MCP tools are isolated by the app's own filters.
 - The 4 held-mail routes and `GET /api/settings/email-triage/recent-skips`.
   A held email loads through `get_in_household` and the list, its count and
   the recent skips name the household, so another household's held email

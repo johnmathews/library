@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-05 (cost: a household's daily cap, and the `429` that names the day; image attachments are at most 10 MB of base64 each; earlier the same day, `recall-baseline.json` re-recorded on the deployed host after #279, and the full-text leg of `semantic_search` drops question words, `fts_terms`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the cost paragraph read against `api/ask.py` and `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted`), and the image limit against `api/ask.py` (`MAX_ASK_IMAGE_BASE64`), with `tests/test_llm_metering.py` and `tests/test_ask_body_cap.py` passing; `cli.py`'s new `demo` commands read: they touch no eval or Ask command this page describes. Earlier the same day, the baseline figures against `recall-baseline.json` and two post-deploy `eval-recall` runs, and §1.2 against `search.py`. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
+**Status:** active. **Last updated:** 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -144,7 +144,7 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    savepoint and is rolled back, so the rest of the turn carries on.
 3. **Structured query** (`query_documents`). Aggregations over the extracted
    columns: distinct senders, summed amounts (by currency, optionally grouped by
-   sender/kind), and document lists. Filters are the list API's
+   sender/kind), document lists, and `count_over_time` (below). Filters are the list API's
    `DocumentFilters` vocabulary: `kind`, `sender_contains`, `recipient_contains`,
    a date range, the curated label vocabulary (`facets`, a `{facet_key:
    value_key}` object; different facets AND-compose, and a document holds one
@@ -157,10 +157,27 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    returns `{"error": ...}` naming only the unknown values (a concept word as `kind` gets
    the `CONCEPT_TO_KIND` slug) and pointing at the Archive context block, the same check as
    MCP `money_query` (`filter_vocabulary.unknown_filter_values`). `semantic_search` stays
-   permissive: its empty result carries counts. Every row carries the contributing document
-   ids for citation; document refs also expose `title`, `sender`, `recipient`,
+   permissive: its empty result carries counts. Every row of `sum_amount`, `distinct_senders` and `list` carries the contributing document
+   ids for citation (a `count_over_time` row carries none); document refs also expose `title`, `sender`, `recipient`,
    `kind`, `document_date`, and `amount_total`. Aggregation citations have no text location, so their
    `page_number` is always `None`.
+
+   **`count_over_time`** counts documents per period: how many were added, or
+   dated, each month, week or day. `interval` is `month` (default), `week` or `day`;
+   `date_field` is `added` (default: when the document entered the archive, which
+   for a Paperless import is its Paperless added date) or `document_date`;
+   `group_by='source'` splits each period by how documents arrived. Rows are
+   `{period, period_start, count[, by_source]}`, one per period with empty periods
+   as 0, next to `coverage` and a `timeline` block whose `partial_last_period` tells
+   the model the last period is still running, so it compares complete periods or
+   says so. Series rows carry no document ids, so they add nothing to the
+   citations. The `source` filter (`upload`, `consume`, `email`, `api`, `mcp`,
+   `import`, `note`) narrows any aggregate. An unknown source, a bad `interval`
+   or `date_field`, or a `group_by` that does not fit the aggregate comes back as
+   `{"error": ...}` naming the valid values: an ignored source would count every
+   source and read as an answer about the one asked for. The model reads the series
+   through `structured_query.COUNT_OVER_TIME_GUIDE`, which MCP's `documents_over_time`
+   quotes too.
 
    **Quotes are not expenditure.** Documents of kind `quote` (estimates not yet
    incurred) are **excluded from `sum_amount` spend totals by default**, so a
@@ -320,6 +337,9 @@ The reasons a document is dropped, by aggregate:
   50 with the most documents).
 - `list` — `over_limit` (the result limit is 50 and the drop is positional —
   which documents fall off depends on sort order, not a predicate).
+- `count_over_time` — `no_document_date` (on `document_date`, a document with
+  none falls in no period) and `over_limit` (a document in a period before the
+  400 most recent ones; only a long run of days reaches it).
 There is also `filtered_review_status`, reported when the caller passes
 `review_status` and the filter removes documents — the reason that exists so the
 filter can be offered at all (§1.2 step 2 explains why `semantic_search` is not

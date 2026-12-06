@@ -19,7 +19,7 @@ from sqlalchemy.pool import NullPool
 from library.ask import engine as ask_engine
 from library.ask.engine import TOOLS, _run_query_documents
 from library.filter_vocabulary import UnknownFilterValues
-from library.models import AmountKind, ReviewStatus
+from library.models import AmountKind, DocumentSource, ReviewStatus
 from library.search import DocumentFilters
 from tests.test_documents_api import _seed_document
 from tests.test_mcp import _label
@@ -134,7 +134,7 @@ async def test_query_documents_forwards_review_status(
     captured: dict[str, Any] = {}
 
     async def fake_query_documents(
-        session: Any, *, filters: DocumentFilters, aggregate: Any, group_by: Any
+        session: Any, *, filters: DocumentFilters, aggregate: Any, group_by: Any, **_: Any
     ) -> dict[str, Any]:
         captured["filters"] = filters
         return {"result_type": "list", "rows": [], "coverage": {}}
@@ -162,7 +162,7 @@ async def test_query_documents_reports_an_unknown_review_status_as_an_error(
     called = False
 
     async def fake_query_documents(
-        session: Any, *, filters: DocumentFilters, aggregate: Any, group_by: Any
+        session: Any, *, filters: DocumentFilters, aggregate: Any, group_by: Any, **_: Any
     ) -> dict[str, Any]:
         nonlocal called
         called = True
@@ -358,3 +358,208 @@ async def test_query_documents_still_totals_known_filters(api_database_url: str)
     )
     assert "error" not in result
     assert [row["total"] for row in result["rows"]] == ["12.50"]
+
+
+# --- count_over_time and the source filter -----------------------------------
+
+
+def _query_tool_properties() -> dict[str, Any]:
+    tool = next(tool for tool in TOOLS if tool["name"] == "query_documents")
+    return cast(dict[str, Any], tool["input_schema"]["properties"])
+
+
+def test_query_documents_declares_count_over_time_and_its_arguments() -> None:
+    properties = _query_tool_properties()
+    assert "count_over_time" in properties["aggregate"]["enum"]
+    assert "count_over_time" in properties["aggregate"]["description"]
+    assert properties["interval"]["enum"] == ["month", "week", "day"]
+    assert properties["date_field"]["enum"] == ["added", "document_date"]
+    assert "source" in properties["group_by"]["enum"]
+    assert properties["source"]["enum"] == [member.value for member in DocumentSource]
+    tool = next(tool for tool in TOOLS if tool["name"] == "query_documents")
+    assert "count_over_time" in tool["description"]
+
+
+def test_system_prompt_steers_added_questions_to_count_over_time() -> None:
+    from datetime import date
+
+    prompt = ask_engine._system_prompt(date(2026, 12, 7))
+    assert "count_over_time" in prompt
+    assert "partial_last_period" in prompt
+
+
+@pytest.mark.asyncio
+async def test_query_documents_forwards_the_series_arguments_and_the_source(
+    monkeypatch: pytest.MonkeyPatch, vocabulary_check_off: None
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_query_documents(session: Any, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"result_type": "count_over_time", "rows": [], "coverage": {}}
+
+    monkeypatch.setattr(ask_engine, "query_documents", fake_query_documents)
+    await _run_query_documents(
+        cast("AsyncSession", None),
+        {
+            "aggregate": "count_over_time",
+            "interval": "week",
+            "date_field": "document_date",
+            "group_by": "source",
+            "source": "import",
+        },
+        set(),
+    )
+    assert captured["aggregate"] == "count_over_time"
+    assert captured["interval"] == "week"
+    assert captured["date_field"] == "document_date"
+    assert captured["group_by"] == "source"
+    assert captured["filters"].source is DocumentSource.IMPORT
+
+
+@pytest.mark.asyncio
+async def test_query_documents_defaults_the_series_arguments(
+    monkeypatch: pytest.MonkeyPatch, vocabulary_check_off: None
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_query_documents(session: Any, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"result_type": "list", "rows": [], "coverage": {}}
+
+    monkeypatch.setattr(ask_engine, "query_documents", fake_query_documents)
+    await _run_query_documents(cast("AsyncSession", None), {"aggregate": "list"}, set())
+    assert captured["interval"] == "month"
+    assert captured["date_field"] == "added"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_source_is_refused_naming_the_sources(
+    monkeypatch: pytest.MonkeyPatch, vocabulary_check_off: None
+) -> None:
+    """Ignoring it would count every source, an answer to a different question."""
+    called = False
+
+    async def fake_query_documents(session: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"result_type": "list", "rows": [], "coverage": {}}
+
+    monkeypatch.setattr(ask_engine, "query_documents", fake_query_documents)
+    result = await _run_query_documents(
+        cast("AsyncSession", None),
+        {"aggregate": "count_over_time", "source": "carrier-pigeon"},
+        set(),
+    )
+    assert not called
+    assert "unrecognised source 'carrier-pigeon'" in result["error"]
+    for member in DocumentSource:
+        assert member.value in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "bad", "valid"),
+    [
+        ({"interval": "fortnight"}, "fortnight", "month, week, day"),
+        ({"date_field": "created"}, "created", "added, document_date"),
+    ],
+)
+async def test_a_bad_interval_or_date_field_is_an_error_naming_the_valid_values(
+    monkeypatch: pytest.MonkeyPatch,
+    vocabulary_check_off: None,
+    args: dict[str, str],
+    bad: str,
+    valid: str,
+) -> None:
+    called = False
+
+    async def fake_query_documents(session: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"result_type": "count_over_time", "rows": [], "coverage": {}}
+
+    monkeypatch.setattr(ask_engine, "query_documents", fake_query_documents)
+    result = await _run_query_documents(
+        cast("AsyncSession", None), {"aggregate": "count_over_time", **args}, set()
+    )
+    assert bad in result["error"]
+    assert valid in result["error"]
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_count_over_time_reaches_the_aggregate_zero_filled(api_database_url: str) -> None:
+    tag = f"cot-{secrets.token_hex(4)}"
+    from datetime import UTC, datetime
+
+    await _seed_document(
+        api_database_url,
+        f"{tag}-a",
+        tag_slugs=[tag],
+        source=DocumentSource.EMAIL,
+        created_at=datetime(2026, 9, 10, 12, tzinfo=UTC),
+    )
+    await _seed_document(
+        api_database_url,
+        f"{tag}-b",
+        tag_slugs=[tag],
+        source=DocumentSource.IMPORT,
+        created_at=datetime(2026, 11, 20, 12, tzinfo=UTC),
+    )
+    cited: set[int] = set()
+    async with _open_session(api_database_url) as session:
+        result = await _run_query_documents(
+            session,
+            {
+                "aggregate": "count_over_time",
+                "interval": "month",
+                "date_field": "added",
+                "group_by": "source",
+                "tags": [tag],
+                "date_to": "2026-11-30",
+            },
+            cited,
+        )
+    assert "error" not in result
+    assert result["result_type"] == "count_over_time"
+    rows = {row["period"]: row for row in result["rows"]}
+    assert list(rows) == ["2026-09", "2026-10", "2026-11"]
+    assert rows["2026-10"]["count"] == 0  # zero-filled
+    assert rows["2026-09"]["by_source"] == {"email": 1}
+    assert rows["2026-11"]["by_source"] == {"import": 1}
+    assert result["coverage"]["matched"] == 2
+    assert result["coverage"]["included"] == 2
+    assert result["timeline"]["date_field"] == "added"
+    assert result["timeline"]["interval"] == "month"
+    assert cited == set()  # series rows cite nothing
+
+
+@pytest.mark.asyncio
+async def test_source_filter_narrows_a_count_to_email_documents(api_database_url: str) -> None:
+    tag = f"src-{secrets.token_hex(4)}"
+    await _seed_document(api_database_url, f"{tag}-e", tag_slugs=[tag], source=DocumentSource.EMAIL)
+    await _seed_document(
+        api_database_url, f"{tag}-u", tag_slugs=[tag], source=DocumentSource.UPLOAD
+    )
+    async with _open_session(api_database_url) as session:
+        everything = await _run_query_documents(
+            session, {"aggregate": "count_over_time", "tags": [tag]}, set()
+        )
+        email = await _run_query_documents(
+            session, {"aggregate": "count_over_time", "tags": [tag], "source": "email"}, set()
+        )
+    assert sum(row["count"] for row in everything["rows"]) == 2
+    assert sum(row["count"] for row in email["rows"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_group_by_source_on_sum_amount_is_an_error_not_an_exception(
+    api_database_url: str,
+) -> None:
+    async with _open_session(api_database_url) as session:
+        result = await _run_query_documents(
+            session, {"aggregate": "sum_amount", "group_by": "source"}, set()
+        )
+    assert "source" in result["error"]
+    assert "count_over_time" in result["error"]
