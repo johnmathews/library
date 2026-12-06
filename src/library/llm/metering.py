@@ -15,7 +15,9 @@ Nothing else constructs an Anthropic client or calls ``query()``
 **One call.** :func:`reserve` takes ``pg_advisory_xact_lock(LEDGER_KEY,
 household)``, adds the household's month to date (settled cost plus open
 reservations) to an estimate of this call, and raises
-:class:`HouseholdBudgetExhausted` over the cap, before the model is called.
+:class:`HouseholdBudgetExhausted` over the cap, before the model is called. A
+household with a daily cap (``households.daily_ai_cap_usd``, null for most) is
+checked against its day to date the same way, under the same lock.
 Otherwise it writes a ``reserved`` row of ``llm_spend`` and commits it, so other
 workers see it. The call is made; :func:`settle` prices its ``usage`` and marks
 the row ``settled``, or :func:`release` marks it ``released`` when the call
@@ -31,8 +33,10 @@ sees its ``usage``. The HTTP client's response hook reads ``usage`` from the
 response body first (:func:`_capture_usage`), and a call that raises after a
 response was captured is settled, not released.
 
-**The calendar.** The household's month and the instance's day start at
-midnight in Amsterdam (:data:`SPEND_TIME_ZONE`), for every household.
+**The calendar.** The household's month, the household's day and the
+instance's day start at midnight in Amsterdam (:data:`SPEND_TIME_ZONE`), for
+every household. Both days are bounded by ``llm_spend_day_start`` (migration
+0092), so the daily cap and the daily budgets cannot disagree on when today began.
 
 **The subscription** is metered the same way, for the API-equivalent cost of
 its tokens (docs/llm-backends.md §3.3).
@@ -58,7 +62,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 from zoneinfo import ZoneInfo
 
 import anyio
@@ -69,7 +73,7 @@ from anthropic.types import Message, ParsedMessage
 from claude_agent_sdk import ClaudeAgentOptions, query
 from claude_agent_sdk.types import AssistantMessage, ResultMessage
 from claude_agent_sdk.types import Message as AgentMessage
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import DateTime, case, func, literal, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.config import Settings, get_settings
@@ -134,33 +138,77 @@ class Surface(enum.StrEnum):
     EVAL = "eval"
 
 
+#: Which of a household's caps refused a call: its month's or its day's.
+CapPeriod = Literal["month", "day"]
+
+
 class HouseholdBudgetExhausted(Exception):
-    """The household's month of AI spend has reached its cap; the model was not called."""
+    """The household's month (or day) of AI spend has reached its cap; the model was not called.
+
+    ``period`` says which cap: ``"month"`` (``households.monthly_ai_cap_usd``,
+    the default) or ``"day"`` (``households.daily_ai_cap_usd``). The message,
+    which the API answers with and Ask shows as written, names the period and
+    when it starts again.
+    """
 
     #: The ``code`` of the ``429`` the API answers with.
     code: Final[str] = "household_ai_budget_exhausted"
 
-    def __init__(self, household_id: int, spent_usd: float, cap_usd: float) -> None:
+    def __init__(
+        self,
+        household_id: int,
+        spent_usd: float,
+        cap_usd: float,
+        *,
+        period: CapPeriod = "month",
+    ) -> None:
         self.household_id = household_id
         self.spent_usd = spent_usd
         self.cap_usd = cap_usd
-        super().__init__(
-            f"This household has used its AI budget for this month "
-            f"(${spent_usd:.2f} of ${cap_usd:.2f}). It starts again on the 1st; "
-            "the operator can raise it."
-        )
+        self.period: CapPeriod = period
+        if period == "day":
+            message = (
+                f"This household has used its AI budget for today "
+                f"(${spent_usd:.2f} of ${cap_usd:.2f}). It starts again at midnight, "
+                "Amsterdam time; the operator can raise it."
+            )
+        else:
+            message = (
+                f"This household has used its AI budget for this month "
+                f"(${spent_usd:.2f} of ${cap_usd:.2f}). It starts again on the 1st; "
+                "the operator can raise it."
+            )
+        super().__init__(message)
 
     def skip_detail(self) -> dict[str, Any]:
-        """The detail of the ``*_skipped`` event a background stage records for it."""
-        return {"reason": "household_budget", "spent_usd": self.spent_usd, "cap_usd": self.cap_usd}
+        """The detail of the ``*_skipped`` event a background stage records for it.
+
+        A daily refusal adds ``period``; the month's detail is as it always was.
+        """
+        detail: dict[str, Any] = {
+            "reason": "household_budget",
+            "spent_usd": self.spent_usd,
+            "cap_usd": self.cap_usd,
+        }
+        if self.period == "day":
+            detail["period"] = "day"
+        return detail
 
     @property
     def resets_on(self) -> datetime:
-        """Midnight in Amsterdam on the 1st of next month, when the household's month restarts."""
-        return next_month_start()
+        """When the refusing cap's period restarts: the next midnight in Amsterdam
+        for the day, midnight on the 1st of next month for the month."""
+        return next_day_start() if self.period == "day" else next_month_start()
 
     def notice(self) -> str:
         """One line for an operator's log or terminal: the cap, the spend and the reset."""
+        if self.period == "day":
+            return (
+                f"household {self.household_id} has used its daily AI budget "
+                f"(${self.spent_usd:.2f} of ${self.cap_usd:.2f}); it starts again at "
+                f"{self.resets_on:%Y-%m-%d %H:%M} (Amsterdam time), or the operator can "
+                f"raise it in households.daily_ai_cap_usd"
+            )
         return (
             f"household {self.household_id} has used its AI budget for this month "
             f"(${self.spent_usd:.2f} of ${self.cap_usd:.2f}); it starts again on "
@@ -327,6 +375,24 @@ def next_month_start(now: datetime | None = None) -> datetime:
     return (month_start(now).replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
+def day_start(now: datetime | None = None) -> datetime:
+    """Midnight in Amsterdam on the day ``now`` is in there, time-zone aware.
+
+    The day ``llm_spend_day_start`` (migration 0092) starts, which bounds the
+    sums; this one names the reset in a refusal. Midnight is never in a clock
+    change, which Amsterdam makes at 02:00 and 03:00.
+    """
+    moment = (now or datetime.now(UTC)).astimezone(SPEND_TIME_ZONE)
+    return moment.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def next_day_start(now: datetime | None = None) -> datetime:
+    """Midnight in Amsterdam on the day after the one ``now`` is in there."""
+    # Arithmetic on an aware datetime is on the wall clock, so a day is 23 or 25
+    # hours long at a clock change, and the result is midnight there.
+    return day_start(now) + timedelta(days=1)
+
+
 #: What a row counts against the cap: a settled call's cost, an open reservation's estimate.
 _CHARGED = case(
     (LlmSpend.status == SpendStatus.SETTLED.value, LlmSpend.cost_usd),
@@ -350,6 +416,33 @@ async def month_to_date_usd(session: AsyncSession, household_id: int) -> float:
     total = await session.scalar(
         select(func.coalesce(func.sum(_CHARGED), 0)).where(
             LlmSpend.household_id == household_id, LlmSpend.created_at >= month_start()
+        )
+    )
+    return float(total or 0)
+
+
+async def daily_cap_usd(session: AsyncSession, household_id: int) -> float | None:
+    """The household's daily cap; ``None`` when it has none (most households)."""
+    own = await session.scalar(
+        select(Household.daily_ai_cap_usd).where(Household.id == household_id)
+    )
+    return None if own is None else float(own)
+
+
+async def day_to_date_usd(
+    session: AsyncSession, household_id: int, *, now: datetime | None = None
+) -> float:
+    """The household's spend today in Amsterdam: settled cost plus open reservations.
+
+    The day starts at ``llm_spend_day_start`` of ``now`` (the database's
+    ``now()`` when ``None``), the function the instance's daily budgets count
+    from (migration 0092), so the two days are one.
+    """
+    at = func.now() if now is None else literal(now, DateTime(timezone=True))
+    total = await session.scalar(
+        select(func.coalesce(func.sum(_CHARGED), 0)).where(
+            LlmSpend.household_id == household_id,
+            LlmSpend.created_at >= func.llm_spend_day_start(at),
         )
     )
     return float(total or 0)
@@ -379,13 +472,20 @@ async def reserve_in(
 
     Does not commit: the caller commits, which releases the lock. Raises
     :class:`HouseholdBudgetExhausted` when the month to date plus ``estimate``
-    is over the cap.
+    is over the monthly cap, or, for a household with a daily cap, when the
+    day to date plus ``estimate`` is over that (``period="day"``). The month is
+    checked first, so a household over both is told the longer wait.
     """
     await lock_in_household(session, LEDGER_KEY, household_id=household_id)
     cap, _ = await cap_usd(session, household_id)
     spent = await month_to_date_usd(session, household_id)
     if spent + estimate > cap:
         raise HouseholdBudgetExhausted(household_id, spent, cap)
+    daily_cap = await daily_cap_usd(session, household_id)
+    if daily_cap is not None:
+        spent_today = await day_to_date_usd(session, household_id)
+        if spent_today + estimate > daily_cap:
+            raise HouseholdBudgetExhausted(household_id, spent_today, daily_cap, period="day")
     row = LlmSpend(
         household_id=household_id,
         user_id=meter.user_id,

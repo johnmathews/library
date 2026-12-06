@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 import HeldEmailsView from '../HeldEmailsView.vue'
 import type { HeldEmailDetail, HeldEmailItem } from '@/api/heldEmails'
 import { INGEST_POLL_INTERVAL_MS } from '@/stores/heldEmails'
@@ -60,6 +61,8 @@ describe('HeldEmailsView', () => {
     vi.mocked(listHeldEmails).mockResolvedValue(listBody([]))
     pinia = createPinia()
     setActivePinia(pinia)
+    // A member: Ingest anyway and Dismiss are a member's (route_policy).
+    signedIn('member')
     router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -102,6 +105,25 @@ describe('HeldEmailsView', () => {
     expect(chip.text()).toBe('LLM hold')
     expect(chip.classes()).toContain('bg-tile')
     expect(chip.classes()).toContain('text-ink')
+  })
+
+  it('shows a viewer a held email and its trace, but no Ingest anyway or Dismiss', async () => {
+    signedIn('viewer')
+    vi.mocked(listHeldEmails).mockResolvedValue(listBody([makeHeld()]))
+    const w = await mountView()
+    const row = w.get('[data-testid="held-email-row"]')
+    expect(row.text()).toContain('Your May invoice')
+    expect(row.find('[data-testid="held-email-trace-toggle"]').exists()).toBe(true)
+    expect(row.find('[data-testid="held-email-ingest"]').exists()).toBe(false)
+    expect(row.find('[data-testid="held-email-dismiss"]').exists()).toBe(false)
+  })
+
+  it('offers a member Ingest anyway and Dismiss on a held email', async () => {
+    vi.mocked(listHeldEmails).mockResolvedValue(listBody([makeHeld()]))
+    const w = await mountView()
+    const row = w.get('[data-testid="held-email-row"]')
+    expect(row.find('[data-testid="held-email-ingest"]').exists()).toBe(true)
+    expect(row.find('[data-testid="held-email-dismiss"]').exists()).toBe(true)
   })
 
   it('renders deterministic verdicts with a neutral gray chip', async () => {

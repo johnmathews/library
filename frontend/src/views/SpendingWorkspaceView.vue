@@ -67,6 +67,7 @@ import {
 } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { useCurrencyOptions } from '@/composables/useCurrencyOptions'
+import { useAuthStore } from '@/stores/auth'
 import { bands, OTHER_VALUE, type Band } from '@/spending/palette'
 import { formatMoney } from '@/spending/money'
 import { AppBackLink, AppButton, PageHeader } from '@/components/app'
@@ -99,6 +100,9 @@ const chartError = ref<string | null>(null)
  * `@3xl/workspace` — editing what a chart matches must be reachable at every
  * width, not only wide ones. */
 const editing = ref(false)
+// Saving a rule PATCHes the chart, a member's write (route_policy): a viewer
+// gets no Edit rule, and so never the editor.
+const auth = useAuthStore()
 
 const GRAIN_OPTIONS: { value: Grain; label: string }[] = [
   { value: 'week', label: 'Week' },
@@ -424,7 +428,7 @@ const toolbarRowClass = computed<string>(() =>
 
     <template v-else-if="chart">
       <PageHeader :title="chart.name" :description="chart.question_text">
-        <template #actions>
+        <template v-if="auth.canWrite" #actions>
           <AppButton
             size="sm"
             variant="secondary"
@@ -500,7 +504,7 @@ const toolbarRowClass = computed<string>(() =>
            here to do, and putting it under a 384px-tall chart would mean
            scrolling past the answer to correct the question. -->
       <ChartRuleEditor
-        v-if="editing"
+        v-if="editing && auth.canWrite"
         :chart="chart"
         :grain="grain"
         :from="from"

@@ -327,7 +327,7 @@ async function handleSignOut() {
                 <HouseholdList
                   v-else
                   :households="households"
-                  can-create
+                  :can-create="!authStore.isDemo"
                   :busy="switching"
                   @choose="switchTo"
                   @create="openCreate"

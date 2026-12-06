@@ -261,8 +261,9 @@ const tabClass = (active: boolean): string =>
         <ExportPanel :household="household" :active="tab === 'export'" />
       </section>
 
-      <!-- A viewer may not list the members: the household and Leave only. -->
-      <LeaveHouseholdCard v-if="!tabs.length" :household="household" />
+      <!-- A viewer may not list the members: the household and Leave only.
+           A demo account cannot leave: its only household is the demo's. -->
+      <LeaveHouseholdCard v-if="!tabs.length && !auth.isDemo" :household="household" />
 
       <RenameHouseholdDialog
         v-if="canRename"

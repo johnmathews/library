@@ -1,8 +1,8 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.9.9: with no terms set up, the signup config's terms fields are `null` and a signup sends none). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.9.9 and its summary row read against `api/auth.py` (`SignupConfigOut`, `SignupIn`, `create_signup`) with `tests/accounts/test_signup.py` passing; the rest carries its 2026-12-04 verification forward (in this file's history).
-**Covers:** src/library/api/auth.py, src/library/api/households.py
+**Status:** active. **Last updated:** 2026-12-05 (§1.11's Errors line names the daily cap). Before that, 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.11's Errors line read against `llm/metering.py`; before that, 2026-12-05: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
 do is available to scripts, shortcuts, and other tools over plain HTTP.
@@ -18,8 +18,8 @@ Decimal money values (`amount_total`) are serialized as JSON **strings**
 
 **Every `/api` endpoint requires authentication** (session cookie or
 bearer token — see 1.9) except those marked "no auth required" in §1.1:
-login, the four anonymous email and password routes, the three signup routes
-and the two legal pages. `/healthz` is open (container healthcheck, no
+login, the four anonymous email and password routes, the three signup routes,
+the two demo routes and the two legal pages. `/healthz` is open (container healthcheck, no
 database access). Unauthenticated requests get `401` with the generic body
 `{"detail": "not authenticated"}`.
 
@@ -42,6 +42,8 @@ database access). Unauthenticated requests get `401` with the generic body
 | GET    | `/api/auth/signup/config` | What the signup form needs, terms fields `null` when no terms are set up; `404` while signup is off (no auth required, §1.9.9) |
 | GET    | `/api/auth/signup/challenge` | A signed proof-of-work challenge for the form (no auth required, §1.9.9) |
 | POST   | `/api/auth/signup` | Create an account; always an empty `202` for a form that passes (no auth required, §1.9.9) |
+| GET    | `/api/auth/demo` | `{"enabled": true}` while the public demo is on; `404` while it is off (no auth required, §1.9.10) |
+| POST   | `/api/auth/demo` | Start a demo session: a new throwaway viewer of the demo household, signed in at once (no auth required, §1.9.10) |
 | GET    | `/api/legal/terms` | The operator's terms of use, as Markdown (no auth required, §1.9.9) |
 | GET    | `/api/legal/privacy` | The operator's privacy notice, as Markdown (no auth required, §1.9.9) |
 | GET    | `/api/oauth/requests/{request_id}` | A pending MCP OAuth authorization request, for the consent page |
@@ -871,7 +873,8 @@ cookies.
   "active_household": {"id": 1, "name": "Household", "role": "member"},
   "preferences": {"...": "..."},
   "email": "anna@example.com",
-  "email_verified": true
+  "email_verified": true,
+  "is_demo": false
 }
 ```
 
@@ -886,6 +889,8 @@ cookies.
 - `email`: the account's own address, or `null` when it has none.
   `email_verified` says whether that address is confirmed, and is `false`
   when there is none. No route shows one member's address to another.
+- `is_demo`: whether this is a throwaway account of the public demo. Such an
+  account is refused some routes (§1.9.6), so the web app hides them.
 
 The login response (`POST /api/auth/login`) returns the same shape, for the
 new session. `preferences` is the resolved
@@ -1157,6 +1162,13 @@ request (the route's summary, in quotes), why, and who can do it:
 - a route the table does not list: `{"detail": "Library refused GET
   /api/...: the route has no access rule, so it is refused until it gets one.
   This is a fault in Library; tell whoever runs it."}`
+- a demo account (`is_demo` on `GET /api/auth/me`) on a route refused to
+  demo accounts: `{"detail": "Not available in the demo."}`, before the role
+  is checked. The routes are listed in [admin.md §1.1.3](admin.md): owning or
+  joining a household, API tokens and OAuth approval, the password,
+  notification settings, the instance's email-triage and LLM-backend
+  settings, and the mail-in address. `/mcp` refuses a demo account's token
+  with the same text as a tool error.
 
 The operator flag is not a household role: an operator who is a member of a
 household is refused that household's admin routes, and an operator who
@@ -1280,6 +1292,43 @@ account's household, and sign-in works from then on, by email or by name.
 {"version": "2026-12", "markdown": "# Terms\n…"}`, the operator's text and
 the version a signup accepts. `404` until the operator sets the page's file
 and `LIBRARY_SIGNUP_TERMS_VERSION`.
+
+### 1.9.10 The demo login — `/api/auth/demo`
+
+"Try the demo" on the sign-in page. Neither route needs a sign-in or a CSRF
+header. Both answer `404 {"detail": "Not Found"}` while
+`LIBRARY_DEMO_ENABLED` is off (its default), and while there is no demo
+household (`households.is_demo`, made by `library demo setup`) or it is being
+erased. The settings are in [deployment.md §1.5.7](deployment.md).
+
+**`GET /api/auth/demo`** — `200 {"enabled": true}` while the demo is on. The
+web app shows the button only after a `200`. A full demo still answers `200`.
+
+**`POST /api/auth/demo`** — no body. Makes a new account and signs this
+client in as it:
+
+- username `demo-` and 16 random hex characters, display name `Demo
+  visitor`, no email, and no password anyone knows, so it signs in only
+  through the session this route sets;
+- `is_demo: true`, so the gate refuses it the routes in §1.9.6, and the
+  nightly reset deletes it;
+- a `viewer` of the demo household, its only household, so every request it
+  makes works there.
+
+| Status | When |
+|--------|------|
+| `200` | The account was made. The body is the shape of `GET /api/auth/me` (§1.9.1) with `"is_demo": true`, `"email": null` and `"active_household": {"id": …, "name": …, "role": "viewer"}`. Sets `library_session` and `library_csrftoken` as login does; no `library_device`. |
+| `403` | `POST` only: the browser marked the request cross-site (`Sec-Fetch-Site: cross-site`), so a form on another site cannot replace a signed-in member's session with a demo one: `{"detail": "Start the demo from Library's own sign-in page."}`. Checked before anything is counted or written. |
+| `404` | The demo is off, or has no demo household. |
+| `429` | More than `LIBRARY_DEMO_LOGINS_PER_CLIENT_PER_HOUR` (default 10) demo sessions from this client in the last hour: `{"detail": "Too many demo sessions were started from your network in the last hour. Try again in 37 minutes."}` with `Retry-After` in seconds. The client is found as for login (§1.9.1). |
+| `503` | The demo already holds `LIBRARY_DEMO_MAX_ACCOUNTS` (default 300) live demo accounts: `{"detail": "The demo is full. Try again tomorrow."}`. |
+
+Both limits are checked before anything is written, the per-client one
+first, so a refused request makes no account. A `429` is not counted again,
+so retrying does not stretch the wait; a `503` still counts against the
+client. The ceiling counts every account with
+`is_demo`, under a lock, so visitors arriving at once cannot pass it
+together.
 
 ## 1.10 Settings — `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `GET /api/admin/llm-backends`, `PUT`/`DELETE /api/settings/llm-backends/{surface}`, `PUT /api/settings/ask-profile`
 
@@ -1692,9 +1741,9 @@ new answer exists, in the same commit as the new turn, so a failed attempt
 (a `503`, say) leaves the thread exactly as it was. It requires `thread_id`
 (`422` without one), and a turn of another thread is `404`.
 
-**429** — the household has used its AI budget for this month
-([llm-backends.md §9.3](llm-backends.md)) before the turn's first call. Nothing
-was asked of the model, and nothing is saved:
+**429** — the household has used its AI budget for this month, or for today
+when it has a daily cap ([llm-backends.md §9.3](llm-backends.md)), before the
+turn's first call. Nothing was asked of the model, and nothing is saved:
 
 ```json
 {
@@ -1702,6 +1751,11 @@ was asked of the model, and nothing is saved:
   "code": "household_ai_budget_exhausted"
 }
 ```
+
+Over a daily cap (only the public demo's household has one) the `code` is the
+same and the `detail` names the day: `This household has used its AI budget
+for today ($1.97 of $2.00). It starts again at midnight, Amsterdam time; the
+operator can raise it.`
 
 `POST /api/spending/draft` answers the same `429` ([charts.md §11](charts.md)).
 Both also answer a `429` with no `code` over the per-account limit on AI
@@ -1725,9 +1779,14 @@ buried in a container log (see [llm-backends.md](llm-backends.md) §5.2).
 `images` is optional: up to **5** base64 attachments for the multimodal
 model (`ask_model` = `claude-opus-4-8`). Each has a `media_type` of
 `image/png`, `image/jpeg`, `image/gif`, or `image/webp` and base64 `data` with
-no `data:` prefix. They become image content blocks on the question turn (and
-persist in `ask_turns.messages` for replay). `422` if more than 5 images or an
-unsupported `media_type`.
+no `data:` prefix, at most 10,000,000 characters, the Claude API's own limit
+of 10 MB per base64 image. They become image content blocks on the question
+turn (and persist in `ask_turns.messages` for replay). `422` if more than 5
+images, an unsupported `media_type` or an image over the limit; this route's
+`422` leaves out each error's `input`, so a refused image is not sent back.
+`413` `{"detail": "The request body is larger than this server accepts (51048576 bytes)."}`
+for a body over five of the largest images plus 1 MiB, refused before it is
+read in full (`app.AskBodyCap`).
 
 **Response `200`:**
 
@@ -1764,7 +1823,7 @@ unsupported `media_type`.
   `cost_usd` is what the turn would have cost on the API, not money spent
   ([llm-backends.md §3.3](llm-backends.md)).
 
-**Errors:** `429` when the household's monthly AI budget is used up, and
+**Errors:** `429` when the household's monthly AI budget, or its daily one where set, is used up, and
 `503` when no model can be reached (see above); `422` when the
 question is empty or too long, a field is unknown, or `replace_from_turn_id`
 comes without `thread_id`; `404` when `thread_id` does not exist or belongs to
@@ -2640,7 +2699,9 @@ nothing changes.
 Every model call is a row of the AI spend ledger, and each household has a
 monthly cap ([llm-backends.md §9](llm-backends.md)). Amounts are US dollars;
 the month is the calendar month in Amsterdam time (`Europe/Amsterdam`), not
-UTC.
+UTC. A household may also have a daily cap (`households.daily_ai_cap_usd`;
+only the public demo's has one). These routes neither show nor set it, and
+over it Ask and chart drafting answer the `429` of §1.11 naming today.
 
 `GET /api/household/ai-usage` (a member or above) answers for the household
 the request works in:
@@ -2740,7 +2801,9 @@ body:
   review as `sender_unknown`. Members' addresses are not listed here.
 
 `GET /api/household/email` (any member, a viewer included): a household with
-no address yet gets one on this read, when `enabled`.
+no address yet gets one on this read, when `enabled`. The public demo's
+household never gets one, so `address` stays `null` there, and demo accounts
+are refused the route (§1.9.6).
 
 `POST /api/household/email/rotate` (a household admin), no body: a new
 address. The old one keeps routing mail for 7 days. `503` when mail-in is not

@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-05 (`recall-baseline.json` re-recorded on the deployed host after #279: buried-clause 0.67, mean 0.833; the full-text leg of `semantic_search` drops question words before its AND, `fts_terms`; §1.2 records the header and full-text measurements and no longer names the header as #105's cause). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: the baseline figures read against the committed `recall-baseline.json` and two post-deploy `eval-recall` runs in the worker; §1.2's retrieval claims read against `search.py` and its tests; both measurement tables run on the deployed host inside the eval's rolled-back transaction. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
+**Status:** active. **Last updated:** 2026-12-05 (cost: a household's daily cap, and the `429` that names the day; image attachments are at most 10 MB of base64 each; earlier the same day, `recall-baseline.json` re-recorded on the deployed host after #279, and the full-text leg of `semantic_search` drops question words, `fts_terms`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the cost paragraph read against `api/ask.py` and `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted`), and the image limit against `api/ask.py` (`MAX_ASK_IMAGE_BASE64`), with `tests/test_llm_metering.py` and `tests/test_ask_body_cap.py` passing; `cli.py`'s new `demo` commands read: they touch no eval or Ask command this page describes. Earlier the same day, the baseline figures against `recall-baseline.json` and two post-deploy `eval-recall` runs, and §1.2 against `search.py`. The rest as of 2026-12-04: full read against `llm/`, `api/ask.py`, `ask/engine.py`, `api/settings.py`, `auth/`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060.
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -250,7 +250,8 @@ answers without it when the caller passes none, which is what the engine tests
 do.
 
 **Image attachments.** `ask_model` (`claude-opus-4-8`) is multimodal, so
-a question may carry up to 5 base64 images (see [api.md §1.11](api.md)). They are
+a question may carry up to 5 base64 images of at most 10 MB each, the Claude
+API's own limit (see [api.md §1.11](api.md)). They are
 rendered as image content blocks on the question turn alongside the text, and the
 system prompt tells the model to read them as evidence and combine them with tool
 results. Attachments persist in `ask_turns.messages`, so they replay as history on
@@ -961,13 +962,15 @@ null. The thread API returns `backend` on each turn.
 
 Cost is recorded **and gated**. Every model call of a turn (surface `ask`)
 and the title call (surface `ask_title`) is a row of the AI spend ledger and
-counts against the household's monthly cap, on either backend
-([llm-backends.md §9](llm-backends.md)). What the user sees when the cap is
+counts against the household's monthly cap, and against its daily cap when it
+has one (only the public demo's household does), on either backend
+([llm-backends.md §9.3](llm-backends.md)). What the user sees when a cap is
 reached:
 
 - **Before the turn's first call:** `POST /api/ask` answers `429` with
   `code: household_ai_budget_exhausted` and a `detail` naming the month's
-  spend and the cap. No call is made and no `ask_turns` row is saved.
+  spend and the cap, or the day's and when it starts again at midnight in
+  Amsterdam. No call is made and no `ask_turns` row is saved.
 - **Part-way through the tool loop:** the turn stands. Its answer opens
   `I had to stop before I could finish this answer.` and goes on with the
   cap's message. It is saved with the cost of the calls it made, cites

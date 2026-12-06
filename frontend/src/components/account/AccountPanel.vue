@@ -11,6 +11,9 @@
  *     (DELETE /api/auth/me). On success the sign-in page loads afresh, so
  *     nothing of the account stays in memory (D13).
  *
+ * A public-demo account (`auth.isDemo`) sees the Email card only: it has no
+ * password, and the nightly reset deletes it.
+ *
  * Every call goes through api/account.ts (docs/api.md §1.9).
  */
 import { computed, ref } from 'vue'
@@ -144,7 +147,9 @@ async function confirmDelete(): Promise<void> {
       <p v-else class="text-sm text-ink-secondary">This account has no email address.</p>
     </section>
 
-    <section class="card p-5 space-y-3" aria-labelledby="account-password-title">
+    <!-- A demo account has no password to change, and the nightly reset
+         deletes it (docs/frontend.md "Demo accounts"). -->
+    <section v-if="!auth.isDemo" class="card p-5 space-y-3" aria-labelledby="account-password-title">
       <h2 id="account-password-title" class="text-base font-[650] text-ink">Change password</h2>
       <form class="space-y-3" novalidate data-testid="account-password-form" @submit.prevent="onChangePassword">
         <!-- A hidden username lets a password manager file the new password
@@ -181,7 +186,7 @@ async function confirmDelete(): Promise<void> {
       </form>
     </section>
 
-    <section class="card p-5 space-y-3" aria-labelledby="account-delete-title" data-testid="account-delete">
+    <section v-if="!auth.isDemo" class="card p-5 space-y-3" aria-labelledby="account-delete-title" data-testid="account-delete">
       <h2 id="account-delete-title" class="text-base font-[650] text-error-ink">Delete your account</h2>
       <p class="text-sm text-ink-secondary">This deletes, for good:</p>
       <ul class="list-disc space-y-1 pl-5 text-sm text-ink">
@@ -219,6 +224,7 @@ async function confirmDelete(): Promise<void> {
     </section>
 
     <ConfirmDialog
+      v-if="!auth.isDemo"
       :open="confirming"
       title="Delete your account for good?"
       message="Every household where you are the only member goes with it, with every document in it. It cannot be undone."

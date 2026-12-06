@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, apiFetch, holdHouseholdChecks, setExpectedHousehold } from '@/api/client'
 import { chooseActiveHousehold, listHouseholds, type Membership } from '@/api/households'
+import { startDemo as postDemo } from '@/api/account'
 import { hardNavigate, safeRedirect } from '@/utils/hardNavigate'
 import { forgetInviteToken } from '@/utils/inviteToken'
 import {
@@ -55,6 +56,8 @@ export interface User {
   email?: string | null
   /** Whether the address is confirmed; false without one. */
   email_verified?: boolean
+  /** A throwaway account of the public demo (docs/api.md §1.9.10; optional for an older server). */
+  is_demo?: boolean
   preferences: UserPreferences
 }
 
@@ -83,6 +86,10 @@ export const useAuthStore = defineStore('auth', () => {
   const isHouseholdAdmin = computed(() => atLeast(householdRole.value, 'admin'))
   // A member or above: may change the household's documents (not a viewer).
   const canWrite = computed(() => atLeast(householdRole.value, 'member'))
+  // A throwaway account of the public demo: always a viewer of the demo
+  // household, with the account's own settings (password, notifications,
+  // connected apps, households) refused by the server too.
+  const isDemo = computed(() => user.value?.is_demo === true)
 
   const dashboardFields = computed<DashboardField[]>(
     () => user.value?.preferences?.dashboard_fields ?? [],
@@ -193,6 +200,19 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   /**
+   * Start a public-demo session: the server makes a throwaway viewer and signs
+   * this browser in as it. Held like a sign-in; the caller then loads a fresh
+   * page (D13). Rejects with the server's error (429, 503, 404) and stays
+   * signed out.
+   */
+  async function startDemo(): Promise<User> {
+    const me = await postDemo()
+    setUser(me)
+    mePromise = Promise.resolve(me)
+    return me
+  }
+
+  /**
    * Sign out, then load `to` as a fresh page (D13): the stores' closures still
    * hold this person's data, and only a page load drops it. `to` must be a
    * path on this site; anything else lands on `/` (`safeRedirect`).
@@ -233,6 +253,7 @@ export const useAuthStore = defineStore('auth', () => {
     householdRole,
     isHouseholdAdmin,
     canWrite,
+    isDemo,
     dashboardFields,
     backgroundTone,
     tilePreview,
@@ -245,6 +266,7 @@ export const useAuthStore = defineStore('auth', () => {
     applyPreferences,
     ensureLoaded,
     login,
+    startDemo,
     logout,
     switchHousehold,
     membershipsOnce,

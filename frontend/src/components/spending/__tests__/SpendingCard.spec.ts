@@ -1,5 +1,7 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('vue-chartjs', () => ({
@@ -218,7 +220,28 @@ async function openOverflowMenu(wrapper: VueWrapper): Promise<void> {
   await wrapper.get('[data-testid="spending-card-menu"]').trigger('click')
 }
 
+// A member by default: the overflow menu (rename, delete, reorder) is a
+// member's (route_policy: PATCH/DELETE /api/spending are MEMBER).
+beforeEach(() => {
+  setActivePinia(createPinia())
+  signedIn('member')
+})
+
 describe('SpendingCard', () => {
+  it('offers a viewer no actions menu, only the chart and its link', () => {
+    signedIn('viewer')
+    const wrapper = mountCard()
+    expect(wrapper.find('[data-testid="spending-card-menu"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="spending-card-rename"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="spending-card-delete"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="spending-card-name"]').attributes('href')).toBe(`/charts/${BASE_CHART.id}`)
+  })
+
+  it('offers a member the actions menu', () => {
+    const wrapper = mountCard()
+    expect(wrapper.find('[data-testid="spending-card-menu"]').exists()).toBe(true)
+  })
+
   afterEach(() => {
     vi.clearAllMocks()
   })

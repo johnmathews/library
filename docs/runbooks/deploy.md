@@ -1,7 +1,7 @@
 # Deploy runbook
 
-**Status:** active. **Last updated:** 2026-11-27 (`scripts/deploy.sh` defaults to the `library` SSH host; every `ssh documents` example is now `ssh library`). Earlier: 2026-11-07 (§1.3: verify waits for the host lock before touching containers, and a failed DB read reports instead of exiting silently; `--deploy` runs the migration with `compose run --no-deps`; §1.6: the rollback downgrade uses `--no-deps` too). Earlier: 2026-11-06 (WUD deploys every new `:latest`; the script verifies by default; §1.2 apt retries; §1.3 image prune). **Supersedes:** none.
-**Last verified:** 2026-11-27 — method: partial. The new default host: `tests/test_deploy_script.py` (which sets its own host) and `ssh library true`/`ssh libraryt true` from the dev machine. §1.3: `tests/test_deploy_script.py` against a fake ssh/docker/flock (seen red), the default verify run against production after WUD deployed `045b235` (passed: HEAD live, `alembic_version` = image head, no stray), and WUD's own log of that deploy, which showed `compose run` without `--no-deps` recreating `library-db`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-05 (§1.6 step 1a: remove the public demo before rolling back past migration 0093). Earlier: 2026-11-27 (`scripts/deploy.sh` defaults to the `library` SSH host; every `ssh documents` example is now `ssh library`). Earlier: 2026-11-07 (§1.3: verify waits for the host lock before touching containers, and a failed DB read reports instead of exiting silently; `--deploy` runs the migration with `compose run --no-deps`; §1.6: the rollback downgrade uses `--no-deps` too). Earlier: 2026-11-06 (WUD deploys every new `:latest`; the script verifies by default; §1.2 apt retries; §1.3 image prune). **Supersedes:** none.
+**Last verified:** 2026-12-05 — method: partial, §1.6 step 1a read against `migrations/versions/0093_demo_accounts.py` (the downgrade's refusal, `tests/test_migrations.py::test_0093_downgrade_refuses_while_demo_accounts_exist` passing) and `cli.py`'s `demo remove`. Earlier, 2026-11-27: partial. The new default host: `tests/test_deploy_script.py` (which sets its own host) and `ssh library true`/`ssh libraryt true` from the dev machine. §1.3: `tests/test_deploy_script.py` against a fake ssh/docker/flock (seen red), the default verify run against production after WUD deployed `045b235` (passed: HEAD live, `alembic_version` = image head, no stray), and WUD's own log of that deploy, which showed `compose run` without `--no-deps` recreating `library-db`. The rest carries its earlier verifications forward.
 **Covers:** scripts/deploy.sh, scripts/ci_gate.sh, scripts/ci_apt_retry.sh
 
 How to ship a merged change to the live Library LXC (`ssh library`). This is the focused
@@ -223,6 +223,13 @@ previous SHA:
    `ghcr.io/johnmathews/library:<full-sha>`. The host does not keep old
    images: every deploy prunes them (§1.3), and they were untagged locally
    anyway, so `docker images` on the host cannot show their SHA.
+1a. **Rolling back past the public demo** (migration 0093) while the demo is
+   set up: remove it first. An older image never reads `users.is_demo`, so
+   every live demo session would become an ordinary account that can create a
+   household or mint a token, and nothing would delete it. Run
+   `docker exec library-worker library demo remove --confirm "Demo library"`
+   and turn `LIBRARY_DEMO_ENABLED` off (admin.md §1.1.8). The migration's
+   downgrade refuses while any demo account is left.
 2. Pin the stack to the previous `:sha` tag (edit `/srv/apps/.env` or the compose
    image ref — back it up first) and `docker compose up -d`. See
    [../deployment.md](../deployment.md) §1.7.

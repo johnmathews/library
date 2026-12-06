@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
+import DemoBanner from '@/components/layout/DemoBanner.vue'
 import SearchModal from '@/components/SearchModal.vue'
 import { ToastContainer } from '@/components/app'
 import { useJobsStore } from '@/stores/jobs'
@@ -31,6 +32,8 @@ onUnmounted(() => jobs.disconnect())
       />
       <main id="app-main" class="grow">
         <div id="app-page" class="px-4 sm:px-6 lg:px-8 py-8 w-full max-w-[96rem] mx-auto">
+          <!-- A demo visitor's notice, first in the page; not on Ask (meta.fullHeight). -->
+          <DemoBanner />
           <slot />
         </div>
       </main>

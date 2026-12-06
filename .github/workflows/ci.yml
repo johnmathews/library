@@ -612,6 +612,10 @@ jobs:
           echo 'e2e-admin-password-123' | docker compose exec -T worker \
             library user add e2e-admin --display-name "E2E Admin" --admin --household 1 \
               --password-stdin
+      # demo.spec.ts signs in through "Try the demo", which needs the demo
+      # household (compose.e2e.yml turns LIBRARY_DEMO_ENABLED on).
+      - name: Set up the demo household
+        run: docker compose exec -T worker library demo setup
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -867,6 +871,16 @@ jobs:
         run: |
           python3 scripts/isolation_probe.py --base-url http://localhost:8000 \
             --host library.example.com --user-a probe-a --user-b probe-b
+      # The demo's archive is Python data under src/library/demo/, rendered
+      # into PDFs with fpdf2 when it is seeded. Run in the WORKER, where the
+      # nightly reset seeds it again: a missing fpdf2 or content module fails
+      # here rather than at the first reset. The count proves every document
+      # rendered and was filed.
+      - name: The demo sets up in the worker
+        run: |
+          out="$(docker compose exec -T worker library demo setup)"
+          echo "$out"
+          echo "$out" | grep -qE '^Demo library set up: household [0-9]+, 24 documents, 2 notes, 2 charts\. Thumbnails and embeddings are queued\.$'
       - name: Logs on failure
         if: failure()
         run: docker compose logs

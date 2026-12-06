@@ -42,6 +42,7 @@ import {
 } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { useCurrencyOptions } from '@/composables/useCurrencyOptions'
+import { useAuthStore } from '@/stores/auth'
 import { PageHeader } from '@/components/app'
 import CurrencySelect from '@/components/CurrencySelect.vue'
 import QuestionDraft from '@/components/spending/QuestionDraft.vue'
@@ -191,11 +192,14 @@ function moveDown(index: number): void {
 // its own, spec §10.3 #5) calls the exact same function as the keyboard path.
 const gridEl = ref<HTMLElement | null>(null)
 let sortable: Sortable | null = null
+// Reordering PATCHes each chart (a member's write, route_policy): a viewer's
+// cards do not drag, as their menus offer no Move up or Move down.
+const auth = useAuthStore()
 
 watch(gridEl, (el) => {
   sortable?.destroy()
   sortable = null
-  if (el) {
+  if (el && auth.canWrite) {
     sortable = Sortable.create(el, {
       animation: 150,
       // The card's name is now a RouterLink (spec review finding 5) living

@@ -149,6 +149,9 @@ async def add_member(
 ) -> HouseholdMembership:
     """Make ``user`` a member of ``household_id`` with ``role``, and their recipient there.
 
+    A demo account (``users.is_demo``) gets no recipient: throwaway accounts
+    would pile up in the vocabulary every visitor of the demo sees.
+
     Raises :class:`AlreadyMemberError` when they are one already, and
     :class:`~library.tenancy.HouseholdErasingError` when the household is
     being erased: no one joins it, by invite, by the operator or otherwise.
@@ -164,6 +167,8 @@ async def add_member(
     member = HouseholdMembership(household_id=household_id, user_id=user.id, role=role)
     session.add(member)
     await session.flush()
+    if user.is_demo:
+        return member
     async with transaction_in_household(session, household_id):
         await get_or_create_user_recipient(session, user, household_id=household_id)
     return member

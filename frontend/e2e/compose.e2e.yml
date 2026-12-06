@@ -21,6 +21,11 @@
 #
 # The Content-Security-Policy is enforced, so e2e/csp.spec.ts, which loads the
 # app from the api directly, sees what production sees.
+#
+# The public demo is on (docs/admin.md "Public demo"): the api serves
+# /api/auth/demo and the worker runs its nightly reset. The demo household is
+# made by `library demo setup` in the worker, a step after the stack starts;
+# without it the demo routes answer 404 and e2e/demo.spec.ts skips.
 x-accounts: &accounts
   LIBRARY_COOKIE_SECURE: "false"
   LIBRARY_PASSWORD_BREACH_CHECK: "false"
@@ -48,6 +53,7 @@ x-accounts: &accounts
   LIBRARY_MAIL_SMTP_HOST: mailpit
   LIBRARY_MAIL_SMTP_PORT: "1025"
   LIBRARY_MAIL_SMTP_SECURITY: none
+  LIBRARY_DEMO_ENABLED: "true"
 
 services:
   api:

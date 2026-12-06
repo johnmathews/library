@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-05 (a document only the keyword ranking finds now carries its nearest passages, #163; the full-text half drops question words, ask.md §1.2). 2026-12-04 (households audit: leaving or removal revokes that household's tokens and grants; a household being erased is refused at once; the consent page is the same for every role and a viewer's write calls are refused; household-scoped wording for context and money; the false sentence that accounts cannot join or leave a household removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: the semantic_search rows and *Searching by meaning* read against `search.py` (`semantic_search`, `_chunks_per_document`, `fts_terms`) and `mcp_server.py` (`SemanticResult`, `_fit_passages`); the comment-only edits in `mcp_server.py`, `config.py`, `app.py`, `documents_service.py` and `SettingsView.vue` (#271) read against this doc. 2026-12-04 — full read against `mcp_server.py` (`HouseholdContext`, `_household_for_call`), `auth/service.py` (`revoke_household_credentials`), `api/households.py`, `households/erase.py`, `app.py` (the body cap), `auth/usage_limits.py`, `auth/route_policy.py` and `frontend/src/views/OAuthConsentView.vue`; `tests/test_mcp_households.py` and `tests/test_households_api.py` read.
+**Status:** active. **Last updated:** 2026-12-05 (§1.4, "Demo accounts": a public-demo account cannot make a token or approve a client, and every tool call of one is refused; earlier the same day, a document only the keyword ranking finds carries its nearest passages, #163). 2026-12-04 (households audit: leaving or removal revokes that household's tokens and grants; a household being erased is refused at once; a viewer's write calls are refused). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the "Demo accounts" bullet read against `mcp_server.py` (`_household_for_call`), `auth/route_policy.py` (`DEMO_DENIED`), `auth/deps.py` and `SettingsView.vue` (`auth.isDemo` hides Connected apps), with `tests/test_demo_lockdown.py::test_mcp_refuses_a_demo_account_s_bearer` passing; the demo changes in `config.py` (the three `demo_*` settings) and `app.py` (the demo router, `BodyCap` with `McpBodyCap` kept as its `/mcp` subclass, `AskBodyCap`) read against §1.4's body-cap paragraph, which still holds. Earlier the same day, the semantic_search rows against `search.py` and `mcp_server.py`. 2026-12-04, full read against `mcp_server.py`, `auth/service.py`, `api/households.py`, `households/erase.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py` and `OAuthConsentView.vue` (in this file's history).
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -665,6 +665,13 @@ the returned content, and for a file over 2 MB.
   rather than hiding them, keeps one check on the path every call takes,
   answers a client that cached the list before the role changed, and tells
   the model why instead of leaving it to guess at a missing tool.
+- **Demo accounts.** A throwaway account of the public demo
+  (`users.is_demo`, [admin.md §1.1.8](admin.md)) cannot connect a client:
+  the routes that make a static token or approve an OAuth client refuse it
+  with `403` "Not available in the demo." ([api.md §1.9.6](api.md)), and
+  Settings shows it no Connected apps tab. Should it hold a token all the
+  same, the same middleware refuses every tool call, read tools included,
+  with the tool error `Not available in the demo.` (`_household_for_call`).
 - **Consent:** only a signed-in browser session can approve or deny a
   client (`POST /api/oauth/requests/{id}/approve|deny` refuses bearer
   tokens with `403` and needs the CSRF header), so a static token cannot

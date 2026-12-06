@@ -56,9 +56,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { writerOnly: true },
   },
   {
+    // The three Ask routes fill the screen under the 4rem header
+    // (`meta.fullHeight`), so the demo banner stays off them (DemoBanner).
     path: '/ask',
     name: 'ask',
     component: () => import('../views/AskView.vue'),
+    meta: { fullHeight: true },
   },
   {
     // A fresh conversation (mobile: the chat screen with the empty state). Must
@@ -67,11 +70,13 @@ export const routes: RouteRecordRaw[] = [
     path: '/ask/new',
     name: 'ask-new',
     component: () => import('../views/AskView.vue'),
+    meta: { fullHeight: true },
   },
   {
     path: '/ask/:threadId(\\d+)',
     name: 'ask-thread',
     component: () => import('../views/AskView.vue'),
+    meta: { fullHeight: true },
   },
   {
     path: '/settings',
@@ -146,11 +151,12 @@ export const routes: RouteRecordRaw[] = [
     // OAuth consent for MCP clients (claude.ai, ChatGPT, Claude Code), reached
     // from /mcp/authorize with ?request=<id>. NOT public: the guard sends a
     // signed-out visitor to /login and back with the query intact. `bare`
-    // renders it without the app shell, like /login (App.vue).
+    // renders it without the app shell, like /login (App.vue). `notForDemo`:
+    // a demo account cannot approve an app (the server refuses it too).
     path: '/oauth/consent',
     name: 'oauth-consent',
     component: () => import('../views/OAuthConsentView.vue'),
-    meta: { bare: true, ownHouseholdChoice: true },
+    meta: { bare: true, ownHouseholdChoice: true, notForDemo: true },
   },
   {
     // A user in several households whose session has not chosen one: every
@@ -163,21 +169,23 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     // A signed-in person in no household: create one, or wait for an invite.
-    // The guard sends them here; someone in a household is sent on.
+    // The guard sends them here; someone in a household is sent on, and so is
+    // a demo account (`notForDemo`), which may not own a household.
     path: '/households/new',
     name: 'new-household',
     component: () => import('../views/NewHouseholdView.vue'),
-    meta: { bare: true, ownHouseholdChoice: true },
+    meta: { bare: true, ownHouseholdChoice: true, notForDemo: true },
   },
   {
     // An invite link, `/invite#token=...` (docs/api.md §1.26.3): the token is
     // in the fragment, which no server sees. Signed out, the guard keeps the
     // token in this tab's sessionStorage through sign-in, never in the URL.
-    // Open to a person in no household: it is how they join one.
+    // Open to a person in no household: it is how they join one. Not to a
+    // demo account (`notForDemo`), whose only household is the demo's.
     path: '/invite',
     name: 'invite',
     component: () => import('../views/InviteView.vue'),
-    meta: { bare: true, ownHouseholdChoice: true },
+    meta: { bare: true, ownHouseholdChoice: true, notForDemo: true },
   },
   {
     path: '/login',
@@ -273,6 +281,14 @@ export async function authGuard(to: RouteLocationNormalized) {
   // A page that only writes (adding or deleting a document) is no use to a
   // viewer, whom the server refuses; no link offers it to them either.
   if (to.meta.writerOnly && user.active_household && !auth.canWrite) {
+    return { name: 'documents' }
+  }
+  // Creating or joining a household and approving an app are no use to a
+  // public-demo account, whom the server refuses (docs/frontend.md "Demo
+  // accounts"). Only with a household to land in: one without (never seen,
+  // the reset deletes demo accounts first) falls through to the pages below
+  // rather than bouncing between them and the dashboard.
+  if (to.meta.notForDemo && user.active_household && auth.isDemo) {
     return { name: 'documents' }
   }
   // `null`, not absent: an older server that does not name a household

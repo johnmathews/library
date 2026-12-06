@@ -23,11 +23,12 @@ import asyncio
 import hashlib
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import typer
@@ -46,6 +47,16 @@ from library.auth.passwords import hash_password
 from library.auth.service import revoke_all_credentials
 from library.config import Settings, get_settings
 from library.db import DbRole, connected_role, system_role_problem
+from library.demo.reset import DemoResetOutcome, reset_demo
+from library.demo.seed import SeedReport
+from library.demo.setup import (
+    DemoSessions,
+    DemoSetupRefusedError,
+    RemoveReport,
+    remove_demo,
+    seed_demo,
+    setup_demo,
+)
 from library.embedding.client import embed_query
 from library.extraction.eval import (
     combine,
@@ -65,6 +76,7 @@ from library.importer.runner import ImportReport, format_report, run_import
 from library.ingest import OwnerNotMemberError, resolve_owner_id
 from library.jobs import (
     classify_document_matters,
+    defer_erasure,
     defer_for_document,
     embed_document,
     extract_document,
@@ -125,6 +137,10 @@ household_app: typer.Typer = typer.Typer(
     no_args_is_help=True, help="Manage households and their members."
 )
 app.add_typer(household_app, name="household")
+demo_app: typer.Typer = typer.Typer(
+    no_args_is_help=True, help="Set up, seed, reset and remove the public demo (docs/admin.md)."
+)
+app.add_typer(demo_app, name="demo")
 
 
 #: The household a household command works in when ``--household`` is not
@@ -711,6 +727,160 @@ def household_import_email_senders(
         raise typer.Exit(code=1) from None
     offered = len(settings.email_allowed_senders)
     typer.echo(f"added {added} of {offered} sender(s) to household {household}; it has {total}")
+
+
+# --------------------------------------------------------------- the demo
+
+
+def _run_demo[T](operation: Callable[[DemoSessions], Awaitable[T]]) -> T:
+    """Run a demo command's operation with both kinds of session, the job queue open.
+
+    The demo's work spans the two kinds of command: the owner, the household
+    and the accounts are on the system role (refused, as for any operator
+    command, on a role row-level security would filter), and the seed is on
+    the app role in the demo household. Both engines are the command's own,
+    disposed after it.
+    """
+
+    async def _execute() -> T:
+        settings = get_settings()
+        system_engine = _engine(settings.system_database_url)
+        app_engine = _engine(settings.database_url)
+        try:
+            await _refuse_a_filtered_system_role(
+                await connected_role(system_engine),
+                one_url=settings.system_database_url == settings.database_url,
+                skip=settings.unsafe_skip_db_role_check,
+            )
+
+            @asynccontextmanager
+            async def system() -> AsyncIterator[AsyncSession]:
+                with household_context(None):
+                    async with AsyncSession(
+                        system_engine, expire_on_commit=False, info={"system": True}
+                    ) as session:
+                        yield session
+
+            @asynccontextmanager
+            async def in_household(household_id: int) -> AsyncIterator[AsyncSession]:
+                with household_context(household_id):
+                    async with AsyncSession(
+                        app_engine, expire_on_commit=False, info={"household_id": household_id}
+                    ) as session:
+                        yield session
+
+            async with job_app.open_async():
+                return await operation(DemoSessions(system=system, household=in_household))
+        finally:
+            await system_engine.dispose()
+            await app_engine.dispose()
+
+    return asyncio.run(_execute())
+
+
+def _seeded(report: SeedReport) -> str:
+    return (
+        f"household {report.household_id}, {report.documents} documents, {report.notes} notes, "
+        f"{report.charts} charts. Thumbnails and embeddings are queued."
+    )
+
+
+def _demo_refusal(error: Exception) -> NoReturn:
+    typer.echo(f"error: {error}")
+    raise typer.Exit(code=1)
+
+
+@demo_app.command("setup")
+def demo_setup() -> None:
+    """Make the demo household "Demo library" and seed it with the made-up archive.
+
+    Its owner is an account named "Demo owner" that cannot sign in; you are
+    not made a member. Ask there is capped at $2.00 a day. Refused when a
+    demo household exists. Visitors reach it only once LIBRARY_DEMO_ENABLED
+    is on (docs/admin.md).
+    """
+    try:
+        report = _run_demo(setup_demo)
+    except DemoSetupRefusedError as error:
+        _demo_refusal(error)
+    typer.echo(f"Demo library set up: {_seeded(report.seed)}")
+
+
+@demo_app.command("seed")
+def demo_seed() -> None:
+    """Seed the demo household again with the made-up archive, once it is empty."""
+    try:
+        report = _run_demo(seed_demo)
+    except DemoSetupRefusedError as error:
+        _demo_refusal(error)
+    typer.echo(f"Demo library seeded: {_seeded(report)}")
+
+
+@demo_app.command("reset")
+def demo_reset_command() -> None:
+    """Reset the demo now, as the nightly task does: delete every visitor's account,
+    empty the demo household and seed it again.
+
+    Waits up to ten minutes for the demo household's running jobs first.
+    Runs whether or not LIBRARY_DEMO_ENABLED is on.
+    """
+    report = _run_demo(reset_demo)
+    if report.outcome is DemoResetOutcome.NO_DEMO:
+        _demo_refusal(
+            DemoSetupRefusedError(
+                "there is no demo household, so nothing was reset. Run `library demo setup` to "
+                "make one."
+            )
+        )
+    accounts = (
+        f"{report.demo_accounts_deleted} demo account"
+        f"{'' if report.demo_accounts_deleted == 1 else 's'}"
+    )
+    if report.demo_accounts_refused:
+        typer.echo(
+            f"warning: kept {report.demo_accounts_refused} demo account(s) whose deletion was "
+            "refused; the worker log names them (demo reset: kept demo account).",
+            err=True,
+        )
+    if report.outcome is DemoResetOutcome.REFUSED or report.seed is None:
+        _demo_refusal(
+            DemoSetupRefusedError(
+                f"{report.refusal} Deleted {accounts}; the documents were not reset."
+            )
+        )
+    typer.echo(
+        f"Demo library reset: deleted {accounts} and {report.documents_deleted} documents; "
+        f"seeded {_seeded(report.seed)}"
+    )
+
+
+@demo_app.command("remove")
+def demo_remove(
+    confirm: str = typer.Option(
+        ..., "--confirm", help="The demo household's exact name, to confirm it."
+    ),
+) -> None:
+    """Remove the demo: delete its visitors' accounts and its owner, and erase its household.
+
+    The erasure runs as a job in the worker, as any household's erasure
+    does. Turn LIBRARY_DEMO_ENABLED off first, so no visitor arrives while
+    it runs.
+    """
+
+    async def operation(sessions: DemoSessions) -> RemoveReport:
+        report = await remove_demo(sessions, confirm=confirm)
+        await defer_erasure(report.household_id)
+        return report
+
+    try:
+        report = _run_demo(operation)
+    except DemoSetupRefusedError as error:
+        _demo_refusal(error)
+    accounts = f"{report.demo_accounts} demo account{'' if report.demo_accounts == 1 else 's'}"
+    typer.echo(
+        f"Demo library (household {report.household_id}) is being erased: deleted {accounts} and "
+        "the demo owner. The erasure job removes its documents and files."
+    )
 
 
 @app.command("secret-key")

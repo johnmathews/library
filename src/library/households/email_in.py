@@ -141,8 +141,14 @@ async def _store_token(
 async def ensure_token(session: AsyncSession, household_id: int, settings: Settings) -> None:
     """Give the household a token when it has none. The caller commits.
 
+    Does nothing for the public demo's household (``households.is_demo``):
+    strangers use it, so it has no address for anyone to mail, and its
+    members read a null one.
+
     Raises ``secret_box.SecretKeyMissing`` without ``LIBRARY_SECRET_KEY``.
     """
+    if await session.scalar(select(Household.is_demo).where(Household.id == household_id)):
+        return
     if settings.secret_key is None:
         raise secret_box.SecretKeyMissing()
     await lock_in_household(session, TOKEN_LOCK_KEY, household_id=household_id)

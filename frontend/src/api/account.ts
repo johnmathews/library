@@ -1,13 +1,15 @@
 /**
  * A person's own account, signed out and signed in: signup, confirming an
  * address, a forgotten password, changing the password, deleting the
- * account, and the terms and privacy pages (docs/api.md §1.9).
+ * account, the terms and privacy pages, and the public demo's throwaway
+ * sign-in (docs/api.md §1.9).
  *
  * Every call to those routes lives here, so a change to the contract
  * touches this one file. Errors are `ApiError` with the server's sentence
  * in `detail`; a `429`'s `detail` names the wait.
  */
 import { ApiError, apiFetch } from './client'
+import type { User } from '@/stores/auth'
 
 /**
  * What the signup form needs to know; null while signup is turned off.
@@ -92,6 +94,31 @@ export async function getSignupConfig(): Promise<SignupConfig | null> {
     if (error instanceof ApiError && error.status === 404) return null
     throw error
   }
+}
+
+/** `GET /api/auth/demo` while the demo is on (docs/api.md §1.9.10). */
+export interface DemoConfig {
+  enabled: boolean
+}
+
+/** The demo's settings, or null when it is off (`404`: no "Try the demo" anywhere). */
+export async function getDemoConfig(): Promise<DemoConfig | null> {
+  try {
+    return await apiFetch<DemoConfig>('/api/auth/demo')
+  } catch (error: unknown) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
+/**
+ * Start a demo session: the server makes a throwaway viewer of the demo
+ * household, sets the session cookies as sign-in does, and answers the user
+ * (`is_demo: true`, the demo household active). `429` and `503` carry a
+ * sentence for the visitor in `detail`; `404` means the demo is off.
+ */
+export function startDemo(): Promise<User> {
+  return apiFetch<User>('/api/auth/demo', { method: 'POST' })
 }
 
 /** `202` whether or not the address has an account: the mail says which. */

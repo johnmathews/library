@@ -35,9 +35,18 @@ router: APIRouter = APIRouter(tags=["ask"])
 # Cap attachments per question — bounds the request body and the multimodal
 # token cost. The media types are the ones the Anthropic vision API accepts.
 MAX_ASK_IMAGES = 5
-# Per-image base64 ceiling (~15 MB decoded). Bounds memory before the bytes ever
-# reach the model, in addition to any upstream proxy body limit.
-MAX_ASK_IMAGE_BASE64 = 20_000_000
+# Per-image base64 ceiling: the Claude API's own limit, 10 MB base64-encoded
+# (platform.claude.com/docs/en/build-with-claude/vision, "Request limits"), so a
+# larger image is refused here rather than read, parsed and refused by the model.
+MAX_ASK_IMAGE_BASE64 = 10_000_000
+#: The largest ``POST /api/ask`` body read at all: five of the largest images
+#: plus room for the question and the rest of the JSON. ``app.AskBodyCap``
+#: answers ``413`` to a larger one before it is parsed, so no body of any size
+#: reaches the JSON parser (on a stack, a 110 MB body cost the api ~200 MiB).
+ASK_BODY_CAP_BYTES: int = MAX_ASK_IMAGES * MAX_ASK_IMAGE_BASE64 + 1024 * 1024
+#: Routes whose ``422`` leaves out what was sent (``app``'s validation handler):
+#: an image refused for its size would otherwise be sent back whole.
+INPUT_HIDDEN_ON_422: frozenset[str] = frozenset({"ask"})
 AskImageMediaType = Literal["image/png", "image/jpeg", "image/gif", "image/webp"]
 
 
@@ -202,7 +211,8 @@ async def ask(
     it used. Requires an Anthropic API key on the ``api`` backend (503
     otherwise); the ``subscription`` backend authenticates through the Claude
     CLI instead. Each model call is metered against the household's monthly
-    AI cap, on either backend (docs/llm-backends.md §9). A turn refused before
+    AI cap, and its daily cap when it has one, on either backend
+    (docs/llm-backends.md §9). A turn refused before
     its first model call answers ``429`` (``household_ai_budget_exhausted``)
     and saves nothing. A turn the cap stops part-way is saved: the engine ends
     it with an answer that says why (``budget_stopped``), and only the
@@ -307,7 +317,7 @@ async def ask(
                 logger.warning("Ask failed on the subscription backend: %s", exc)
                 raise HTTPException(status_code=503, detail=f"Ask is unavailable: {exc}") from exc
             except HouseholdBudgetExhausted:
-                # Not a fault: the household's month is used up, and the app
+                # Not a fault: the household's month (or day) is used up, and the app
                 # answers 429 (app.py). Only a turn refused before its first
                 # model call gets here, so nothing was spent and no ask_turns
                 # row is saved. A turn stopped part-way never raises: the
@@ -372,7 +382,7 @@ async def ask(
                     thread.title = title.title
                 turn_cost += title.cost_usd
             except HouseholdBudgetExhausted as exc:
-                # The answer used up the month: no title call was made.
+                # The answer used up the month (or the day): no title call was made.
                 logger.warning(
                     "Ask thread title skipped, keeping placeholder title: %s", exc.notice()
                 )

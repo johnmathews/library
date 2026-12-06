@@ -23,7 +23,7 @@ Which tasks retry, and why not the rest, is pinned by
 every task in this module, so a new task cannot be added without an explicit
 decision. Two groups deliberately do not retry: ``generate_thumbnail`` (a
 deterministic render of one file; a failure is a bad file, not bad luck, and the
-thumbnail is best-effort) and the seven ``@job_app.periodic`` tasks, where the
+thumbnail is best-effort) and the nine ``@job_app.periodic`` tasks, where the
 next scheduled tick *is* the retry and adding a second recovery mechanism would
 race the schedule.
 
@@ -1534,6 +1534,41 @@ async def prune_finished_jobs(timestamp: int) -> None:
     """
     deleted = await job_retention.prune_finished_jobs(system_sessionmaker())
     logger.info("prune_finished_jobs (scheduled for %s): deleted %s job(s)", timestamp, deleted)
+
+
+#: The nightly demo reset's name, and its lock and queueing lock.
+DEMO_RESET_TASK: str = "library.jobs.demo_reset"
+
+
+# 04:07 UTC: 05:07 in Amsterdam in winter, 06:07 in summer. Its own lock, so a
+# reset still waiting for the demo's jobs is never joined by a second one.
+@job_app.periodic(cron="7 4 * * *")
+@job_app.task(
+    name=DEMO_RESET_TASK,
+    queueing_lock=DEMO_RESET_TASK,
+    lock=DEMO_RESET_TASK,
+    priority=PERIODIC_PRIORITY,
+)
+async def demo_reset(timestamp: int) -> None:
+    """Daily task: reset the public demo and delete its visitors' accounts (docs/admin.md §1.1.8).
+
+    A no-op unless ``LIBRARY_DEMO_ENABLED`` is on. :mod:`library.demo.reset`
+    says what it does; it waits up to ten minutes for the demo household's
+    running jobs, and when one still runs it fails
+    (:class:`~library.demo.reset.DemoResetRefusedError`), so the failure is
+    on the Jobs page. It opens system sessions, and an app-role one in the
+    demo household for the seed.
+    """
+    if not get_settings().demo_enabled:
+        return
+    # Imported lazily: the demo package imports this module (the seed queues jobs).
+    from library.demo import reset
+
+    report = await reset.reset_demo()
+    if report.outcome is reset.DemoResetOutcome.REFUSED:
+        raise reset.DemoResetRefusedError(
+            f"demo_reset (scheduled for {timestamp}): {report.refusal}"
+        )
 
 
 # The account mail job lives with the accounts code; importing it here

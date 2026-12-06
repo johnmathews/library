@@ -1,8 +1,8 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-05 (re-stamp only: the comments in `households/erase.py`, `quota.py` and `service.py` were corrected, no text here changed). Before that, 2026-12-04 (§1.1.6: the cap's month and the daily budgets' day start at midnight in Amsterdam). Before that, the same day (households audit: create-user's household is the one named or the operator's own, never household 1 by default; the missing operator routes in §1.2.2; signup's routes answer 404 while off; the Email-in tab in §1.3; operator wording in §1.2.4). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, scoped to §1.1.5's reset paragraph and §1.1.7: read against `households/erase.py` (`reset_household`, `storage.remove`: the household's root only) and `households/quota.py`; the edits there were to comments. Before that, 2026-12-04, scoped to §1.1.6's last paragraph: read `llm/metering.py` and migration 0092, with `tests/test_llm_metering.py` green. Before that the same day, full read against `auth/route_policy.py`, `auth/deps.py`, `api/admin/users.py`, `api/auth.py`, `api/households.py`, `api/settings.py`, `accounts/signup.py`, `households/`, `cli.py`, `storage.py` and the Admin and Household views in `frontend/src`; §1.1.3's list parsed as `tests/test_route_policy.py::test_the_admin_doc_lists_the_route_policy` parses it and matched against `ROUTE_POLICY`.
-**Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py
+**Status:** active. **Last updated:** 2026-12-05 (§1.1.8: the monthly cap is exactly 31 days of the daily one). Before that, 2026-12-05 (§1.1.8: the api and the worker read `LIBRARY_DEMO_ENABLED` at start, so a change needs both recreated; a link to deployment.md §1.5.7 for the visitor limits; earlier the same day, §1.1.8, new: the public demo, `library demo setup`, `seed`, `reset` and `remove`, its caps and the nightly `demo_reset`; §1.1.3: the demo routes, demo accounts and `DEMO_DENIED`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §1.1.8's caps read against `demo/setup.py`; before that, 2026-12-05: partial, §1.1.8 re-read as an operator against `cli.py`'s `demo` commands, `demo/setup.py` (the owner, the household, `DAILY_AI_CAP_USD` 2.00, `MONTHLY_AI_CAP_USD` 62.00, the refusals), `demo/reset.py` (the six steps, the log lines), `jobs.py` (`demo_reset` at 04:07 UTC, gated on the flag) and `config.py` (`get_settings` is cached, hence the recreate), with `tests/test_demo_setup.py` and `tests/test_demo_reset.py` green. Earlier the same day, §1.1.3's route list and demo-account text against `auth/route_policy.py` (`ROUTE_POLICY`, `DEMO_DENIED`, `DEMO_ALLOWED`), `auth/deps.py` (`enforce_route_policy`), `api/demo.py`, `mcp_server.py`, `households/email_in.py` and `households/service.py`, with `tests/test_route_policy.py`, `tests/test_demo_login.py` and `tests/test_demo_lockdown.py` green. Before that, 2026-12-04, full read (in this file's history).
+**Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
 
@@ -155,7 +155,7 @@ and calls every route as each role to check the table is what the app
 enforces:
 
 <!-- route-policy:start -->
-- **public** (18): `GET /healthz`, `GET /metrics`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration/mcp`, `GET /.well-known/openid-configuration`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/verify-email/resend`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `GET /api/auth/signup/config`, `GET /api/auth/signup/challenge`, `POST /api/auth/signup`, `GET /api/legal/terms`, `GET /api/legal/privacy`
+- **public** (20): `GET /healthz`, `GET /metrics`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-authorization-server/mcp`, `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration/mcp`, `GET /.well-known/openid-configuration`, `POST /api/auth/login`, `POST /api/auth/verify-email`, `POST /api/auth/verify-email/resend`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `GET /api/auth/signup/config`, `GET /api/auth/signup/challenge`, `POST /api/auth/signup`, `GET /api/auth/demo`, `POST /api/auth/demo`, `GET /api/legal/terms`, `GET /api/legal/privacy`
 - **self** (23): `POST /api/auth/logout`, `GET /api/auth/me`, `DELETE /api/auth/me`, `POST /api/auth/password`, `GET /api/auth/tokens`, `POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`, `GET /api/oauth/requests/{request_id}`, `POST /api/oauth/requests/{request_id}/approve`, `POST /api/oauth/requests/{request_id}/deny`, `GET /api/oauth/grants`, `DELETE /api/oauth/grants/{grant_id}`, `POST /api/auth/active-household`, `GET /api/households`, `POST /api/households`, `POST /api/invites/preview`, `POST /api/invites/accept`, `GET /api/settings`, `PUT /api/settings`, `PUT /api/settings/appearance`, `PUT /api/settings/ask-profile`, `PUT /api/settings/kind-colors`, `PUT /api/settings/notifications`
 - **viewer** (55): `MOUNT /mcp`, `GET /api/household`, `POST /api/household/leave`, `GET /api/household/email`, `GET /api/documents`, `GET /api/documents/deleted`, `GET /api/documents/{document_id}`, `GET /api/documents/{document_id}/markdown`, `GET /api/documents/{document_id}/original`, `GET /api/documents/{document_id}/searchable.pdf`, `GET /api/documents/{document_id}/thumbnail`, `GET /api/notes/{document_id}/versions`, `GET /api/documents/{document_id}/payment`, `GET /api/payments/duplicates`, `GET /api/spending`, `GET /api/spending/{chart_id}`, `GET /api/spending/{chart_id}/data`, `GET /api/spending/{chart_id}/cell`, `GET /api/spending/{chart_id}/footer/{bucket}`, `POST /api/spending/preview`, `POST /api/spending/draft`, `GET /api/documents/{document_id}/spend-lines`, `GET /api/documents/{document_id}/comments`, `GET /api/facets`, `GET /api/facets/counts`, `GET /api/facets/label-counts`, `GET /api/documents/{document_id}/labels`, `GET /api/facet-suggestions`, `GET /api/kinds`, `GET /api/senders`, `GET /api/recipients`, `GET /api/tags`, `GET /api/projects`, `GET /api/projects/{slug}`, `GET /api/matters`, `GET /api/matters/{slug}`, `GET /api/saved-views`, `POST /api/saved-views`, `PATCH /api/saved-views/{view_id}`, `DELETE /api/saved-views/{view_id}`, `POST /api/saved-views/reorder`, `GET /api/jobs`, `GET /api/jobs/task-names`, `GET /api/held-emails`, `GET /api/held-emails/{held_email_id}`, `GET /api/events`, `GET /api/settings/email-triage`, `GET /api/settings/email-triage/recent-skips`, `GET /api/settings/llm-backends`, `POST /api/ask`, `GET /api/ask/threads`, `GET /api/ask/threads/{thread_id}`, `PATCH /api/ask/threads/{thread_id}`, `DELETE /api/ask/threads/{thread_id}`, `GET /api/admin/fx-rates`
 - **member** (35): `GET /api/household/members`, `GET /api/household/ai-usage`, `GET /api/household/storage`, `POST /api/documents`, `PATCH /api/documents/{document_id}`, `DELETE /api/documents/{document_id}`, `POST /api/documents/{document_id}/restore`, `POST /api/documents/{document_id}/extract`, `POST /api/documents/{document_id}/verify`, `POST /api/notes`, `PATCH /api/notes/{document_id}`, `POST /api/notes/{document_id}/versions/{version_no}/restore`, `POST /api/payments/merge`, `POST /api/payments/split`, `POST /api/spending`, `PATCH /api/spending/{chart_id}`, `DELETE /api/spending/{chart_id}`, `PUT /api/documents/{document_id}/spend-lines`, `DELETE /api/documents/{document_id}/spend-lines`, `POST /api/documents/{document_id}/comments`, `PATCH /api/documents/{document_id}/comments/{comment_id}`, `DELETE /api/documents/{document_id}/comments/{comment_id}`, `POST /api/facets`, `POST /api/facets/{facet_key}/values`, `PUT /api/documents/{document_id}/labels`, `POST /api/facet-suggestions/{suggestion_id}/accept`, `POST /api/facet-suggestions/{suggestion_id}/dismiss`, `POST /api/kinds`, `PATCH /api/senders/{sender_id}`, `POST /api/projects`, `POST /api/matters`, `POST /api/held-emails/{held_email_id}/ingest`, `POST /api/held-emails/{held_email_id}/dismiss`, `POST /api/admin/recipients`, `POST /api/admin/senders`
@@ -165,7 +165,35 @@ enforces:
 <!-- route-policy:end -->
 
 The three `/api/auth/signup` routes answer `404` while `LIBRARY_SIGNUP_ENABLED`
-is off, its default ([accounts.md §1.7](accounts.md)).
+is off, its default ([accounts.md §1.7](accounts.md)). The two
+`/api/auth/demo` routes answer `404` while `LIBRARY_DEMO_ENABLED` is off, its
+default, or while there is no demo household ([api.md §1.9.10](api.md)).
+
+**Demo accounts.** A demo account (`users.is_demo`) is a throwaway viewer of
+the public demo's household (`households.is_demo`, at most one), made for one
+visit. On top of a viewer's role, the gate refuses it these routes with
+`403` and `{"detail": "Not available in the demo."}`, before its role is
+checked (`DEMO_DENIED` in `route_policy.py`):
+
+<!-- demo-denied:start -->
+- `POST /api/households`, `POST /api/invites/accept`: owning or joining
+  another household.
+- `POST /api/auth/tokens`, `POST /api/oauth/requests/{request_id}/approve`,
+  `MOUNT /mcp`: a credential that outlives the visit. The MCP server refuses
+  a demo account's token on every tool call too.
+- `POST /api/auth/password`: a reusable login.
+- `PUT /api/settings/notifications`: outbound push notifications.
+- `GET /api/settings/email-triage`, `GET /api/settings/llm-backends`: the
+  instance's mail-in and model set-up.
+- `GET /api/household/email`: the demo household's mail-in address. It has
+  none in any case: no address is made for the demo household, so its other
+  members read `null`.
+<!-- demo-denied:end -->
+
+Every other `public`, `self` and `viewer` route is in `DEMO_ALLOWED`, and
+`tests/test_route_policy.py` fails while one of them is in neither list, so a
+new route needs a demo decision. A demo account added to a household gets no
+recipient in its vocabulary.
 
 ### 1.1.4 Members, invites and the last owner
 
@@ -354,6 +382,110 @@ Documents filed before sizes were kept count as 0 bytes until
 `library storage backfill-sizes` reads their files. Run it once after the
 upgrade; it is safe to run again, and reports any document whose file is
 missing.
+
+### 1.1.8 The public demo
+
+The public demo is one household of made-up documents that any stranger can
+try without an account. "Try the demo" on the sign-in page makes a throwaway
+viewer account for the visit (a demo account, §1.1.3), and every night the
+household goes back to its seeded state and every demo account is deleted.
+The operator runs all of it from the host, in the worker container, which has
+the system role (`docker compose exec worker library demo ...`).
+
+**Setting it up.** Once per instance:
+
+```bash
+library demo setup
+# Demo library set up: household 7, 24 documents, 2 notes, 2 charts. Thumbnails and embeddings are queued.
+```
+
+It makes:
+
+- **An owner that cannot sign in.** An account named "Demo owner"
+  (username `demo-owner`) with no email, a password nobody knows, and
+  disabled. It is not a demo account, so the nightly reset keeps it, and it
+  is the household's only owner, so the household never runs out of members.
+  Its name is a recipient in the household's vocabulary, as every member's
+  is. You are not made a member: your name would then be a recipient every
+  visitor sees.
+- **The household "Demo library".** It is marked as the demo
+  (`households.is_demo`; at most one household is), has no mail-in address,
+  and does not run Ask on your Claude subscription.
+- **Its AI caps.** $2.00 a day, which is the cap that binds, and $62.00 a
+  month, 31 days of the daily one. Visitors get Ask, and when the
+  day's $2.00 is spent Ask answers `429` until midnight in Amsterdam
+  ([llm-backends.md §9.3](llm-backends.md)). The monthly one changes with
+  `PATCH /api/admin/households/{id}/ai-cap` (§1.1.6). The daily one has no
+  route or command yet: change it in the database
+  (`UPDATE households SET daily_ai_cap_usd = 3.00 WHERE is_demo`), or set it
+  to `NULL` for no daily cap.
+- **The archive.** 24 documents in Dutch and English, rendered as PDFs at
+  seed time and filed without a model call, plus two notes and two saved
+  charts. Their dates move with the seeding day, so the newest is one to five
+  weeks old. The worker then makes their thumbnails and embeddings, which
+  costs no AI spend either.
+
+It refuses while a demo household exists, or a user named `demo-owner`
+does, and says what to do.
+
+**Letting visitors in.** Visitors reach the demo only while
+`LIBRARY_DEMO_ENABLED` is on ([deployment.md §1.5.7](deployment.md), which
+also has the per-visitor limits and why they need the real client address).
+With it off, the sign-in page offers no "Try the demo", `POST /api/auth/demo`
+answers `404`, and the nightly reset does nothing. The api and the worker
+read the setting when they start, so recreate both after changing it
+(`docker compose up -d api worker`; a plain `restart` keeps the old
+environment).
+
+**The nightly reset.** The worker's `demo_reset` task runs at 04:07 UTC
+(05:07 in Amsterdam in winter, 06:07 in summer) while `LIBRARY_DEMO_ENABLED`
+is on ([jobs-and-notifications.md §1.2.3](jobs-and-notifications.md)). It:
+
+1. deletes every demo account, and with it each account's sessions, API
+   tokens, MCP connections, Ask conversations and saved views;
+2. waits up to 10 minutes for the demo household's running jobs;
+3. resets the household (§1.1.5): its documents, notes, files, vocabulary,
+   charts and held mail go, and its starter kinds, facets and the owner's
+   recipient come back;
+4. deletes its mail-in tokens and allowed senders, which a plain reset
+   keeps;
+5. seeds the archive again and queues its thumbnails and embeddings;
+6. logs one line, `demo reset: household_id=<h> demo_accounts_deleted=<n> ...`,
+   with counts only.
+
+It keeps the household, its owner, its caps, and the AI spend ledger, so
+spend from before the reset still counts against the day's cap. If a job of
+the household is still running after the 10 minutes, the accounts are gone
+but the content is not reset: the task fails, so it shows on the Jobs page,
+and the log has `demo reset: refused`. Run the reset by hand then, or wait for
+the next night. An account whose deletion is refused is kept and logged as
+`demo reset: kept demo account user_id=<id>`; that is a bug to look into.
+
+**By hand.** These run whether or not `LIBRARY_DEMO_ENABLED` is on:
+
+```bash
+library demo reset    # the nightly reset, now
+library demo seed     # seed the demo household again, once it is empty
+```
+
+`library demo seed` refuses a demo household that holds a document or a
+chart; `library demo reset` empties it first.
+
+**Turning it off.** Set `LIBRARY_DEMO_ENABLED=false` and recreate the api
+and the worker. New visitors get no demo, and the reset stops running. Accounts made before stay
+until the demo is reset or removed, and each one's session lasts as any
+session does.
+
+**Removing it.** Turn it off first, then:
+
+```bash
+library demo remove --confirm "Demo library"
+```
+
+It deletes every demo account and the demo owner, which marks the household
+for erasure, and queues its erasure job. That job removes the household's
+rows and files as any erasure does (§1.1.5); its AI spend ledger rows stay.
+`library demo setup` makes a new one once the erasure has finished.
 
 ## 1.2 What the roles gate
 

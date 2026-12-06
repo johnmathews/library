@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-04 (§9.3 and §9.4: the cap's month and the daily budgets' day start at midnight in Amsterdam, migration 0092). Before that, the same day (households audit: the backend is the operator's setting; subscription credentials serve only the allowed households, every other one needs the API key; the per-account limit's 429 told apart from the cap's). Earlier entries are in this file's history.
-**Last verified:** 2026-12-04 — method: partial, scoped to §9.3 and §9.4: read `llm/metering.py` (`month_start`, `next_month_start`, `instance_spend_today_usd`) and migration 0092, with `tests/test_llm_metering.py` green, and red on a UTC day and month. Before that the same day, full read against `llm/backends.py`, `llm/metering.py`, `api/settings.py`, `api/households.py`, `auth/route_policy.py`, `auth/usage_limits.py`, `config.py`, `cli.py` and migrations 0057, 0058 and 0060. §9.3's background-work bullets carry their 2026-12-03 verification forward.
+**Status:** active. **Last updated:** 2026-12-05 (§9.3: a household's optional daily cap, `households.daily_ai_cap_usd`, and its `429` wording). Before that, 2026-12-04 (§9.3 and §9.4: the cap's month and the daily budgets' day start at midnight in Amsterdam, migration 0092). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, §9.3's daily-cap paragraph read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted` with `period="day"`, `skip_detail`, `day_to_date_usd`), `demo/setup.py` (`DAILY_AI_CAP_USD`) and `app.py`'s `429` handler, with `tests/test_llm_metering.py` green. Before that, 2026-12-04, partial, scoped to §9.3 and §9.4: read `llm/metering.py` (`month_start`, `next_month_start`, `instance_spend_today_usd`) and migration 0092, with `tests/test_llm_metering.py` green, and red on a UTC day and month. The rest carries its earlier verification forward (in this file's history).
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -560,7 +560,7 @@ nothing. A call that does answer after that settles its row at its real cost.
 `tests/test_llm_metering.py` ties the TTL to the timeout and retries, so they
 cannot drift apart.
 
-### 9.3 The monthly cap
+### 9.3 The monthly cap, and a daily cap
 
 Each household has a cap per calendar month, from midnight in Amsterdam on the
 1st (`metering.SPEND_TIME_ZONE`): `households.monthly_ai_cap_usd`
@@ -570,6 +570,19 @@ of $50 of its own (migration 0060), because it already had a month of spend
 when caps arrived; every other household starts on the setting. Setting a
 household's cap very high turns it off for that household. One household reaching its cap stops only that household's
 calls; the others carry on.
+
+A household may also have a **daily cap**, `households.daily_ai_cap_usd`,
+counted from midnight in Amsterdam (the same day as §9.4's budgets,
+`llm_spend_day_start`). It is null, meaning none, for every household but the
+public demo's, which `library demo setup` gives $2.00 a day
+([admin.md §1.1.8](admin.md)); no route or setting changes it. Each
+reservation checks the month first and then the day, under the same lock, so
+a household over both is told the longer wait. Over the daily cap everything
+below happens as for the month: background stages skip with
+`"period": "day"` added to the skip detail, and Ask and chart drafting answer
+the same `429`, whose `detail` names today instead:
+`This household has used its AI budget for today ($1.97 of $2.00). It starts
+again at midnight, Amsterdam time; the operator can raise it.`
 
 Over the cap:
 

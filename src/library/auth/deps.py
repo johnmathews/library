@@ -26,7 +26,13 @@ from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library.auth.route_policy import HOUSEHOLD_MINIMUM, ROUTE_POLICY, Access
+from library.auth.route_policy import (
+    DEMO_DENIED,
+    DEMO_REFUSAL,
+    HOUSEHOLD_MINIMUM,
+    ROUTE_POLICY,
+    Access,
+)
 from library.auth.service import validate_api_token_record, validate_session_record
 from library.db import get_session
 from library.models import ApiToken, Household, HouseholdMembership, HouseholdRole, User
@@ -384,17 +390,21 @@ async def enforce_route_policy(
     Attached to the ``/api`` router after ``current_user`` and
     ``csrf_protect``, so anonymous requests get a 401 and a cookie request
     without its CSRF header a 403 first. A route the table does not list is
-    refused. ``PUBLIC`` and ``SELF`` routes pass; ``OPERATOR`` routes need
-    the operator flag; household routes need the role their access names, in
-    the household the request works in (which this works out, so a user in
-    no household gets that 403 here).
+    refused. A demo account (``users.is_demo``) is refused a route in
+    ``DEMO_DENIED`` with :data:`~library.auth.route_policy.DEMO_REFUSAL`,
+    before its access is checked. ``PUBLIC`` and ``SELF`` routes pass;
+    ``OPERATOR`` routes need the operator flag; household routes need the
+    role their access names, in the household the request works in (which
+    this works out, so a user in no household gets that 403 here).
     """
-    _, path, access = route_access(request)
+    method, path, access = route_access(request)
     if access is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=unlisted_route_refusal(request.method, path),
         )
+    if user.is_demo and (method, path) in DEMO_DENIED:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DEMO_REFUSAL)
     if access in (Access.PUBLIC, Access.SELF):
         return
     if access is Access.OPERATOR:

@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -234,6 +235,8 @@ describe('SpendingWorkspaceView', () => {
     // Pinia-backed shared cache, so this view needs an active pinia. Fresh per
     // test, so one test's cached vocabulary cannot satisfy the next one's load.
     setActivePinia(createPinia())
+    // A member: editing a chart's rule is a member's.
+    signedIn('member')
     fetchChart.mockResolvedValue(chart())
     fetchChartData.mockResolvedValue(DATA)
     fetchFacets.mockResolvedValue([])
@@ -258,6 +261,18 @@ describe('SpendingWorkspaceView', () => {
   afterEach(() => {
     vi.clearAllMocks()
     resizeCallback = null
+  })
+
+  it('offers a viewer no Edit rule, only the chart and its controls', async () => {
+    signedIn('viewer')
+    const wrapper = await mountedWorkspace()
+    expect(wrapper.find('[data-testid="workspace-edit-rule"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="workspace-toolbar"]').exists()).toBe(true)
+  })
+
+  it('offers a member Edit rule', async () => {
+    const wrapper = await mountedWorkspace()
+    expect(wrapper.find('[data-testid="workspace-edit-rule"]').exists()).toBe(true)
   })
 
   it('sends the toolbar through PageHeader controls, not a band of its own', async () => {

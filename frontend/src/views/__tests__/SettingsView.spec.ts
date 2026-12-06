@@ -50,6 +50,47 @@ describe('SettingsView', () => {
     expect(usePageTitle().pageTitle.value).toBe('Settings')
   })
 
+  describe('for a demo account', () => {
+    const TABS = [
+      'tab-account-btn',
+      'tab-dashboard-btn',
+      'tab-appearance-btn',
+      'tab-ask-btn',
+      'tab-notifications-btn',
+      'tab-connected-apps-btn',
+    ]
+    const tabIds = (w: ReturnType<typeof mount>) =>
+      w.findAll('[role="tab"]').map((t) => t.attributes('data-testid'))
+
+    function mountFor(isDemo: boolean, role: 'viewer' | 'member' = 'viewer') {
+      useAuthStore().user = {
+        id: 1,
+        username: 'a',
+        display_name: 'A',
+        is_admin: false,
+        is_demo: isDemo,
+        active_household: { id: 1, name: 'Home', role },
+        preferences: { dashboard_fields: ['kind'] },
+      }
+      stubFetch({ dashboard_fields: ['kind'] })
+      return mount(SettingsView, { global: { stubs: { RouterLink: true } } })
+    }
+
+    it('shows no Notifications or Connected apps tab, nor their panels', () => {
+      const w = mountFor(true)
+      expect(tabIds(w)).toEqual(['tab-account-btn', 'tab-dashboard-btn', 'tab-appearance-btn', 'tab-ask-btn'])
+      expect(w.find('#settings-panel-notifications').exists()).toBe(false)
+      expect(w.find('#settings-panel-connected-apps').exists()).toBe(false)
+    })
+
+    it('still shows a viewer who is not a demo account every tab', () => {
+      const w = mountFor(false)
+      expect(tabIds(w)).toEqual(TABS)
+      expect(w.find('#settings-panel-notifications').exists()).toBe(true)
+      expect(w.find('#settings-panel-connected-apps').exists()).toBe(true)
+    })
+  })
+
   it('uses the shared PageHeader, which renders no band of its own for a bare title', () => {
     const auth = useAuthStore()
     auth.user = { id: 1, username: 'a', display_name: 'A', is_admin: false, preferences: { dashboard_fields: ['kind'] } }

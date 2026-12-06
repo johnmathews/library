@@ -58,13 +58,14 @@ describe('HouseholdSettingsView', () => {
     vi.unstubAllGlobals()
   })
 
-  async function mountAs(role: HouseholdRole, path = '/household'): Promise<VueWrapper> {
+  async function mountAs(role: HouseholdRole, path = '/household', isDemo = false): Promise<VueWrapper> {
     useAuthStore().user = {
       id: 1,
       username: 'sam',
       display_name: 'Sam Example',
       is_operator: false,
       is_admin: false,
+      is_demo: isDemo,
       active_household: { id: 1, name: 'Home', role },
       preferences: { dashboard_fields: [] },
     }
@@ -152,6 +153,13 @@ describe('HouseholdSettingsView', () => {
     expect(w.find('[data-testid="panel-pdf-passwords"]').exists()).toBe(false)
     expect(w.find('[data-testid="household-name"]').text()).toBe('Home')
     expect(w.find('[data-testid="panel-leave"]').exists()).toBe(true)
+  })
+
+  it('shows a demo account the household but no way to leave it', async () => {
+    const w = await mountAs('viewer', '/household', true)
+
+    expect(w.find('[data-testid="household-name"]').text()).toBe('Home')
+    expect(w.find('[data-testid="panel-leave"]').exists()).toBe(false)
   })
 
   it('tells each tab when it shows, so a tab loads only once it is opened', async () => {

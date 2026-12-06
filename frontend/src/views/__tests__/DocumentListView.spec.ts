@@ -59,6 +59,8 @@ function seedPrefs(fields: DashboardField[]): void {
     username: 'a',
     display_name: 'A',
     is_admin: false,
+    // A member: the to-do strip is for a role that can act on it.
+    active_household: { id: 1, name: 'Home', role: 'member' },
     preferences: { dashboard_fields: fields },
   }
 }
@@ -910,6 +912,20 @@ describe('DocumentListView', () => {
     const auth = useAuthStore()
     auth.user = { ...auth.user!, active_household: { id: 1, name: 'Home', role } }
   }
+
+  it('shows a viewer no to-do strip: reviewing and held emails are a member\'s to act on', async () => {
+    inHouseholdAs('viewer')
+    listResponse = () => jsonResponse(listBody([makeItem()]))
+    reviewCountResponse = () => jsonResponse(listBody([], 4))
+    heldCountResponse = () => jsonResponse({ items: [], total: 3, limit: 1, offset: 0 })
+    const w = await mountView()
+    expect(w.find('[data-testid="attention-row"]').exists()).toBe(false)
+    expect(w.find('[data-testid="needs-review-filter"]').exists()).toBe(false)
+    expect(w.find('[data-testid="start-review-queue"]').exists()).toBe(false)
+    expect(w.find('[data-testid="held-emails-button"]').exists()).toBe(false)
+    // Its documents still show.
+    expect(w.findAll('[data-testid="document-card"], .app-doc-card').length).toBeGreaterThan(0)
+  })
 
   it('offers an owner of an empty household two ways to start: upload, and invite someone', async () => {
     inHouseholdAs('owner')

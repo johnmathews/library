@@ -8,7 +8,7 @@
  * structured per-item decision trace (loaded lazily via GET detail). Actions
  * on a held row: "Ingest anyway" (queues the override task; the row shows a
  * queued state while the store polls it to resolution) and "Dismiss" (DB-only,
- * immediate). Resolved rows — visible under the ingested/dismissed/all filters
+ * immediate); both are a member's, so a viewer sees neither. Resolved rows — visible under the ingested/dismissed/all filters
  * — show the outcome, links to any created documents, and the last error.
  *
  * The trace rendering mirrors the "Email triage" breakdown in
@@ -20,8 +20,12 @@ import { onMounted, ref } from 'vue'
 import { AppBadge, AppBanner, PageHeader } from '@/components/app'
 import { getHeldEmail, type HeldEmailItem, type HeldEmailListStatus } from '@/api/heldEmails'
 import { useHeldEmailsStore } from '@/stores/heldEmails'
+import { useAuthStore } from '@/stores/auth'
 
 const store = useHeldEmailsStore()
+// Ingest anyway and Dismiss are a member's (route_policy: MEMBER); a viewer
+// reads the queue and each trace.
+const auth = useAuthStore()
 
 const STATUS_OPTIONS: { value: HeldEmailListStatus; label: string }[] = [
   { value: 'held', label: 'Held' },
@@ -279,7 +283,7 @@ function isQueued(row: HeldEmailItem): boolean {
               >
                 {{ expandedIds.has(row.id) ? 'Hide trace' : 'Trace' }}
               </button>
-              <template v-if="row.status === 'held'">
+              <template v-if="row.status === 'held' && auth.canWrite">
                 <span
                   v-if="isQueued(row)"
                   class="text-sm font-medium text-ink-secondary"

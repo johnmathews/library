@@ -293,6 +293,59 @@ describe('useAuthStore', () => {
     },
   )
 
+  it('knows a demo account from is_demo, and anyone else as not one', async () => {
+    const store = useAuthStore()
+    expect(store.isDemo).toBe(false)
+
+    fetchMock.mockResolvedValue(jsonResponse({ ...withRole('viewer'), is_demo: true }))
+    await store.ensureLoaded()
+    expect(store.isDemo).toBe(true)
+  })
+
+  it('reads a server that predates is_demo as no demo account', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(withRole('viewer')))
+    const store = useAuthStore()
+    await store.ensureLoaded()
+    expect(store.isDemo).toBe(false)
+  })
+
+  it('startDemo signs in as the new demo account and remembers its household', async () => {
+    const demo: User = {
+      ...withRole('viewer'),
+      is_demo: true,
+      active_household: { id: 42, name: 'Demo library', role: 'viewer' },
+    }
+    fetchMock.mockResolvedValue(jsonResponse(demo))
+    const store = useAuthStore()
+
+    await expect(store.startDemo()).resolves.toEqual(demo)
+
+    expect(store.user).toEqual(demo)
+    expect(store.isDemo).toBe(true)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/auth/demo')
+    expect(init.method).toBe('POST')
+    // The cached /me answer is the demo account's: no second request.
+    await expect(store.ensureLoaded()).resolves.toEqual(demo)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    // The page's household is the demo's: its own answers pass, another's reloads.
+    const answer = (household: string) =>
+      new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json', 'X-Library-Household': household } })
+    fetchMock.mockResolvedValueOnce(answer('42'))
+    await apiFetch('/api/documents')
+    expect(hardNavigateMock).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValueOnce(answer('7'))
+    void apiFetch('/api/documents')
+    await vi.waitFor(() => expect(hardNavigateMock).toHaveBeenCalledWith('/'))
+  })
+
+  it('a refused startDemo leaves the store signed out', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ detail: 'The demo is full. Try again tomorrow.' }, 503))
+    const store = useAuthStore()
+    await expect(store.startDemo()).rejects.toMatchObject({ status: 503 })
+    expect(store.user).toBeNull()
+  })
+
   it('the operator administers without a household role', async () => {
     fetchMock.mockResolvedValue(jsonResponse(withRole(null, true)))
     const store = useAuthStore()

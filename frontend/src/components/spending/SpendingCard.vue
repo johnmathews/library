@@ -76,6 +76,7 @@ import { computed, nextTick, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { updateChart, type Chart, type ChartData, type Grain } from '@/api/spending'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import { bands, OTHER_VALUE, type Band } from '@/spending/palette'
 import { formatMoney, fromCents, toCents } from '@/spending/money'
 import { periodStart } from '@/spending/periods'
@@ -274,6 +275,10 @@ const attentionText = computed<string | null>(() => {
 
 // --- Overflow menu -----------------------------------------------------------
 
+// Every item in it changes the chart (route_policy: PATCH and DELETE
+// /api/spending are MEMBER), so a viewer gets no menu at all.
+const auth = useAuthStore()
+
 const menuOpen = ref(false)
 
 function chooseMoveUp(): void {
@@ -460,7 +465,7 @@ function confirmDeleteChart(): void {
         </template>
 
         <AppPopover
-          v-else
+          v-else-if="auth.canWrite"
           :open="menuOpen"
           align="right"
           panel-class="w-36 p-1"

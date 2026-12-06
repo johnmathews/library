@@ -167,6 +167,57 @@ describe('authGuard', () => {
     expect(router.currentRoute.value.name).toBe('admin')
   })
 
+  describe('pages a demo account may not use', () => {
+    function makeAppRouter(): Router {
+      // The app's real route table, so these pin the routes' own meta.
+      const router = createRouter({ history: createMemoryHistory(), routes })
+      router.beforeEach(authGuard)
+      return router
+    }
+
+    function demo(isDemo: boolean): Response {
+      return jsonResponse({
+        id: 9,
+        username: isDemo ? 'demo-abc' : 'vic',
+        display_name: isDemo ? 'Demo visitor' : 'Vic',
+        is_admin: false,
+        is_demo: isDemo,
+        active_household: { id: 42, name: 'Demo library', role: 'viewer' },
+        preferences: { dashboard_fields: [] },
+      })
+    }
+
+    it('marks creating a household, joining one and approving an app as not for a demo account', () => {
+      const notForDemo = routes.filter((r) => r.meta?.notForDemo).map((r) => r.name)
+      expect(notForDemo).toEqual(['oauth-consent', 'new-household', 'invite'])
+    })
+
+    it.each([
+      ['/households/new'],
+      ['/invite#token=tok-1'],
+      ['/oauth/consent?request=req_1'],
+    ])('sends a demo account away from %s to the dashboard', async (path) => {
+      fetchMock.mockResolvedValue(demo(true))
+      const router = makeAppRouter()
+
+      await router.push(path)
+
+      expect(router.currentRoute.value.name).toBe('documents')
+    })
+
+    it.each([
+      ['/invite#token=tok-1', 'invite'],
+      ['/oauth/consent?request=req_1', 'oauth-consent'],
+    ])('lets a viewer who is not a demo account open %s', async (path, name) => {
+      fetchMock.mockResolvedValue(demo(false))
+      const router = makeAppRouter()
+
+      await router.push(path)
+
+      expect(router.currentRoute.value.name).toBe(name)
+    })
+  })
+
   describe('the OAuth consent route', () => {
     function makeAppRouter(): Router {
       // The app's real route table, so this pins the consent route's own meta.

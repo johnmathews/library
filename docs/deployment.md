@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.6: the isolation probe needs the HTTPS origin; earlier the same day §1.5.4, the terms and privacy notice are optional, and §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.5.6 read against `scripts/isolation_probe.py` (`http.cookiejar`), `config.cookie_secure` and the compose-smoke job's `LIBRARY_COOKIE_SECURE` in `ci.yml`; §1.5.4 against `accounts/signup.py` (`static_refusals`, `legal_refusals`) with `tests/accounts/test_signup_seams.py` passing; earlier the same day §1.1.1 to §1.1.3 against `db.check_database_roles`, `app.warn_if_system_url_given` and `docker-compose.yml`. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-05 (the daily cap is set by `library demo setup` once, then only in the database; the `household_budget` skip with `"period": "day"`). Before that, 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-05 — method: partial, the daily-cap bullet and the skip reasons read against `demo/setup.py` (refuses an existing demo household) and `metering.HouseholdBudgetExhausted.skip_detail`; before that, 2026-12-05: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -236,6 +236,20 @@ instead, also default 1.
      counts, on either LLM backend
      ([llm-backends.md §9](llm-backends.md)). Set it very high to turn the
      caps off.
+   - `households.daily_ai_cap_usd` (optional, per household, no setting) — a
+     cap on one household's AI spend per day, counted from midnight in
+     Amsterdam, the same day as the instance's daily budgets
+     (`llm_spend_day_start`, migration 0092). It is null, meaning no daily
+     cap, for every household except the demo's, where `library demo setup`
+     sets $2.00 (§1.5.7). It is checked after the monthly cap, under the same
+     lock and with the same rule (spend so far plus the call's estimate must
+     not exceed it). A call over it is refused with the same `429`
+     `household_ai_budget_exhausted`, whose message says today's budget is
+     used up and starts again at midnight, Amsterdam time. A background stage
+     it stops records `reason: household_budget` with `"period": "day"`. No
+     admin route sets it: `library demo setup` sets the demo's when it makes
+     the household; after that, change it in the database
+     ([admin.md §1.1.8](admin.md)).
    - Leave `LIBRARY_COOKIE_SECURE=true` and plan for HTTPS (1.5); set it
      to `false` only while testing over plain HTTP.
 
@@ -497,9 +511,10 @@ proxy — the cookie flag is about what the *browser* sees.
 
 ### 1.5.1 Client IP for rate limiting
 
-Login failures and the OAuth endpoints (`/mcp/token`, `/mcp/register`,
-`/mcp/authorize`, `/mcp/revoke`) are rate-limited per client (limits:
-`docs/api.md` §1.9.1, `docs/mcp.md` §1.4). Uvicorn runs without
+Login failures, the OAuth endpoints (`/mcp/token`, `/mcp/register`,
+`/mcp/authorize`, `/mcp/revoke`) and the demo login (§1.5.7) are
+rate-limited per client (limits: `docs/api.md` §1.9.1 and §1.9.10,
+`docs/mcp.md` §1.4). Uvicorn runs without
 `--proxy-headers`, so behind any reverse proxy the socket peer is the proxy
 and every user would share one bucket. Two settings fix that together:
 
@@ -712,6 +727,49 @@ households made with `library user add --new-household` (§1.4).
 `tests/test_isolation_probe.py` runs it against a test server with one
 household filter removed at a time, including on `/original` alone, and
 checks that it fails and names the check.
+
+### 1.5.7 The public demo
+
+Off by default. On, the sign-in page offers "Try the demo": one click makes a
+throwaway viewer account in the demo household and signs the visitor in
+([api.md §1.9.10](api.md)). The demo also needs that household, which
+`library demo setup` makes in the worker ([admin.md](admin.md)); until it
+exists both demo routes answer `404`, as they do with the flag off.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `LIBRARY_DEMO_ENABLED` | `false` | Off: `GET` and `POST /api/auth/demo` answer `404` and the sign-in page shows no demo button. The kill switch: turning it off stops new demo sessions at once |
+| `LIBRARY_DEMO_LOGINS_PER_CLIENT_PER_HOUR` | `10` | Demo sessions one client address may start in an hour; past it `429` with `Retry-After` |
+| `LIBRARY_DEMO_MAX_ACCOUNTS` | `300` | Live demo accounts at most. At the ceiling a visitor gets `503` "The demo is full. Try again tomorrow." until the nightly reset deletes the accounts |
+
+The per-client limit needs the real client address, so set up §1.5.1 first:
+behind an untrusted proxy every visitor counts as the proxy, and ten visits an
+hour from anyone would close the demo for everyone. The limit is counted in
+the api process, like the login limits, so a restart forgets it.
+
+To switch it on:
+
+1. Make the demo household once, in the worker:
+
+   ```console
+   docker compose exec worker library demo setup
+   ```
+
+   It makes the household "Demo library", its owner "Demo owner" (an
+   account that cannot sign in), its AI caps ($2.00 a day, $62.00 a month)
+   and the made-up archive, then queues the thumbnails and embeddings.
+2. Set `LIBRARY_DEMO_ENABLED=true` and recreate the api and the worker
+   (`docker compose up -d api worker`). The worker's `demo_reset` task then
+   resets the demo every night at 04:07 UTC.
+3. In a private window, press "Try the demo" on the sign-in page.
+
+A `POST /api/auth/demo` that the browser marks `Sec-Fetch-Site: cross-site`
+gets `403`, so a form on another site cannot swap a signed-in member's
+session for a demo one ([api.md §1.9.10](api.md)). To switch it off, set the flag back to `false` and
+recreate both; to take it away entirely, run
+`library demo remove --confirm "Demo library"` after that, which deletes the
+demo accounts and the owner and queues the household's erasure
+([admin.md §1.1.8](admin.md)).
 
 ## 1.6 Backups
 
@@ -1068,7 +1126,9 @@ backup.
   ```
 
   It refuses while one of the household's jobs is running; run it again
-  when the worker is idle.
+  when the worker is idle. For the public demo's household use
+  `library demo reset` instead (§1.5.7): it deletes the visitors' accounts
+  first, waits for the household's jobs and seeds the archive again.
 
 ### 1.7.6 The secret key
 
@@ -1237,7 +1297,9 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
   `LIBRARY_EXTRACTION_DAILY_BUDGET_USD` or wait for the next day, at midnight in
   Amsterdam),
   `household_budget` (the household's monthly AI cap is used up: raise it with
-  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; the
+  `PATCH /api/admin/households/{id}/ai-cap` or wait for the next month; with
+  `"period": "day"` its daily cap, which only the database changes, and it
+  starts again at midnight in Amsterdam; the
   daily budget backfill re-queues the document once the household is under
   its cap), `input_unusable`/`file_too_large`. Re-run per document with
   `POST /api/documents/{id}/extract` (or the detail page's button).

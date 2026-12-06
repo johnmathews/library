@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+import { signedIn } from '@/stores/__tests__/signedIn'
 
 vi.mock('vue-chartjs', () => ({
   Bar: { name: 'Bar', props: ['data', 'options'], template: '<canvas />' },
@@ -148,6 +150,27 @@ describe('SpendingBoardView', () => {
     // (`library:charts-board-currency`) — start every test from "nothing
     // stored" so the default-option assertions don't depend on test order.
     localStorage.clear()
+    // A member: reordering, renaming and deleting are a member's.
+    setActivePinia(createPinia())
+    signedIn('member')
+    capturedSortableOptions = null
+  })
+
+  it('gives a viewer the charts and the question box, but no way to reorder, rename or delete', async () => {
+    signedIn('viewer')
+    vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+    const wrapper = await mountedBoard(THREE_CHARTS)
+    expect(cards(wrapper)).toHaveLength(3)
+    expect(wrapper.find('[data-testid="spending-card-menu"]').exists()).toBe(false)
+    // No drag: SortableJS is never attached to the grid.
+    expect(capturedSortableOptions).toBeNull()
+    expect(wrapper.find('[data-testid="question-draft-input"]').exists()).toBe(true)
+  })
+
+  it('lets a member drag the cards', async () => {
+    vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+    await mountedBoard(THREE_CHARTS)
+    expect(capturedSortableOptions).not.toBeNull()
   })
   afterEach(() => {
     vi.clearAllMocks()

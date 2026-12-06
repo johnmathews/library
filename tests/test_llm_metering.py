@@ -1121,3 +1121,307 @@ def test_the_cap_s_zone_is_the_day_s_zone() -> None:
 def test_the_cap_notice_names_amsterdam_time() -> None:
     notice = metering.HouseholdBudgetExhausted(7, 5.0, 5.0).notice()
     assert f"{metering.next_month_start():%Y-%m-%d} (Amsterdam time)" in notice
+
+
+# ------------------------------------------- the household's daily cap (public demo W3)
+
+AMSTERDAM = ZoneInfo("Europe/Amsterdam")
+
+
+async def _daily_household(
+    url: str, cleanup: list[int], *, daily: str | None, monthly: str = "100.00"
+) -> int:
+    """A bare household with this daily cap (``None``: none) and a monthly cap far above it."""
+    household = await _household(url, cleanup, cap=monthly)
+    await _owner(
+        url,
+        "UPDATE households SET daily_ai_cap_usd = CAST(:daily AS numeric) WHERE id = :h",
+        daily=daily,
+        h=household,
+    )
+    return household
+
+
+async def _spent_at(
+    url: str, household_id: int, usd: str, at: datetime, *, status: str = "settled"
+) -> None:
+    """A ledger row created at ``at``."""
+    column = "cost_usd" if status == "settled" else "reserved_usd"
+    await _owner(
+        url,
+        f"INSERT INTO llm_spend (household_id, surface, model, backend, status, {column}, "
+        "created_at) VALUES (:h, 'ask', :m, 'api', :s, CAST(:usd AS numeric), :at)",
+        h=household_id,
+        m=MODEL,
+        s=status,
+        usd=usd,
+        at=at,
+    )
+
+
+def _amsterdam_midnight() -> datetime:
+    """Today's midnight in Amsterdam, computed here and not by ``metering``.
+
+    One second after it is today in Amsterdam but still yesterday in UTC (23:00
+    or 22:00 UTC), so a UTC day leaves a row there out; one second before it is
+    within 24 hours of now, so a rolling day counts a row there.
+    """
+    return datetime.now(AMSTERDAM).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _reserve(household_id: int, estimate: float) -> int:
+    """Reserve ``estimate`` in the household, committed; the row id, or what it raised."""
+    async with household_session(household_id) as session:
+        row = await metering.reserve_in(
+            session,
+            Meter(Surface.ASK),
+            household_id,
+            model=MODEL,
+            backend=LlmBackendName.API,
+            estimate=estimate,
+        )
+        await session.commit()
+    return row
+
+
+async def test_the_daily_cap_refuses_todays_spend_plus_the_estimate(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """$0.09 spent today plus a $0.05 call is over a $0.10 day, with the month far from its cap."""
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.10")
+    await _spent_at(
+        api_database_url, household, "0.09", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await _reserve(household, 0.05)
+
+    assert refused.value.period == "day"
+    assert (refused.value.spent_usd, refused.value.cap_usd) == (pytest.approx(0.09), 0.10)
+    assert str(refused.value) == (
+        "This household has used its AI budget for today ($0.09 of $0.10). "
+        "It starts again at midnight, Amsterdam time; the operator can raise it."
+    )
+    assert [row[2] for row in await _ledger(api_database_url, household)] == ["settled"]
+
+
+async def test_yesterdays_spend_does_not_count_towards_the_day(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """The same $0.09 a second before Amsterdam's midnight is yesterday's: the call goes through."""
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.10")
+    await _spent_at(
+        api_database_url, household, "0.09", _amsterdam_midnight() - timedelta(seconds=1)
+    )
+
+    assert isinstance(await _reserve(household, 0.05), int)
+
+
+async def test_an_open_reservation_counts_towards_the_day(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.10")
+    await _spent_at(
+        api_database_url,
+        household,
+        "0.09",
+        _amsterdam_midnight() + timedelta(seconds=1),
+        status="reserved",
+    )
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await _reserve(household, 0.05)
+    assert refused.value.period == "day"
+
+
+async def test_a_call_that_reaches_the_daily_cap_exactly_is_allowed(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Spent plus estimate equal to the cap goes through, as for the month; a cent more does not.
+
+    Binary-exact amounts, so the equality is not left to float rounding.
+    """
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.50")
+    await _spent_at(
+        api_database_url, household, "0.25", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+
+    assert isinstance(await _reserve(household, 0.25), int)
+    with pytest.raises(HouseholdBudgetExhausted):
+        await _reserve(household, 0.01)
+
+
+async def test_without_a_daily_cap_todays_spend_is_checked_only_against_the_month(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _daily_household(
+        api_database_url, cleanup_households, daily=None, monthly="1.00"
+    )
+    await _spent_at(
+        api_database_url, household, "0.90", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+
+    assert isinstance(await _reserve(household, 0.10), int)
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await _reserve(household, 0.01)
+    assert refused.value.period == "month"
+
+
+async def test_a_lower_monthly_cap_wins_over_the_daily_one(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Over both, the refusal names the month: its wait is the longer one."""
+    household = await _daily_household(
+        api_database_url, cleanup_households, daily="0.10", monthly="0.10"
+    )
+    await _spent_at(
+        api_database_url, household, "0.09", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await _reserve(household, 0.05)
+
+    assert refused.value.period == "month"
+    assert "for this month" in str(refused.value)
+
+
+async def test_two_calls_at_the_daily_margin_let_exactly_one_through(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """The daily sum is read under the ledger's lock, as the month's is."""
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.10")
+    await _spent_at(
+        api_database_url, household, "0.04", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+
+    waiting, (first, second) = await _race_two_reservations(household, 0.05)
+
+    assert waiting
+    assert isinstance(first, int)
+    assert isinstance(second, HouseholdBudgetExhausted) and second.period == "day"
+
+
+async def test_an_ask_call_over_the_daily_cap_is_never_made(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    """Through the metered client Ask uses: refused before the model is called."""
+    household = await _daily_household(api_database_url, cleanup_households, daily="0.10")
+    await _spent_at(
+        api_database_url, household, "0.10", _amsterdam_midnight() + timedelta(seconds=1)
+    )
+    fake = _FakeClient()
+
+    with pytest.raises(HouseholdBudgetExhausted) as refused:
+        await MeteredClient(fake, Meter(Surface.ASK, household_id=household)).messages.create(
+            **_request()
+        )
+
+    assert fake.calls == []
+    assert "AI budget for today" in str(refused.value)
+
+
+#: ``(moment in UTC, when its Amsterdam day starts and when the next one starts, in
+#: UTC)``: an ordinary winter and summer day, and the four clock-change days of
+#: 2026 and 2027, which last 23 hours (March) or 25 (October). Twenty-four hours
+#: after the day's start, or the moment's own offset applied to midnight, gets
+#: each clock-change day wrong.
+SPEND_DAY_SPANS: list[tuple[str, str, str]] = [
+    ("2026-01-15 23:30:00+00", "2026-01-15 23:00+00", "2026-01-16 23:00+00"),
+    ("2026-07-15 21:59:59+00", "2026-07-14 22:00+00", "2026-07-15 22:00+00"),
+    ("2026-03-29 21:30:00+00", "2026-03-28 23:00+00", "2026-03-29 22:00+00"),
+    ("2026-10-25 22:30:00+00", "2026-10-24 22:00+00", "2026-10-25 23:00+00"),
+    ("2027-03-28 00:30:00+00", "2027-03-27 23:00+00", "2027-03-28 22:00+00"),
+    ("2027-03-28 21:59:59+00", "2027-03-27 23:00+00", "2027-03-28 22:00+00"),
+    ("2027-10-30 22:00:00+00", "2027-10-30 22:00+00", "2027-10-31 23:00+00"),
+    ("2027-10-31 22:59:59+00", "2027-10-30 22:00+00", "2027-10-31 23:00+00"),
+]
+
+
+@pytest.mark.parametrize(("moment", "starts", "ends"), SPEND_DAY_SPANS)
+def test_the_cap_s_day_starts_at_midnight_in_amsterdam(moment: str, starts: str, ends: str) -> None:
+    now = datetime.fromisoformat(moment)
+    start = metering.day_start(now)
+    following = metering.next_day_start(now)
+    assert (start.hour, start.minute, start.second) == (0, 0, 0)
+    assert (following.hour, following.minute, following.second) == (0, 0, 0)
+    assert start.astimezone(UTC) == datetime.fromisoformat(starts)
+    assert following.astimezone(UTC) == datetime.fromisoformat(ends)
+    assert start <= now < following
+
+
+@pytest.mark.parametrize(
+    "moment", sorted({moment for moment, _ in SPEND_DAYS} | {m for m, _, _ in SPEND_DAY_SPANS})
+)
+async def test_the_cap_s_day_is_the_daily_budgets_day(api_database_url: str, moment: str) -> None:
+    """``day_start`` (the refusal's reset time) and ``llm_spend_day_start`` (the sums) agree."""
+    at = datetime.fromisoformat(moment)
+    [(database,)] = await _owner(api_database_url, "SELECT llm_spend_day_start(:m)", m=at)
+    assert metering.day_start(at) == database
+
+
+@pytest.mark.parametrize(
+    ("now", "yesterday", "today"),
+    [
+        # 28 March 2027, 23 hours: the day starts at 23:00 UTC (CET), and now is CEST.
+        ("2027-03-28 21:30:00+00", "2027-03-27 22:59:59+00", "2027-03-27 23:00:01+00"),
+        # 25 October 2026, 25 hours: the day starts at 22:00 UTC (CEST), and now is CET.
+        ("2026-10-25 22:30:00+00", "2026-10-24 21:59:59+00", "2026-10-24 22:00:01+00"),
+    ],
+)
+async def test_the_day_to_date_counts_from_midnight_in_amsterdam_on_a_clock_change(
+    api_database_url: str, cleanup_households: list[int], now: str, yesterday: str, today: str
+) -> None:
+    """At a moment late on a clock-change day, the sum starts at that day's midnight.
+
+    Now's own offset differs from midnight's, so a start built from now's offset
+    lands an hour off and counts the first row or drops the second.
+    """
+    household = await _daily_household(api_database_url, cleanup_households, daily="2.00")
+    await _spent_at(api_database_url, household, "1000", datetime.fromisoformat(yesterday))
+    await _spent_at(api_database_url, household, "0.125", datetime.fromisoformat(today))
+    async with household_session(household) as session:
+        spent = await metering.day_to_date_usd(session, household, now=datetime.fromisoformat(now))
+    assert spent == pytest.approx(0.125)
+
+
+async def test_the_daily_cap_is_read_from_the_household(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    capped = await _daily_household(api_database_url, cleanup_households, daily="2.00")
+    uncapped = await _daily_household(api_database_url, cleanup_households, daily=None)
+    async with household_session(capped) as session:
+        assert await metering.daily_cap_usd(session, capped) == 2.0
+    async with household_session(uncapped) as session:
+        assert await metering.daily_cap_usd(session, uncapped) is None
+
+
+def test_the_monthly_refusal_reads_as_before() -> None:
+    """``period`` defaults to the month, whose message, detail and notice are unchanged."""
+    refusal = HouseholdBudgetExhausted(1, 5.01, 5.0)
+    assert refusal.period == "month"
+    assert str(refusal) == (
+        "This household has used its AI budget for this month ($5.01 of $5.00). "
+        "It starts again on the 1st; the operator can raise it."
+    )
+    assert refusal.skip_detail() == {
+        "reason": "household_budget",
+        "spent_usd": 5.01,
+        "cap_usd": 5.0,
+    }
+    assert refusal.resets_on == metering.next_month_start()
+
+
+def test_the_daily_refusal_names_today_and_the_reset() -> None:
+    refusal = HouseholdBudgetExhausted(7, 1.99, 2.0, period="day")
+    assert "this month" not in str(refusal)
+    assert refusal.skip_detail() == {
+        "reason": "household_budget",
+        "spent_usd": 1.99,
+        "cap_usd": 2.0,
+        "period": "day",
+    }
+    assert refusal.resets_on == metering.next_day_start()
+    notice = refusal.notice()
+    assert "daily AI budget" in notice
+    assert f"{metering.next_day_start():%Y-%m-%d %H:%M} (Amsterdam time)" in notice
+    assert "daily_ai_cap_usd" in notice

@@ -88,7 +88,7 @@ onMounted(load)
         <HouseholdList
           class="mt-5"
           :households="households"
-          can-create
+          :can-create="!auth.isDemo"
           roomy
           :busy="switching"
           @choose="choose"
