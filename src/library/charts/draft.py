@@ -285,6 +285,7 @@ async def draft_rule(
     settings: Settings | None = None,
     client: MeteredClient | None = None,
     backend: LLMBackend = "api",
+    llm_user: str | None = None,
 ) -> DraftResult:
     """Draft a chart rule for ``question`` against the vocabulary in ``session``.
 
@@ -296,7 +297,8 @@ async def draft_rule(
 
     The call is metered as ``chart_draft`` against the household's monthly cap;
     over it, :class:`~library.llm.metering.HouseholdBudgetExhausted` is raised
-    before the call (the route answers ``429``).
+    before the call (the route answers ``429``). ``llm_user`` is the asker's
+    opaque id, sent as ``metadata.user_id`` (docs/llm-backends.md §9.7).
     """
     resolved_settings = settings if settings is not None else get_settings()
     if backend != "api":
@@ -331,6 +333,7 @@ async def draft_rule(
         # request from the owner, so an unrunnable model must reach them.
         raise DraftError("no Anthropic API key is configured; cannot draft a rule")
     else:
-        async with metered_client(resolved_settings, Meter(Surface.CHART_DRAFT)) as owned:
+        meter = Meter(Surface.CHART_DRAFT, llm_user=llm_user)
+        async with metered_client(resolved_settings, meter) as owned:
             drafted = await _call(owned)
     return filter_drafted_rule(drafted, vocabulary)

@@ -217,6 +217,22 @@ class HouseholdBudgetExhausted(Exception):
         )
 
 
+#: The user id a public-demo account's calls carry (docs/llm-backends.md §9.7).
+DEMO_LLM_USER: Final[str] = "demo"
+
+
+def llm_user_id(user_id: int | None, *, is_demo: bool = False) -> str | None:
+    """The opaque id a call for this user carries as ``metadata.user_id``.
+
+    The user's database id as a string, :data:`DEMO_LLM_USER` for a demo
+    account, ``None`` for no user. Never a name or an address: Anthropic asks
+    for no personal information there (docs/llm-backends.md §9.7).
+    """
+    if is_demo:
+        return DEMO_LLM_USER
+    return None if user_id is None else str(user_id)
+
+
 @dataclass(frozen=True)
 class Meter:
     """Who a model call is for: its surface, household, user and document.
@@ -225,6 +241,12 @@ class Meter:
     made (``tenancy.require_household``). The ``eval`` surface has no
     household. ``recorded=False`` writes no ledger row, and is allowed only for
     ``eval`` with no database at hand (``scripts/record_golden_extractions.py``).
+
+    ``user_id`` is the ledger's: the person who asked, ``None`` for a
+    background stage. ``llm_user`` is what an API call sends as
+    ``metadata.user_id`` (:func:`llm_user_id`): the asker's id, ``demo`` for a
+    demo account, the uploader's for a document's background stage, and
+    ``None`` (no metadata) when no person is behind the call.
     """
 
     surface: Surface
@@ -232,6 +254,7 @@ class Meter:
     user_id: int | None = None
     document_id: int | None = None
     recorded: bool = True
+    llm_user: str | None = None
 
     def __post_init__(self) -> None:
         if not self.recorded and self.surface is not Surface.EVAL:
@@ -846,6 +869,9 @@ class MeteredMessages:
         )
 
     async def _call(self, method: str, kwargs: dict[str, Any]) -> Any:
+        llm_user = self._client.meter.llm_user
+        if llm_user is not None and "metadata" not in kwargs:
+            kwargs = {**kwargs, "metadata": {"user_id": llm_user}}
         model = str(kwargs["model"])
         estimate = estimate_usd(
             model,

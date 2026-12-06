@@ -19,12 +19,14 @@ from sqlalchemy import create_engine, text
 from library import search as search_module
 from library.api import ask as ask_module
 from library.ask import engine as ask_engine
+from library.auth.deps import CSRF_COOKIE, CSRF_HEADER
 from library.config import get_settings
 from library.jobs import job_app, procrastinate_conninfo
 from library.llm import metering
 from library.models import EMBEDDING_DIM, HouseholdRole
 from library.search import SearchReach
-from tests.conftest import create_user, fetch_all, login
+from tests.conftest import AuthUser, OpenClient, create_user, fetch_all, login
+from tests.test_tenancy_context import execute
 
 pytestmark = pytest.mark.integration
 
@@ -2264,3 +2266,69 @@ def test_a_cap_reached_before_the_first_call_is_a_429_and_saves_nothing(
     assert fetch_all(
         api_database_url, "SELECT count(*) FROM ask_threads WHERE title = :q", q=question
     ) == [(0,)]
+
+
+# --- who the call is for ------------------------------------------------------
+#
+# Every Messages API call carries the asking user's opaque id in
+# `metadata.user_id`, so the LLM gateway can attribute usage per person
+# (docs/llm-backends.md §9.7); a demo account sends `demo`.
+
+
+def _end_turn(text_: str = "An answer.") -> _Response:
+    return _Response(stop_reason="end_turn", content=[_TextBlock(text=text_)], usage=_Usage(10, 5))
+
+
+def test_ask_sends_the_asking_users_id_with_every_call(
+    api_client: TestClient,
+    auth_user: AuthUser,
+    with_api_key: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _install_anthropic(
+        monkeypatch,
+        [
+            _Response(
+                stop_reason="tool_use",
+                content=[_ToolUseBlock(name="query_documents", input={}, id="t1")],
+                usage=_Usage(100, 20),
+            ),
+            _end_turn(),
+        ],
+    )
+
+    response = api_client.post("/api/ask", json={"question": "anything?"})
+    assert response.status_code == 200, response.text
+
+    assert len(fake.messages.calls) == 2
+    for call in fake.messages.calls:
+        assert call["metadata"] == {"user_id": str(auth_user.id)}
+
+
+@pytest.fixture
+def demo_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LIBRARY_DEMO_ENABLED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("demo_on", "with_api_key", "created_households")
+def test_a_demo_accounts_ask_sends_demo_not_its_id(
+    client_for: OpenClient, api_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    execute(
+        api_database_url,
+        "INSERT INTO households (name, is_demo) VALUES (:n, true)",
+        n=f"Demo {uuid.uuid4().hex[:8]}",
+    )
+    client = client_for(None)
+    minted = client.post("/api/auth/demo")
+    assert minted.status_code == 200, minted.text
+    client.headers[CSRF_HEADER] = client.cookies[CSRF_COOKIE]
+    fake = _install_anthropic(monkeypatch, [_end_turn()])
+
+    response = client.post("/api/ask", json={"question": "anything?"})
+    assert response.status_code == 200, response.text
+
+    assert [call["metadata"] for call in fake.messages.calls] == [{"user_id": "demo"}]

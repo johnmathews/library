@@ -23,7 +23,13 @@ from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.config import get_settings
 from library.db import get_session
 from library.llm.backends import resolve_backend
-from library.llm.metering import HouseholdBudgetExhausted, Meter, Surface, metered_client
+from library.llm.metering import (
+    HouseholdBudgetExhausted,
+    Meter,
+    Surface,
+    llm_user_id,
+    metered_client,
+)
 from library.llm.subscription import SubscriptionBackendError
 from library.models import AskThread, AskTurn, HouseholdRole, User
 from library.tenancy import get_in_household, household_of
@@ -292,7 +298,12 @@ async def ask(
     # Instrumented HERE rather than inside `run_ask` because this is where the
     # two backends converge: whatever `ask_backend` is, the result has the same
     # shape by this line, so one call site covers both and they stay comparable.
-    meter = Meter(Surface.ASK, household_id=household_id, user_id=user.id)
+    meter = Meter(
+        Surface.ASK,
+        household_id=household_id,
+        user_id=user.id,
+        llm_user=llm_user_id(user.id, is_demo=user.is_demo),
+    )
     async with metered_client(settings, meter, api_key=api_key) as client:
         with telemetry.timed() as clock:
             try:

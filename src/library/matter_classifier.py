@@ -39,6 +39,7 @@ from library.llm.metering import (
     MeteredClient,
     Surface,
     instance_spend_today_usd,
+    llm_user_id,
     metered_client,
 )
 from library.matters import MatterCount, list_matters
@@ -180,7 +181,11 @@ async def apply_matter_classification(
             if settings.anthropic_api_key is None:
                 logger.info("matter-classify: no API key; skipping document %s", document.id)
                 return
-            meter = Meter(Surface.MATTER_CLASSIFIER, document_id=document.id)
+            meter = Meter(
+                Surface.MATTER_CLASSIFIER,
+                document_id=document.id,
+                llm_user=llm_user_id(document.uploader_id),
+            )
             async with metered_client(settings, meter) as owned:
                 response = await _parse(owned)
 
