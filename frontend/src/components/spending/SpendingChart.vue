@@ -28,6 +28,14 @@ import { OTHER_VALUE, type Band } from '@/spending/palette'
 import { chartColour, INCOME_COLOUR, SPENDING_COLOUR } from '@/utils/splitPalette'
 import { formatMoney, formatTick, fromCents, toCents } from '@/spending/money'
 import { fillPeriods } from '@/spending/periods'
+import {
+  BAR_PERCENT,
+  CATEGORY_SHARE,
+  chartFonts,
+  emptyPeriodStub,
+  MAX_BAR,
+  SEGMENT_GAP,
+} from '@/utils/chartStyle'
 
 // A category scale, not a time scale: the x-axis is uniform periods, so
 // "nothing is 2px wide because two invoices landed three days apart" is true
@@ -236,22 +244,9 @@ function tooltipLabel(ctx: { datasetIndex: number; dataIndex: number }): string 
 // refetch is in flight is the consuming card's job (`SpendingCard`'s own
 // `busy` prop, task 7) — this component has no loading signal of its own to
 // drive one.
-// Bar width: about two thirds of each period's slot, so bars stay thick when
-// a wide card holds few periods and shrink to fit when it holds many; capped
-// so a chart of two or three periods does not draw slabs. Chart.js sizes a
-// bar as slot x categoryPercentage x barPercentage; the empty-period stub
-// uses the same arithmetic.
-const CATEGORY_SHARE = 0.7
-const BAR_PERCENT = 0.9
-const MAX_BAR = 120
-// The surface-coloured gap between stacked segments, drawn as each bar's
-// border. Chart.js paints a border inside the bar, so a bar's colour is
-// `barWidth - 2 * SEGMENT_GAP` wide; the empty-period stub matches that.
-const SEGMENT_GAP = 2
-function barWidth(slot: number): number {
-  return Math.min(MAX_BAR, slot * CATEGORY_SHARE * BAR_PERCENT)
-}
-
+// Bar width, the segment gap and the empty-period stub are the shared chart
+// style (`@/utils/chartStyle`), so this chart and the documents-added chart
+// draw bars the same way.
 const chartData = computed(() => ({
   labels: periods.value,
   datasets: series.value.map((s, datasetIndex) => ({
@@ -291,52 +286,11 @@ function onBarClick(_event: unknown, elements: ActiveBarElement[]): void {
   emit('cell', period, s.value)
 }
 
-// The stub for an empty period: 3px of `quiet` at the zero line, as wide as a
-// bar, rounded like one. Drawn by a plugin rather than as a dataset, so it has
-// no value, no tooltip, no click target and no band, and it stays when the
-// legend hides every band (the period is empty either way). The bar width
-// is the bars' own (`barWidth`).
-const STUB_HEIGHT = 3
-interface StubChart {
-  ctx: CanvasRenderingContext2D
-  scales: Record<string, { width: number; getPixelForValue: (value: number) => number }>
-  data: { labels?: unknown[] }
-}
-const emptyPeriodStub = {
-  id: 'emptyPeriodStub',
-  afterDatasetsDraw(chart: StubChart): void {
-    const labels = chart.data.labels ?? []
-    const x = chart.scales.x
-    const y = chart.scales.y
-    if (!x || !y || labels.length === 0) return
-    const width = barWidth(x.width / labels.length) - 2 * SEGMENT_GAP
-    const zero = y.getPixelForValue(0)
-    const { ctx } = chart
-    ctx.save()
-    ctx.fillStyle = paint('var(--quiet)')
-    labels.forEach((_label, index) => {
-      if (!isEmptyPeriod(index)) return
-      ctx.beginPath()
-      ctx.roundRect(x.getPixelForValue(index) - width / 2, zero - STUB_HEIGHT, width, STUB_HEIGHT, STUB_HEIGHT / 2)
-      ctx.fill()
-    })
-    ctx.restore()
-  },
-}
-const chartPlugins = [emptyPeriodStub]
-
-// A canvas does not inherit the page's font, so the chart names it: the
-// brand's `--font-sans`, read once from the tokens. Ticks are `type-small`
-// (12.5px), the smallest text in the app; the tooltip is `type-body` (14px),
-// its period and total at 600 like a label.
-const FALLBACK_FONT = 'system-ui, sans-serif'
-const fontFamily =
-  (typeof document === 'undefined'
-    ? ''
-    : getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim()) || FALLBACK_FONT
-const TICK_FONT = { family: fontFamily, size: 12.5 }
-const TOOLTIP_FONT = { family: fontFamily, size: 14, lineHeight: 1.5 }
-const TOOLTIP_STRONG = { ...TOOLTIP_FONT, weight: 600 }
+// An empty period's 3px `quiet` stub at the zero line (`@/utils/chartStyle`).
+// Ticks are `type-small` (12.5px) and the tooltip `type-body` (14px), in the
+// brand's font, which a canvas does not inherit.
+const chartPlugins = [emptyPeriodStub(isEmptyPeriod, paint)]
+const { tick: TICK_FONT, tooltip: TOOLTIP_FONT, tooltipStrong: TOOLTIP_STRONG } = chartFonts()
 
 const tickStyle = computed(() => ({ color: paint('var(--ink-secondary)'), font: TICK_FONT }))
 

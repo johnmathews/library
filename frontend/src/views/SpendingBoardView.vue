@@ -20,6 +20,11 @@
  * PATCHed — with three charts at ordinals 0, 1, 2, moving the first down
  * swaps it with the second and leaves the third alone.
  *
+ * Above the saved charts, in every state of the board, sits the fixed
+ * "Documents added" card (`DocumentsAddedChart`): monthly counts of documents
+ * added, by source. It fetches its own data and is not a `Chart`, so it is
+ * outside the sortable grid and never part of the reorder.
+ *
  * The board's own currency choice — which `QuestionDraft` (the header's
  * "ask a question" input) and `SpendingEmptyState` create new charts in —
  * is picked via `CurrencySelect` (built on `useCurrencyOptions()`) and
@@ -48,6 +53,7 @@ import CurrencySelect from '@/components/CurrencySelect.vue'
 import QuestionDraft from '@/components/spending/QuestionDraft.vue'
 import SpendingEmptyState from '@/components/spending/SpendingEmptyState.vue'
 import SpendingCard from '@/components/spending/SpendingCard.vue'
+import DocumentsAddedChart from '@/components/stats/DocumentsAddedChart.vue'
 
 const { options: currencyOptions } = useCurrencyOptions()
 // Persisted per-machine, like `useCurrencyOptions` itself — a display
@@ -251,7 +257,7 @@ async function onDelete(chart: Chart): Promise<void> {
 
 <template>
   <div id="spending-board-view">
-    <PageHeader title="Charts" description="Saved questions over your document archive, answered as spending over time.">
+    <PageHeader title="Charts" description="How many documents arrive each month, and saved questions answered as spending over time.">
       <template #controls>
         <div class="flex flex-wrap items-end gap-3">
           <QuestionDraft :currency="currency" @saved="onChartCreated" />
@@ -261,6 +267,11 @@ async function onDelete(chart: Chart): Promise<void> {
         </div>
       </template>
     </PageHeader>
+
+    <!-- Fixed, not a saved chart: it sits above the board in every state of
+         it (loading, error, no charts, the grid), and outside the grid so
+         Sortable never offers to drag it. -->
+    <DocumentsAddedChart class="mb-4" />
 
     <p v-if="loading" data-testid="board-loading" class="text-ink-secondary">Loading…</p>
 

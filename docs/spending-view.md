@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-07 (§1: the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -17,7 +17,10 @@ You write the question once, it is saved, and it stays answerable as new
 documents arrive. A saved question is called a **chart**. The board at
 `/charts` is your collection of them; opening one gives you the **workspace**,
 where you change how it is sliced and follow any number back to the documents
-it came from.
+it came from. Above the saved charts the board always shows one fixed card,
+**Documents added**: how many documents arrived each month for the last twelve
+months, by how each arrived. It is not a saved chart and has no workspace
+([frontend.md](frontend.md) describes it).
 
 It is built on the money the archive already knows about — the amounts
 extraction pulled out of your documents, the facet labels on them, and the
