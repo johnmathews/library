@@ -13,7 +13,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -469,6 +469,9 @@ async def test_import_maps_metadata_reuses_content_and_remaps_links(
     assert len(imported_events) == 1
     assert imported_events[0].detail["batch_id"] == report.batch_id
 
+    # Added to the archive when it was added to Paperless (ADR 0004).
+    assert document.created_at == datetime(2024, 3, 16, 8, 0, tzinfo=UTC)
+
     paperless_extra = document.extra["paperless"]
     assert paperless_extra["batch_id"] == report.batch_id
     assert paperless_extra["asn"] == 42
@@ -913,3 +916,34 @@ def test_cli_import_paperless_exits_nonzero_on_failures(
     )
     assert result.exit_code == 1
     assert "paperless #9: checksum_mismatch: boom" in result.output
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        None,
+        "last tuesday",
+        "2024-03-16T08:00:00",
+        # Python reads these, but migration 0095 does not: both must agree.
+        "2024-03-16 08:00:00+01:00",
+        "2024-03-16T08:00+01:00",
+        "2024-13-01T00:00:00+00:00",
+    ],
+)
+async def test_import_without_a_readable_added_date_keeps_the_import_day(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    added: str | None,
+) -> None:
+    """No date, prose, or a timestamp with no offset: the document keeps the
+    moment it was imported rather than a guessed date."""
+    fake = FakePaperless()
+    paperless = fake.add_document(make_pdf(), title="Letter", added=added)
+    started = datetime.now(UTC)
+
+    await do_import(session_factory, fake)
+
+    document = await document_by_paperless_id(session_factory, paperless["id"])
+    assert document is not None
+    assert document.created_at >= started - timedelta(seconds=5)
