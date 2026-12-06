@@ -110,7 +110,7 @@ def _install_anthropic(
     """Install the fake SDK and return it, so a test can assert on the kwargs
     each `messages.create` actually received."""
     fake = _FakeAnthropic(responses)
-    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key, **_: fake)
     return fake
 
 

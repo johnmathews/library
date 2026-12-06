@@ -268,6 +268,13 @@ def build_options(
         # an OAuth token — which fails as "Invalid API key" rather than falling
         # through to the credentials that would work.
         "ANTHROPIC_API_KEY": "",
+        # The subscription talks to Anthropic, never to a base URL set for the
+        # API-key path. Blanked, not left out, because `env` is merged over the
+        # inherited environment: a container-wide ANTHROPIC_BASE_URL would
+        # otherwise send these calls to the LLM gateway. Library's own API-key
+        # client reads LIBRARY_ANTHROPIC_BASE_URL instead.
+        "ANTHROPIC_BASE_URL": "",
+        "ANTHROPIC_API_URL": "",
         "CLAUDE_CODE_STREAM_CLOSE_TIMEOUT": _STREAM_CLOSE_TIMEOUT_MS,
     }
     # Point the CLI at the mounted credentials — but only when they are actually

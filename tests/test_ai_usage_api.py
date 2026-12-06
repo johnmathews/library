@@ -220,7 +220,7 @@ class _NeverCalled:
 @pytest.fixture
 def never_called(monkeypatch: pytest.MonkeyPatch) -> _NeverCalled:
     fake = _NeverCalled()
-    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key, **_: fake)
     monkeypatch.setenv("LIBRARY_ANTHROPIC_API_KEY", "test-key")
     return fake
 

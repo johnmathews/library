@@ -139,6 +139,13 @@ class Settings(BaseSettings):
     pdf_unlock_passwords: Annotated[list[str], NoDecode] = []
     # Claude metadata extraction (see docs/ingestion.md, "Extraction" section).
     anthropic_api_key: SecretStr | None = None
+    # Where the API-key client sends its calls (LIBRARY_ANTHROPIC_BASE_URL).
+    # Unset: Anthropic's own API. Set it to an Anthropic-compatible gateway
+    # (the home server's LLM gateway) and put that gateway's token in
+    # anthropic_api_key. Library's own setting rather than the SDK's
+    # ANTHROPIC_BASE_URL because the Claude CLI behind the subscription backend
+    # reads that one too; the subscription never sees this (docs/llm-backends.md).
+    anthropic_base_url: str | None = None
     # The Fernet key that encrypts the secrets kept for a household, such as
     # its PDF passwords (library.secret_box). Made with `library secret-key`.
     secret_key: SecretStr | None = None
@@ -610,6 +617,18 @@ class Settings(BaseSettings):
             dropbox = Dropbox.parse(value)
             return f"{dropbox.local}@{dropbox.domain}"
         return value
+
+    @field_validator("anthropic_base_url", mode="before")
+    @classmethod
+    def _blank_base_url_is_no_base_url(cls, value: object) -> object:
+        """An empty or blank base URL is unset: Anthropic's own API.
+
+        Compose passes an unset ``${LIBRARY_ANTHROPIC_BASE_URL:-}`` through as
+        an empty string.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("anthropic_api_key", mode="before")
     @classmethod

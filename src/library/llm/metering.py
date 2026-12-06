@@ -834,22 +834,31 @@ async def _capture_usage(response: httpx.Response) -> None:
 
 
 def new_anthropic_client(
-    api_key: str, *, transport: httpx.AsyncBaseTransport | None = None
+    api_key: str,
+    *,
+    base_url: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncAnthropic:
     """The one construction of an Anthropic client: its HTTP client captures each answer's usage.
 
     Its timeout and retries are this module's, from which :data:`RESERVATION_TTL`
-    is derived. ``transport`` is for tests, which answer from a
+    is derived. ``base_url`` is ``LIBRARY_ANTHROPIC_BASE_URL`` (an
+    Anthropic-compatible gateway); ``None`` leaves the SDK's default, Anthropic's
+    own API. ``transport`` is for tests, which answer from a
     ``httpx.MockTransport``.
     """
     http_client = DefaultAsyncHttpxClient(
         event_hooks={"response": [_capture_usage]}, transport=transport
     )
+    # base_url only when set: passing None would still be "unset" to the SDK,
+    # but leaving it out keeps the default path byte-for-byte what it was.
+    extra: dict[str, Any] = {"base_url": base_url} if base_url else {}
     return AsyncAnthropic(
         api_key=api_key,
         http_client=http_client,
         timeout=API_TIMEOUT_S,
         max_retries=API_MAX_RETRIES,
+        **extra,
     )
 
 
@@ -936,7 +945,7 @@ async def metered_client(
         if settings.anthropic_api_key is None:
             raise ValueError("no Anthropic API key is configured (LIBRARY_ANTHROPIC_API_KEY)")
         api_key = settings.anthropic_api_key.get_secret_value()
-    async with new_anthropic_client(api_key=api_key) as inner:
+    async with new_anthropic_client(api_key=api_key, base_url=settings.anthropic_base_url) as inner:
         yield MeteredClient(inner, meter)
 
 

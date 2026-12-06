@@ -1,7 +1,7 @@
 # LLM backends
 
-**Status:** active. **Last updated:** 2026-12-06 (§9.7: every API call carries an opaque `metadata.user_id` for the LLM gateway). Before that, 2026-12-05 (§9.3: a household's optional daily cap, `households.daily_ai_cap_usd`, and its `429` wording). Earlier entries are in this file's history.
-**Last verified:** 2026-12-06 — method: partial, §9.7 read against `llm/metering.py` (`llm_user_id`, `Meter.llm_user`, `MeteredMessages._call`) and its call sites in `api/ask.py`, `api/spending.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py` and `matter_classifier.py`, with `tests/test_llm_metering.py`, `tests/test_api_ask.py`, `tests/test_api_spending.py` and `tests/test_extraction_apply.py` green. Before that, 2026-12-05, partial, §9.3's daily-cap paragraph read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted` with `period="day"`, `skip_detail`, `day_to_date_usd`), `demo/setup.py` (`DAILY_AI_CAP_USD`) and `app.py`'s `429` handler, with `tests/test_llm_metering.py` green. Before that, 2026-12-04, partial, scoped to §9.3 and §9.4: read `llm/metering.py` (`month_start`, `next_month_start`, `instance_spend_today_usd`) and migration 0092, with `tests/test_llm_metering.py` green, and red on a UTC day and month. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-06 (§9.8: `LIBRARY_ANTHROPIC_BASE_URL` points the API-key client at the LLM gateway; §7: the subscription CLI's `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_URL` are blanked). Earlier the same day (§9.7: every API call carries an opaque `metadata.user_id` for the LLM gateway). Before that, 2026-12-05 (§9.3: a household's optional daily cap, `households.daily_ai_cap_usd`, and its `429` wording). Earlier entries are in this file's history.
+**Last verified:** 2026-12-06 — method: partial, §9.8 and §7's base-URL bullet read against `config.py` (`anthropic_base_url`), `llm/metering.py` (`new_anthropic_client`, `metered_client`) and `llm/subscription.py` (`build_options`), with `tests/test_llm_base_url.py` seen red without each change and green with it. Earlier the same day, partial, §9.7 read against `llm/metering.py` (`llm_user_id`, `Meter.llm_user`, `MeteredMessages._call`) and its call sites in `api/ask.py`, `api/spending.py`, `extraction/apply.py`, `extraction/repair.py`, `markdown/apply.py` and `matter_classifier.py`, with `tests/test_llm_metering.py`, `tests/test_api_ask.py`, `tests/test_api_spending.py` and `tests/test_extraction_apply.py` green. Before that, 2026-12-05, partial, §9.3's daily-cap paragraph read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted` with `period="day"`, `skip_detail`, `day_to_date_usd`), `demo/setup.py` (`DAILY_AI_CAP_USD`) and `app.py`'s `429` handler, with `tests/test_llm_metering.py` green. Before that, 2026-12-04, partial, scoped to §9.3 and §9.4: read `llm/metering.py` (`month_start`, `next_month_start`, `instance_spend_today_usd`) and migration 0092, with `tests/test_llm_metering.py` green, and red on a UTC day and month. The rest carries its earlier verification forward (in this file's history).
 
 > **Purpose** — Library can reach Claude two ways: the metered Anthropic
 > Messages API, or a Claude subscription via the bundled Claude Code CLI. This
@@ -423,6 +423,12 @@ without a key (§2.1).
   an API-key header carrying an OAuth token and fail. It is set in exactly one
   place, `build_options`, because a rebuild that dropped it caused a production
   outage in the project this was ported from.
+- **`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_URL` are blanked there too.** The
+  CLI reads them, and the SDK merges `env` over the container's environment, so
+  a base URL set on the container would send subscription calls to wherever it
+  points (the LLM gateway, say). The subscription always talks to Anthropic.
+  The API-key client has its own setting, `LIBRARY_ANTHROPIC_BASE_URL` (§9.8),
+  which the CLI never reads.
 - **The CLI offers library's tools and nothing else.** `tools=[]` turns off
   every built-in by allowlist, so a built-in added by a later CLI release stays
   off. `strict_mcp_config=True` limits MCP servers to the one library passes in,
@@ -694,3 +700,26 @@ The meter's `llm_user` is separate from the ledger's `user_id`, which stays
 "the person who asked" (§9.1): a document's stages are not written to the
 ledger as its uploader's. The subscription backend runs the Claude Code CLI
 and does not go through the gateway, so it sends nothing.
+
+### 9.8 Sending API-key calls through the LLM gateway
+
+`LIBRARY_ANTHROPIC_BASE_URL` sends every API-key call to an
+Anthropic-compatible gateway instead of Anthropic: the home server's LLM
+gateway, which counts usage per app and per person (§9.7) and picks which
+Anthropic key pays. Set it to the gateway's URL and put the app's gateway token
+in `LIBRARY_ANTHROPIC_API_KEY`; the SDK sends that as `x-api-key`, as it would a
+real key. Unset or empty, calls go to Anthropic's own API, as before.
+
+It is library's own setting rather than the SDK's `ANTHROPIC_BASE_URL` because
+the Claude Code CLI behind the subscription backend reads that variable too.
+The subscription never goes through the gateway: `build_options` blanks
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_URL` in the CLI's environment (§7), so
+even a container-wide value cannot reroute it.
+
+`new_anthropic_client` in `llm/metering.py` is the only place an Anthropic
+client is built, and `metered_client` passes it the setting, so every API-key
+surface (extraction, repair, markdown, matter filing, facet and email
+labelling, Ask on the `api` backend, chart drafting, the `eval` commands)
+follows it. Metering and the household caps (§9.1 to §9.4) are unchanged: the
+ledger still prices each call from the `usage` in its answer, which the gateway
+passes through.

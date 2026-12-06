@@ -397,8 +397,8 @@ class FakeAnthropic:
         self.email_reason: str | None = None
         self.messages = SimpleNamespace(parse=self._parse)
 
-    def constructor(self, *, api_key: str) -> Self:
-        """The ``new_anthropic_client(api_key=...)`` call metering makes for the poller."""
+    def constructor(self, *, api_key: str, base_url: str | None = None) -> Self:
+        """The ``new_anthropic_client(api_key=..., ...)`` call metering makes for the poller."""
         self.api_keys.append(api_key)
         return self
 
