@@ -97,5 +97,36 @@ per-image limit, so the images it refused anyway are refused earlier), and drops
 - **#282:** a household reset killed between its commit and its file removal
   leaves stored files behind (found here, older than the demo).
 - **#283:** no digest of the ADRs in force, and no gate keeps one.
-- **The Ask composer checks no image size**, so a large phone photo fails
+- **#284:** the Ask composer checks no image size, so a large phone photo fails
   with the server's `422`, as it already failed at the API before.
+- **#285:** about 30 client addresses can fill the demo (10 sessions each per
+  hour against a ceiling of 300) until the nightly reset. Availability only.
+
+## The wrap-up review (confirmed by tests)
+
+A fresh code review of the whole diff found no way out of the demo household
+and two defects, both fixed before the push:
+
+- **A rollback past migration 0093 would lift the lockdown.** An older image
+  never reads `users.is_demo`, so a live demo session would become an
+  ordinary account that may create a household or mint a token. The
+  downgrade now refuses while any demo account exists, and the rollback
+  runbook removes the demo first (`test_0093_downgrade_refuses_while_demo_accounts_exist`,
+  red before the fix).
+- **A refused reset rolled back its second round of deletions**, so visitors
+  who arrived during the job wait lived another day while the report counted
+  them deleted. They are now deleted again on their own and committed
+  (`test_a_visitor_who_arrives_during_the_wait_is_gone_after_a_refused_reset`,
+  red before the fix: two visitors left).
+
+A separate documentation audit found eight stale or incomplete statements
+(the retry list's task count, monthly-only cap wording in the chart and Ask
+docs, the ADR index); all fixed.
+
+## What is deliberately not done
+
+- The demo is not set up on production, and `LIBRARY_DEMO_ENABLED` stays off
+  there: the owner chose to deploy the code only and take that step later.
+- The daily cap has no admin route; it is set once by `library demo setup`
+  and otherwise in SQL, because only the demo uses it.
+- No global hourly limit on demo logins (#285 holds the options).
