@@ -58,6 +58,7 @@ from library.llm.metering import (
     MeteredClient,
     Surface,
     instance_spend_today_usd,
+    llm_user_id,
     metered_client,
 )
 from library.models import Document, IngestionEvent, Sender
@@ -338,7 +339,10 @@ async def maybe_repair_extraction(
         return
 
     meter = Meter(
-        Surface.EXTRACTION_REPAIR, household_id=household_of(session), document_id=document.id
+        Surface.EXTRACTION_REPAIR,
+        household_id=household_of(session),
+        document_id=document.id,
+        llm_user=llm_user_id(document.uploader_id),
     )
     try:
         async with metered_client(settings, meter) as client:

@@ -52,7 +52,7 @@ from library.models import (
     User,
 )
 from library.schemas import DocumentUpdate
-from tests.conftest import DocumentFactory, StubAnthropic
+from tests.conftest import AuthUser, DocumentFactory, StubAnthropic
 
 pytestmark = pytest.mark.integration
 
@@ -2543,3 +2543,21 @@ def test_the_displayed_count_is_the_count_delete_enforces(
     assert response.status_code == 409
     assert f"is on {shown} documents" in response.json()["detail"]
     assert shown == 3
+
+
+def test_drafting_sends_the_asking_users_id(
+    api_client: TestClient,
+    auth_user: AuthUser,
+    api_database_url: str,
+    stub_anthropic: StubAnthropic,
+) -> None:
+    """The gateway attributes the draft's model call to the person who asked
+    (docs/llm-backends.md §9.7): an opaque id, never a name."""
+    _seed_vocabulary(api_database_url)
+    stub_anthropic.returns(rule=SOFTWARE_RULE)
+
+    response = _draft(api_client, "money I spend on software")
+
+    assert response.status_code == 200, response.text
+    [(_, kwargs)] = stub_anthropic.calls
+    assert kwargs["metadata"] == {"user_id": str(auth_user.id)}

@@ -1425,3 +1425,83 @@ def test_the_daily_refusal_names_today_and_the_reset() -> None:
     assert "daily AI budget" in notice
     assert f"{metering.next_day_start():%Y-%m-%d %H:%M} (Amsterdam time)" in notice
     assert "daily_ai_cap_usd" in notice
+
+
+# ------------------------------------------------------- who the call is for
+#
+# The LLM gateway attributes each call to a person from the Messages API's own
+# ``metadata.user_id`` (docs/llm-backends.md §9.7). It is an opaque id, never a
+# name or an address, and ``demo`` for the public demo's accounts.
+
+
+def _recording_transport(bodies: list[dict[str, Any]]) -> httpx.MockTransport:
+    """Answers every request with a billed message, keeping each request's JSON body."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={**_BILLED_BUT_UNPARSEABLE, "content": [{"type": "text", "text": "ok"}]},
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def test_a_person_is_sent_as_their_user_id_and_a_demo_account_as_demo() -> None:
+    assert metering.llm_user_id(42) == "42"
+    assert metering.llm_user_id(42, is_demo=True) == "demo"
+    assert metering.llm_user_id(None) is None
+
+
+async def test_a_call_for_a_person_carries_their_id_on_the_wire(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    bodies: list[dict[str, Any]] = []
+    inner = metering.new_anthropic_client("test-key", transport=_recording_transport(bodies))
+    meter = Meter(Surface.ASK, household_id=household, llm_user=metering.llm_user_id(42))
+    client = MeteredClient(inner, meter)
+
+    await client.messages.create(**_request())
+    await client.for_surface(Surface.ASK_TITLE).messages.create(**_request())
+    await inner.close()
+
+    assert [body.get("metadata") for body in bodies] == [{"user_id": "42"}, {"user_id": "42"}]
+
+
+async def test_a_demo_accounts_call_carries_demo_on_the_wire(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    bodies: list[dict[str, Any]] = []
+    inner = metering.new_anthropic_client("test-key", transport=_recording_transport(bodies))
+    meter = Meter(
+        Surface.ASK, household_id=household, llm_user=metering.llm_user_id(7, is_demo=True)
+    )
+
+    await MeteredClient(inner, meter).messages.create(**_request())
+    await inner.close()
+
+    assert [body.get("metadata") for body in bodies] == [{"user_id": "demo"}]
+
+
+async def test_a_call_for_no_person_carries_no_metadata(
+    api_database_url: str, cleanup_households: list[int]
+) -> None:
+    household = await _household(api_database_url, cleanup_households, cap="1.00")
+    bodies: list[dict[str, Any]] = []
+    inner = metering.new_anthropic_client("test-key", transport=_recording_transport(bodies))
+    meter = Meter(Surface.EMAIL_LABEL, household_id=household)
+
+    await MeteredClient(inner, meter).messages.create(**_request())
+    await inner.close()
+
+    assert len(bodies) == 1
+    assert "metadata" not in bodies[0]
+
+
+def test_the_id_on_the_meter_does_not_change_the_ledgers_user() -> None:
+    """The ledger's ``user_id`` stays "the person who asked" (§9.1): a document's
+    uploader is sent to the gateway without being written as the asker."""
+    meter = Meter(Surface.EXTRACTION, household_id=1, llm_user="5")
+    assert meter.user_id is None

@@ -1599,3 +1599,61 @@ async def test_apply_low_confidence_unmatched_recipient_falls_back_to_email_to_u
         assert document.recipient.user_id == user_id
         assert document.recipient.name == display_name
         assert "recipient_id" in document.extra["extraction"]["fields_set"]
+
+
+# --- who a background call is for ----------------------------------------------
+#
+# A document's background stages are sent to the LLM gateway as its uploader's
+# opaque id (docs/llm-backends.md §9.7); a document nobody uploaded (mail-in)
+# sends no id. The ledger's own user_id stays empty: nobody asked.
+
+
+def _capture_client(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    clients: list[Any] = []
+
+    async def fake_extract(document: Document, ocr_text: str, **kwargs: Any) -> ExtractionOutcome:
+        clients.append(kwargs["client"])
+        return make_outcome(make_metadata())
+
+    monkeypatch.setattr(apply_module, "extract", fake_extract)
+    return clients
+
+
+async def test_extraction_is_sent_as_the_documents_uploader(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clients = _capture_client(monkeypatch)
+    async with session_factory() as session:
+        uploader = User(username=f"up-{uuid.uuid4().hex[:8]}", password_hash="x")
+        await _member(session, uploader)
+        await session.commit()
+        uploader_id = uploader.id
+    document_id = await make_document(session_factory, "uploaded", uploader_id=uploader_id)
+
+    async with session_factory() as session:
+        document = await session.get_one(Document, document_id)
+        await apply_extraction(session, document, settings)
+
+    [client] = clients
+    assert client.meter.llm_user == str(uploader_id)
+    assert client.meter.user_id is None
+
+
+async def test_extraction_of_a_document_nobody_uploaded_sends_no_id(
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clients = _capture_client(monkeypatch)
+    document_id = await make_document(session_factory, "mailed-in")
+
+    async with session_factory() as session:
+        document = await session.get_one(Document, document_id)
+        await apply_extraction(session, document, settings)
+
+    [client] = clients
+    assert client.meter.llm_user is None

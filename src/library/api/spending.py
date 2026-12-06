@@ -51,6 +51,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library.auth.deps import current_user
 from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.charts.draft import MAX_QUESTION_CHARS, DraftError, draft_rule
 from library.charts.footer import (
@@ -76,7 +77,18 @@ from library.charts.query import (
 from library.charts.rule import Rule, RuleError, rule_predicate
 from library.db import get_session
 from library.facets.vocabulary import VocabularyFacet, VocabularyValue, load_vocabulary
-from library.models import Chart, Document, Facet, FacetValue, Grain, LineLabel, Sender, SpendLine
+from library.llm.metering import llm_user_id
+from library.models import (
+    Chart,
+    Document,
+    Facet,
+    FacetValue,
+    Grain,
+    LineLabel,
+    Sender,
+    SpendLine,
+    User,
+)
 from library.spend_lines import (
     AllocationError,
     LineInput,
@@ -1368,7 +1380,9 @@ async def preview_rule(
     responses={429: {"description": "Too many questions; see Retry-After"}},
 )
 async def draft_chart(
-    body: DraftIn, session: Annotated[AsyncSession, Depends(get_session)]
+    body: DraftIn,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
 ) -> DraftOut:
     """Turn a question into a rule against the closed vocabulary, and preview it.
 
@@ -1379,7 +1393,9 @@ async def draft_chart(
     whole archive's total, and would look entirely plausible.
     """
     try:
-        result = await draft_rule(session, body.question)
+        result = await draft_rule(
+            session, body.question, llm_user=llm_user_id(user.id, is_demo=user.is_demo)
+        )
     except DraftError as exc:
         # Never degrade to an empty rule: that is "all spending".
         raise HTTPException(

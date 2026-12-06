@@ -19,6 +19,7 @@ from library.llm.metering import (
     Meter,
     Surface,
     instance_spend_today_usd,
+    llm_user_id,
     metered_client,
 )
 from library.markdown.generator import (
@@ -198,7 +199,12 @@ async def apply_markdown(
         )
         return
 
-    meter = Meter(Surface.MARKDOWN, household_id=household_of(session), document_id=document.id)
+    meter = Meter(
+        Surface.MARKDOWN,
+        household_id=household_of(session),
+        document_id=document.id,
+        llm_user=llm_user_id(document.uploader_id),
+    )
     try:
         async with metered_client(settings, meter) as client:
             result = await generate_markdown(
