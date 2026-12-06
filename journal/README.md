@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-251 entries.
+252 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -13,6 +13,7 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-06** — [Migration lock timeout, the app role's idle timeout, and the events stream's transaction](261206-migration-lock-and-idle-timeouts.md)
 - **2026-12-05** — [Search quality: question words, full-text passages and the crowding window](261205-search-quality.md)
 - **2026-12-05** — [Search, households and polish: how the run went](261205-search-households-polish-run.md)
 - **2026-12-05** — [Household follow-ups: the reliability lane](261205-reliability.md)

@@ -1,7 +1,7 @@
 # Deployment
 
-**Status:** active. **Last updated:** 2026-12-05 (the daily cap is set by `library demo setup` once, then only in the database; the `household_budget` skip with `"period": "day"`). Before that, 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the daily-cap bullet and the skip reasons read against `demo/setup.py` (refuses an existing demo household) and `metering.HouseholdBudgetExhausted.skip_detail`; before that, 2026-12-05: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
+**Status:** active. **Last updated:** 2026-12-06 (§1.6: 0094's idle timeout joins 0090's `jit = off` among the settings to redo after a restore; §1.7: a migration waits at most 5 s for a lock, #287). Before that, 2026-12-05 (the daily cap is set by `library demo setup` once, then only in the database; the `household_budget` skip with `"period": "day"`). Before that, 2026-12-05 (§1.5.7: the steps to switch the public demo on and off and to remove it, and the cross-site refusal; §1.7.5: the demo household is reset with `library demo reset`; §1.2 step 3: `households.daily_ai_cap_usd`, the daily AI cap; earlier the same day, §1.5.7: the demo's three settings; §1.5.6, the isolation probe needs the HTTPS origin; §1.5.4, the terms and privacy notice are optional; §1.1.1, the order for taking the system URL out of an existing api's environment). Earlier entries are in this file's history.
+**Last verified:** 2026-12-06 — method: partial, the two #287 sentences read against `migrations/env.py` (`MIGRATION_LOCK_TIMEOUT`) and migration 0094, with `tests/test_db_timeouts.py` seen red without each and green with it. Before that, 2026-12-05 — method: partial, the daily-cap bullet and the skip reasons read against `demo/setup.py` (refuses an existing demo household) and `metering.HouseholdBudgetExhausted.skip_detail`; before that, 2026-12-05: partial, the daily-cap bullet read against `llm/metering.py` (`reserve_in`, `HouseholdBudgetExhausted.skip_detail`), `models.py` and `demo/setup.py` (`DAILY_AI_CAP_USD`), with `tests/test_llm_metering.py` passing; §1.5.7's steps against `cli.py`'s `demo` commands, `demo/setup.py`, `jobs.py` (`demo_reset`), `api/demo.py` (the `sec-fetch-site` check) and `config.py` (`get_settings` is cached, so a changed flag needs the containers recreated), with `tests/test_demo_setup.py` and `tests/test_demo_login.py` passing; earlier the same day §1.5.7's settings table against `config.py` and `demo/accounts.py`, and §1.5.6, §1.5.4 and §1.1.1 to §1.1.3 as recorded in this file's history. The rest carries its earlier verification forward.
 
 How to run Library in production: a single `docker compose up` on any
 Docker host. The walkthrough targets the intended home — a Debian LXC on
@@ -830,10 +830,12 @@ runs through, and the others the app role calls to read across households
 `library_system` as owner.
 
 The dump does not carry settings made with `ALTER ROLE ... IN DATABASE`,
-which live in the cluster, not the database. Migration 0090 turns JIT off
-for `library_app` that way, so after restoring into a new cluster run, as
-the owner, `ALTER ROLE library_app IN DATABASE library SET jit = off`, and
-check that `SELECT * FROM pg_db_role_setting` lists it.
+which live in the cluster, not the database. Two migrations set one for
+`library_app`: 0090 turns JIT off, and 0094 ends a transaction left idle for
+30 minutes (#287). After restoring into a new cluster run, as the owner,
+`ALTER ROLE library_app IN DATABASE library SET jit = off` and
+`ALTER ROLE library_app IN DATABASE library SET idle_in_transaction_session_timeout = '30min'`,
+and check that `SELECT * FROM pg_db_role_setting` lists both.
 
 Derived artifacts (thumbnails, searchable PDFs) are re-derivable; only the
 originals (`households/<h>/originals/`, and the legacy `originals/` until it
@@ -849,7 +851,11 @@ docker compose up -d --build      # or: docker compose pull && docker compose up
 
 `compose up` recreates only changed containers. The `migrate` service
 runs `alembic upgrade head` before api/worker start (they depend on its
-successful completion), so schema migrations are automatic. The `db`
+successful completion), so schema migrations are automatic. A migration
+waits at most 5 seconds for a lock (`lock_timeout`, `migrations/env.py`):
+one that cannot get it fails and rolls back, and on the live host WUD's
+script then stops before it recreates api and worker
+([runbooks/deploy.md §1.3](runbooks/deploy.md)). The `db`
 image is pinned to a Postgres minor; major-version upgrades are a
 deliberate dump/restore, not a pull.
 

@@ -1,7 +1,7 @@
 # Deploy runbook
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.6 step 1a: remove the public demo before rolling back past migration 0093). Earlier: 2026-11-27 (`scripts/deploy.sh` defaults to the `library` SSH host; every `ssh documents` example is now `ssh library`). Earlier: 2026-11-07 (§1.3: verify waits for the host lock before touching containers, and a failed DB read reports instead of exiting silently; `--deploy` runs the migration with `compose run --no-deps`; §1.6: the rollback downgrade uses `--no-deps` too). Earlier: 2026-11-06 (WUD deploys every new `:latest`; the script verifies by default; §1.2 apt retries; §1.3 image prune). **Supersedes:** none.
-**Last verified:** 2026-12-05 — method: partial, §1.6 step 1a read against `migrations/versions/0093_demo_accounts.py` (the downgrade's refusal, `tests/test_migrations.py::test_0093_downgrade_refuses_while_demo_accounts_exist` passing) and `cli.py`'s `demo remove`. Earlier, 2026-11-27: partial. The new default host: `tests/test_deploy_script.py` (which sets its own host) and `ssh library true`/`ssh libraryt true` from the dev machine. §1.3: `tests/test_deploy_script.py` against a fake ssh/docker/flock (seen red), the default verify run against production after WUD deployed `045b235` (passed: HEAD live, `alembic_version` = image head, no stray), and WUD's own log of that deploy, which showed `compose run` without `--no-deps` recreating `library-db`. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-06 (§1.3: a migration that cannot get its lock fails, and how to clear the blocker, #287). Before that, 2026-12-05 (§1.6 step 1a: remove the public demo before rolling back past migration 0093). Earlier: 2026-11-27 (`scripts/deploy.sh` defaults to the `library` SSH host; every `ssh documents` example is now `ssh library`). Earlier: 2026-11-07 (§1.3: verify waits for the host lock before touching containers, and a failed DB read reports instead of exiting silently; `--deploy` runs the migration with `compose run --no-deps`; §1.6: the rollback downgrade uses `--no-deps` too). Earlier: 2026-11-06 (WUD deploys every new `:latest`; the script verifies by default; §1.2 apt retries; §1.3 image prune). **Supersedes:** none.
+**Last verified:** 2026-12-06 — method: partial, §1.3's lock paragraph read against `migrations/env.py` and migration 0094, `tests/test_db_timeouts.py` replaying the incident (red without the lock timeout); the diagnosis query run read-only against production on 2026-12-06. Before that, 2026-12-05 — method: partial, §1.6 step 1a read against `migrations/versions/0093_demo_accounts.py` (the downgrade's refusal, `tests/test_migrations.py::test_0093_downgrade_refuses_while_demo_accounts_exist` passing) and `cli.py`'s `demo remove`. Earlier, 2026-11-27: partial. The new default host: `tests/test_deploy_script.py` (which sets its own host) and `ssh library true`/`ssh libraryt true` from the dev machine. §1.3: `tests/test_deploy_script.py` against a fake ssh/docker/flock (seen red), the default verify run against production after WUD deployed `045b235` (passed: HEAD live, `alembic_version` = image head, no stray), and WUD's own log of that deploy, which showed `compose run` without `--no-deps` recreating `library-db`. The rest carries its earlier verifications forward.
 **Covers:** scripts/deploy.sh, scripts/ci_gate.sh, scripts/ci_apt_retry.sh
 
 How to ship a merged change to the live Library LXC (`ssh library`). This is the focused
@@ -149,6 +149,22 @@ image.
    would also delete tagged images no container is running. A failed prune
    does not fail the run, and a run that aborts earlier prunes nothing.
 7. Prints the running images and the prod Alembic head.
+
+**A migration that cannot get its lock fails.** Every migration connection
+has `lock_timeout = 5s` (`migrations/env.py`, #287). An `ALTER` that waits
+longer for a lock fails with "canceling statement due to lock timeout", the
+whole migration rolls back, and WUD's script stops before it recreates the
+webserver and worker, so the old containers keep serving. Verify then times
+out on step 1. Find what held the lock with `docker exec library-db psql -U
+library -d library -c "SELECT pid, usename, state, now() - xact_start AS age,
+left(query, 60) FROM pg_stat_activity WHERE state <> 'idle'"`. A `library_app`
+connection `idle in transaction` ends by itself within 30 minutes (migration
+0094). To go sooner, list its locks (`SELECT mode, relation::regclass FROM
+pg_locks WHERE pid = <pid>`): holding only `AccessShareLock`, it wrote nothing,
+and `SELECT pg_terminate_backend(<pid>)` loses nothing. Then deploy again with
+`scripts/deploy.sh --deploy`. Before
+2026-12-06 nothing timed out: 0093 waited 19 minutes behind a 14-hour idle
+transaction, and every signed-in request hung behind it.
 
 **Why it no longer deploys by default.** Until 2026-11-06 the script ran its own
 `docker compose up` while WUD ran another for the same new image. Both started a

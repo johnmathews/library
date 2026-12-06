@@ -37,7 +37,7 @@ from library.db import dispose_engine
 from library.events_broker import MAX_STREAMS_PER_USER, EventsBroker
 from library.jobs import EVENTS_CHANNEL, job_app, procrastinate_conninfo
 from library.models import HouseholdMembership, HouseholdRole, User
-from tests.conftest import create_user
+from tests.conftest import create_user, fetch_all
 
 pytestmark = pytest.mark.integration
 
@@ -677,3 +677,52 @@ def _execute(database_url: str, statement: str, **params: object) -> None:
             await engine.dispose()
 
     asyncio.run(run())
+
+
+#: Backends in this database that sit inside an open transaction, doing nothing.
+_IDLE_IN_TRANSACTION = (
+    "SELECT pid FROM pg_stat_activity "
+    "WHERE datname = current_database() AND state = 'idle in transaction'"
+)
+
+
+def test_an_open_stream_holds_no_transaction(
+    api_app: FastAPI, api_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request's session ends before the stream starts (#287).
+
+    Its sign-in lookup locks ``users``, ``sessions`` and ``households`` for
+    the transaction's life. Left open, a browser tab kept that transaction for
+    hours, and a migration's ``ALTER TABLE households`` queued behind it took
+    the app down. The stream's own checks open sessions of their own.
+    """
+    monkeypatch.setattr(
+        api_app.state, "events_broker", EventsBroker("postgresql://unused"), raising=False
+    )
+    user = create_user(api_database_url)
+    client = TestClient(api_app)
+    response = client.post(
+        "/api/auth/login", json={"username": user.username, "password": user.password}
+    )
+    assert response.status_code == 200, response.text
+    cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+    before = {pid for (pid,) in fetch_all(api_database_url, _IDLE_IN_TRANSACTION)}
+    during: set[object] = set()
+
+    async def look() -> None:
+        engine = create_async_engine(api_database_url, poolclass=NullPool)
+        try:
+            async with engine.connect() as connection:
+                rows = await connection.execute(text(_IDLE_IN_TRANSACTION))
+                during.update(pid for (pid,) in rows)
+        finally:
+            await engine.dispose()
+
+    async def run() -> bool:
+        try:
+            return await _stream_ends_after(api_app, [(b"cookie", cookie.encode())], look)
+        finally:
+            await dispose_engine()
+
+    assert asyncio.run(run()) is False, "the stream should stay open while it is looked at"
+    assert during - before == set(), "the open stream kept a transaction open"

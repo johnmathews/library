@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.11's Errors line names the daily cap). Before that, 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.11's Errors line read against `llm/metering.py`; before that, 2026-12-05: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-06 (§1.8.5: the events stream closes its request's session before it starts, #287). Before that, 2026-12-05 (§1.11's Errors line names the daily cap). Before that, 2026-12-05 (§1.11 and §1.26.6: the `429` over a household's daily AI cap names today; earlier the same day, §1.11 Ask: images at most 10 MB of base64, the `413` over the body cap, and no `input` in its `422`; §1.9.10: the demo login, `GET` and `POST /api/auth/demo`, with the cross-site `403`; demo accounts: `is_demo` in §1.9.1, their `403` in §1.9.6, no mail-in address for the demo household in §1.26.8). Earlier entries are in this file's history.
+**Last verified:** 2026-12-06 — method: partial, §1.8.5's session sentence read against `api/events.py` (`stream_events` closes `db` before returning), with `tests/test_events_sse.py::test_an_open_stream_holds_no_transaction` seen red before the fix and green after. Before that, 2026-12-05 — method: partial, §1.11's Errors line read against `llm/metering.py`; before that, 2026-12-05: partial, the daily-cap text of §1.11 and §1.26.6 read against `llm/metering.py` (`HouseholdBudgetExhausted`, `reserve_in`), `app.py`'s `429` handler and `api/households.py` (no daily field), with `tests/test_llm_metering.py` passing; earlier the same day, §1.11's image limit, `413` and `422` against `api/ask.py` and `app.py` (`AskBodyCap`) with `tests/test_ask_body_cap.py`, §1.9.10 against `api/demo.py`, `demo/accounts.py` and `config.py` with `tests/test_demo_login.py`, and the demo-account text against `api/auth.py`, `schemas.py`, `auth/deps.py`, `auth/route_policy.py`, `mcp_server.py` and `households/email_in.py` with `tests/test_demo_lockdown.py` passing. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -720,7 +720,10 @@ Jobs view polls for them while "Show system tasks" is on.)
   lifetime and hands each notification, in-process, to every connected client
   of the household the notification names; this endpoint just drains a
   per-client queue. SSE Postgres usage is therefore
-  capped at one connection per process, not one per open tab. The worker→api hop
+  capped at one connection per process, not one per open tab. The request's
+  own session, which signed it in, is closed before the stream starts, so an
+  open tab holds no transaction; until #287 it held one, with its locks on
+  `users`, `sessions` and `households`, for as long as the tab stayed open. The worker→api hop
   crosses processes via Postgres itself, so both must point at the same database
   (they do in the standard compose deployment).
 - **Auth.** Same session cookie as the rest of `/api` (§1.9). A GET is CSRF-safe,
