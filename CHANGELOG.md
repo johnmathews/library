@@ -8,6 +8,14 @@ All notable changes to Library are documented here. The format follows
 
 ### Added
 
+**Documents over time** — how many documents were added (or are dated) per
+month, week or day, zero-filled and with coverage, for Ask
+(`query_documents` `count_over_time`), MCP (`documents_over_time`), the HTTP
+API (`GET /api/stats/documents-over-time`) and a "Documents added" card on
+the Charts page. Paperless imports are now dated by their Paperless added
+date (migration 0095, [ADR 0004](docs/adr/0004-added-date-is-archive-entry.md)).
+See [`journal/261207-documents-over-time.md`](journal/261207-documents-over-time.md).
+
 **Smart Groups — semantic auto-populated series** (`#39`) — an authored series
 with `mode="semantic"` whose membership is *learned from document meaning*
 rather than hand-picked, so one group can span senders (Fastned, Shell Recharge,
