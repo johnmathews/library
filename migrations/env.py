@@ -17,6 +17,15 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+#: How long a migration's statement waits for a lock before it fails (#287).
+#: Without it an ``ALTER`` queued behind a long transaction waits for ever, and
+#: every query on that table queues behind the ``ALTER``: the app hangs. With
+#: it the migration fails after a few seconds, the deploy stops before the new
+#: containers start, and the old ones keep serving. Applied to every
+#: connection the migrations open, at connect time, so no migration can opt
+#: out by accident. ``tests/test_db_timeouts.py`` fails if it goes.
+MIGRATION_LOCK_TIMEOUT: str = "5s"
+
 
 def _database_url() -> str:
     """Resolve the URL migrations run as: explicit config, else the owner's.
@@ -56,7 +65,11 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     """Create an async engine and run migrations within a sync-adapted connection."""
-    connectable = create_async_engine(_database_url(), poolclass=pool.NullPool)
+    connectable = create_async_engine(
+        _database_url(),
+        poolclass=pool.NullPool,
+        connect_args={"server_settings": {"lock_timeout": MIGRATION_LOCK_TIMEOUT}},
+    )
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

@@ -52,6 +52,11 @@ _ROLE_SETTINGS: str = (
 )
 
 
+def _role_settings(url: str) -> list[str]:
+    rows = fetch_all(url, _ROLE_SETTINGS, role=APP_ROLE)
+    return [setting for (config,) in rows for setting in config]  # type: ignore[attr-defined]
+
+
 async def _plan(database_url: str) -> dict[str, Any]:
     """``EXPLAIN (ANALYZE)`` of the canonical sum on a fresh connection, JIT forced to qualify."""
     engine = create_async_engine(database_url, poolclass=NullPool)
@@ -108,12 +113,13 @@ def test_0090_sets_jit_off_for_the_app_role_and_its_downgrade_removes_it(
     config = alembic_config(url)
 
     command.upgrade(config, "0090")
-    assert fetch_all(url, _ROLE_SETTINGS, role=APP_ROLE) == [(["jit=off"],)]
+    assert _role_settings(url) == ["jit=off"]
     assert asyncio.run(_show_jit(role_url(url, APP_ROLE))) == "off"
 
     command.downgrade(config, "0090-1")
-    assert fetch_all(url, _ROLE_SETTINGS, role=APP_ROLE) == []
+    assert _role_settings(url) == []
     assert asyncio.run(_show_jit(role_url(url, APP_ROLE))) == "on"
 
     command.upgrade(config, "head")
-    assert fetch_all(url, _ROLE_SETTINGS, role=APP_ROLE) == [(["jit=off"],)]
+    # Later migrations add settings of their own (0094's idle timeout).
+    assert "jit=off" in _role_settings(url)

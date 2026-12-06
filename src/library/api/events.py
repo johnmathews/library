@@ -31,11 +31,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette import EventSourceResponse
 
 from library.auth.deps import current_household, current_user
 from library.config import get_settings
-from library.db import get_sessionmaker
+from library.db import get_session, get_sessionmaker
 from library.events_broker import EventsBroker
 from library.models import ApiToken, HouseholdMembership, User
 from library.models import Session as SessionModel
@@ -202,8 +203,18 @@ async def stream_events(
     request: Request,
     user: Annotated[User, Depends(current_user)],
     household_id: Annotated[int, Depends(current_household)],
+    db: Annotated[AsyncSession, Depends(get_session)],
 ) -> EventSourceResponse:
-    """Stream the household's document-pipeline lifecycle events to the client over SSE."""
+    """Stream the household's document-pipeline lifecycle events to the client over SSE.
+
+    ``db`` is the request's session, the one ``current_user`` signed the
+    request in with. It is closed before the stream starts: FastAPI keeps a
+    dependency's session open until the response ends, which for a stream is
+    when the tab closes, and its transaction held locks on ``users``,
+    ``sessions`` and ``households`` all that time (#287). The stream's checks
+    open sessions of their own.
+    """
+    await db.close()
     broker: EventsBroker = request.app.state.events_broker
     return EventSourceResponse(
         document_event_stream(
