@@ -366,7 +366,7 @@ async def test_the_command_bills_each_document_to_its_own_household(
     (cli._run_system): each call is billed to the document's household, and a
     household over its cap is reported once and passed over, not crashed on."""
     fake = _ParsingClient()
-    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key: fake)
+    monkeypatch.setattr(metering, "new_anthropic_client", lambda api_key, **_: fake)
     # The capped household first: its documents come first in the backfill, so
     # stopping at the cap (rather than passing over it) leaves the paying one undone.
     capped, capped_ids = await _household_with_documents(
