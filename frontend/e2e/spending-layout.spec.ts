@@ -172,7 +172,7 @@ test('the workspace toolbar is one row above the threshold and a chip below', as
     await expectNoHorizontalOverflow(page, `workspace toolbar @${testInfo.project.name}`)
 
     // The rule editor's clause row is the widest thing this view renders: a
-    // facet select, an is/is-not select, a values pill and a Remove button.
+    // facet select, an is/is-not select, the values field and a Remove button.
     // At 343px (mobile) it MUST have stacked — `@lg/workspace` is 512px — and
     // the values list must stay inside its popover rather than in flow. This
     // assertion is the only check on that breakpoint number; nothing in jsdom
@@ -181,11 +181,26 @@ test('the workspace toolbar is one row above the threshold and a chip below', as
     await expect(page.getByTestId('chart-rule-editor')).toBeVisible()
     await page.getByTestId('rule-add-clause').click()
     await expect(page.getByTestId('rule-editor-row')).toHaveCount(1)
+    // A real facet, so the open list below holds the facet's values rather
+    // than the "choose a filter first" line.
+    await page.getByTestId('rule-row-0-facet').selectOption({ index: 1 })
     await expectNoHorizontalOverflow(page, `rule editor row @${testInfo.project.name}`)
 
-    // With the values popover open too — its panel is `max-w-[calc(100vw-1rem)]`,
-    // and that cap is what a long vocabulary would otherwise defeat.
-    await page.getByTestId('filter-pill-button').first().click()
+    // Above `@lg/workspace` the values are what varies in length, so the values
+    // field takes the row's spare width and the facet select stays narrow.
+    if (testInfo.project.name === 'chromium') {
+      const facet = await page.getByTestId('rule-row-0-facet').boundingBox()
+      const values = await page.getByTestId('chip-picker').first().boundingBox()
+      expect(values!.width, 'the values field should be wider than the facet select').toBeGreaterThan(
+        facet!.width * 2,
+      )
+    }
+
+    // With the values list open too — its panel is capped at the field's own
+    // width (`max-w-full`), and that cap is what a long vocabulary would
+    // otherwise defeat.
+    await page.getByTestId('chip-picker-add').first().click()
+    await expect(page.getByTestId('chip-picker-panel')).toBeVisible()
     await expectNoHorizontalOverflow(page, `rule editor values open @${testInfo.project.name}`)
   } finally {
     await cleanup(page, null, chartId)

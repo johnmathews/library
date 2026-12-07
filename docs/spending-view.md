@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-07 (§2, §4: the board's **Currency** converts every chart and the chart's page opens in it; §2: **Edit** on a card's menu opens the chart editor; §4.1: a values pill names its values). Earlier the same day (§2, §4, §4.1: **Edit chart** renames the chart, and Split by offers **Sender**; #296's drill and Count once; #294's tooltip). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §2, §4 and §4.1's currency, Edit and pill sentences read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `SpendingCard.vue`, `ChartRuleEditor.vue` and `composables/useChartsCurrency.ts` with their vitest specs passing, and against `GET /api/spending/{id}/data` (`currency` overrides the saved one) and `fx.py` (the latest rate on or before the date). Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-07 (§4.1: a filter's values show as removable chips in a field, every one named, picked from a checklist, #300). Earlier the same day (§2, §4: the board's **Currency** converts every chart and the chart's page opens in it; §2: **Edit** on a card's menu opens the chart editor; §4.1: a values pill names its values). Earlier the same day (§2, §4, §4.1: **Edit chart** renames the chart, and Split by offers **Sender**; #296's drill and Count once; #294's tooltip). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §4.1's values sentence read against `ChartRuleEditor.vue` and `AppChipPicker.vue` with their vitest specs passing, and seen on a local stack at 1280px and 375px. Before that, §2, §4 and §4.1's currency, Edit and pill sentences read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `SpendingCard.vue`, `ChartRuleEditor.vue` and `composables/useChartsCurrency.ts` with their vitest specs passing, and against `GET /api/spending/{id}/data` (`currency` overrides the saved one) and `fx.py` (the latest rate on or before the date). Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, frontend/src/spending/drillQuery.ts, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -189,9 +189,11 @@ The rule is shown as a list of rows. Each row is a facet, an
 **is** / **is not**, and one or more values — for example *Category is Software
 or Services*. Add rows, remove them, change them. The values are a closed list
 you pick from: a value that is not in the vocabulary cannot be saved, so there
-is nothing to type and nothing to spell wrong. A row's values sit behind a
-pill that names them: *Values: Software*, or *Values: Software +1* when there
-are more. (If a value is genuinely missing,
+is nothing to type and nothing to spell wrong. A row's values show in a
+field as chips, every one by name, each with an × that removes it; **+ Add**
+(or a press on the field) opens the facet's values as a checklist. A value
+the vocabulary has lost since the chart was saved shows as an amber chip, and
+it can still be removed. (If a value is genuinely missing,
 add it in `/vocabulary` first — that is a change to the archive's vocabulary,
 not to this chart.)
 
