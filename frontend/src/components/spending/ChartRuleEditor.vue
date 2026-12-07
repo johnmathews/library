@@ -103,9 +103,6 @@ const NAME_MAX_CHARS = 120
 const nameDraft = ref<string>(props.chart.name)
 const nameError = ref('')
 
-/** One values list open at a time. */
-const openValues = ref<number | null>(null)
-
 const previewData = ref<ChartData | null>(null)
 const previewBusy = ref(false)
 const previewError = ref('')
@@ -185,6 +182,12 @@ function facetItemsFor(row: ClauseRow): SelectItem[] {
 function valueItemsFor(row: ClauseRow): ChoiceItem[] {
   const facet = facets.value.find((candidate) => candidate.key === row.facet)
   return (facet?.values ?? []).map((value) => ({ value: value.key, text: value.label }))
+}
+
+/** The values dialog names the facet, since it covers the row it belongs to. */
+function valuesDialogTitle(row: ClauseRow): string {
+  const facet = facets.value.find((candidate) => candidate.key === row.facet)
+  return facet ? `Choose values for ${facet.label}` : 'Choose values'
 }
 
 function unknownValuesFor(row: ClauseRow): string[] {
@@ -409,11 +412,10 @@ async function apply(): Promise<void> {
           <AppChipPicker
             :id="`rule-row-${row.id}-values`"
             v-model="row.values"
-            :open="openValues === row.id"
+            :dialog-title="valuesDialogTitle(row)"
             label="Values"
             :items="valueItemsFor(row)"
             empty-text="Choose a filter first."
-            @update:open="openValues = $event ? row.id : null"
           />
         </div>
 

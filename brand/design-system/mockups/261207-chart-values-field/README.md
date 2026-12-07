@@ -16,6 +16,9 @@
 
 2026-12-07: the owner picked **A** ("A. Chip box + checklist (Recommended)"). Tracked by issue #300; recorded in `docs/frontend.md` (the `ChartRuleEditor.vue` bullet).
 
+2026-12-07, after seeing A on the local stack: the checklist moves from a popover into a dialog with a search field ("a modal would be better to select values - the modal could let more than a single value be selected at a time, and have search filter bar"). The popover had no height cap and no search, so a long facet ran down the page. The chips in the field stay as A drew them.
+
 ## Rounds
 
 - **1, 2026-12-07:** the first options.
+- **2, 2026-12-07:** the owner's change on the local stack: pick in a dialog with search. Built straight in the app from the Dialog card, not re-mocked.

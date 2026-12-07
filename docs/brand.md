@@ -104,7 +104,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261203-account-pages/` | How a person makes and runs their own account: the signup check, confirming an address, and Settings → Account | 1A, a visible ALTCHA check above Create account; 2B, the signup password asked for only when the server needs it; 3A, Account as three cards with the delete card in view |
 | `261203-email-in/` | How a household's members see and run its mail-in address: the address, a new address, and who may send mail in | A, the senders as a list with Remove and an Add field, each change saving at once |
 | `261205-demo-banner/` | How a visitor inside the public demo learns it is one, and how a visitor on the sign-in page gets in | B, the information Banner as the first line of each page's content (Ask leaves it out); D, an "or" rule and a secondary "Try the demo" button under Sign in |
-| `261207-chart-values-field/` | How a chart filter's row shows the values it matches, in place of a pill reading "Values : Software +1" | A, a box of removable chips that opens the facet's checklist; no typing, and a lost value stays as an amber chip |
+| `261207-chart-values-field/` | How a chart filter's row shows the values it matches, in place of a pill reading "Values : Software +1" | A, a box of removable chips; no typing into the field, and a lost value stays as an amber chip. Round 2 moved the checklist into a dialog with a search field |
 
 ## 5. The icon
 

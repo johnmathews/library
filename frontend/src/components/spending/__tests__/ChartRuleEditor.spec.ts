@@ -114,6 +114,13 @@ function rows(wrapper: VueWrapper) {
 describe('ChartRuleEditor', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    // jsdom has no showModal/close; model them on the open attribute.
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.removeAttribute('open')
+    }
     fetchFacets.mockReset().mockResolvedValue(FACETS)
     updateChart.mockReset().mockImplementation(async (_id: number, patch: Partial<Chart>) =>
       chart(patch),
@@ -206,17 +213,46 @@ describe('ChartRuleEditor', () => {
   })
 
   // The vocabulary is closed: the API refuses a value it does not hold, so the
-  // field offers the facet's values and nothing can be typed into it.
-  it('offers only the facet vocabulary, with nowhere to type', async () => {
+  // dialog offers the facet's values, and its search field only narrows them.
+  it('offers only the facet vocabulary, in a dialog named for the facet', async () => {
     const wrapper = await mountEditor()
     await rows(wrapper)[0]!.get('[data-testid="chip-picker-add"]').trigger('click')
     await flushPromises()
     const row = rows(wrapper)[0]!
+    expect(row.get('[data-testid="chip-picker-dialog"]').text()).toContain(
+      'Choose values for Category',
+    )
     const offered = row
       .findAll('input[type="checkbox"]')
       .map((box) => (box.element as HTMLInputElement).value)
     expect(offered).toEqual(['software', 'services'])
-    expect(row.findAll('input:not([type="checkbox"]), textarea')).toHaveLength(0)
+
+    await row.get('[data-testid="chip-picker-search"]').setValue('gardening')
+    expect(row.findAll('input[type="checkbox"]')).toHaveLength(0)
+    await row.get('[data-testid="chip-picker-done"]').trigger('click')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: null })
+  })
+
+  it('adds the values ticked in the dialog to the rule', async () => {
+    const wrapper = await mountEditor()
+    await rows(wrapper)[0]!.get('[data-testid="chip-picker-add"]').trigger('click')
+    await flushPromises()
+    const services = wrapper
+      .findAll('input[type="checkbox"]')
+      .find((box) => (box.element as HTMLInputElement).value === 'services')!
+    await services.setValue(true)
+    await wrapper.get('[data-testid="chip-picker-done"]').trigger('click')
+    await flushPromises()
+    expect(chipTexts(rows(wrapper)[0]!)).toEqual(['Software', 'Services'])
+
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, {
+      rule: { all: [{ facet: 'category', op: 'in', values: ['software', 'services'] }] },
+      default_split: null,
+    })
   })
 
   it('adds a row', async () => {
@@ -496,6 +532,7 @@ describe('ChartRuleEditor', () => {
     expect((ghost!.element as HTMLInputElement).checked).toBe(true)
 
     await ghost!.setValue(false)
+    await wrapper.get('[data-testid="chip-picker-done"]').trigger('click')
     await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
     await flushPromises()
     expect(updateChart).toHaveBeenCalledWith(7, {

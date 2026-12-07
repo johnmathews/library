@@ -196,12 +196,27 @@ test('the workspace toolbar is one row above the threshold and a chip below', as
       )
     }
 
-    // With the values list open too — its panel is capped at the field's own
-    // width (`max-w-full`), and that cap is what a long vocabulary would
-    // otherwise defeat.
+    // With the values dialog open too: centred at 420px on a wide screen and a
+    // full-width drawer on a phone, its list scrolling inside it, so a long
+    // vocabulary never widens or lengthens the page.
     await page.getByTestId('chip-picker-add').first().click()
-    await expect(page.getByTestId('chip-picker-panel')).toBeVisible()
+    await expect(page.getByTestId('chip-picker-dialog')).toBeVisible()
+    // Focus lands on the search, except on a touch screen (the two webkit
+    // device projects), where the title takes it so the keyboard stays down.
+    if (testInfo.project.name === 'chromium') {
+      await expect(page.getByTestId('chip-picker-search')).toBeFocused()
+    } else {
+      await expect(page.getByRole('heading', { name: /^Choose values/ })).toBeFocused()
+    }
     await expectNoHorizontalOverflow(page, `rule editor values open @${testInfo.project.name}`)
+    const dialogBox = await page.getByTestId('chip-picker-dialog').boundingBox()
+    const viewport = page.viewportSize()!
+    expect(dialogBox!.x, 'the dialog starts inside the viewport').toBeGreaterThanOrEqual(0)
+    expect(dialogBox!.x + dialogBox!.width, 'the dialog ends inside the viewport').toBeLessThanOrEqual(
+      viewport.width,
+    )
+    await page.getByTestId('chip-picker-cancel').click()
+    await expect(page.getByTestId('chip-picker-dialog')).toBeHidden()
   } finally {
     await cleanup(page, null, chartId)
   }
