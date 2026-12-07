@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
+**Status:** active. **Last updated:** 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -777,7 +777,11 @@ distinguished from **expiry_date** (a validity end), including the Dutch
 "vervaldatum" (due) vs "verloopt/geldig tot" (expiry) trap; and a short rubric
 disambiguates overlapping `kind_slug` pairs (invoice vs receipt, **quote vs
 invoice**, utility-bill vs invoice, letter vs contract, …). `PROMPT_VERSION` is
-currently `"2026-07-26.1"`, which added the quote rule: a quote (Dutch
+currently `"2026-12-07.1"`, which made a receipt's `reference` the number of the
+invoice it pays rather than its own receipt number: two documents whose
+references differ are never one payment, so a receipt carrying its own number
+was counted beside its invoice (#296, [money-facts.md](money-facts.md) §3).
+`"2026-07-26.1"` added the quote rule: a quote (Dutch
 "offerte", "vrijblijvende aanbieding") is a priced offer for work not yet done
 and not yet owed, so carrying a total never on its own makes it an invoice.
 Existing documents keep whatever they were classified as until they are
@@ -1033,7 +1037,7 @@ Written by `_apply_validation` in `apply.py` as part of the extraction commit:
 
 ```json
 {
-  "prompt_version": "2026-07-26.1",
+  "prompt_version": "2026-12-07.1",
   "findings": [
     {"rule": "amount_grounding", "field": "amount_total", "severity": "warn",
      "message": "amount_total does not appear in the document text"}
@@ -1058,7 +1062,7 @@ improvement:
   "original_value": "120.00",
   "corrected_value": "12.00",
   "source_excerpt": "…Totaal € 12,00…",
-  "prompt_version": "2026-07-26.1",
+  "prompt_version": "2026-12-07.1",
   "model": "claude-haiku-4-5",
   "corrected_at": "2026-06-21T10:00:00Z"
 }

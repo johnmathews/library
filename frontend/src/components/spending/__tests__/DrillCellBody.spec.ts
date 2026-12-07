@@ -6,6 +6,7 @@ import FacetEditor from '@/components/facets/FacetEditor.vue'
 import { cellArgs, type CellBody, type ChartArgs, type ChartData, type Footer } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { toCents, fromCents } from '@/spending/money'
+import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
 const fetchCell = vi.fn()
 vi.mock('@/api/spending', async (importOriginal) => ({
@@ -25,10 +26,11 @@ vi.mock('@/api/facets', async (importOriginal) => ({
 // payment group — return a single-document group for every id so it stays
 // out of the way of this component's own assertions.
 const fetchPayment = vi.fn()
+const mergePayment = vi.fn()
 vi.mock('@/api/payments', () => ({
   fetchPayment: (...args: unknown[]) => fetchPayment(...args),
   splitPayment: vi.fn(),
-  mergePayment: vi.fn(),
+  mergePayment: (...args: unknown[]) => mergePayment(...args),
 }))
 
 // PaymentGroup and this component both link to `/documents/:id` via
@@ -253,6 +255,7 @@ beforeEach(() => {
   // one test's vocabulary satisfy the next test's `ensureLoaded`.
   setActivePinia(createPinia())
   fetchCell.mockReset()
+  mergePayment.mockReset().mockResolvedValue({ payment_id: 1, documents: [] })
   fetchFacets.mockReset().mockResolvedValue([])
   fetchDocumentLabels.mockReset().mockResolvedValue({})
   fetchPayment.mockReset().mockImplementation((id: number) =>
@@ -397,5 +400,98 @@ describe('DrillCellBody', () => {
       payments: [],
     })
     expect(wrapper.find('[data-testid="drill-empty"]').exists()).toBe(true)
+  })
+
+  // An invoice and its receipt counted as two payments (#296): the panel is
+  // where the doubled bar is noticed, so it offers to count them once.
+  describe('Count once', () => {
+    const doc = (id: number, kind: string, amount: string) => ({
+      id,
+      title: `Document ${id}`,
+      date: '2026-10-14',
+      amount,
+      currency: 'EUR',
+      amount_kind: kind,
+      reference: `REF-${id}`,
+      is_canonical: true,
+    })
+    const cellOf = (...payments: [number, string, string][]): CellBody => ({
+      period: '2026-10-01',
+      split_value: 'software',
+      total: '0.00',
+      label: 'Software',
+      colour: null,
+      payments: payments.map(([id, kind, amount]) => ({
+        payment_id: id,
+        total: amount,
+        documents: [doc(id, kind, amount)],
+      })),
+    })
+    const suggestions = (w: VueWrapper) => w.findAll('[data-testid="drill-count-once"]')
+    const signInAs = (role: HouseholdRole) => {
+      useAuthStore().user = {
+        id: 1,
+        username: 'robin',
+        display_name: 'Robin Example',
+        is_operator: false,
+        is_admin: false,
+        active_household: { id: 1, name: 'Home', role },
+        preferences: { dashboard_fields: [] },
+      }
+    }
+    beforeEach(() => signInAs('member'))
+
+    it('is not offered to a viewer, who cannot record a merge', async () => {
+      signInAs('viewer')
+      const wrapper = await mountedCellBody(cellOf([11, 'payment_due', '63.40'], [12, 'payment_made', '63.40']))
+      expect(suggestions(wrapper)).toHaveLength(0)
+    })
+
+    it('offers it between an invoice and a receipt of the same amount', async () => {
+      const wrapper = await mountedCellBody(
+        cellOf([11, 'payment_due', '63.40'], [12, 'payment_made', '63.40'], [13, 'payment_made', '12.50']),
+      )
+      expect(suggestions(wrapper)).toHaveLength(1)
+      // It sits after the first of the pair, before the second.
+      const items = wrapper.findAll('[data-testid="drill-payment"]')
+      expect(items[0]!.find('[data-testid="drill-count-once"]').exists()).toBe(true)
+    })
+
+    it('does not offer it for two receipts, or for different amounts', async () => {
+      const wrapper = await mountedCellBody(
+        cellOf(
+          [21, 'payment_made', '30.00'],
+          [22, 'payment_made', '30.00'],
+          [23, 'payment_due', '20.00'],
+          [24, 'payment_made', '19.99'],
+        ),
+      )
+      expect(suggestions(wrapper)).toHaveLength(0)
+    })
+
+    it('merges the pair, then reloads the cell and tells the chart to refetch', async () => {
+      const merged = cellOf([11, 'payment_due', '63.40'])
+      fetchCell.mockResolvedValueOnce(cellOf([11, 'payment_due', '63.40'], [12, 'payment_made', '63.40']))
+      fetchCell.mockResolvedValueOnce(merged)
+      const wrapper = mountCellBody()
+      await flushPromises()
+      await wrapper.find('[data-testid="drill-count-once-button"]').trigger('click')
+      await flushPromises()
+      expect(mergePayment).toHaveBeenCalledWith(11, 12)
+      expect(wrapper.emitted('changed')).toHaveLength(1)
+      expect(fetchCell).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAll('[data-testid="drill-payment"]')).toHaveLength(1)
+      expect(suggestions(wrapper)).toHaveLength(0)
+    })
+
+    it('says what went wrong when the merge is refused, and keeps the pair', async () => {
+      mergePayment.mockRejectedValueOnce(new ApiError(400, 'a refund cannot be merged with a payment'))
+      const wrapper = await mountedCellBody(cellOf([11, 'payment_due', '63.40'], [12, 'payment_made', '63.40']))
+      await wrapper.find('[data-testid="drill-count-once-button"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').text()).toContain('a refund cannot be merged')
+      expect(wrapper.emitted('changed')).toBeUndefined()
+      expect(suggestions(wrapper)).toHaveLength(1)
+    })
   })
 })

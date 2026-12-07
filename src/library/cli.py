@@ -1322,6 +1322,46 @@ def backfill_amounts(
     typer.echo(f"classified {classified}, empty {empty}, skipped {skipped}")
 
 
+@app.command("repair-receipt-references")
+def repair_receipt_references(
+    apply: bool = typer.Option(
+        False, "--apply", help="Write the repairs (default: dry run, list only)."
+    ),
+) -> None:
+    """Give receipts the reference of the invoice they quote, so the pair counts once.
+
+    A receipt extracted with its own receipt number, while its text quotes the
+    number of exactly one invoice from the same sender for the same amount and
+    currency, takes that invoice number (#296). Without it the two documents'
+    references differ, which marks them as two payments and doubles totals.
+    Runs across every household. The default is a dry run; ``--apply`` writes
+    each repair and records a ``reference_repaired`` event on the receipt.
+    """
+    from library.money.receipt_reference import apply_repairs, find_repairs
+
+    async def _operation(session: AsyncSession) -> tuple[list[str], int]:
+        repairs = await find_repairs(session)
+        lines = [
+            f"{r.receipt_id}\t{r.old_reference} -> {r.new_reference}\t(invoice {r.invoice_id})"
+            for r in repairs
+        ]
+        applied = 0
+        if apply:
+            applied = await apply_repairs(session, repairs)
+            await session.commit()
+        return lines, applied
+
+    lines, applied = _run_system(_operation)
+    for line in lines:
+        typer.echo(line)
+    if apply:
+        typer.echo(f"repaired {applied} of {len(lines)} receipt(s)")
+    else:
+        typer.echo(f"{len(lines)} receipt(s) to repair — dry run, nothing written")
+        if lines:
+            typer.echo("apply with: library repair-receipt-references --apply")
+
+
 @app.command("sweep-matters")
 def sweep_matters(
     limit: int | None = typer.Option(

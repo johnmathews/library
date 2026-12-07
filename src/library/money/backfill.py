@@ -49,7 +49,9 @@ Answer with one of exactly these values:
   none            the amount is incidental, or zero because nothing is due
 
 Also return the document's own invoice / order / booking / assessment number
-exactly as printed, or null if it shows none.
+exactly as printed, or null if it shows none. On a receipt or payment
+confirmation that names the invoice it pays, return that invoice's number, not
+the receipt's own receipt or transaction number: it is what links the two.
 
 If you are unsure of the kind, return null. An unsure answer leaves the amount
 out of every total, which is safe; a confident wrong answer corrupts them.

@@ -216,9 +216,11 @@ class ExtractedMetadata(BaseModel):
         default=None,
         description=(
             "The document's own invoice, order, booking or assessment number, "
-            "exactly as printed. This is what links an invoice to the receipt "
-            "that settles it, so copy it verbatim including any prefix or "
-            "punctuation. null when the document shows no such number."
+            "exactly as printed. On a receipt or payment confirmation that names "
+            "the invoice it pays, give that invoice's number, not the receipt's "
+            "own receipt or transaction number. This is what links an invoice to "
+            "the receipt that settles it, so copy it verbatim including any "
+            "prefix or punctuation. null when the document shows no such number."
         ),
     )
     due_date: Annotated[

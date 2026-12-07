@@ -14,6 +14,9 @@ vi.mock('@/api/spending', async () => {
 })
 
 import SpendingCard from '../SpendingCard.vue'
+import SpendingChart from '../SpendingChart.vue'
+import { OTHER_VALUE } from '@/spending/palette'
+import { parseDrillQuery } from '@/spending/drillQuery'
 import { updateChart, type Cell, type Chart, type ChartData, type Footer, type Grain, type SplitValue } from '@/api/spending'
 import { ApiError } from '@/api/client'
 
@@ -228,6 +231,18 @@ beforeEach(() => {
 })
 
 describe('SpendingCard', () => {
+  // A card's chart is too small to drill in place (#296): a bar click goes to
+  // the chart's page, carrying the segment the workspace opens the panel on.
+  it('opens the chart page on the clicked segment when a bar is clicked', async () => {
+    const wrapper = mountCard()
+    for (const value of ['hosting', null, OTHER_VALUE] as const) {
+      wrapper.findComponent(SpendingChart).vm.$emit('cell', '2026-07-01', value)
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe(`/charts/${BASE_CHART.id}`)
+      expect(parseDrillQuery(router.currentRoute.value.query)).toEqual({ period: '2026-07-01', value })
+    }
+  })
+
   it('offers a viewer no actions menu, only the chart and its link', () => {
     signedIn('viewer')
     const wrapper = mountCard()

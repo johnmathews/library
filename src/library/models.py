@@ -1459,7 +1459,8 @@ class Document(Base):
         ),
         nullable=True,
     )
-    # The document's own invoice / order / booking number. The only evidence
+    # The document's own invoice / order / booking number; on a receipt, the
+    # number of the invoice it settles (#296). The only evidence
     # that pairs an invoice with its receipt across an arbitrary date gap.
     reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
     currency: Mapped[str | None] = mapped_column(CHAR(3))

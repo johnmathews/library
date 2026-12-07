@@ -33,16 +33,18 @@
  * document rather than reimplemented — the correction belongs where the
  * problem is noticed.
  */
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchCell, type CellBody, type ChartArgs } from '@/api/spending'
+import { fetchCell, type CellBody, type CellPayment, type ChartArgs } from '@/api/spending'
 import { ApiError } from '@/api/client'
+import { mergePayment } from '@/api/payments'
 import { fetchDocumentLabels } from '@/api/facets'
 import { useFacetVocabulary } from '@/composables/facetVocabulary'
-import { formatMoney } from '@/spending/money'
+import { formatMoney, toCents } from '@/spending/money'
 import { formatDate } from '@/utils/documentFormat'
 import FacetEditor from '@/components/facets/FacetEditor.vue'
 import PaymentGroup from '@/components/payments/PaymentGroup.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   chartId: number
@@ -50,6 +52,11 @@ const props = defineProps<{
   splitValue: string | null
   args: ChartArgs
   chartName: string
+}>()
+
+const emit = defineEmits<{
+  /** A correction here changed what the chart sums: the parent refetches it. */
+  changed: []
 }>()
 
 const cell = ref<CellBody | null>(null)
@@ -111,6 +118,50 @@ function onSaved(docId: number, saved: Record<string, string>): void {
   labelsByDoc.value = { ...labelsByDoc.value, [docId]: saved }
 }
 
+// "Count once" (#296): an invoice and the receipt that settles it, counted as
+// two payments, show up here as two payments of the same amount next to each
+// other (the cell lists payments largest first). The panel offers to merge
+// such a pair. Only an invoice beside a receipt: two receipts of the same
+// amount are as likely two real purchases, and a suggestion that is usually
+// wrong is noise.
+function kindsOf(payment: CellPayment): Set<string | null> {
+  return new Set(payment.documents.map((d) => d.amount_kind))
+}
+
+function looksLikeOnePayment(a: CellPayment, b: CellPayment | undefined): boolean {
+  if (!b || toCents(a.total) !== toCents(b.total)) return false
+  const ka = kindsOf(a)
+  const kb = kindsOf(b)
+  return (
+    (ka.has('payment_due') && kb.has('payment_made')) || (ka.has('payment_made') && kb.has('payment_due'))
+  )
+}
+
+// A viewer (the demo included) cannot record a merge, as in PaymentGroup.
+const auth = useAuthStore()
+const canEdit = computed(() => auth.canWrite)
+
+const merging = ref<number | null>(null)
+const mergeError = ref<string | null>(null)
+
+async function countOnce(index: number): Promise<void> {
+  const payments = cell.value?.payments ?? []
+  const upper = payments[index]?.documents[0]
+  const lower = payments[index + 1]?.documents[0]
+  if (!upper || !lower) return
+  merging.value = payments[index]!.payment_id
+  mergeError.value = null
+  try {
+    await mergePayment(upper.id, lower.id)
+    emit('changed')
+    await load()
+  } catch (err) {
+    mergeError.value = err instanceof ApiError ? err.detail : 'Could not count these as one payment.'
+  } finally {
+    merging.value = null
+  }
+}
+
 function money(amount: string, currency: string | null): string {
   return formatMoney(amount, currency ?? props.args.currency ?? '')
 }
@@ -139,9 +190,13 @@ function money(amount: string, currency: string | null): string {
         {{ money(cell.total, args.currency ?? null) }}
       </p>
 
+      <p v-if="mergeError" role="alert" class="mb-4 text-sm text-error-ink" data-testid="drill-merge-error">
+        {{ mergeError }}
+      </p>
+
       <ul v-if="cell.payments.length > 0" class="flex flex-col gap-5">
         <li
-          v-for="payment in cell.payments"
+          v-for="(payment, index) in cell.payments"
           :key="payment.payment_id"
           class="flex flex-col gap-3 border-t border-line pt-4 first:border-t-0 first:pt-0"
           data-testid="drill-payment"
@@ -161,7 +216,7 @@ function money(amount: string, currency: string | null): string {
             data-testid="drill-document"
           >
             <div class="flex items-baseline justify-between gap-3">
-              <RouterLink :to="`/documents/${doc.id}`" class="min-w-0 truncate font-medium hover:underline">
+              <RouterLink :to="`/documents/${doc.id}`" class="min-w-0 truncate font-medium text-ink hover:underline">
                 {{ doc.title ?? `Document #${doc.id}` }}
               </RouterLink>
               <span
@@ -187,6 +242,25 @@ function money(amount: string, currency: string | null): string {
               @saved="onSaved(doc.id, $event)"
             />
             <PaymentGroup :document-id="doc.id" />
+          </div>
+
+          <div
+            v-if="canEdit && looksLikeOnePayment(payment, cell.payments[index + 1])"
+            class="flex flex-wrap items-center justify-between gap-3 border-t border-dashed border-line pt-3 text-sm"
+            data-testid="drill-count-once"
+          >
+            <p class="text-ink-secondary">
+              An invoice and a receipt for the same amount. If they are one payment, count it once.
+            </p>
+            <button
+              type="button"
+              class="btn-sm shrink-0 border-control-border text-ink hover:bg-tile"
+              :disabled="merging !== null"
+              data-testid="drill-count-once-button"
+              @click="countOnce(index)"
+            >
+              {{ merging === payment.payment_id ? 'Counting once…' : 'Count once' }}
+            </button>
           </div>
         </li>
       </ul>

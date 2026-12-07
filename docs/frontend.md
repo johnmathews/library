@@ -1,7 +1,7 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-07 (the bar charts' tooltip is HTML over the page, `utils/chartTooltip.ts` and `ChartTooltip.vue`, so a short card chart no longer clips it, #294; earlier the same day, the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the `chartTooltip` bullet read against `chartTooltip.ts`, `ChartTooltip.vue`, `SpendingChart.vue` and `DocumentsAddedChart.vue` with their vitest specs, and `e2e/chart-tooltip.spec.ts` run on chromium, mobile-webkit and tablet-webkit against the local stack. Earlier the same day, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (`SpendingCard`'s bar click opens the chart with the drill panel on that bar, and `DrillCellBody`'s Count once, #296). Earlier the same day (the bar charts' tooltip is HTML over the page, `utils/chartTooltip.ts` and `ChartTooltip.vue`, so a short card chart no longer clips it, #294; earlier the same day, the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the `SpendingCard` and drill-panel bullets read against `SpendingCard.vue`, `drillQuery.ts`, `SpendingWorkspaceView.vue` and `DrillCellBody.vue` with their vitest specs, and `e2e/chart-drill.spec.ts` run on all three projects. Earlier the same day, the `chartTooltip` bullet read against `chartTooltip.ts`, `ChartTooltip.vue`, `SpendingChart.vue` and `DocumentsAddedChart.vue` with their vitest specs, and `e2e/chart-tooltip.spec.ts` run on chromium, mobile-webkit and tablet-webkit against the local stack. Earlier the same day, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
 **Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml, frontend/src/layouts/DefaultLayout.vue, frontend/src/stores/auth.ts, frontend/e2e/demo.spec.ts, frontend/src/api/stats.ts, frontend/src/utils/chartStyle.ts, frontend/e2e/documents-added.spec.ts, frontend/src/utils/chartTooltip.ts, frontend/e2e/chart-tooltip.spec.ts
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
@@ -1324,7 +1324,12 @@ either itself:
   (a link to `/charts/{id}`, the only route from the board into the
   workspace) + overflow menu, headline figure (the most recent *complete*
   bucket, never the last one drawn — the current period is always partial),
-  compact chart, legend ribbon, a needs-attention line. Fetches nothing about
+  compact chart, legend ribbon, a needs-attention line. A click on a bar of
+  the compact chart navigates to `/charts/{id}` with the bar in the query
+  (`spending/drillQuery.ts`: `drill=<period>` plus `value=<split value>`, or
+  `segment=none` / `segment=other`); `SpendingWorkspaceView` opens the drill
+  panel on it once `/data` has loaded and then drops those keys with
+  `router.replace` (#296). Fetches nothing about
   the chart's *data* — `data` / `error` / `busy` are handed down by
   `SpendingBoardView`, which is what keeps one card's failure from taking
   down the rest of the grid. The overflow menu is **Move up / Move down /
@@ -1339,7 +1344,10 @@ either itself:
 - **`SpendingDrillPanel.vue`** and its three bodies — the drill-through
   shell (a native `<dialog>` opened with `showModal()`, side-panel or
   bottom-sheet presentation) plus `DrillCellBody` (one bar: period × split
-  value), `DrillBucketBody` (a footer exclusion bucket, paginated past the
+  value; between an invoice and a receipt listed as two payments of the same
+  amount it offers **Count once**, which calls `mergePayment` for a member,
+  emits `changed` so the workspace refetches `/data`, and reloads the cell),
+  `DrillBucketBody` (a footer exclusion bucket, paginated past the
   server's page cap), and `DrillOtherBody` (the folded "Other" band's
   second step — reads cells `/data` already fetched for the clicked period
   and issues no request of its own, which is the entire reason the fold
