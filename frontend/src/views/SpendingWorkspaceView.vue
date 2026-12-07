@@ -53,7 +53,7 @@
  * Tailwind utility name.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   cellArgs,
   fetchChart,
@@ -80,8 +80,10 @@ import SpendingDrillPanel from '@/components/spending/SpendingDrillPanel.vue'
 import DrillCellBody from '@/components/spending/DrillCellBody.vue'
 import DrillBucketBody from '@/components/spending/DrillBucketBody.vue'
 import DrillOtherBody from '@/components/spending/DrillOtherBody.vue'
+import { DRILL_QUERY_KEYS, parseDrillQuery } from '@/spending/drillQuery'
 
 const route = useRoute()
+const router = useRouter()
 const { addOption: addCurrencyOption } = useCurrencyOptions()
 
 function errorText(err: unknown): string {
@@ -197,6 +199,7 @@ async function loadChart(): Promise<void> {
 
   initControlsFromChart(chart.value)
   await loadData()
+  openDrillFromQuery()
 
   // Set up only AFTER the first load, so hydrating the controls from the
   // chart's own defaults above never fires a redundant second fetch.
@@ -342,6 +345,21 @@ function onFooterBucket(bucket: FooterBucket, amountKind?: string): void {
 
 function closeDrill(): void {
   drill.value = null
+}
+
+/**
+ * A board card's bar click lands here with the segment in the query
+ * (`spending/drillQuery.ts`, #296). Open the panel on it once `/data` has
+ * loaded, since the panel echoes `/data`'s arguments, then drop the query so
+ * a reload or Back does not open it again.
+ */
+function openDrillFromQuery(): void {
+  const target = parseDrillQuery(route.query)
+  if (!target || !data.value) return
+  onChartCell(target.period, target.value)
+  const rest = { ...route.query }
+  for (const key of DRILL_QUERY_KEYS) delete rest[key]
+  void router.replace({ query: rest })
 }
 
 const BUCKET_LABELS: Record<FooterBucket, string> = {
@@ -566,6 +584,7 @@ const toolbarRowClass = computed<string>(() =>
           :split-value="drill.splitValue"
           :args="drillArgs"
           :chart-name="chart.name"
+          @changed="loadData"
         />
         <DrillBucketBody
           v-else-if="drill?.kind === 'bucket'"

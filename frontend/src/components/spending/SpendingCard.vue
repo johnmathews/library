@@ -73,13 +73,14 @@
  * to find it (spec review finding 5).
  */
 import { computed, nextTick, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { updateChart, type Chart, type ChartData, type Grain } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { bands, OTHER_VALUE, type Band } from '@/spending/palette'
 import { formatMoney, fromCents, toCents } from '@/spending/money'
 import { periodStart } from '@/spending/periods'
+import { drillQuery, type Segment } from '@/spending/drillQuery'
 import AppPopover from '@/components/app/AppPopover.vue'
 import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
@@ -98,6 +99,14 @@ const props = withDefaults(
   }>(),
   { today: () => new Date().toISOString().slice(0, 10) },
 )
+
+// A card is too small to drill in place: a click on a bar opens the chart's
+// own page with the drill panel already on that segment (#296).
+const router = useRouter()
+
+function openCell(period: string, value: Segment): void {
+  void router.push({ path: `/charts/${props.chart.id}`, query: drillQuery(period, value) })
+}
 
 const emit = defineEmits<{
   renamed: [chart: Chart]
@@ -588,7 +597,7 @@ function confirmDeleteChart(): void {
           :hidden="hiddenSplitValues"
           :today="today"
           compact
-          @cell="() => {}"
+          @cell="openCell"
         />
       </div>
 

@@ -1,7 +1,7 @@
 # Money facts and payment identity
 
-**Status:** active. **Last updated:** 2026-12-07 (no change of substance: re-read after `structured_query.py` gained the documents-over-time series, which reads no money fact). Before that, 2026-12-04 (§6.3: the app role runs without JIT, migration 0090; §4.4 points to it). Before that, 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the paragraphs naming `structured_query` re-read against it; `count_over_time` queries `documents` directly, not `spend_facts`, so nothing here changes. Before that, 2026-12-04 — method: partial, scoped to §6.3: ran a throwaway timing probe (4,000 synthetic documents, as `library_app`, JIT on, `SET LOCAL jit = off` and the role setting, before and after 0090), and `tests/test_money_jit.py` green with 0090 and red with its upgrade emptied. Before that, 2026-12-03, partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
+**Status:** active. **Last updated:** 2026-12-07 (§3: a receipt's `reference` is the invoice it settles; §6.4: `library repair-receipt-references`, #296). Earlier the same day (no change of substance: re-read after `structured_query.py` gained the documents-over-time series, which reads no money fact). Before that, 2026-12-04 (§6.3: the app role runs without JIT, migration 0090; §4.4 points to it). Before that, 2026-12-03 (§6: each classification is billed to its document's household, and a household over its monthly AI cap is reported once and passed over. Earlier the same day, §4.4: `structured_query`'s sender and list answers filter by household as its total does). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §3 and §6.4 read against `money/receipt_reference.py`, `cli.py`, `extraction/schema.py` and `money/backfill.py`, and run by `tests/test_receipt_reference.py` against Postgres. Earlier the same day, the paragraphs naming `structured_query` re-read against it; `count_over_time` queries `documents` directly, not `spend_facts`, so nothing here changes. Before that, 2026-12-04 — method: partial, scoped to §6.3: ran a throwaway timing probe (4,000 synthetic documents, as `library_app`, JIT on, `SET LOCAL jit = off` and the role setting, before and after 0090), and `tests/test_money_jit.py` green with 0090 and red with its upgrade emptied. Before that, 2026-12-03, partial, scoped to §6's `skipped` item and the paragraph after it: read `money/backfill.py` (`_classify_one`, `run_amount_backfill`) and `cli.py`'s `backfill-amounts`, with `tests/test_money_backfill.py` passing. Earlier the same day: partial, scoped to §4.4. Read `structured_query.py` (`count_coverage`, `list_documents`, `distinct_senders`, `sum_amount`) and `search.household_conditions` in the working tree; ran the `bypass` isolation pass with `mcp.money_query` out of the ledger before the change (its senders and list answers moved with the other household's rows) and after (green), and the money and structured-query tests in the full backend suite. The rest carries its earlier verifications forward.
 **Covers:** src/library/money/, src/library/api/payments.py, migrations/versions/0033_money_facts.py, migrations/versions/0034_refund_amount_kind.py, migrations/versions/0041_spend_facts_twin_labels.py, migrations/versions/0042_spend_facts_twin_rank.py, src/library/llm/envelope.py, src/library/structured_query.py, migrations/versions/0051_money_views_household.py, migrations/versions/0090_app_role_no_jit.py
 
 > **Note on examples.** This repository is public. Every sender name, amount and
@@ -100,6 +100,17 @@ signal (§4) needs the two documents to be close in time, or needs a second
 field (`amount_kind`) to tell them apart safely. A booking invoice numbered
 `K-8842` and a receipt for the same amount six months later, also numbered
 `K-8842`, are the same payment regardless of what else differs between them.
+
+**On a receipt, `reference` is the number of the invoice it settles**, not the
+receipt's own receipt or transaction number. A receipt often prints both, and
+the two are not interchangeable: two documents whose references differ are
+never one payment (the VETO, §4), so a receipt carrying its own number is
+counted beside its invoice and doubles every total that includes them (#296).
+The extraction prompt asks for the invoice's number (`schema.py`'s
+`reference` description, `backfill.py`'s `AMOUNT_SYSTEM_PROMPT`; extraction
+`PROMPT_VERSION` `2026-12-07.1`). Receipts extracted before that are repaired
+by `library repair-receipt-references` (§6.4); a pair neither catches can be
+merged by hand from the chart's drill panel (§7).
 
 `reference` is capped at 128 characters (`Document.reference`,
 `String(128)`); both the extraction path (`schema.py`'s
@@ -697,6 +708,34 @@ app role's does not. The system role and the owner keep the server default.
   with JIT again: re-run `ALTER ROLE library_app IN DATABASE <name> SET jit =
   off` there.
 
+### 6.4 `library repair-receipt-references`
+
+Repairs receipts extracted with their own receipt number as `reference` (§3),
+without a model call and without touching anything else on the document
+(`money/receipt_reference.py`). A receipt (`payment_made`) is repaired when
+its text (page markdown and OCR text) quotes the reference of **exactly one**
+invoice (`payment_due`) with the same household, sender, currency and amount;
+the receipt then takes that reference and R2 merges the pair. It skips:
+
+- a receipt with no reference: the VETO never fires for it, so R1 and R3
+  already apply;
+- a receipt that quotes two candidate invoices, since nothing says which it
+  paid;
+- an invoice reference shorter than 4 characters, which could appear in the
+  text by chance (a day of the month, part of an amount);
+- deleted documents on either side.
+
+```bash
+library repair-receipt-references          # dry run: lists each repair
+library repair-receipt-references --apply  # writes them
+```
+
+It runs across every household on a system session, like the other
+maintenance commands. Each repair records a `reference_repaired` ingestion
+event on the receipt (`{"from", "to", "invoice_id"}`), so the old value is
+never lost, and a receipt whose reference changed between the scan and the
+write is left as it is. Running it again finds nothing new.
+
 ## 7. Human corrections: `payment_overrides`
 
 Automatic rules get an ambiguous case wrong sometimes — a coincidental
@@ -745,6 +784,11 @@ household (404 otherwise, the same for each), and the two ids must differ
 (422 otherwise) — a typo'd id or a same-document override would otherwise
 reach the database as a raw constraint violation. The override row is
 written in the caller's household (§4.4).
+
+In the app, both corrections are made from a chart's drill panel
+([spending-view.md](spending-view.md) §6): **Not the same payment** under a
+document records a `SPLIT`, and **Count once**, offered between an invoice
+and a receipt listed as two payments of the same amount, records a `MERGE`.
 
 ## 8. REST surface
 

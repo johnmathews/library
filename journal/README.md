@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-256 entries.
+257 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -13,6 +13,7 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-07** — [Receipts counted beside their invoices](261207-receipts-counted-twice.md)
 - **2026-12-07** — [Documents over time: a count series for Ask, MCP and the Charts page](261207-documents-over-time.md)
 - **2026-12-07** — [Chart tooltips drawn over the page](261207-chart-tooltip-over-the-page.md)
 - **2026-12-06** — [Migration lock timeout, the app role's idle timeout, and the events stream's transaction](261206-migration-lock-and-idle-timeouts.md)

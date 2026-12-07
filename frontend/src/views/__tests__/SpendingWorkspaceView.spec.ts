@@ -65,6 +65,7 @@ import { ApiError } from '@/api/client'
 import { OTHER_VALUE } from '@/spending/palette'
 import SpendingWorkspaceView from '../SpendingWorkspaceView.vue'
 import SpendingChart from '@/components/spending/SpendingChart.vue'
+import DrillCellBody from '@/components/spending/DrillCellBody.vue'
 import ChartRuleEditor from '@/components/spending/ChartRuleEditor.vue'
 
 /**
@@ -368,6 +369,46 @@ describe('SpendingWorkspaceView', () => {
 
     expect(wrapper.find('[data-testid="drill-cell-body"]').exists()).toBe(true)
     expect(fetchCell).toHaveBeenCalledWith(7, '2026-01-01', 'misc', cellArgs(DATA))
+  })
+
+  // A board card's bar click arrives with the segment in the query (#296).
+  it('opens the panel on the segment a board card named, then drops the query', async () => {
+    await router.push({ path: '/charts/7', query: { drill: '2026-01-01', value: 'hosting' } })
+    await router.isReady()
+    const wrapper = mount(SpendingWorkspaceView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="drill-panel"]').attributes('open')).toBeDefined()
+    expect(fetchCell).toHaveBeenCalledWith(7, '2026-01-01', 'hosting', cellArgs(DATA))
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(router.currentRoute.value.path).toBe('/charts/7')
+  })
+
+  it('opens no panel when the chart data failed to load', async () => {
+    fetchChartData.mockRejectedValue(new ApiError(500, 'could not compute'))
+    await router.push({ path: '/charts/7', query: { drill: '2026-01-01', value: 'hosting' } })
+    await router.isReady()
+    const wrapper = mount(SpendingWorkspaceView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(fetchCell).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="drill-cell-body"]').exists()).toBe(false)
+  })
+
+  it('opens no panel without a drill query', async () => {
+    const wrapper = await mountedWorkspace()
+    expect(wrapper.find('[data-testid="drill-cell-body"]').exists()).toBe(false)
+    expect(fetchCell).not.toHaveBeenCalled()
+  })
+
+  // A merge in the panel ("Count once", #296) changes what the bar sums, so
+  // the chart refetches while the panel stays open on the same segment.
+  it('refetches the chart when the drill panel records a correction', async () => {
+    const wrapper = await mountedWorkspace()
+    await clickCell(wrapper, '2026-01-01', 'hosting')
+    const before = fetchChartData.mock.calls.length
+    wrapper.findComponent(DrillCellBody).vm.$emit('changed')
+    await flushPromises()
+    expect(fetchChartData.mock.calls.length).toBe(before + 1)
+    expect(wrapper.get('[data-testid="drill-panel"]').attributes('open')).toBeDefined()
   })
 
   it('closes the panel when the drill shell asks to', async () => {

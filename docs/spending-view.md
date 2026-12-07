@@ -1,8 +1,8 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-07 (§1: the tooltip is a popover over the page, so a short card chart no longer cuts it off, #294; earlier the same day, the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the tooltip paragraph checked in a browser on the local stack (demo cards and the workspace chart at 1280, 656 and 375px, light and dark; a click under the tooltip opened the drill panel) and by `e2e/chart-tooltip.spec.ts` on all three projects. Earlier the same day, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
-**Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
+**Status:** active. **Last updated:** 2026-12-07 (§2: a card's bar opens the chart with the panel on that bar; §6: Count once merges an invoice and a receipt counted twice, #296). Earlier the same day (§1: the tooltip is a popover over the page, so a short card chart no longer cuts it off, #294; earlier the same day, the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §2's card click and §6's two corrections read against `SpendingCard.vue`, `spending/drillQuery.ts`, `SpendingWorkspaceView.vue` and `DrillCellBody.vue`, and run by `e2e/chart-drill.spec.ts` on all three projects. Earlier the same day, the tooltip paragraph checked in a browser on the local stack (demo cards and the workspace chart at 1280, 656 and 375px, light and dark; a click under the tooltip opened the drill panel) and by `e2e/chart-tooltip.spec.ts` on all three projects. Earlier the same day, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
+**Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, frontend/src/spending/drillQuery.ts, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
 > amount below is invented.
@@ -48,7 +48,12 @@ One card per saved chart. Each card shows:
   with the change from the period before it. The current, partial period is
   drawn on the chart but is never the headline: a half-finished month compared
   against a full one is a comparison that is always wrong and never looks it;
-- **a compact chart** of the last twelve periods;
+- **a compact chart** of the last twelve periods. Clicking one of its bars
+  opens the chart's page with the panel (§6) already on that bar: the card is
+  too small to drill in place. The address carries the bar
+  (`?drill=<period>&value=<split value>`, or `segment=none` / `segment=other`
+  for the unlabelled bucket and "Other"), and the page drops it once the panel
+  is open, so a reload does not open it again;
 - **a legend** naming the split values in play;
 - **a needs-attention line**, when the chart's own accounting has something
   unresolved (see §5).
@@ -257,8 +262,15 @@ open while you work.
 From there you can fix what you find, in place:
 
 - **edit a document's facet labels** — the usual editor, inline;
-- **split or merge a payment** — when two documents were wrongly treated as one
-  payment, or one payment was wrongly counted twice.
+- **split a payment** — "Not the same payment" under a document, when two
+  documents were wrongly treated as one payment;
+- **merge two payments** — when an invoice and a receipt for the same amount
+  sit next to each other as two payments, a line between them asks whether
+  they are one, with a **Count once** button. Nothing is merged until you
+  click it, and the chart and the panel then reload with the payment counted
+  once. It is offered only for an invoice beside a receipt: two receipts of
+  the same amount are as likely two real purchases. A viewer sees neither
+  correction.
 
 That is the point of the design: a correction is made where the problem is
 noticed, not somewhere else afterwards.

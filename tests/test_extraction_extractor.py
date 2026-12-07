@@ -595,7 +595,17 @@ def test_system_prompt_forbids_generic_category_sender_names() -> None:
     assert "PRINTED" in SYSTEM_PROMPT
     assert '"Restaurant"' in SYSTEM_PROMPT
     assert "category word" in SYSTEM_PROMPT
-    assert PROMPT_VERSION == "2026-07-26.1"
+    assert PROMPT_VERSION == "2026-12-07.1"
+
+
+def test_a_receipt_reference_is_the_invoice_it_settles() -> None:
+    """A receipt printing both numbers must give the invoice's, or the pair
+    counts as two payments: differing references veto every merge (#296)."""
+    from library.extraction.schema import ExtractedMetadata
+
+    description = ExtractedMetadata.model_fields["reference"].description or ""
+    assert "give that invoice's number" in description
+    assert "not the receipt's" in description
 
 
 def test_system_prompt_offers_and_disambiguates_quote() -> None:
