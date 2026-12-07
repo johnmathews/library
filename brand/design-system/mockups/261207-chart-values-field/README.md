@@ -22,3 +22,4 @@
 
 - **1, 2026-12-07:** the first options.
 - **2, 2026-12-07:** the owner's change on the local stack: pick in a dialog with search. Built straight in the app from the Dialog card, not re-mocked.
+- **3, 2026-12-07:** the owner on the local stack: a wider dialog with the values in more than one column, and a subtler backdrop. Columns (two from tablet, three from desktop) and a lighter scrim, built straight in the app.

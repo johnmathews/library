@@ -31,7 +31,10 @@
  * A native `<dialog>` with `showModal()`, like `CreateHouseholdDialog`: focus
  * stays inside and Escape closes it. Centred on a wide screen and a drawer from
  * the bottom on a phone (`.app-form-dialog`), as the Dialog card asks for a
- * dialog with a form.
+ * dialog with a form. On a wide screen it widens and the list flows into two,
+ * then three, columns, so a long facet fits without much scrolling. Its scrim
+ * is lighter than the other dialogs': a chooser is not a warning, and the
+ * owner found the usual one too heavy.
  *
  * Design system: ChipPicker (`brand/design-system/project/components/ChipPicker`).
  */
@@ -236,7 +239,7 @@ function optionId(index: number): string {
 
     <dialog
       ref="dialog"
-      class="app-form-dialog bg-panel p-0 text-ink shadow-lg backdrop:bg-ink/40"
+      class="app-form-dialog border border-line bg-panel p-0 text-ink shadow-lg backdrop:bg-ink/15 dark:backdrop:bg-canvas/50"
       :aria-labelledby="`${props.id}-dialog-title`"
       data-testid="chip-picker-dialog"
       @cancel="onNativeCancel"
@@ -244,7 +247,7 @@ function optionId(index: number): string {
     >
       <div
         v-if="isOpen"
-        class="flex max-h-[min(36rem,85dvh)] w-full flex-col gap-3 p-5 sm:w-[420px] sm:p-6"
+        class="flex max-h-[min(40rem,85dvh)] w-full flex-col gap-3 p-5 sm:w-[36rem] sm:p-6 lg:w-[52rem]"
       >
         <h2
           :id="`${props.id}-dialog-title`"
@@ -287,6 +290,10 @@ function optionId(index: number): string {
         <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="chip-picker-scroll">
         <fieldset data-testid="chip-picker-list">
           <legend class="sr-only">{{ props.label }}</legend>
+          <!-- Columns, not a grid: an alphabetical list reads down, then across.
+               One on a phone, two from sm, three from lg (the dialog sits in the
+               top layer, so viewport breakpoints are the right ones here). -->
+          <div class="gap-x-6 sm:columns-2 lg:columns-3" data-testid="chip-picker-columns">
           <p v-if="!checklist.length" class="py-2 text-sm text-ink-secondary">
             {{ props.emptyText }}
           </p>
@@ -297,7 +304,11 @@ function optionId(index: number): string {
           >
             No value matches “{{ query.trim() }}”.
           </p>
-          <template v-for="(item, index) in shown" :key="item.value">
+          <div
+            v-for="(item, index) in shown"
+            :key="item.value"
+            class="break-inside-avoid"
+          >
             <label class="flex items-center gap-2 py-1.5">
               <input
                 :id="optionId(index)"
@@ -317,7 +328,8 @@ function optionId(index: number): string {
             >
               {{ item.hint }}
             </p>
-          </template>
+          </div>
+          </div>
         </fieldset>
         </div>
 
