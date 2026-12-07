@@ -67,6 +67,7 @@ import {
 } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { useCurrencyOptions } from '@/composables/useCurrencyOptions'
+import { useChartsCurrency } from '@/composables/useChartsCurrency'
 import { useAuthStore } from '@/stores/auth'
 import { bands, OTHER_VALUE, type Band } from '@/spending/palette'
 import { formatMoney } from '@/spending/money'
@@ -85,6 +86,9 @@ import { DRILL_QUERY_KEYS, parseDrillQuery } from '@/spending/drillQuery'
 const route = useRoute()
 const router = useRouter()
 const { addOption: addCurrencyOption } = useCurrencyOptions()
+/** The board's currency: the chart opens in it, and a change here is the
+    board's too, so the two pages never show one chart in two currencies. */
+const chartsCurrency = useChartsCurrency()
 
 function errorText(err: unknown): string {
   return err instanceof ApiError ? err.detail : 'Something went wrong — check your connection and try again.'
@@ -137,12 +141,12 @@ const currentArgs = computed<ChartArgs>(() => ({
 function initControlsFromChart(c: Chart): void {
   grain.value = c.default_grain
   splitValue.value = c.default_split ?? ''
-  currency.value = c.display_currency
+  currency.value = chartsCurrency.value || c.display_currency
   from.value = ''
   to.value = ''
   // So the workspace's own currency select always has an <option> matching
-  // the chart's current currency, even one no one has added here before.
-  addCurrencyOption(c.display_currency)
+  // the currency shown, even one no one has added here before.
+  addCurrencyOption(currency.value)
 }
 
 // --- Data load ---------------------------------------------------------------
@@ -198,12 +202,26 @@ async function loadChart(): Promise<void> {
   chartLoading.value = false
 
   initControlsFromChart(chart.value)
+  openEditorFromQuery()
   await loadData()
   openDrillFromQuery()
 
   // Set up only AFTER the first load, so hydrating the controls from the
   // chart's own defaults above never fires a redundant second fetch.
   installArgsWatch()
+}
+
+/**
+ * A board card's **Edit** lands here with `edit=1`: open the chart editor, for
+ * a member (a viewer gets no editor, so the key is just dropped), then drop
+ * the key so a reload or Back does not open it again.
+ */
+function openEditorFromQuery(): void {
+  if (route.query.edit === undefined) return
+  if (auth.canWrite) editing.value = true
+  const rest = { ...route.query }
+  delete rest.edit
+  void router.replace({ query: rest })
 }
 
 /**
@@ -258,6 +276,10 @@ async function onRuleSaved(updated: Chart): Promise<void> {
   await loadData()
   installArgsWatch()
 }
+
+watch(currency, (code) => {
+  if (code) chartsCurrency.value = code
+})
 
 onMounted(loadChart)
 watch(() => chartId.value, loadChart)

@@ -162,6 +162,38 @@ describe('ChartRuleEditor', () => {
     expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: 'sender' })
   })
 
+  // The pill used to read "Values (1)", so what a row matched was hidden
+  // until it was opened. It names the values, as the document filter bar does.
+  it('names the chosen values on the pill', async () => {
+    const wrapper = await mountEditor({
+      rule: {
+        all: [
+          { facet: 'category', op: 'in', values: ['software'] },
+          { facet: 'category', op: 'not_in', values: ['services', 'software'] },
+        ],
+      },
+    })
+    const pills = wrapper.findAll('[data-testid="filter-pill-button"]').map((pill) => pill.text())
+    expect(pills[0]).toContain('Values: Software')
+    expect(pills[0]).not.toContain('(1)')
+    expect(pills[1]).toContain('Values: Services +1')
+  })
+
+  it('labels the pill of a new row without values just Values', async () => {
+    const wrapper = await mountEditor()
+    await wrapper.get('[data-testid="rule-add-clause"]').trigger('click')
+    await flushPromises()
+    const pills = wrapper.findAll('[data-testid="filter-pill-button"]')
+    expect(pills[1]!.text()).toMatch(/^Values\s*$/)
+  })
+
+  it('names a value no longer in the vocabulary by its key on the pill', async () => {
+    const wrapper = await mountEditor({
+      rule: { all: [{ facet: 'category', op: 'in', values: ['retired'] }] },
+    })
+    expect(wrapper.get('[data-testid="filter-pill-button"]').text()).toContain('Values: retired')
+  })
+
   it('adds a row', async () => {
     const wrapper = await mountEditor()
     await wrapper.get('[data-testid="rule-add-clause"]').trigger('click')

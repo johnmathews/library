@@ -25,16 +25,15 @@
  * added, by source. It fetches its own data and is not a `Chart`, so it is
  * outside the sortable grid and never part of the reorder.
  *
- * The board's own currency choice — which `QuestionDraft` (the header's
- * "ask a question" input) and `SpendingEmptyState` create new charts in —
- * is picked via `CurrencySelect` (built on `useCurrencyOptions()`) and
- * persisted per-machine in `localStorage`, exactly like `useCurrencyOptions`
- * persists its own custom codes: this is a display preference about this
- * screen, not something the API remembers. It defaults to the first
- * configured option (`EUR`) until the owner changes it.
+ * The board's currency (`useChartsCurrency`, picked via `CurrencySelect`) is
+ * the currency every card is shown in: each card's `/data` is fetched with it,
+ * and changing it reloads every card, so a chart saved in EUR reads in GBP
+ * when GBP is chosen. It is also what `QuestionDraft` (the header's "ask a
+ * question" input) and `SpendingEmptyState` create new charts in. A
+ * per-machine display preference, not something the API remembers; the
+ * chart's page opens in it too.
  */
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useStorage } from '@vueuse/core'
 import Sortable from 'sortablejs'
 import {
   deleteChart,
@@ -46,7 +45,7 @@ import {
   type ChartData,
 } from '@/api/spending'
 import { ApiError } from '@/api/client'
-import { useCurrencyOptions } from '@/composables/useCurrencyOptions'
+import { useChartsCurrency } from '@/composables/useChartsCurrency'
 import { useAuthStore } from '@/stores/auth'
 import { PageHeader } from '@/components/app'
 import CurrencySelect from '@/components/CurrencySelect.vue'
@@ -55,11 +54,8 @@ import SpendingEmptyState from '@/components/spending/SpendingEmptyState.vue'
 import SpendingCard from '@/components/spending/SpendingCard.vue'
 import DocumentsAddedChart from '@/components/stats/DocumentsAddedChart.vue'
 
-const { options: currencyOptions } = useCurrencyOptions()
-// Persisted per-machine, like `useCurrencyOptions` itself — a display
-// preference about THIS screen, not an API-remembered value. Defaults to the
-// first configured option (`EUR`) until changed via `CurrencySelect` below.
-const currency = useStorage<string>('library:charts-board-currency', currencyOptions.value[0] ?? 'EUR')
+// The currency every card is shown in (see the header note).
+const currency = useChartsCurrency()
 
 function errorText(err: unknown): string {
   return err instanceof ApiError ? err.detail : 'Something went wrong — check your connection and try again.'
@@ -110,7 +106,7 @@ async function loadCard(chart: Chart): Promise<void> {
   const state = stateFor(chart.id)
   state.busy = true
   try {
-    state.data = await fetchChartData(chart.id, {})
+    state.data = await fetchChartData(chart.id, { currency: currency.value })
     state.error = null
   } catch (err) {
     state.error = errorText(err)
@@ -136,6 +132,12 @@ async function loadAll(): Promise<void> {
 }
 
 onMounted(loadAll)
+
+// Every card converts into the new currency. Not `immediate`: `loadAll` makes
+// the first load, in the currency already chosen.
+watch(currency, () => {
+  void Promise.allSettled(charts.value.map((chart) => loadCard(chart)))
+})
 
 async function onChartCreated(chart: Chart): Promise<void> {
   charts.value = sortCharts([...charts.value, chart])
@@ -262,6 +264,7 @@ async function onDelete(chart: Chart): Promise<void> {
         <div class="flex flex-wrap items-end gap-3">
           <QuestionDraft :currency="currency" @saved="onChartCreated" />
           <div class="w-28 shrink-0" data-testid="board-currency-select">
+            <span class="filter-label" aria-hidden="true">Currency</span>
             <CurrencySelect v-model="currency" />
           </div>
         </div>

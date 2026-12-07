@@ -257,6 +257,24 @@ describe('SpendingCard', () => {
     expect(wrapper.find('[data-testid="spending-card-menu"]').exists()).toBe(true)
   })
 
+  it('lists Edit before Rename and Delete in the menu', async () => {
+    const wrapper = mountCard()
+    await openOverflowMenu(wrapper)
+    const items = wrapper.findAll('[role="menuitem"]').map((item) => item.text())
+    expect(items).toEqual(['Move up', 'Move down', 'Edit', 'Rename', 'Delete'])
+  })
+
+  // The chart editor lives on the chart's page; Edit takes the owner there
+  // with it already open, rather than one more click away.
+  it('opens the chart page with its editor open when Edit is chosen', async () => {
+    const wrapper = mountCard()
+    await openOverflowMenu(wrapper)
+    await wrapper.get('[data-testid="spending-card-edit"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(`/charts/${BASE_CHART.id}`)
+    expect(router.currentRoute.value.query).toEqual({ edit: '1' })
+  })
+
   afterEach(() => {
     vi.clearAllMocks()
   })

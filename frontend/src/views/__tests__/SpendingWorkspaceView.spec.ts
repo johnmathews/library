@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { signedIn } from '@/stores/__tests__/signedIn'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 // This repository is public — every chart name, facet value and amount
@@ -231,8 +231,17 @@ function selectionLine(wrapper: VueWrapper) {
   return wrapper.get('[data-testid="workspace-selection"]')
 }
 
+
+// A mounted view keeps its `useChartsCurrency` ref, which follows every
+// other instance on the same key: a view left mounted by an earlier test
+// would reload its cards when a later test changes the currency.
+enableAutoUnmount(afterEach)
+
 describe('SpendingWorkspaceView', () => {
   beforeEach(() => {
+    // The board's currency is a per-machine preference the workspace opens
+    // in; start every test with none stored.
+    localStorage.clear()
     // The drill panel's label editor reads the facet vocabulary through a
     // Pinia-backed shared cache, so this view needs an active pinia. Fresh per
     // test, so one test's cached vocabulary cannot satisfy the next one's load.
@@ -384,6 +393,26 @@ describe('SpendingWorkspaceView', () => {
     expect(router.currentRoute.value.path).toBe('/charts/7')
   })
 
+  // A board card's Edit lands here with `edit=1`.
+  it('opens the chart editor when the query asks for it, then drops the query', async () => {
+    await router.push({ path: '/charts/7', query: { edit: '1' } })
+    await router.isReady()
+    const wrapper = mount(SpendingWorkspaceView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="chart-rule-editor"]').exists()).toBe(true)
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(router.currentRoute.value.path).toBe('/charts/7')
+  })
+
+  it('opens no editor for a viewer, even when the query asks for it', async () => {
+    signedIn('viewer')
+    await router.push({ path: '/charts/7', query: { edit: '1' } })
+    await router.isReady()
+    const wrapper = mount(SpendingWorkspaceView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="chart-rule-editor"]').exists()).toBe(false)
+  })
+
   it('opens no panel when the chart data failed to load', async () => {
     fetchChartData.mockRejectedValue(new ApiError(500, 'could not compute'))
     await router.push({ path: '/charts/7', query: { drill: '2026-01-01', value: 'hosting' } })
@@ -419,6 +448,21 @@ describe('SpendingWorkspaceView', () => {
 
     await wrapper.get('[data-testid="drill-close"]').trigger('click')
     expect(wrapper.get('[data-testid="drill-panel"]').attributes('open')).toBeUndefined()
+  })
+
+  // The board's currency choice follows the owner into a chart, so a chart
+  // opened from a board showing GBP is in GBP too, whatever it was saved in.
+  it('opens in the board currency rather than the chart\'s saved one', async () => {
+    localStorage.setItem('library:charts-board-currency', 'GBP')
+    await mountedWorkspace()
+    expect(fetchChartData.mock.calls[0]![1]).toMatchObject({ currency: 'GBP' })
+  })
+
+  it('makes a currency chosen here the board\'s too', async () => {
+    const wrapper = await mountedWorkspace()
+    await wrapper.get('[data-testid="workspace-currency-select"] [data-testid="currency-select"]').setValue('USD')
+    await flushPromises()
+    expect(localStorage.getItem('library:charts-board-currency')).toBe('USD')
   })
 
   it('changing the currency control refetches with the new currency', async () => {

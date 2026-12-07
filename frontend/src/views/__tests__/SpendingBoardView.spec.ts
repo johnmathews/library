@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { signedIn } from '@/stores/__tests__/signedIn'
@@ -150,6 +150,12 @@ async function moveUp(card: ReturnType<typeof cardAt>) {
   return card.get('[data-testid="spending-card-move-up"]')
 }
 
+
+// A mounted view keeps its `useChartsCurrency` ref, which follows every
+// other instance on the same key: a view left mounted by an earlier test
+// would reload its cards when a later test changes the currency.
+enableAutoUnmount(afterEach)
+
 describe('SpendingBoardView', () => {
   beforeEach(() => {
     // The board persists its currency choice in localStorage
@@ -198,6 +204,45 @@ describe('SpendingBoardView', () => {
       .findAll('[data-testid="spending-card-name"]')
       .map((el) => el.text())
     expect(names).toEqual(['Alpha spending', 'Beta spending', 'Zeta spending'])
+  })
+
+  // The board's currency used to set only what NEW charts were created in;
+  // every card still drew in its own saved currency, so choosing GBP changed
+  // nothing on screen. It is now the currency the cards are shown in.
+  it('loads every card in the board currency', async () => {
+    localStorage.setItem('library:charts-board-currency', 'GBP')
+    vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+    await mountedBoard(THREE_CHARTS)
+    expect(vi.mocked(fetchChartData).mock.calls.map(([id, args]) => [id, args])).toEqual([
+      [1, { currency: 'GBP' }],
+      [2, { currency: 'GBP' }],
+      [3, { currency: 'GBP' }],
+    ])
+  })
+
+  it('reloads every card when the board currency changes', async () => {
+    vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+    const wrapper = await mountedBoard(THREE_CHARTS)
+    vi.mocked(fetchChartData).mockClear()
+
+    await wrapper
+      .get('[data-testid="board-currency-select"] [data-testid="currency-select"]')
+      .setValue('GBP')
+    await flushPromises()
+
+    expect(
+      vi.mocked(fetchChartData).mock.calls.map(([id, args]) => [id, args]).sort(),
+    ).toEqual([
+      [1, { currency: 'GBP' }],
+      [2, { currency: 'GBP' }],
+      [3, { currency: 'GBP' }],
+    ])
+  })
+
+  it('labels the board currency control', async () => {
+    vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+    const wrapper = await mountedBoard(THREE_CHARTS)
+    expect(wrapper.get('[data-testid="board-currency-select"] .filter-label').text()).toBe('Currency')
   })
 
   it('loads every chart in parallel and renders a failed one inline', async () => {
