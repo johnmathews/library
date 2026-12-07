@@ -391,9 +391,6 @@ describe('SpendingChart', () => {
       itemSort: (a: TooltipItem, b: TooltipItem) => number
       filter: (item: TooltipItem) => boolean
       callbacks: { footer: (items: TooltipItem[]) => string }
-      titleFont: object
-      bodyFont: object
-      footerFont: object
     }
     const tooltipOf = (w: VueWrapper) =>
       (optionsOf(w) as unknown as { plugins: { tooltip: TooltipOptions } }).plugins.tooltip
@@ -423,14 +420,38 @@ describe('SpendingChart', () => {
       expect(hidden([{ datasetIndex: 0, dataIndex: 0, raw: 10 }])).toBe('Total: USD 13.00')
     })
 
-    // Chart.js's default is 12px Helvetica; the tooltip is where figures are
-    // read, so it takes `type-body`, the period and total at 600.
-    it('writes in type-body in the app\'s font, the period and total at 600', () => {
-      const tooltip = tooltipOf(mountChart())
-      const family = 'TestSans'
-      expect(tooltip.titleFont).toEqual({ family, size: 14, lineHeight: 1.5, weight: 600 })
-      expect(tooltip.bodyFont).toEqual({ family, size: 14, lineHeight: 1.5 })
-      expect(tooltip.footerFont).toEqual({ family, size: 14, lineHeight: 1.5, weight: 600 })
+    // The card's canvas is 112px tall and Chart.js draws its own tooltip
+    // inside the canvas, so a bar with several bands lost its last rows and
+    // the Total (#294). The canvas tooltip is off; Chart.js still builds the
+    // model (sort, filter, callbacks) and hands it to an HTML tooltip drawn
+    // over the page.
+    it('draws no tooltip on the canvas and hands the model to the HTML tooltip', async () => {
+      const wrapper = mount(SpendingChart, { props: { data: DATA, bands: BANDS, today: TODAY }, attachTo: document.body })
+      const tooltip = tooltipOf(wrapper) as unknown as {
+        enabled: boolean
+        external: (ctx: { chart: { canvas: HTMLCanvasElement }; tooltip: object }) => void
+      }
+      expect(tooltip.enabled).toBe(false)
+      tooltip.external({
+        chart: { canvas: wrapper.find('canvas').element as HTMLCanvasElement },
+        tooltip: {
+          opacity: 1,
+          title: ['2026-06-01'],
+          body: [{ lines: ['Licences: USD 5.00'] }, { lines: ['Hosting: USD 10.00'] }],
+          footer: ['Total: USD 15.00'],
+          labelColors: [{ backgroundColor: '#100002' }, { backgroundColor: '#100001' }],
+          caretX: 10,
+          caretY: 10,
+        },
+      })
+      await wrapper.vm.$nextTick()
+      const tip = document.querySelector('[data-testid="chart-tooltip"]')!
+      expect(tip).not.toBeNull()
+      expect(wrapper.element.contains(tip)).toBe(false)
+      expect(tip.querySelectorAll('[data-testid="chart-tooltip-row"]')).toHaveLength(2)
+      expect(tip.querySelector('[data-testid="chart-tooltip-footer"]')!.textContent!.trim()).toBe('Total: USD 15.00')
+      wrapper.unmount()
+      expect(document.querySelector('[data-testid="chart-tooltip"]')).toBeNull()
     })
 
     it('needs no total line for an unsplit chart', () => {

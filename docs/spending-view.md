@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-07 (§1: the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-07 (§1: the tooltip is a popover over the page, so a short card chart no longer cuts it off, #294; earlier the same day, the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the tooltip paragraph checked in a browser on the local stack (demo cards and the workspace chart at 1280, 656 and 375px, light and dark; a click under the tooltip opened the drill panel) and by `e2e/chart-tooltip.spec.ts` on all three projects. Earlier the same day, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -143,6 +143,13 @@ range, with Other on top. Hovering a bar lists every band with money in that
 period, top segment first so the list reads like the bar, then the bar's
 total. The chart's text follows the type scale: ticks at 12.5px, the smallest
 text in the app, and the tooltip at 14px, both in the app's font.
+
+The tooltip is a popover drawn over the page, not on the chart, so it can be
+taller than the chart it belongs to. A card's chart is 112px tall, and a bar
+with three or more bands used to lose its last rows and the total (#294). It
+sits beside the bar and stays inside the window, on a phone too, where it
+covers the bar instead. It ignores the pointer, so a click on a bar under it
+still opens that bar's panel.
 
 **The legend** names every split value with its total, largest first. Clicking one **isolates**
 it; modifier-clicking **excludes** it. This is a display filter only — the

@@ -1,8 +1,8 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-07 (the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
-**Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml, frontend/src/layouts/DefaultLayout.vue, frontend/src/stores/auth.ts, frontend/e2e/demo.spec.ts, frontend/src/api/stats.ts, frontend/src/utils/chartStyle.ts, frontend/e2e/documents-added.spec.ts
+**Status:** active. **Last updated:** 2026-12-07 (the bar charts' tooltip is HTML over the page, `utils/chartTooltip.ts` and `ChartTooltip.vue`, so a short card chart no longer clips it, #294; earlier the same day, the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the `chartTooltip` bullet read against `chartTooltip.ts`, `ChartTooltip.vue`, `SpendingChart.vue` and `DocumentsAddedChart.vue` with their vitest specs, and `e2e/chart-tooltip.spec.ts` run on chromium, mobile-webkit and tablet-webkit against the local stack. Earlier the same day, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
+**Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml, frontend/src/layouts/DefaultLayout.vue, frontend/src/stores/auth.ts, frontend/e2e/demo.spec.ts, frontend/src/api/stats.ts, frontend/src/utils/chartStyle.ts, frontend/e2e/documents-added.spec.ts, frontend/src/utils/chartTooltip.ts, frontend/e2e/chart-tooltip.spec.ts
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
 shared with Family Finances ([brand.md](brand.md)). Tailwind 4 with utilities
@@ -1282,10 +1282,24 @@ either itself:
 - **`utils/chartStyle.ts`** — the drawing rules both bar charts share
   (`SpendingChart` and `DocumentsAddedChart`): bar width (about two thirds of
   a period's slot, at most 120px), the 2px surface-coloured segment gap,
-  `chartFonts()` (the brand's `--font-sans`, read when a chart is set up,
-  since a canvas does not inherit the page's font) and `emptyPeriodStub()`,
+  `chartFonts()` (the tick font: the brand's `--font-sans`, read when a chart
+  is set up, since a canvas does not inherit the page's font) and `emptyPeriodStub()`,
   the Chart.js plugin that draws the 3px `quiet` stub on an empty period.
   One copy, so the two charts cannot drift apart.
+- **`utils/chartTooltip.ts`** and **`components/charts/ChartTooltip.vue`** —
+  both bar charts' tooltip, in HTML over the page (#294). Chart.js draws its
+  own tooltip inside the canvas and clamps it there, so on a 112px card chart
+  a bar with three bands lost its last rows and the total. Each chart sets
+  `enabled: false` and passes `useChartTooltip().external`: Chart.js still
+  builds the model (`mode`, `itemSort`, `filter`, `callbacks`), `tooltipView()`
+  turns it into rows with their swatch colours and an anchor in viewport
+  pixels, and `ChartTooltip` teleports to `body`, fixed, placed by
+  `placeTooltip()` beside the bar (right, else left) and clamped 8px inside
+  the viewport. A design-system popover (`panel`, `line` edge, `radius-lg`,
+  `shadow-pop`, `type-body`, the period and the total at 600), with
+  `pointer-events: none` so a click under it still drills. A scroll re-anchors
+  it on its bar. `e2e/chart-tooltip.spec.ts` measures it on a mocked
+  six-band card at all three widths, light and dark.
 - **`SpendingChart.vue`** — the stacked-bar mark (Chart.js via
   `vue-chartjs`). Draws `band.light`/`band.dark` verbatim; the one exception
   is the unsplit chart (`bands` is `[]`), which draws its single series in
