@@ -16,7 +16,7 @@ CI checks it is current.
 - **2026-12-07** — [Receipts counted beside their invoices](261207-receipts-counted-twice.md)
 - **2026-12-07** — [Documents over time: a count series for Ask, MCP and the Charts page](261207-documents-over-time.md)
 - **2026-12-07** — [Chart tooltips drawn over the page](261207-chart-tooltip-over-the-page.md)
-- **2026-12-07** — [Renaming a chart from its page, and the sender split](261207-chart-editor-rename-and-sender-split.md)
+- **2026-12-07** — [Renaming a chart from its page, the sender split, and plainer vocabulary words](261207-chart-editor-rename-and-sender-split.md)
 - **2026-12-06** — [Migration lock timeout, the app role's idle timeout, and the events stream's transaction](261206-migration-lock-and-idle-timeouts.md)
 - **2026-12-06** — [A user id on every API call, for the LLM gateway](261206-llm-gateway-user-id.md)
 - **2026-12-06** — [A base URL for the API-key client, and none for the subscription](261206-llm-gateway-base-url.md)

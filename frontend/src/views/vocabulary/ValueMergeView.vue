@@ -230,15 +230,15 @@ async function apply(): Promise<void> {
           </li>
           <li>
             <span class="text-ink-secondary">+</span>
-            gains alias "{{ source.key }}"
+            gains synonym "{{ source.key }}"
           </li>
           <li v-for="alias in gainedAliases" :key="`gain-${alias}`">
             <span class="text-ink-secondary">+</span>
-            gains alias "{{ alias }}"
+            gains synonym "{{ alias }}"
           </li>
           <li v-for="alias in sharedAliases" :key="`have-${alias}`">
             <span class="text-ink-secondary">=</span>
-            already has alias "{{ alias }}"
+            already has synonym "{{ alias }}"
           </li>
           <li>
             <span class="text-error-ink">−</span>
