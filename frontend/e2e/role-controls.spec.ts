@@ -203,7 +203,7 @@ test('a member creates and handles suggestions, and sees no rename, alias, merge
     await expect(page.getByTestId('create-facet-save')).toBeVisible()
     await expect(page.getByTestId(`create-value-${f.facetKey}-btn`)).toBeVisible()
     await expect(page.getByTestId('facets-curate-note')).toHaveText(
-      'Only an admin or an owner can rename, alias, merge, delete or colour a value.',
+      'Only an admin or an owner can rename, merge, delete or colour a value, or add a synonym.',
     )
     await expectNone(page, CURATE)
     if (chromium) await expectNoAxeViolations(page, 'vocabulary, Facets, as a member')

@@ -20,6 +20,13 @@ export interface Rule {
   all: RuleClause[]
 }
 
+/**
+ * The one split axis that is not a facet: the engine splits by the payment's
+ * sender column (`library.charts.query.SENDER_SPLIT`). A chart's
+ * `default_split` is this, a facet key, or null.
+ */
+export const SENDER_SPLIT = 'sender'
+
 export interface Chart {
   id: number
   name: string

@@ -265,7 +265,7 @@ async function saveAlias(facetKey: string, valueKey: string): Promise<void> {
   const key = rowKey(facetKey, valueKey)
   const alias = aliasText.value.trim()
   if (!alias) {
-    setRowError(key, 'Enter an alias.')
+    setRowError(key, 'Enter a synonym.')
     return
   }
   const value = findValue(facetKey, valueKey)
@@ -275,7 +275,7 @@ async function saveAlias(facetKey: string, valueKey: string): Promise<void> {
   if (existingMatch) {
     setRowError(
       key,
-      `Already covered by the alias '${existingMatch}' — aliases match case-insensitively.`,
+      `Already covered by the synonym '${existingMatch}' — synonyms match whatever the capitals.`,
     )
     return
   }
@@ -286,7 +286,7 @@ async function saveAlias(facetKey: string, valueKey: string): Promise<void> {
     cancelAlias()
     await afterMutation()
   } catch (err) {
-    setRowError(key, err instanceof ApiError ? err.detail : 'Could not add the alias. Try again.')
+    setRowError(key, err instanceof ApiError ? err.detail : 'Could not add the synonym. Try again.')
   } finally {
     setPending(key, false)
   }
@@ -348,6 +348,19 @@ async function onColourChange(
 
 const newFacetKey = ref('')
 const newFacetLabel = ref('')
+/** Set once the internal ID is typed in, so the name stops overwriting it —
+    the same prefill the create-value form uses. */
+const newFacetKeyTouched = ref(false)
+
+function onNewFacetLabelInput(value: string): void {
+  newFacetLabel.value = value
+  if (!newFacetKeyTouched.value) newFacetKey.value = slugify(value)
+}
+
+function onNewFacetKeyInput(value: string): void {
+  newFacetKey.value = value
+  newFacetKeyTouched.value = true
+}
 const creatingFacet = ref(false)
 const createFacetError = ref<string | null>(null)
 const createFacetNote = ref<string | null>(null)
@@ -357,7 +370,7 @@ async function saveCreateFacet(): Promise<void> {
   const label = newFacetLabel.value.trim()
   createFacetNote.value = null
   if (!key || !label) {
-    createFacetError.value = 'Enter a key and a label.'
+    createFacetError.value = 'Enter a name and an internal ID.'
     return
   }
   creatingFacet.value = true
@@ -366,9 +379,11 @@ async function saveCreateFacet(): Promise<void> {
     await createFacet(key, label)
     newFacetKey.value = ''
     newFacetLabel.value = ''
+    newFacetKeyTouched.value = false
     createFacetNote.value =
-      `'${label}' was created with no values. It carries no documents until the next ` +
-      `'library label-archive' run.`
+      `'${label}' was created with no values. Add its values below. New documents ` +
+      `are labelled with them as they arrive; documents already in Library are not ` +
+      `read again.`
     await afterMutation()
   } catch (err) {
     createFacetError.value =
@@ -460,35 +475,70 @@ async function saveCreateValue(facetKey: string): Promise<void> {
       Only a member, an admin or an owner can change these.
     </p>
     <p v-else-if="!canCurate" class="text-sm text-ink-secondary" data-testid="facets-curate-note">
-      Only an admin or an owner can rename, alias, merge, delete or colour a value.
+      Only an admin or an owner can rename, merge, delete or colour a value, or add a synonym.
     </p>
 
     <!-- Create a facet -->
     <div v-if="canCreate" class="card p-6">
-      <h2 class="text-base font-[650] text-ink mb-4">Create a facet</h2>
-      <div class="flex flex-wrap items-end gap-3">
-        <div>
-          <label for="create-facet-key" class="filter-label">Key</label>
-          <input
-            id="create-facet-key"
-            v-model="newFacetKey"
-            type="text"
-            autocomplete="off"
-            class="form-input"
-            data-testid="create-facet-key"
-          />
-        </div>
-        <div>
-          <label for="create-facet-label" class="filter-label">Label</label>
+      <h2 class="text-base font-[650] text-ink mb-2">Create a facet</h2>
+      <div class="text-sm text-ink-secondary space-y-2 mb-4" data-testid="facets-ai-explainer">
+        <p>
+          Library's AI labels each document with at most one value from each facet. It
+          sees every facet and value on this page, by name and internal ID, with their
+          synonyms, and picks only from what is listed. When nothing fits, it proposes a
+          new value under <strong class="font-medium text-ink">Suggestions</strong>.
+        </p>
+        <p class="font-medium text-ink">When the AI picks up changes</p>
+        <ul class="list-disc pl-5 space-y-1">
+          <li>
+            New facets, values and synonyms apply from the next document that arrives.
+          </li>
+          <li>
+            Documents already in Library are not read again. Add a label on a
+            document's page, or run a re-labelling pass on the server
+            (<code class="text-xs">library label-archive --relabel</code>).
+          </li>
+          <li>Renaming or merging a value applies at once, to every document and chart.</li>
+        </ul>
+      </div>
+      <div class="flex flex-wrap items-start gap-3">
+        <div class="w-full sm:w-64">
+          <label for="create-facet-label" class="filter-label">Name</label>
+          <p id="create-facet-label-hint" class="text-xs text-ink-secondary mb-1">
+            Shown on filters, charts and documents, e.g. Cost type.
+          </p>
           <input
             id="create-facet-label"
-            v-model="newFacetLabel"
+            :value="newFacetLabel"
             type="text"
             autocomplete="off"
-            class="form-input"
+            class="form-input w-full"
+            aria-describedby="create-facet-label-hint"
             data-testid="create-facet-label"
+            @input="onNewFacetLabelInput(($event.target as HTMLInputElement).value)"
           />
         </div>
+        <div class="w-full sm:w-64">
+          <label for="create-facet-key" class="filter-label">Internal ID</label>
+          <p id="create-facet-key-hint" class="text-xs text-ink-secondary mb-1">
+            Filled in from the name: lowercase, no spaces.
+          </p>
+          <input
+            id="create-facet-key"
+            :value="newFacetKey"
+            type="text"
+            autocomplete="off"
+            class="form-input w-full"
+            aria-describedby="create-facet-key-hint"
+            data-testid="create-facet-key"
+            @input="onNewFacetKeyInput(($event.target as HTMLInputElement).value)"
+          />
+        </div>
+      </div>
+      <p class="mt-2 text-xs text-ink-secondary">
+        A facet's name and internal ID cannot be changed after it is created.
+      </p>
+      <div class="mt-3">
         <button
           type="button"
           class="btn"
@@ -584,7 +634,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
                   class="text-xs text-ink-secondary"
                   :data-testid="`value-${facet.key}-${value.key}-aliases`"
                 >
-                  aka {{ value.aliases.join(', ') }}
+                  Synonyms: {{ value.aliases.join(', ') }}
                 </p>
               </div>
             </div>
@@ -616,7 +666,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
                 :data-testid="`value-${facet.key}-${value.key}-alias-btn`"
                 @click="startAlias(facet.key, value)"
               >
-                Add alias
+                Add synonym
               </button>
               <RouterLink
                 :to="{ name: 'vocabulary-merge', params: { facetKey: facet.key, valueKey: value.key } }"
@@ -654,7 +704,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
           >
             <div>
               <label class="filter-label" :for="`rename-${facet.key}-${value.key}`">
-                New label
+                New name
               </label>
               <input
                 :id="`rename-${facet.key}-${value.key}`"
@@ -692,7 +742,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
           >
             <div>
               <label class="filter-label" :for="`alias-${facet.key}-${value.key}`">
-                New alias
+                New synonym
               </label>
               <input
                 :id="`alias-${facet.key}-${value.key}`"
@@ -774,7 +824,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
         </button>
         <div v-else class="flex flex-wrap items-end gap-3">
           <div>
-            <label class="filter-label" :for="`create-value-${facet.key}-label`">Label</label>
+            <label class="filter-label" :for="`create-value-${facet.key}-label`">Name</label>
             <input
               :id="`create-value-${facet.key}-label`"
               type="text"
@@ -786,7 +836,7 @@ async function saveCreateValue(facetKey: string): Promise<void> {
             />
           </div>
           <div>
-            <label class="filter-label" :for="`create-value-${facet.key}-key`">Key</label>
+            <label class="filter-label" :for="`create-value-${facet.key}-key`">Internal ID</label>
             <input
               :id="`create-value-${facet.key}-key`"
               type="text"

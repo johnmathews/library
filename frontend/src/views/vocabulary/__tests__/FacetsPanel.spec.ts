@@ -128,7 +128,7 @@ describe('FacetsPanel', () => {
     await flushPromises()
     expect(api.addAlias).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="value-category-alpha-error"]').text())
-      .toContain("Already covered by the alias 'a-one'")
+      .toContain("Already covered by the synonym 'a-one'")
   })
 
   it('does NOT block a diacritic variant of an existing alias — casefold does not fold diacritics', async () => {
@@ -294,16 +294,69 @@ describe('FacetsPanel', () => {
     expect(wrapper.find('[data-testid="value-category-three-collision"]').exists()).toBe(false)
   })
 
-  it('says a new facet carries no documents until a labelling pass runs', async () => {
+  it('says a new facet carries no documents yet, and which documents it will reach', async () => {
     // Creating a facet is free and changes nothing; reporting only success
     // would be silently untrue.
     vi.mocked(api.createFacet).mockResolvedValue({ key: 'newfacet' })
     const wrapper = await open()
-    await wrapper.find('[data-testid="create-facet-key"]').setValue('newfacet')
     await wrapper.find('[data-testid="create-facet-label"]').setValue('New facet')
     await wrapper.find('[data-testid="create-facet-save"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="create-facet-note"]').text()).toContain('label-archive')
+    const note = wrapper.find('[data-testid="create-facet-note"]').text()
+    expect(note).toContain('no values')
+    expect(note).toContain('New documents')
+    expect(note).toContain('already in Library')
+  })
+
+  // The words the user did not understand: "Key" and "Label" on the forms,
+  // "aka" before the synonyms.
+  it('calls the fields Name and Internal ID on both create forms', async () => {
+    const wrapper = await open()
+    await wrapper.find('[data-testid="create-value-category-btn"]').trigger('click')
+    await flushPromises()
+    const labelFor = (id: string) => wrapper.find(`label[for="${id}"]`).text()
+    expect(labelFor('create-facet-label')).toBe('Name')
+    expect(labelFor('create-facet-key')).toBe('Internal ID')
+    expect(labelFor('create-value-category-label')).toBe('Name')
+    expect(labelFor('create-value-category-key')).toBe('Internal ID')
+  })
+
+  it('prefills a new facet internal ID from its name but leaves it editable', async () => {
+    vi.mocked(api.createFacet).mockResolvedValue({ key: 'car' })
+    const wrapper = await open()
+    await wrapper.find('[data-testid="create-facet-label"]').setValue('Cost centre (home)')
+    await flushPromises()
+    const key = wrapper.find('[data-testid="create-facet-key"]')
+    expect((key.element as HTMLInputElement).value).toBe('cost-centre-home')
+
+    await key.setValue('car')
+    await wrapper.find('[data-testid="create-facet-label"]').setValue('Car')
+    await flushPromises()
+    expect((key.element as HTMLInputElement).value).toBe('car')
+
+    await wrapper.find('[data-testid="create-facet-save"]').trigger('click')
+    await flushPromises()
+    expect(api.createFacet).toHaveBeenCalledWith('car', 'Car')
+  })
+
+  it('shows a value\'s aliases as synonyms', async () => {
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="value-category-alpha-aliases"]').text()).toBe(
+      'Synonyms: a-one',
+    )
+    expect(wrapper.find('[data-testid="value-category-alpha-alias-btn"]').text()).toBe(
+      'Add synonym',
+    )
+  })
+
+  it('explains how the AI uses the vocabulary and when it picks up changes', async () => {
+    const wrapper = await open()
+    const text = wrapper.find('[data-testid="facets-ai-explainer"]').text()
+    expect(text).toContain('Suggestions')
+    expect(text).toContain('synonyms')
+    expect(text).toContain('next document')
+    expect(text).toContain('not read again')
+    expect(text).toContain('at once')
   })
 
   it('prefills a new value key from its label but leaves it editable', async () => {
@@ -360,7 +413,7 @@ describe('FacetsPanel', () => {
       for (const id of curate) expect(exists(w, id), id).toBe(false)
       expect(w.findAllComponents({ name: 'SplitColourPicker' })).toHaveLength(0)
       expect(w.find('[data-testid="facets-curate-note"]').text()).toBe(
-        'Only an admin or an owner can rename, alias, merge, delete or colour a value.',
+        'Only an admin or an owner can rename, merge, delete or colour a value, or add a synonym.',
       )
       expect(exists(w, 'facets-readonly-note')).toBe(false)
     })

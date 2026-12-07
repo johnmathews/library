@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * Edit what a saved chart matches: its rule's clauses and its split axis.
+ * Edit a saved chart: its name, its split axis and its rule's clauses, all
+ * saved by one Apply.
  *
  * ## The invariant that shapes everything here
  *
@@ -39,12 +40,21 @@
  * e2e geometry specs assert against.
  */
 import { computed, ref, nextTick, watch } from 'vue'
-import { updateChart, postPreview, type Chart, type ChartData, type Grain, type Rule } from '@/api/spending'
+import {
+  SENDER_SPLIT,
+  updateChart,
+  postPreview,
+  type Chart,
+  type ChartData,
+  type ChartPatch,
+  type Grain,
+  type Rule,
+} from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { useFacetVocabulary } from '@/composables/facetVocabulary'
 import { bands, type Band } from '@/spending/palette'
 import { ruleSummary } from '@/spending/ruleText'
-import { AppButton, AppCheckboxes, AppSelect, FilterPill } from '@/components/app'
+import { AppButton, AppCheckboxes, AppInput, AppSelect, FilterPill } from '@/components/app'
 import type { ChoiceItem, SelectItem } from '@/components/app/types'
 import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
@@ -83,6 +93,12 @@ const rows = ref<ClauseRow[]>(
 )
 const splitDraft = ref<string>(props.chart.default_split ?? '')
 
+/** The API's `ChartPatch.name` limit (`api/spending.py`), checked here so a
+    long name gets a sentence rather than a 422's validation dump. */
+const NAME_MAX_CHARS = 120
+const nameDraft = ref<string>(props.chart.name)
+const nameError = ref('')
+
 /** One values pill open at a time, as the document filter bar does. */
 const openPill = ref<number | null>(null)
 
@@ -98,9 +114,14 @@ const facetItems = computed<SelectItem[]>(() =>
 )
 
 /**
- * The split-axis options.
+ * The split-axis options: no split, every facet, then **Sender**.
  *
- * `default_split` goes stale exactly the way a clause's facet does — the
+ * Sender is not a facet — the engine splits by the payment's sender column —
+ * so it is offered here by name and never judged against the facet list.
+ * Judging it there called every sender-split chart stale and, once the owner
+ * changed the split, left no way back to it.
+ *
+ * A facet `default_split` goes stale exactly the way a clause's facet does — the
  * vocabulary can lose the facet after the chart was saved — so it gets the same
  * treatment: a disabled option carrying the key, rather than a select rendering
  * blank. Without it the owner sees an empty control, cannot tell which axis is
@@ -108,8 +129,16 @@ const facetItems = computed<SelectItem[]>(() =>
  * something the UI never showed them.
  */
 const splitItems = computed<SelectItem[]>(() => {
-  const items: SelectItem[] = [{ value: '', text: 'No split' }, ...facetItems.value]
-  if (splitDraft.value !== '' && !facets.value.some((f) => f.key === splitDraft.value)) {
+  const items: SelectItem[] = [
+    { value: '', text: 'No split' },
+    ...facetItems.value,
+    { value: SENDER_SPLIT, text: 'Sender' },
+  ]
+  const known =
+    splitDraft.value === '' ||
+    splitDraft.value === SENDER_SPLIT ||
+    facets.value.some((f) => f.key === splitDraft.value)
+  if (!known) {
     items.unshift({
       value: splitDraft.value,
       text: `${splitDraft.value} (no longer in the vocabulary)`,
@@ -272,8 +301,18 @@ async function runPreview(): Promise<void> {
   }
 }
 
+/** A sentence for a name the API would refuse, or '' when it would take it. */
+function nameProblem(name: string): string {
+  if (name === '') return 'Give the chart a name.'
+  if (name.length > NAME_MAX_CHARS) return `A chart name can be at most ${NAME_MAX_CHARS} characters.`
+  return ''
+}
+
 async function apply(): Promise<void> {
   if (saveBusy.value) return
+  const name = nameDraft.value.trim()
+  nameError.value = nameProblem(name)
+  if (nameError.value) return
   if (isEmptyRule.value && !confirmingEmpty.value) {
     confirmingEmpty.value = true
     return
@@ -284,14 +323,24 @@ async function apply(): Promise<void> {
     // `default_split` is sent explicitly, including as null: ChartPatch is a
     // Partial, so omitting the key leaves the old axis in place and clearing
     // the split would be a silent no-op.
-    const updated = await updateChart(props.chart.id, {
+    const patch: ChartPatch = {
       rule: draftRule.value,
       default_split: splitDraft.value || null,
-    })
+    }
+    // Sent only when it changed: the API checks a sent name against the
+    // household's other charts, and an untouched name has nothing to check.
+    if (name !== props.chart.name) patch.name = name
+    const updated = await updateChart(props.chart.id, patch)
     emit('saved', updated)
   } catch (error) {
-    // Never reset the rows here: a failed save must leave the edit on screen.
-    saveError.value = error instanceof ApiError ? error.detail : 'Could not save this rule.'
+    // Never reset the drafts here: a failed save must leave the edit on screen.
+    // The API's only 409 on this route is a name another chart already has, so
+    // it is shown against the name field rather than at the foot of the form.
+    if (error instanceof ApiError && error.status === 409) {
+      nameError.value = error.detail
+    } else {
+      saveError.value = error instanceof ApiError ? error.detail : 'Could not save this chart.'
+    }
   } finally {
     saveBusy.value = false
   }
@@ -300,6 +349,17 @@ async function apply(): Promise<void> {
 
 <template>
   <section class="card p-4 flex flex-col gap-4" data-testid="chart-rule-editor">
+    <div class="w-full @lg/workspace:w-96">
+      <AppInput
+        id="rule-editor-name"
+        v-model="nameDraft"
+        label="Name"
+        testid="rule-editor-name"
+        autocomplete="off"
+        :error-message="nameError || undefined"
+      />
+    </div>
+
     <div>
       <h2 class="text-base font-[650] text-ink">What this chart matches</h2>
       <p class="text-sm text-ink-secondary" data-testid="rule-editor-summary">

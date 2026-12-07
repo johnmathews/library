@@ -1,7 +1,7 @@
 # Facet vocabulary
 
-**Status:** active. **Last updated:** 2026-12-05 (§2.1: a viewer's Facets card shows only the assigned labels, as text, #267). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the §2.1 table row read against `FacetEditor.vue` and its spec run; the rest carries forward its 2026-12-04 full read against `facets/`, `api/facets.py`, `auth/route_policy.py`, `households/service.py`, `households/seed.py` and `taxonomy.py` (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (§8: the panel says Name, Internal ID and Synonyms, and explains when the labeller picks up a change). Before that, 2026-12-05 (§2.1: a viewer's Facets card shows only the assigned labels, as text, #267). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §8's wording paragraph and the explainer's claims read against `FacetsPanel.vue` and its spec, `facets/labeller.py` (`build_labelling_prompt`: the vocabulary is loaded per call and sent with keys, labels and aliases), `facets/apply.py` and §5 (`label-archive` without `--relabel` skips a labelled document). Before that, 2026-12-05: the §2.1 table row read against `FacetEditor.vue` and its spec run; the rest carries forward its 2026-12-04 full read against `facets/`, `api/facets.py`, `auth/route_policy.py`, `households/service.py`, `households/seed.py` and `taxonomy.py` (in this file's history).
 **Covers:** src/library/facets/, src/library/api/facets.py, frontend/src/components/facets/
 
 ## 1. What a facet is, and why it is not a tag
@@ -395,6 +395,22 @@ household admin. The panel shows every control to every role, and a
 control the role cannot use answers with the server's `403`, which names the
 role needed.
 
+**The panel uses plain words for three of this document's terms.** A
+facet's or value's `label` is its **Name**, its `key` is its **Internal ID**,
+and its aliases are **Synonyms**. The API, the code and this document keep
+the technical terms. The Create a facet card fills the internal ID in from
+the name (`slugify`, the same as the create-value form) until it is typed in,
+says a facet's name and internal ID cannot be changed afterwards (there is
+no route for either), and explains the labeller in a few lines:
+
+- it sees every facet and value with their synonyms, picks at most one value
+  per facet, and proposes a missing one under Suggestions (§3);
+- a new facet, value or synonym applies from the next document that arrives,
+  because each labelling call loads the vocabulary afresh;
+- a document already in the archive is not read again: it is labelled by
+  hand, or by `library label-archive --relabel` (§5);
+- renaming or merging a value applies at once (§4).
+
 Three tabs, local state (no sub-routes):
 
 - **Facets** — every facet's values: rename, alias, merge, delete, colour,
@@ -449,7 +465,9 @@ legend's swatch is later work (charts-view design §4.7).
 
 **Creating a facet or a value is free and carries no documents until a
 labelling pass runs.** `library label-archive` is CLI-only (§5) — no route
-exposes it — so the panel's create-facet success state says so plainly
-rather than implying the new facet is immediately in use, following the
+exposes it — so the panel's create-facet success state says the facet has no
+values yet, that new documents are labelled with them as they arrive, and that
+documents already in the archive are not read again, rather than implying the
+new facet is immediately in use, following the
 `docs/charts.md` §13 rule that nothing is excluded, or in this case
 populated, silently.

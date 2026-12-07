@@ -97,13 +97,13 @@ const chartId = computed<number>(() => Number(route.params.chartId))
 const chart = ref<Chart | null>(null)
 const chartLoading = ref(true)
 const chartError = ref<string | null>(null)
-/** Whether the rule editor is armed. Its trigger lives in PageHeader's
- * `#actions` slot rather than in `workspace-toolbar`, which is hidden below
- * `@3xl/workspace` — editing what a chart matches must be reachable at every
- * width, not only wide ones. */
+/** Whether the chart editor (name, split and rule) is armed. Its trigger,
+ * **Edit chart**, lives in PageHeader's `#actions` slot rather than in
+ * `workspace-toolbar`, which is hidden below `@3xl/workspace` — editing a
+ * chart must be reachable at every width, not only wide ones. */
 const editing = ref(false)
-// Saving a rule PATCHes the chart, a member's write (route_policy): a viewer
-// gets no Edit rule, and so never the editor.
+// Saving the editor PATCHes the chart, a member's write (route_policy): a
+// viewer gets no Edit chart, and so never the editor.
 const auth = useAuthStore()
 
 const GRAIN_OPTIONS: { value: Grain; label: string }[] = [
@@ -453,7 +453,7 @@ const toolbarRowClass = computed<string>(() =>
             data-testid="workspace-edit-rule"
             @click="editing = !editing"
           >
-            {{ editing ? 'Close editor' : 'Edit rule' }}
+            {{ editing ? 'Close editor' : 'Edit chart' }}
           </AppButton>
         </template>
 

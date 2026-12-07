@@ -125,7 +125,7 @@ test('the vocabulary panel journey: create, rename, alias, colour, label, merge,
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-btn`).click()
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-input`).fill(aliasText)
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-save`).click()
-  await expect(aliasesLine).toHaveText(`aka ${aliasText}`)
+  await expect(aliasesLine).toHaveText(`Synonyms: ${aliasText}`)
 
   // Re-open the editor and add the identical alias again: the panel must
   // refuse it (case-insensitively, client-side — see FacetsPanel.vue) rather
@@ -138,9 +138,9 @@ test('the vocabulary panel journey: create, rename, alias, colour, label, merge,
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-input`).fill(aliasText)
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-save`).click()
   await expect(page.getByTestId(`value-${facetKey}-${alphaKey}-error`)).toContainText(
-    'Already covered by the alias',
+    'Already covered by the synonym',
   )
-  await expect(aliasesLine).toHaveText(`aka ${aliasText}`)
+  await expect(aliasesLine).toHaveText(`Synonyms: ${aliasText}`)
   await page.getByTestId(`value-${facetKey}-${alphaKey}-alias-cancel`).click()
 
   // --- Step 6: set a colour, reload, assert it persisted -----------------
@@ -181,8 +181,8 @@ test('the vocabulary panel journey: create, rename, alias, colour, label, merge,
   await expect(diff).toContainText('1 documents relabelled')
   // Both aliases the merge would carry over: the source value's own key
   // (always gained, per ValueMergeView.vue) and the alias added in step 5.
-  await expect(diff).toContainText(`gains alias "${alphaKey}"`)
-  await expect(diff).toContainText(`gains alias "${aliasText}"`)
+  await expect(diff).toContainText(`gains synonym "${alphaKey}"`)
+  await expect(diff).toContainText(`gains synonym "${aliasText}"`)
 
   await page.getByTestId('merge-apply').click()
   await expect(page).toHaveURL(/\/vocabulary$/)
