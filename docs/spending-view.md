@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-07 (§2, §4, §4.1: **Edit chart** renames the chart as well, and its Split by offers **Sender**). Earlier the same day (§2: a card's bar opens the chart with the panel on that bar; §6: Count once merges an invoice and a receipt counted twice, #296; §1: the tooltip is a popover over the page, #294; the fixed Documents added card). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §1, §2, §4 and §4.1's Edit chart, name and Sender sentences read against `ChartRuleEditor.vue` and `SpendingWorkspaceView.vue` with their vitest specs passing, and against `PATCH /api/spending/{id}` (`api/spending.py`: takes `name`, 409 for a taken one, accepts `sender` as `default_split`). Earlier the same day, §2's card click and §6's corrections run by `e2e/chart-drill.spec.ts`, and the tooltip by `e2e/chart-tooltip.spec.ts`. Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-07 (§2, §4: the board's **Currency** converts every chart and the chart's page opens in it; §2: **Edit** on a card's menu opens the chart editor; §4.1: a values pill names its values). Earlier the same day (§2, §4, §4.1: **Edit chart** renames the chart, and Split by offers **Sender**; #296's drill and Count once; #294's tooltip). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §2, §4 and §4.1's currency, Edit and pill sentences read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `SpendingCard.vue`, `ChartRuleEditor.vue` and `composables/useChartsCurrency.ts` with their vitest specs passing, and against `GET /api/spending/{id}/data` (`currency` overrides the saved one) and `fx.py` (the latest rate on or before the date). Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, frontend/src/spending/drillQuery.ts, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -64,10 +64,16 @@ assert a judgement the archive cannot make.
 
 Cards are ordered by you, never by size. Reorder by dragging a card, or from
 its overflow menu — **Move up** / **Move down**, which is the keyboard-reachable
-path and does exactly the same thing. The menu also holds **Rename** and
-**Delete** (delete asks for confirmation first). A chart can also be renamed
-from its own page, in **Edit chart** (§4.1). Changing *what a chart matches* is
-not on this menu: open the chart and use **Edit chart**.
+path and does exactly the same thing. The menu also holds **Edit**, **Rename**
+and **Delete** (delete asks for confirmation first). **Edit** opens the chart's
+page with its editor already open (§4.1), the way to change what a chart
+matches, its split or its name.
+
+**Currency**, beside the question box, is the currency every card is shown
+in. Choosing GBP converts each chart's money into GBP, whatever currency the
+chart was saved in, at the rate for each document's date (§9); nothing saved
+changes. It is also the currency a chart drafted here (§3) is created in, and
+a chart's page opens in it (§4). The choice is kept on this device.
 
 If you have no charts yet, the board offers **proposals** instead: "All
 spending" first, then the facet values with the most money behind them, each
@@ -120,7 +126,9 @@ Opening a card gives you the chart at full size with a toolbar:
 - **Split** — the chart's split axis, on or off. To change *what* it splits
   by — or to give a chart a split axis it never had — use **Edit chart**
   (§4.1).
-- **Currency** — the display currency.
+- **Currency** — the display currency. The page opens in the board's
+  currency (§2), and a currency chosen here becomes the board's too, so a
+  chart never shows in one currency on the board and another on its page.
 - **Edit chart** — opens the chart editor (§4.1): the name, the split axis and
   the rule. It sits beside the chart's title rather than in the toolbar, so it
   is there at every window width.
@@ -181,7 +189,9 @@ The rule is shown as a list of rows. Each row is a facet, an
 **is** / **is not**, and one or more values — for example *Category is Software
 or Services*. Add rows, remove them, change them. The values are a closed list
 you pick from: a value that is not in the vocabulary cannot be saved, so there
-is nothing to type and nothing to spell wrong. (If a value is genuinely missing,
+is nothing to type and nothing to spell wrong. A row's values sit behind a
+pill that names them: *Values: Software*, or *Values: Software +1* when there
+are more. (If a value is genuinely missing,
 add it in `/vocabulary` first — that is a change to the archive's vocabulary,
 not to this chart.)
 
@@ -346,7 +356,8 @@ Briefly, because it explains several behaviours above:
 - A document split across several categories contributes each part
   separately.
 - Conversion to the display currency uses the rate for each document's own
-  date, not today's.
+  date, not today's: the most recent rate on or before that date in the
+  archive's rate table, which may hold only one rate a year.
 
 The full model is in [`money-facts.md`](money-facts.md) (what an amount means,
 and payment identity) and [`charts.md`](charts.md) (the query engine, the

@@ -190,6 +190,20 @@ function valueItemsFor(row: ClauseRow): ChoiceItem[] {
   return items
 }
 
+/**
+ * What a row's values pill says after "Values": the first chosen value's name
+ * and how many more, the document filter bar's idiom (`DocumentFilterBar`'s
+ * `tagPillLabel`). A value the vocabulary has lost is named by its key. Empty
+ * when none is chosen, so the pill reads just "Values".
+ */
+function valuesPillLabel(row: ClauseRow): string {
+  const [first, ...rest] = row.values
+  if (first === undefined) return ''
+  const facet = facets.value.find((candidate) => candidate.key === row.facet)
+  const name = facet?.values.find((value) => value.key === first)?.label ?? first
+  return rest.length ? `${name} +${rest.length}` : name
+}
+
 function unknownValuesFor(row: ClauseRow): string[] {
   const facet = facets.value.find((candidate) => candidate.key === row.facet)
   const live = facet?.values ?? []
@@ -410,7 +424,8 @@ async function apply(): Promise<void> {
 
         <div class="min-w-0">
           <FilterPill
-            :label="`Values${row.values.length ? ` (${row.values.length})` : ''}`"
+            label="Values"
+            :value-label="valuesPillLabel(row)"
             :open="openPill === row.id"
             :active="row.values.length > 0"
             @update:open="openPill = $event ? row.id : null"

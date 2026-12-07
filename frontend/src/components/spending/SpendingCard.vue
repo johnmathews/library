@@ -44,7 +44,7 @@
  * cents (`toCents`/`fromCents`), never `parseFloat`, because
  * `1284.50 - 1142.20` prints `142.29999999999998` in IEEE754.
  *
- * Rename, delete, move up and move down all live behind the overflow menu
+ * Edit, rename, delete, move up and move down all live behind the overflow menu
  * (`AppPopover`) — spec §10.3 #5 is that a card shows data, not six controls
  * each, and two always-visible reorder buttons on every card multiplied
  * across a whole board is exactly the defect that line names. This does not
@@ -71,6 +71,11 @@
  * navigated there but changed nothing) with "Rename" does not remove that
  * navigation — it moves onto the name itself, where a reader would expect
  * to find it (spec review finding 5).
+ *
+ * **Edit** is back in the menu (2026-12-07), and this time it edits: it opens
+ * the chart's page with its editor already open (`?edit=1`, which
+ * `SpendingWorkspaceView` reads and drops), so changing what a chart matches
+ * no longer needs a trip through the page and a second click.
  */
 import { computed, nextTick, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
@@ -106,6 +111,12 @@ const router = useRouter()
 
 function openCell(period: string, value: Segment): void {
   void router.push({ path: `/charts/${props.chart.id}`, query: drillQuery(period, value) })
+}
+
+/** The chart's page with its editor open; the workspace drops `edit` once read. */
+function chooseEdit(): void {
+  menuOpen.value = false
+  void router.push({ path: `/charts/${props.chart.id}`, query: { edit: '1' } })
 }
 
 const emit = defineEmits<{
@@ -527,6 +538,15 @@ function confirmDeleteChart(): void {
             Move down
           </button>
           <div class="my-1 border-t border-line" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center rounded-sm px-3 py-2 text-left text-sm text-ink transition hover:bg-tile"
+            data-testid="spending-card-edit"
+            @click="chooseEdit"
+          >
+            Edit
+          </button>
           <button
             type="button"
             role="menuitem"
