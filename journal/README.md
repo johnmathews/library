@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-259 entries.
+260 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -15,6 +15,7 @@ CI checks it is current.
 
 - **2026-12-07** — [Receipts counted beside their invoices](261207-receipts-counted-twice.md)
 - **2026-12-07** — [Documents over time: a count series for Ask, MCP and the Charts page](261207-documents-over-time.md)
+- **2026-12-07** — [A chip field for a chart filter's values](261207-chart-values-chip-field.md)
 - **2026-12-07** — [Chart tooltips drawn over the page](261207-chart-tooltip-over-the-page.md)
 - **2026-12-07** — [Named value pills, Edit on a chart's card, and the board's currency](261207-chart-pills-edit-and-board-currency.md)
 - **2026-12-07** — [Renaming a chart from its page, the sender split, and plainer vocabulary words](261207-chart-editor-rename-and-sender-split.md)

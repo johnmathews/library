@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<title>How a chart filter shows its values</title>
+<meta name="claude:search" content="A design mockup comparing three ways for a chart editor's filter row to show the values it matches. Each option draws the real editor in light and dark: a box of removable chips that opens a checklist, a row of toggle chips, and a chip box with a filter field. Contrast ratios for each new colour pairing are measured on the page.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md). Fill in, top to bottom:
+  1. The question: one sentence, and what stays as it is.
+  2. One <section class="option"> per option, two to four, lettered A, B, C. Mark one
+     data-recommended. Each changes only what the question is about.
+  3. Every proposed value as a --candidate-* custom property on its option (see the style block); everything
+     else from the system's tokens (var(--ink)), type classes (.body, .caption) and real copy.
+  4. The stage: the real screen or component the change lands in, at its real size, once per
+     theme (the two .pane elements). Add a close-up only beside it, never instead of it.
+  5. Measures: one <li data-fg data-bg data-min> per new colour pairing; the page computes them.
+  The frame (.mockup-*) is plain on purpose; the options are the design.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); }
+  .mockup-page { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) var(--space-16, 64px); max-width: 1400px; margin: 0 auto; display: grid; gap: var(--space-12, 48px); }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 75ch; }
+  .mockup-head h1, .option h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option p { margin: 0; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .points { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; max-width: 80ch; }
+  .panes { display: grid; grid-template-columns: 1fr; gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* The editor, drawn as the app draws it. The stage is a container like the workspace
+     column, so the row stacks below 32rem exactly as @lg/workspace does. */
+  .stage { container-type: inline-size; font-size: 14px; line-height: 21px; }
+  .i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .card { background: var(--panel); box-shadow: var(--shadow-card); border-radius: var(--radius-md); padding: 16px; display: grid; gap: 16px; }
+  .h { margin: 0; font-size: 16px; font-weight: 650; }
+  .sum { margin: 0; color: var(--ink-secondary); }
+  .field { display: grid; gap: 6px; min-width: 0; }
+  .flabel { font-size: 13px; line-height: 18px; font-weight: 600; }
+  .input { display: flex; align-items: center; height: 36px; padding: 0 12px; box-sizing: border-box; width: 100%;
+           background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  .name { max-width: 24rem; }
+  .sel { position: relative; display: block; }
+  .sel .input { padding-right: 32px; }
+  .sel .i { position: absolute; right: 10px; top: 10px; }
+  .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .row { display: flex; flex-direction: column; gap: 8px; }
+  .remove { all: unset; cursor: pointer; font-size: 13px; color: var(--ink-secondary); align-self: flex-start; }
+  @container (min-width: 32rem) {
+    .row { flex-direction: row; align-items: flex-start; gap: 12px; }
+    .row .facet { width: 11rem; flex: none; }
+    .row .match { width: 7rem; flex: none; }
+    .row .values { flex: 1; }
+    .remove { margin-top: 33px; }
+  }
+  .btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; height: 30px; padding: 0 12px;
+         border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); }
+
+  /* The chip box: the input's height, edge and fill; it grows a line at a time. */
+  .anchor { position: relative; }
+  .chipfield { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: 6px 8px; box-sizing: border-box;
+               background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm); cursor: pointer; }
+  .chipfield.is-open { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: var(--radius-full);
+          background: var(--tile); color: var(--ink); font-size: 12.5px; line-height: 16px; font-weight: 600; white-space: nowrap; box-sizing: border-box; }
+  .chip .i { width: 14px; height: 14px; }
+  .chip button { all: unset; display: inline-grid; place-items: center; margin-right: -4px; border-radius: var(--radius-full); cursor: pointer; }
+  .chip.lost { background: var(--attention-tint); color: var(--attention); }
+  .addchip { all: unset; cursor: pointer; height: 22px; padding: 0 9px; border: 1px dashed var(--control-border); border-radius: var(--radius-full);
+             font-size: 12.5px; font-weight: 600; color: var(--ink-secondary); display: inline-flex; align-items: center; box-sizing: border-box; }
+  .pop { position: absolute; z-index: 2; top: calc(100% + 4px); left: 0; width: 15rem; max-width: 100%; box-sizing: border-box;
+         background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: 8px; }
+  .list { list-style: none; margin: 0; padding: 0; display: grid; }
+  .list li { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: var(--radius-sm); }
+  .list li.hi { background: var(--tile); }
+  .box { width: 16px; height: 16px; box-sizing: border-box; flex: none; border: 1.5px solid var(--control-border); background: var(--panel);
+         border-radius: 4px; display: grid; place-items: center; color: var(--on-brand); }
+  .box.on { background: var(--brand-fill); border-color: var(--brand-fill); }
+  .box .i { width: 12px; height: 12px; stroke-width: 3; }
+  /* Room for the open popover inside the card. */
+  #a .rows > .row:first-child { margin-bottom: 216px; }
+  #c .rows > .row:first-child { margin-bottom: 96px; }
+
+  /* Option B: toggle chips in the row. */
+  .togs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tog { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; box-sizing: border-box;
+         border: 1px solid var(--control-border); border-radius: var(--radius-full); background: var(--panel); color: var(--ink); font-size: 13px; font-weight: 600; }
+  .tog .i { width: 14px; height: 14px; }
+  .tog.on { background: var(--brand-tint); border-color: var(--brand); color: var(--brand-on-tint); }
+  #b .chip.lost { height: 28px; padding: 0 10px; font-size: 13px; }
+
+  /* Option C: the filter field at the end of the box. */
+  #c .chipfield { cursor: text; }
+  .ph { color: var(--ink-secondary); font-size: 13px; padding: 0 2px; }
+  .typed { font-size: 14px; padding: 0 2px; display: inline-flex; align-items: center; }
+  .caret { display: inline-block; width: 1px; height: 16px; background: var(--ink); margin-left: 1px; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-07 · Library</p>
+    <h1 class="title-1">How a chart filter shows its values</h1>
+    <p class="body">Today a filter row reads “Values : Software +1”. Each option lists every chosen value by name, with no “Values:” prefix, and gives the values the row’s spare width. Name, Split by, the buttons and the summary stay as they are. The second row of each option holds a value the vocabulary has lost (“Streaming”).</p>
+    <p class="body mockup-meta">Each pane measures itself like the workspace column, so a phone shows the stacked row.</p>
+  </header>
+
+  <section class="option" id="a" data-recommended aria-labelledby="a-h">
+    <div class="option-head">
+      <h2 class="title-2" id="a-h">A. A box of chips that opens the checklist</h2>
+      <span class="label option-tag">Option A</span>
+    </div>
+    <ul class="body points">
+      <li>A box the height and edge of the other inputs, listing every chosen value as a chip with an ×.</li>
+      <li>A press on the box or on <b>+ Add</b> opens the facet's checklist under it (the first row shows it open). Only listed values can be picked.</li>
+      <li>A value the vocabulary has lost is an amber chip with a warning mark, still removable.</li>
+      <li>The box takes the row's spare width; Filter on and Match become narrow. In a narrow column the row stacks.</li>
+    </ul>
+    <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield is-open"><span class="chip">Software<button type="button" aria-label="Remove Software"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip">Healthcare<button type="button" aria-label="Remove Healthcare"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><button type="button" class="addchip">+ Add</button></div><div class="pop" role="dialog" aria-label="Category values"><ul class="list"><li><span class="box"></span>Energy</li><li><span class="box"></span>Groceries</li><li><span class="box on"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Healthcare</li><li><span class="box"></span>Insurance</li><li><span class="box on"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Software</li><li><span class="box"></span>Travel</li></ul></div></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield"><span class="chip">Subscription<button type="button" aria-label="Remove Subscription"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><button type="button" class="addchip">+ Add</button></div></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield is-open"><span class="chip">Software<button type="button" aria-label="Remove Software"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip">Healthcare<button type="button" aria-label="Remove Healthcare"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><button type="button" class="addchip">+ Add</button></div><div class="pop" role="dialog" aria-label="Category values"><ul class="list"><li><span class="box"></span>Energy</li><li><span class="box"></span>Groceries</li><li><span class="box on"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Healthcare</li><li><span class="box"></span>Insurance</li><li><span class="box on"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Software</li><li><span class="box"></span>Travel</li></ul></div></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield"><span class="chip">Subscription<button type="button" aria-label="Remove Subscription"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><button type="button" class="addchip">+ Add</button></div></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div></div>
+    <ul class="measures caption">
+      <li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Chip name on tile</li>
+      <li data-fg="var(--attention)" data-bg="var(--attention-tint)" data-min="4.5">Lost value on attention-tint</li>
+      <li data-fg="var(--control-border)" data-bg="var(--panel)" data-min="3">Box edge on panel</li>
+      
+    </ul>
+  </section>
+
+  <section class="option" id="b" aria-labelledby="b-h">
+    <div class="option-head">
+      <h2 class="title-2" id="b-h">B. Every value as a toggle chip in the row</h2>
+      <span class="label option-tag">Option B</span>
+    </div>
+    <ul class="body points">
+      <li>No popover: every value of the facet is a toggle chip in the row, the chosen ones filled violet.</li>
+      <li>Everything is visible at once, and one press picks or drops a value.</li>
+      <li>Cost: a facet with many values makes each row several lines tall, and the chosen ones are scattered among the rest.</li>
+    </ul>
+    <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="togs"><button type="button" class="tog" aria-pressed="false">Energy</button><button type="button" class="tog" aria-pressed="false">Groceries</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Healthcare</button><button type="button" class="tog" aria-pressed="false">Insurance</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Software</button><button type="button" class="tog" aria-pressed="false">Travel</button><button type="button" class="tog" aria-pressed="false">Utilities</button><button type="button" class="tog" aria-pressed="false">Education</button></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="togs"><button type="button" class="tog" aria-pressed="false">One-off</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Subscription</button><button type="button" class="tog" aria-pressed="false">Instalment</button><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="togs"><button type="button" class="tog" aria-pressed="false">Energy</button><button type="button" class="tog" aria-pressed="false">Groceries</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Healthcare</button><button type="button" class="tog" aria-pressed="false">Insurance</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Software</button><button type="button" class="tog" aria-pressed="false">Travel</button><button type="button" class="tog" aria-pressed="false">Utilities</button><button type="button" class="tog" aria-pressed="false">Education</button></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="togs"><button type="button" class="tog" aria-pressed="false">One-off</button><button type="button" class="tog on" aria-pressed="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Subscription</button><button type="button" class="tog" aria-pressed="false">Instalment</button><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div></div>
+    <ul class="measures caption">
+      <li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Chip name on tile</li>
+      <li data-fg="var(--attention)" data-bg="var(--attention-tint)" data-min="4.5">Lost value on attention-tint</li>
+      <li data-fg="var(--control-border)" data-bg="var(--panel)" data-min="3">Box edge on panel</li>
+      <li data-fg="var(--brand-on-tint)" data-bg="var(--brand-tint)" data-min="4.5">Chosen toggle text</li><li data-fg="var(--brand)" data-bg="var(--panel)" data-min="3">Chosen toggle edge on panel</li>
+    </ul>
+  </section>
+
+  <section class="option" id="c" aria-labelledby="c-h">
+    <div class="option-head">
+      <h2 class="title-2" id="c-h">C. A box of chips with a filter field</h2>
+      <span class="label option-tag">Option C</span>
+    </div>
+    <ul class="body points">
+      <li>Option A's chip box with a filter field at its end. Typing narrows the facet's list; Enter or a press picks the highlighted value.</li>
+      <li>It never offers to create a value: a word with no match shows “No value matches”.</li>
+      <li>Cost: a keyboard combobox to build and test, for lists short enough to scan.</li>
+    </ul>
+    <div class="panes"><div class="pane" data-theme="light"><p class="label pane-label">Light</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield is-open"><span class="chip">Software<button type="button" aria-label="Remove Software"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip">Healthcare<button type="button" aria-label="Remove Healthcare"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="typed">u<span class="caret"></span></span></div><div class="pop" role="listbox" aria-label="Matching values"><ul class="list"><li class="hi">Insurance</li><li>Utilities</li></ul></div></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield"><span class="chip">Subscription<button type="button" aria-label="Remove Subscription"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="ph">Find a value</span></div></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div><div class="pane" data-theme="dark"><p class="label pane-label">Dark</p><div class="stage"><section class="card"><div class="field name"><span class="flabel">Name</span><span class="input">AI subscriptions</span></div><div><h3 class="h">What this chart matches</h3><p class="sum">Category is Software or Healthcare and Cost type is Subscription or Streaming</p></div><ul class="rows"><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Category</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield is-open"><span class="chip">Software<button type="button" aria-label="Remove Software"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip">Healthcare<button type="button" aria-label="Remove Healthcare"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="typed">u<span class="caret"></span></span></div><div class="pop" role="listbox" aria-label="Matching values"><ul class="list"><li class="hi">Insurance</li><li>Utilities</li></ul></div></div></div><button type="button" class="remove">Remove</button></li><li class="row"><div class="field facet"><span class="flabel">Filter on</span><span class="sel"><span class="input">Cost type</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field match"><span class="flabel">Match</span><span class="sel"><span class="input">is</span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div><div class="field values"><span class="flabel">Values</span><div class="anchor"><div class="chipfield"><span class="chip">Subscription<button type="button" aria-label="Remove Subscription"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="chip lost" title="No longer in the vocabulary"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button type="button" aria-label="Remove Streaming"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span><span class="ph">Find a value</span></div></div></div><button type="button" class="remove">Remove</button></li></ul><div><button class="btn" type="button">Add a filter</button></div></section></div></div></div>
+    <ul class="measures caption">
+      <li data-fg="var(--ink)" data-bg="var(--tile)" data-min="4.5">Chip name on tile</li>
+      <li data-fg="var(--attention)" data-bg="var(--attention-tint)" data-min="4.5">Lost value on attention-tint</li>
+      <li data-fg="var(--control-border)" data-bg="var(--panel)" data-min="3">Box edge on panel</li>
+      
+    </ul>
+  </section>
+</main>
+<script>
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

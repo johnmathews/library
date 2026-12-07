@@ -1,0 +1,107 @@
+<!-- @dsCard group="Forms" height=640 subtitle="Every chosen value as a chip; values are picked in a dialog with search" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChipPicker — preview</title>
+<style>
+body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); font-size: 14px; line-height: 21px; -webkit-font-smoothing: antialiased; }
+.lb-pad { padding: var(--space-5); display: grid; gap: var(--space-4); align-content: start; }
+.lb-i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+:focus-visible, .is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 640px) { .lb-pad { padding: var(--space-4); } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Fields */
+.lb-field { display: grid; gap: 6px; min-width: 0; }
+.lb-label { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+.lb-input { font: 400 14px/20px var(--font-sans); height: 38px; padding: 0 12px; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); display: flex; align-items: center; }
+.lb-sel { position: relative; display: block; }
+.lb-sel .lb-i { position: absolute; right: 10px; top: 11px; pointer-events: none; color: var(--ink); }
+
+/* The chip picker */
+.lb-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; padding: 7px 8px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm); cursor: pointer; }
+.lb-tag { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px 0 9px; border-radius: var(--radius-full); background: var(--tile); color: var(--ink); font-size: 12.5px; line-height: 16px; font-weight: 600; white-space: nowrap; box-sizing: border-box; }
+.lb-tag .lb-i { width: 14px; height: 14px; }
+.lb-tag.attn { background: var(--attention-tint); color: var(--attention); }
+.lb-tag button { all: unset; display: inline-grid; place-items: center; border-radius: var(--radius-full); cursor: pointer; padding: 1px; }
+.lb-add { all: unset; cursor: pointer; display: inline-flex; align-items: center; height: 22px; padding: 0 9px; box-sizing: border-box; border: 1px dashed var(--control-border); border-radius: var(--radius-full); font-size: 12.5px; font-weight: 600; color: var(--ink-secondary); }
+.lb-dialog { width: min(420px, 100%); box-sizing: border-box; background: var(--panel); color: var(--ink); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); padding: var(--space-6); display: grid; gap: 12px; }
+.lb-dialog h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 650; }
+.lb-search { position: relative; display: flex; align-items: center; }
+.lb-search .lb-i { position: absolute; left: 12px; color: var(--ink-secondary); }
+.lb-search .lb-input { padding-left: 36px; }
+.lb-scroll { max-height: 176px; overflow-y: auto; }
+.lb-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.lb-count { margin-right: auto; font-size: 13px; color: var(--ink-secondary); }
+.lb-btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); cursor: pointer; }
+.lb-btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+@media (max-width: 640px) { .lb-dialog { padding: var(--space-5); } }
+.lb-legend { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+.lb-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.lb-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.lb-check { width: 16px; height: 16px; box-sizing: border-box; flex: none; border: 1.5px solid var(--control-border); background: var(--panel); border-radius: 4px; display: grid; place-items: center; color: var(--on-brand); }
+.lb-check.on { background: var(--brand-fill); border-color: var(--brand-fill); }
+.lb-check .lb-i { width: 12px; height: 12px; stroke-width: 3; }
+
+/* A filter row: narrow fields, the picker takes the rest; stacked when narrow. */
+.lb-stage { container-type: inline-size; }
+.lb-rows { display: grid; gap: 12px; }
+.lb-row { display: flex; flex-direction: column; gap: 8px; }
+.lb-remove { all: unset; cursor: pointer; font-size: 13px; color: var(--ink-secondary); align-self: flex-end; }
+@container (min-width: 32rem) {
+  .lb-row { flex-direction: row; align-items: flex-start; gap: 12px; }
+  .lb-row .facet { width: 11rem; flex: none; }
+  .lb-row .match { width: 7rem; flex: none; }
+  .lb-row .values { flex: 1; }
+  .lb-remove { align-self: flex-start; margin-top: 33px; }
+}
+</style>
+</head>
+<body>
+<div class="lb-pad"><div class="lb-stage"><div class="lb-rows">
+  <div class="lb-row">
+    <div class="lb-field facet"><span class="lb-label">Filter on</span><span class="lb-sel"><span class="lb-input">Cost type</span><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+    <div class="lb-field match"><span class="lb-label">Match</span><span class="lb-sel"><span class="lb-input">is</span><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+    <div class="lb-field values"><span class="lb-label" id="v1">Values</span>
+      <div class="lb-box" role="group" aria-labelledby="v1">
+        <span class="lb-tag">Subscription<button aria-label="Remove Subscription"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+        <span class="lb-tag attn" title="No longer in the vocabulary"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>Streaming<button aria-label="Remove Streaming"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+        <button class="lb-add" aria-expanded="false" aria-label="Add values">+ Add</button>
+      </div>
+    </div>
+    <button class="lb-remove">Remove</button>
+  </div>
+  <div class="lb-row">
+    <div class="lb-field facet"><span class="lb-label">Filter on</span><span class="lb-sel"><span class="lb-input">Category</span><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+    <div class="lb-field match"><span class="lb-label">Match</span><span class="lb-sel"><span class="lb-input">is</span><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
+    <div class="lb-field values"><span class="lb-label" id="v2">Values</span>
+      <div class="lb-box" role="group" aria-labelledby="v2">
+        <span class="lb-tag">Software<button aria-label="Remove Software"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+        <span class="lb-tag">Healthcare<button aria-label="Remove Healthcare"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button></span>
+        <button class="lb-add is-focus" aria-haspopup="dialog" aria-expanded="true" aria-label="Add values">+ Add</button>
+      </div>
+    </div>
+    <button class="lb-remove">Remove</button>
+  </div>
+</div></div>
+<div class="lb-dialog" role="dialog" aria-labelledby="d-title">
+  <h2 id="d-title">Choose values for Category</h2>
+  <label class="lb-search"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg><input class="lb-input" placeholder="Search values" aria-label="Search values"></label>
+  <div class="lb-scroll">
+    <ul class="lb-list">
+      <li><span class="lb-check"></span>Energy</li>
+      <li><span class="lb-check"></span>Groceries</li>
+      <li><span class="lb-check on"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Healthcare</li>
+      <li><span class="lb-check"></span>Insurance</li>
+      <li><span class="lb-check on"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>Software</li>
+      <li><span class="lb-check"></span>Travel</li>
+      <li><span class="lb-check"></span>Utilities</li>
+    </ul>
+  </div>
+  <div class="lb-foot"><span class="lb-count">2 chosen</span><button class="lb-btn">Cancel</button><button class="lb-btn primary">Done</button></div>
+</div>
+</div>
+</body>
+</html>

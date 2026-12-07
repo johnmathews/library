@@ -172,7 +172,7 @@ test('the workspace toolbar is one row above the threshold and a chip below', as
     await expectNoHorizontalOverflow(page, `workspace toolbar @${testInfo.project.name}`)
 
     // The rule editor's clause row is the widest thing this view renders: a
-    // facet select, an is/is-not select, a values pill and a Remove button.
+    // facet select, an is/is-not select, the values field and a Remove button.
     // At 343px (mobile) it MUST have stacked — `@lg/workspace` is 512px — and
     // the values list must stay inside its popover rather than in flow. This
     // assertion is the only check on that breakpoint number; nothing in jsdom
@@ -181,12 +181,70 @@ test('the workspace toolbar is one row above the threshold and a chip below', as
     await expect(page.getByTestId('chart-rule-editor')).toBeVisible()
     await page.getByTestId('rule-add-clause').click()
     await expect(page.getByTestId('rule-editor-row')).toHaveCount(1)
+    // A facet of this test's own with six values, so the open list below holds
+    // values (not the "choose a filter first" line) and has enough of them to
+    // fill columns. Unique per run: facets outlive the test.
+    const facetKey = `layout_${testInfo.project.name.replace(/\W/g, '_')}_${Date.now()}`
+    const headers = await csrfHeader(page)
+    const made = await page.request.post('/api/facets', {
+      headers,
+      data: { key: facetKey, label: 'Layout probe', ordinal: 99 },
+    })
+    expect(made.status(), 'creating the probe facet').toBe(201)
+    for (const value of ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']) {
+      const res = await page.request.post(`/api/facets/${facetKey}/values`, {
+        headers,
+        data: { key: value, label: value[0]!.toUpperCase() + value.slice(1) },
+      })
+      expect(res.status(), `adding ${value}`).toBe(201)
+    }
+    await page.reload()
+    await page.getByTestId('workspace-edit-rule').click()
+    await page.getByTestId('rule-add-clause').click()
+    await page.getByTestId('rule-row-0-facet').selectOption({ value: facetKey })
     await expectNoHorizontalOverflow(page, `rule editor row @${testInfo.project.name}`)
 
-    // With the values popover open too — its panel is `max-w-[calc(100vw-1rem)]`,
-    // and that cap is what a long vocabulary would otherwise defeat.
-    await page.getByTestId('filter-pill-button').first().click()
+    // Above `@lg/workspace` the values are what varies in length, so the values
+    // field takes the row's spare width and the facet select stays narrow.
+    if (testInfo.project.name === 'chromium') {
+      const facet = await page.getByTestId('rule-row-0-facet').boundingBox()
+      const values = await page.getByTestId('chip-picker').first().boundingBox()
+      expect(values!.width, 'the values field should be wider than the facet select').toBeGreaterThan(
+        facet!.width * 2,
+      )
+    }
+
+    // With the values dialog open too: centred at 420px on a wide screen and a
+    // full-width drawer on a phone, its list scrolling inside it, so a long
+    // vocabulary never widens or lengthens the page.
+    await page.getByTestId('chip-picker-add').first().click()
+    await expect(page.getByTestId('chip-picker-dialog')).toBeVisible()
+    // Focus lands on the search, except on a touch screen (the two webkit
+    // device projects), where the title takes it so the keyboard stays down.
+    if (testInfo.project.name === 'chromium') {
+      await expect(page.getByTestId('chip-picker-search')).toBeFocused()
+    } else {
+      await expect(page.getByRole('heading', { name: /^Choose values/ })).toBeFocused()
+    }
     await expectNoHorizontalOverflow(page, `rule editor values open @${testInfo.project.name}`)
+    const dialogBox = await page.getByTestId('chip-picker-dialog').boundingBox()
+    const viewport = page.viewportSize()!
+    expect(dialogBox!.x, 'the dialog starts inside the viewport').toBeGreaterThanOrEqual(0)
+    expect(dialogBox!.x + dialogBox!.width, 'the dialog ends inside the viewport').toBeLessThanOrEqual(
+      viewport.width,
+    )
+
+    // A phone gets one column; from `sm` the list flows into two and from `lg`
+    // three, so a long facet uses the wider dialog instead of scrolling.
+    const lefts = new Set<number>()
+    for (const box of await page.getByTestId('chip-picker-list').locator('input[type="checkbox"]').all()) {
+      lefts.add(Math.round((await box.boundingBox())!.x))
+    }
+    const columns = { chromium: 3, 'tablet-webkit': 2, 'mobile-webkit': 1 }[testInfo.project.name]
+    if (columns !== undefined) expect(lefts.size, 'columns in the values list').toBe(columns)
+
+    await page.getByTestId('chip-picker-cancel').click()
+    await expect(page.getByTestId('chip-picker-dialog')).toBeHidden()
   } finally {
     await cleanup(page, null, chartId)
   }

@@ -114,6 +114,13 @@ function rows(wrapper: VueWrapper) {
 describe('ChartRuleEditor', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    // jsdom has no showModal/close; model them on the open attribute.
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.removeAttribute('open')
+    }
     fetchFacets.mockReset().mockResolvedValue(FACETS)
     updateChart.mockReset().mockImplementation(async (_id: number, patch: Partial<Chart>) =>
       chart(patch),
@@ -162,9 +169,14 @@ describe('ChartRuleEditor', () => {
     expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: 'sender' })
   })
 
-  // The pill used to read "Values (1)", so what a row matched was hidden
-  // until it was opened. It names the values, as the document filter bar does.
-  it('names the chosen values on the pill', async () => {
+  // The values used to sit behind a pill reading "Values : Software +1", so a
+  // row showed one value and hid the rest. Every chosen value is named now,
+  // and nothing reads "Values:" before them.
+  function chipTexts(row: ReturnType<typeof rows>[number]): string[] {
+    return row.findAll('[data-testid="chip-picker-chip-text"]').map((chip) => chip.text())
+  }
+
+  it('names every chosen value on its row, with no Values prefix', async () => {
     const wrapper = await mountEditor({
       rule: {
         all: [
@@ -173,25 +185,74 @@ describe('ChartRuleEditor', () => {
         ],
       },
     })
-    const pills = wrapper.findAll('[data-testid="filter-pill-button"]').map((pill) => pill.text())
-    expect(pills[0]).toContain('Values: Software')
-    expect(pills[0]).not.toContain('(1)')
-    expect(pills[1]).toContain('Values: Services +1')
+    expect(chipTexts(rows(wrapper)[0]!)).toEqual(['Software'])
+    expect(chipTexts(rows(wrapper)[1]!)).toEqual(['Services', 'Software'])
+    expect(rows(wrapper)[1]!.get('[data-testid="chip-picker"]').text()).not.toContain('Values:')
+    expect(rows(wrapper)[1]!.text()).not.toContain('+1')
   })
 
-  it('labels the pill of a new row without values just Values', async () => {
+  it('shows a new row with no values as an empty field to add to', async () => {
     const wrapper = await mountEditor()
     await wrapper.get('[data-testid="rule-add-clause"]').trigger('click')
     await flushPromises()
-    const pills = wrapper.findAll('[data-testid="filter-pill-button"]')
-    expect(pills[1]!.text()).toMatch(/^Values\s*$/)
+    expect(chipTexts(rows(wrapper)[1]!)).toEqual([])
+    expect(rows(wrapper)[1]!.find('[data-testid="chip-picker-add"]').exists()).toBe(true)
   })
 
-  it('names a value no longer in the vocabulary by its key on the pill', async () => {
+  it('removes one value by its × and saves the rest', async () => {
     const wrapper = await mountEditor({
-      rule: { all: [{ facet: 'category', op: 'in', values: ['retired'] }] },
+      rule: { all: [{ facet: 'category', op: 'in', values: ['software', 'services'] }] },
     })
-    expect(wrapper.get('[data-testid="filter-pill-button"]').text()).toContain('Values: retired')
+    await rows(wrapper)[0]!.get('[aria-label="Remove Services"]').trigger('click')
+    await flushPromises()
+    expect(chipTexts(rows(wrapper)[0]!)).toEqual(['Software'])
+
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: null })
+  })
+
+  // The vocabulary is closed: the API refuses a value it does not hold, so the
+  // dialog offers the facet's values, and its search field only narrows them.
+  it('offers only the facet vocabulary, in a dialog named for the facet', async () => {
+    const wrapper = await mountEditor()
+    await rows(wrapper)[0]!.get('[data-testid="chip-picker-add"]').trigger('click')
+    await flushPromises()
+    const row = rows(wrapper)[0]!
+    expect(row.get('[data-testid="chip-picker-dialog"]').text()).toContain(
+      'Choose values for Category',
+    )
+    const offered = row
+      .findAll('input[type="checkbox"]')
+      .map((box) => (box.element as HTMLInputElement).value)
+    expect(offered).toEqual(['software', 'services'])
+
+    await row.get('[data-testid="chip-picker-search"]').setValue('gardening')
+    expect(row.findAll('input[type="checkbox"]')).toHaveLength(0)
+    await row.get('[data-testid="chip-picker-done"]').trigger('click')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: null })
+  })
+
+  it('adds the values ticked in the dialog to the rule', async () => {
+    const wrapper = await mountEditor()
+    await rows(wrapper)[0]!.get('[data-testid="chip-picker-add"]').trigger('click')
+    await flushPromises()
+    const services = wrapper
+      .findAll('input[type="checkbox"]')
+      .find((box) => (box.element as HTMLInputElement).value === 'services')!
+    await services.setValue(true)
+    await wrapper.get('[data-testid="chip-picker-done"]').trigger('click')
+    await flushPromises()
+    expect(chipTexts(rows(wrapper)[0]!)).toEqual(['Software', 'Services'])
+
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, {
+      rule: { all: [{ facet: 'category', op: 'in', values: ['software', 'services'] }] },
+      default_split: null,
+    })
   })
 
   it('adds a row', async () => {
@@ -431,24 +492,47 @@ describe('ChartRuleEditor', () => {
 
   // --- unresolvable vocabulary ------------------------------------------------
 
-  it('renders a value missing from the vocabulary as a checked, flagged, removable chip', async () => {
+  it('renders a value missing from the vocabulary as a flagged, removable chip', async () => {
     const wrapper = await mountEditor({
       rule: { all: [{ facet: 'category', op: 'in', values: ['software', 'ghost'] }] },
     })
 
-    // The values live in a FilterPill popover, which renders its panel only
-    // while open — so opening it is part of reading the row.
-    await wrapper.get('[data-testid="filter-pill-button"]').trigger('click')
+    const chips = rows(wrapper)[0]!.findAll('[data-testid="chip-picker-chip"]')
+    expect(chips.map((chip) => chip.get('[data-testid="chip-picker-chip-text"]').text())).toEqual([
+      'Software',
+      'ghost',
+    ])
+    expect(chips[0]!.attributes('data-missing')).toBeUndefined()
+    expect(chips[1]!.attributes('data-missing'), 'the lost value must be flagged').toBe('true')
+    expect(chips[1]!.text()).toContain('No longer in the vocabulary')
+    expect(wrapper.get('[data-testid="rule-editor-unknown-warning"]').text()).toContain('ghost')
+
+    await chips[1]!.get('[aria-label="Remove ghost"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+    expect(updateChart).toHaveBeenCalledWith(7, {
+      rule: SOFTWARE_RULE,
+      default_split: null,
+    })
+  })
+
+  // The checklist is the other way to drop it: the lost value is listed there
+  // ticked, so unticking it works too and it is never filtered away.
+  it('lists a value missing from the vocabulary ticked in the checklist', async () => {
+    const wrapper = await mountEditor({
+      rule: { all: [{ facet: 'category', op: 'in', values: ['software', 'ghost'] }] },
+    })
+    await rows(wrapper)[0]!.get('[data-testid="chip-picker-add"]').trigger('click')
     await flushPromises()
 
     const boxes = wrapper.findAll('input[type="checkbox"]')
     const ghost = boxes.find((box) => (box.element as HTMLInputElement).value === 'ghost')
     expect(ghost, 'the lost value must still be offered, not filtered away').toBeTruthy()
     expect((ghost!.element as HTMLInputElement).checked).toBe(true)
-    expect(wrapper.get('[data-testid="rule-row-unknown-value"]').text()).toContain('ghost')
-    expect(wrapper.get('[data-testid="rule-editor-unknown-warning"]').text()).toContain('ghost')
 
     await ghost!.setValue(false)
+    await wrapper.get('[data-testid="chip-picker-done"]').trigger('click')
     await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
     await flushPromises()
     expect(updateChart).toHaveBeenCalledWith(7, {

@@ -2,7 +2,7 @@
   "required_components": [
     "AppShell", "AppIcon", "PageHeader", "Card",
     "Button", "TextLink",
-    "TextField", "Select", "Choice", "FilterChip", "FilterPopover", "FileUpload",
+    "TextField", "Select", "Choice", "ChipPicker", "FilterChip", "FilterPopover", "FileUpload",
     "DocumentTile", "SummaryList", "TagChip", "AskTurn",
     "DataTable", "Pagination",
     "ChartStyle",

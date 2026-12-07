@@ -12,7 +12,8 @@
  * and this editor is the tool for repairing it. Filtering the rows against the
  * live vocabulary is a one-line change that would silently drop exactly the
  * clause the owner came here to fix, so the unknown value is rendered as a
- * checked, flagged, removable chip instead.
+ * flagged, removable chip instead (`AppChipPicker` flags any chosen value that
+ * is not among the items it is given).
  *
  * ## Owning its own write
  *
@@ -32,7 +33,10 @@
  *
  * The workspace's content column measures 343px at a 375px viewport, so a
  * clause row cannot be three controls wide there. It stacks below
- * `@lg/workspace` (32rem) and becomes a row above it. `@container/workspace` is
+ * `@lg/workspace` (32rem) and becomes a row above it. In the row, Filter on and
+ * Match are narrow fixed columns and the values field takes the spare width:
+ * the values are what varies in length, and a facet name never needs more than
+ * the select's own width. `@container/workspace` is
  * declared by the view, so these are CONTAINER queries — the column is
  * viewport-minus-sidebar and a `lg:` breakpoint would measure the wrong box.
  * `min-w-0` on the flexible cells is load-bearing: a flex child defaults to
@@ -54,7 +58,7 @@ import { ApiError } from '@/api/client'
 import { useFacetVocabulary } from '@/composables/facetVocabulary'
 import { bands, type Band } from '@/spending/palette'
 import { ruleSummary } from '@/spending/ruleText'
-import { AppButton, AppCheckboxes, AppInput, AppSelect, FilterPill } from '@/components/app'
+import { AppButton, AppChipPicker, AppInput, AppSelect } from '@/components/app'
 import type { ChoiceItem, SelectItem } from '@/components/app/types'
 import SpendingChart from './SpendingChart.vue'
 import SpendingLegend from './SpendingLegend.vue'
@@ -98,9 +102,6 @@ const splitDraft = ref<string>(props.chart.default_split ?? '')
 const NAME_MAX_CHARS = 120
 const nameDraft = ref<string>(props.chart.name)
 const nameError = ref('')
-
-/** One values pill open at a time, as the document filter bar does. */
-const openPill = ref<number | null>(null)
 
 const previewData = ref<ChartData | null>(null)
 const previewBusy = ref(false)
@@ -173,35 +174,20 @@ function facetItemsFor(row: ClauseRow): SelectItem[] {
 }
 
 /**
- * A row's value options: the facet's live values, plus any value the row
- * already carries that the vocabulary has lost. The second half is the whole
- * point — `AppCheckboxes` reports an item checked because it is in the model,
- * so a lost value shows up ticked, explained by its hint, and removable.
+ * A row's value options: the facet's live values only. A value the row carries
+ * that the vocabulary has lost is not added here: `AppChipPicker` shows any
+ * chosen value missing from its items as a flagged chip, and lists it ticked at
+ * the end of its checklist, so it stays visible and removable.
  */
 function valueItemsFor(row: ClauseRow): ChoiceItem[] {
   const facet = facets.value.find((candidate) => candidate.key === row.facet)
-  const live = facet?.values ?? []
-  const items: ChoiceItem[] = live.map((value) => ({ value: value.key, text: value.label }))
-  for (const value of row.values) {
-    if (!live.some((candidate) => candidate.key === value)) {
-      items.push({ value, text: value, hint: 'No longer in the vocabulary' })
-    }
-  }
-  return items
+  return (facet?.values ?? []).map((value) => ({ value: value.key, text: value.label }))
 }
 
-/**
- * What a row's values pill says after "Values": the first chosen value's name
- * and how many more, the document filter bar's idiom (`DocumentFilterBar`'s
- * `tagPillLabel`). A value the vocabulary has lost is named by its key. Empty
- * when none is chosen, so the pill reads just "Values".
- */
-function valuesPillLabel(row: ClauseRow): string {
-  const [first, ...rest] = row.values
-  if (first === undefined) return ''
+/** The values dialog names the facet, since it covers the row it belongs to. */
+function valuesDialogTitle(row: ClauseRow): string {
   const facet = facets.value.find((candidate) => candidate.key === row.facet)
-  const name = facet?.values.find((value) => value.key === first)?.label ?? first
-  return rest.length ? `${name} +${rest.length}` : name
+  return facet ? `Choose values for ${facet.label}` : 'Choose values'
 }
 
 function unknownValuesFor(row: ClauseRow): string[] {
@@ -395,10 +381,10 @@ async function apply(): Promise<void> {
       <li
         v-for="(row, index) in rows"
         :key="row.id"
-        class="flex flex-col gap-2 @lg/workspace:flex-row @lg/workspace:items-end @lg/workspace:gap-3"
+        class="flex flex-col gap-2 @lg/workspace:flex-row @lg/workspace:items-start @lg/workspace:gap-3"
         data-testid="rule-editor-row"
       >
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 @lg/workspace:w-44 @lg/workspace:shrink-0">
           <AppSelect
             :id="`rule-row-${row.id}-facet`"
             v-model="row.facet"
@@ -409,7 +395,7 @@ async function apply(): Promise<void> {
           />
         </div>
 
-        <div class="@lg/workspace:w-32 shrink-0">
+        <div class="@lg/workspace:w-28 shrink-0">
           <AppSelect
             :id="`rule-row-${row.id}-op`"
             v-model="row.op"
@@ -422,35 +408,20 @@ async function apply(): Promise<void> {
           />
         </div>
 
-        <div class="min-w-0">
-          <FilterPill
+        <div class="min-w-0 flex-1" :data-testid="`rule-row-${row.id}-values`">
+          <AppChipPicker
+            :id="`rule-row-${row.id}-values`"
+            v-model="row.values"
+            :dialog-title="valuesDialogTitle(row)"
             label="Values"
-            :value-label="valuesPillLabel(row)"
-            :open="openPill === row.id"
-            :active="row.values.length > 0"
-            @update:open="openPill = $event ? row.id : null"
-          >
-            <AppCheckboxes
-              :id="`rule-row-${row.id}-values`"
-              v-model="row.values"
-              legend="Values"
-              legend-size="s"
-              small
-              :items="valueItemsFor(row)"
-            />
-          </FilterPill>
-          <p
-            v-if="unknownValuesFor(row).length"
-            class="text-sm text-attention"
-            data-testid="rule-row-unknown-value"
-          >
-            No longer in the vocabulary: {{ unknownValuesFor(row).join(', ') }}
-          </p>
+            :items="valueItemsFor(row)"
+            empty-text="Choose a filter first."
+          />
         </div>
 
         <button
           type="button"
-          class="shrink-0 self-end text-sm text-ink-secondary hover:text-ink hover:underline"
+          class="shrink-0 self-end text-sm text-ink-secondary hover:text-ink hover:underline @lg/workspace:self-start @lg/workspace:mt-[33px]"
           :data-testid="`rule-row-${row.id}-remove`"
           :aria-label="`Remove filter ${index + 1}`"
           @click="removeRow(index)"

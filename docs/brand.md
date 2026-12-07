@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-07 (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-07 (§2: the ChipPicker card, 25 components; §4: the chart-values-field mockup and its decision, #300). Earlier the same day (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the ChipPicker card read against `AppChipPicker.vue`, its preview rendered at 375px in both themes, and §4's new row against `mockups/261207-chart-values-field/README.md`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -29,7 +29,7 @@ where Finances leads with a figure. The reasons, the rules and every call made o
 ## 2. The design system
 
 The design system is a claude.ai artifact, https://claude.ai/artifact/GrPWiVTCFuqF9xZn1gw3K3. It
-holds the brand book, the voice, the tokens in two themes, and 24 components with live previews and
+holds the brand book, the voice, the tokens in two themes, and 25 components with live previews and
 guidelines, plus a cover. An agent designing for Library reads its README first.
 
 Its source lives in this repository, at the paths the artifact serves:
@@ -104,6 +104,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261203-account-pages/` | How a person makes and runs their own account: the signup check, confirming an address, and Settings → Account | 1A, a visible ALTCHA check above Create account; 2B, the signup password asked for only when the server needs it; 3A, Account as three cards with the delete card in view |
 | `261203-email-in/` | How a household's members see and run its mail-in address: the address, a new address, and who may send mail in | A, the senders as a list with Remove and an Add field, each change saving at once |
 | `261205-demo-banner/` | How a visitor inside the public demo learns it is one, and how a visitor on the sign-in page gets in | B, the information Banner as the first line of each page's content (Ask leaves it out); D, an "or" rule and a secondary "Try the demo" button under Sign in |
+| `261207-chart-values-field/` | How a chart filter's row shows the values it matches, in place of a pill reading "Values : Software +1" | A, a box of removable chips; no typing into the field, and a lost value stays as an amber chip. Round 2 moved the checklist into a dialog with a search field |
 
 ## 5. The icon
 
