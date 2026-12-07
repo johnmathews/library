@@ -1,7 +1,7 @@
 # The spending view
 
-**Status:** active. **Last updated:** 2026-12-07 (§2: a card's bar opens the chart with the panel on that bar; §6: Count once merges an invoice and a receipt counted twice, #296). Earlier the same day (§1: the tooltip is a popover over the page, so a short card chart no longer cuts it off, #294; earlier the same day, the fixed Documents added card above the saved charts). Before that, 2026-12-05 (§4: drafting also stops at a daily AI cap). Before that, 2026-12-05 (§1: what a viewer, a demo visitor included, no longer sees: no card menu or dragging, no proposals, no save, no Edit rule; earlier the same day, §4: empty periods fill to the range's edges; §5: negative money takes a true minus). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §2's card click and §6's two corrections read against `SpendingCard.vue`, `spending/drillQuery.ts`, `SpendingWorkspaceView.vue` and `DrillCellBody.vue`, and run by `e2e/chart-drill.spec.ts` on all three projects. Earlier the same day, the tooltip paragraph checked in a browser on the local stack (demo cards and the workspace chart at 1280, 656 and 375px, light and dark; a click under the tooltip opened the drill panel) and by `e2e/chart-tooltip.spec.ts` on all three projects. Earlier the same day, §1's card sentence read against `SpendingBoardView.vue` (the card precedes the grid and the empty state) and `DocumentsAddedChart.vue`; `SpendingChart.vue`'s move of its style helpers to `utils/chartStyle.ts` changes nothing this doc says, checked by its vitest spec. Before that, 2026-12-05 — method: partial, §4's cap wording read against `llm/metering.py`; before that, 2026-12-05: partial, §1's viewer paragraph read against `SpendingBoardView.vue`, `SpendingWorkspaceView.vue`, `QuestionDraft.vue`, `SpendingCard.vue` and `SpendingEmptyState.vue` (each gated on `auth.canWrite`) and `auth/route_policy.py` (`POST`, `PATCH` and `DELETE /api/spending` are member routes; `preview` and `draft` viewer ones), with their vitest specs passing. Earlier the same day, §4's empty-period paragraph against `fillPeriods` and `SpendingChart.vue`, §5's refund line against `formatMoney`. Other sections were not re-checked; earlier ones are in this file's history.
+**Status:** active. **Last updated:** 2026-12-07 (§2, §4, §4.1: **Edit chart** renames the chart as well, and its Split by offers **Sender**). Earlier the same day (§2: a card's bar opens the chart with the panel on that bar; §6: Count once merges an invoice and a receipt counted twice, #296; §1: the tooltip is a popover over the page, #294; the fixed Documents added card). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, §1, §2, §4 and §4.1's Edit chart, name and Sender sentences read against `ChartRuleEditor.vue` and `SpendingWorkspaceView.vue` with their vitest specs passing, and against `PATCH /api/spending/{id}` (`api/spending.py`: takes `name`, 409 for a taken one, accepts `sender` as `default_split`). Earlier the same day, §2's card click and §6's corrections run by `e2e/chart-drill.spec.ts`, and the tooltip by `e2e/chart-tooltip.spec.ts`. Other sections were not re-checked; earlier ones are in this file's history.
 **Covers:** frontend/src/views/SpendingWorkspaceView.vue, frontend/src/views/SpendingBoardView.vue, frontend/src/components/spending/, frontend/src/spending/drillQuery.ts, src/library/api/spending.py
 
 > **Note on examples.** This repository is public. Every sender, category and
@@ -35,7 +35,7 @@ visitor to the public demo included, the page leaves those controls out
 rather than offering buttons that fail: a card has no overflow menu and does
 not drag (§2), an empty board shows one sentence instead of proposals (§2),
 the question box drafts and previews but says that only a member, an admin
-or an owner can save a chart (§3), and the workspace has no **Edit rule**
+or an owner can save a chart (§3), and the workspace has no **Edit chart**
 (§4). Grain, range, split, currency and the legend still work, since they
 change only what is shown.
 
@@ -65,8 +65,9 @@ assert a judgement the archive cannot make.
 Cards are ordered by you, never by size. Reorder by dragging a card, or from
 its overflow menu — **Move up** / **Move down**, which is the keyboard-reachable
 path and does exactly the same thing. The menu also holds **Rename** and
-**Delete** (delete asks for confirmation first). Changing *what a chart
-matches* is not on this menu: open the chart and use the rule editor (§4.1).
+**Delete** (delete asks for confirmation first). A chart can also be renamed
+from its own page, in **Edit chart** (§4.1). Changing *what a chart matches* is
+not on this menu: open the chart and use **Edit chart**.
 
 If you have no charts yet, the board offers **proposals** instead: "All
 spending" first, then the facet values with the most money behind them, each
@@ -116,12 +117,13 @@ Opening a card gives you the chart at full size with a toolbar:
 
 - **Grain** — week, month, quarter or year.
 - **From / To** — the date range.
-- **Split** — the chart's split axis, on or off. To change *which* facet it
-  splits by — or to give a chart a split axis it never had — use the rule
-  editor (§4.1).
+- **Split** — the chart's split axis, on or off. To change *what* it splits
+  by — or to give a chart a split axis it never had — use **Edit chart**
+  (§4.1).
 - **Currency** — the display currency.
-- **Edit rule** — opens the rule editor (§4.1). It sits beside the chart's
-  title rather than in the toolbar, so it is there at every window width.
+- **Edit chart** — opens the chart editor (§4.1): the name, the split axis and
+  the rule. It sits beside the chart's title rather than in the toolbar, so it
+  is there at every window width.
 
 The range **filters the data** rather than clamping the axis, so the headline
 figure and the drawing can never disagree with each other.
@@ -162,9 +164,20 @@ headline stays the number the archive reported, and a separate line tells you
 what you are currently looking at. An isolate that quietly rewrote the headline
 would break the one promise the chart makes.
 
-### 4.1 Editing what a chart matches
+### 4.1 Editing a chart
 
-**Edit rule** opens the chart's rule as a list of rows. Each row is a facet, an
+**Edit chart** opens three things, saved together by one **Apply**:
+
+- **Name** — the chart's name, shown on its card and at the top of the page.
+  It cannot be blank, is at most 120 characters, and must differ from the
+  household's other charts. A taken name is reported under the field and
+  nothing is saved.
+- **Split by** — what colours the bars: no split, any facet, or **Sender**,
+  which splits by who the payment went to. Sender is built in, not a facet in
+  `/vocabulary`.
+- **The rule** — what the chart matches, below.
+
+The rule is shown as a list of rows. Each row is a facet, an
 **is** / **is not**, and one or more values — for example *Category is Software
 or Services*. Add rows, remove them, change them. The values are a closed list
 you pick from: a value that is not in the vocabulary cannot be saved, so there
@@ -172,8 +185,8 @@ is nothing to type and nothing to spell wrong. (If a value is genuinely missing,
 add it in `/vocabulary` first — that is a change to the archive's vocabulary,
 not to this chart.)
 
-The same panel sets the **split axis**, including on a chart that was created
-without one.
+A chart created without a split axis can be given one here. A split naming a
+facet that has since left the vocabulary shows as a flagged option.
 
 **Preview, then apply.** Preview answers the edited rule and shows you the
 total and the bars it would produce. Nothing is written until you press Apply,
@@ -202,8 +215,8 @@ Three things it will tell you about rather than silently allow:
 you originally asked; the rows are the authoritative statement of what the chart
 matches. That is deliberate: only you can say whether a reworded rule still
 answers the same question, and a heading the system rewrote for you would be
-asserting something it cannot check. If the heading no longer reads right,
-rename the chart (§2).
+asserting something it cannot check. If the name no longer reads right, change
+it in the same panel.
 
 ## 5. The footer: nothing is excluded silently
 

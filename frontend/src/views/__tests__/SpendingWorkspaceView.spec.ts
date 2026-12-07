@@ -67,6 +67,7 @@ import SpendingWorkspaceView from '../SpendingWorkspaceView.vue'
 import SpendingChart from '@/components/spending/SpendingChart.vue'
 import DrillCellBody from '@/components/spending/DrillCellBody.vue'
 import ChartRuleEditor from '@/components/spending/ChartRuleEditor.vue'
+import { usePageTitle } from '@/composables/usePageTitle'
 
 /**
  * jsdom implements HTMLDialogElement's `open` property only —
@@ -264,14 +265,14 @@ describe('SpendingWorkspaceView', () => {
     resizeCallback = null
   })
 
-  it('offers a viewer no Edit rule, only the chart and its controls', async () => {
+  it('offers a viewer no Edit chart, only the chart and its controls', async () => {
     signedIn('viewer')
     const wrapper = await mountedWorkspace()
     expect(wrapper.find('[data-testid="workspace-edit-rule"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="workspace-toolbar"]').exists()).toBe(true)
   })
 
-  it('offers a member Edit rule', async () => {
+  it('offers a member Edit chart', async () => {
     const wrapper = await mountedWorkspace()
     expect(wrapper.find('[data-testid="workspace-edit-rule"]').exists()).toBe(true)
   })
@@ -582,7 +583,7 @@ describe('SpendingWorkspaceView', () => {
     const wrapper = await mountedWorkspace()
     // In `#actions` rather than `workspace-toolbar`, which is hidden below
     // @3xl/workspace — editing must be reachable at every width.
-    expect(wrapper.get('[data-testid="page-header-actions"]').text()).toContain('Edit rule')
+    expect(wrapper.get('[data-testid="page-header-actions"]').text()).toContain('Edit chart')
     expect(wrapper.find('[data-testid="chart-rule-editor"]').exists()).toBe(false)
 
     await openEditor(wrapper)
@@ -644,6 +645,16 @@ describe('SpendingWorkspaceView', () => {
     await saveRule(wrapper, chart({ default_split: 'category' }))
 
     expect(wrapper.find('[data-testid="workspace-split"]').exists()).toBe(true)
+  })
+
+  // The chart's name is the page title, which PageHeader lifts into the app bar.
+  it('shows the new name as the page title after the editor renames the chart', async () => {
+    const wrapper = await mountedWorkspace()
+    await openEditor(wrapper)
+
+    await saveRule(wrapper, chart({ name: 'Software subscriptions' }))
+
+    expect(usePageTitle().pageTitle.value).toBe('Software subscriptions')
   })
 
   it('leaves the chart and its data untouched when the editor cancels', async () => {

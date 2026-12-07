@@ -134,7 +134,32 @@ describe('ChartRuleEditor', () => {
       'No split',
       'Category',
       'Cost type',
+      'Sender',
     ])
+  })
+
+  // `sender` is a split axis the engine has always offered (charts/query.py
+  // SENDER_SPLIT) and the draft proposes, but it is not a facet. Checking the
+  // split against the facet list alone called every such chart stale and left
+  // the owner no way back to it once they changed the split.
+  it('shows a sender split as Sender, selected and not flagged as stale', async () => {
+    const wrapper = await mountEditor({ default_split: 'sender' })
+
+    const select = wrapper.get('[data-testid="rule-editor-split"]')
+    const texts = select.findAll('option').map((option) => option.text())
+    expect(texts.filter((text) => text.includes('no longer in the vocabulary'))).toEqual([])
+    expect((select.element as HTMLSelectElement).value).toBe('sender')
+    expect(select.find('option:checked').text()).toBe('Sender')
+    expect(select.find('option:checked').attributes('disabled')).toBeUndefined()
+  })
+
+  it('lets a chart be split by sender', async () => {
+    const wrapper = await mountEditor({ default_split: 'category' })
+    await wrapper.get('[data-testid="rule-editor-split"]').setValue('sender')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(updateChart).toHaveBeenCalledWith(7, { rule: SOFTWARE_RULE, default_split: 'sender' })
   })
 
   it('adds a row', async () => {
@@ -258,7 +283,7 @@ describe('ChartRuleEditor', () => {
   })
 
   it('surfaces an apply error WITHOUT discarding the edited rows', async () => {
-    updateChart.mockRejectedValue(new ApiError(409, 'that name is taken'))
+    updateChart.mockRejectedValue(new ApiError(422, "unknown facet value 'retired'"))
     const wrapper = await mountEditor()
     await wrapper.get('[data-testid="rule-add-clause"]').trigger('click')
     await flushPromises()
@@ -268,11 +293,69 @@ describe('ChartRuleEditor', () => {
     await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="rule-editor-save-error"]').text()).toContain('taken')
+    expect(wrapper.get('[data-testid="rule-editor-save-error"]').text()).toContain('retired')
     expect(rows(wrapper)).toHaveLength(2)
     expect(
       (wrapper.get('[data-testid="rule-row-1-facet"]').element as HTMLSelectElement).value,
     ).toBe('cost_type')
+  })
+
+  // --- the chart's name -------------------------------------------------------
+
+  function nameInput(wrapper: VueWrapper) {
+    return wrapper.get('[data-testid="rule-editor-name"]')
+  }
+
+  it('shows the chart name in an editable field', async () => {
+    const wrapper = await mountEditor()
+    expect((nameInput(wrapper).element as HTMLInputElement).value).toBe('Tooling')
+  })
+
+  it('renames the chart on apply, in the same request as the rule', async () => {
+    const wrapper = await mountEditor()
+    await nameInput(wrapper).setValue('  Software subscriptions  ')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(updateChart).toHaveBeenCalledWith(7, {
+      rule: SOFTWARE_RULE,
+      default_split: null,
+      name: 'Software subscriptions',
+    })
+    expect((wrapper.emitted('saved')![0]![0] as Chart).name).toBe('Software subscriptions')
+  })
+
+  it('refuses a blank name without sending anything', async () => {
+    const wrapper = await mountEditor()
+    await nameInput(wrapper).setValue('   ')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(updateChart).not.toHaveBeenCalled()
+    expect(wrapper.get('#rule-editor-name-error').text()).toContain('Give the chart a name')
+  })
+
+  it('refuses a name longer than the API accepts without sending anything', async () => {
+    const wrapper = await mountEditor()
+    await nameInput(wrapper).setValue('x'.repeat(121))
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(updateChart).not.toHaveBeenCalled()
+    expect(wrapper.get('#rule-editor-name-error').text()).toContain('120')
+  })
+
+  it('shows a taken name against the name field and keeps the edit', async () => {
+    updateChart.mockRejectedValue(new ApiError(409, "a chart named 'Groceries' already exists"))
+    const wrapper = await mountEditor()
+    await nameInput(wrapper).setValue('Groceries')
+    await wrapper.get('[data-testid="rule-editor-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('#rule-editor-name-error').text()).toContain('already exists')
+    expect(wrapper.find('[data-testid="rule-editor-save-error"]').exists()).toBe(false)
+    expect((nameInput(wrapper).element as HTMLInputElement).value).toBe('Groceries')
+    expect(wrapper.emitted('saved')).toBeUndefined()
   })
 
   it('discards every edit on cancel', async () => {
