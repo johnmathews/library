@@ -1,7 +1,7 @@
 # Documentation
 
-**Status:** active. **Last updated:** 2026-12-05 (§2 lists all three ADRs). Before that, 2026-12-04 (§2's `testing.md` row: no `STRICT` switch). Earlier, 2026-12-03 (§2 lists the new `accounts.md`). Earlier the same day: §2 lists the new `testing.md`. Earlier, 2026-12-02: §3 links the new `adr/` directory and its first record.
-**Last verified:** 2026-12-05 — method: partial, §2's ADR row; the three link targets exist; before that, 2026-12-04: partial, §2's `testing.md` row read against `testing.md` §1.1. Earlier, 2026-12-03: partial, scoped to the new `accounts.md` row of §2; the link target exists. Earlier the same day: partial, scoped to the new `testing.md` row of §2; the link target exists and `uv run python scripts/check_docs.py` accepts the index. No other row changed.
+**Status:** active. **Last updated:** 2026-12-07 (§3 lists ADR 0004). Before that, 2026-12-05 (§2 lists all three ADRs). Before that, 2026-12-04 (§2's `testing.md` row: no `STRICT` switch). Earlier, 2026-12-03 (§2 lists the new `accounts.md`). Earlier the same day: §2 lists the new `testing.md`. Earlier, 2026-12-02: §3 links the new `adr/` directory and its first record.
+**Last verified:** 2026-12-07 — method: partial, §3's `adr/` row; the four link targets exist. Before that, 2026-12-05 — method: partial, §2's ADR row; the three link targets exist; before that, 2026-12-04: partial, §2's `testing.md` row read against `testing.md` §1.1. Earlier, 2026-12-03: partial, scoped to the new `accounts.md` row of §2; the link target exists. Earlier the same day: partial, scoped to the new `testing.md` row of §2; the link target exists and `uv run python scripts/check_docs.py` accepts the index. No other row changed.
 
 Reference documentation for Library — a self-hosted document archive (FastAPI
 backend + Vue 3 SPA, Postgres/pgvector, OCR ingestion, an MCP server, and an
@@ -50,7 +50,7 @@ Changing anything visual (a screen, a component, a colour, an icon)? Read
 - [`runbooks/`](runbooks/) — operational runbooks: the [deploy runbook](runbooks/deploy.md) and the [email-triage runbook](runbooks/email-triage.md) (reading the email decision trace and the held queue).
 - [`benchmarks/`](benchmarks/) — performance benchmarks (e.g. the OCR engine comparison).
 - [`archive/`](archive/) — superseded docs, kept for their decisions and rationale.
-- [`adr/`](adr/) — point-in-time decision records: [open signup and many households](adr/0001-open-signup-multi-household.md), which replaces the single-household authorization model; [the api holds no system role](adr/0002-api-holds-no-system-role.md); and [the public demo's throwaway accounts](adr/0003-public-demo-throwaway-accounts.md).
+- [`adr/`](adr/) — point-in-time decision records: [open signup and many households](adr/0001-open-signup-multi-household.md), which replaces the single-household authorization model; [the api holds no system role](adr/0002-api-holds-no-system-role.md); [the public demo's throwaway accounts](adr/0003-public-demo-throwaway-accounts.md); and ["added" is when a document entered the archive](adr/0004-added-date-is-archive-entry.md).
 - [`superpowers/`](superpowers/) — historical implementation plans and design specs (completed work, kept as a decision record).
 
 The development journal (dated decisions, progress, and context) lives in [`../journal/`](../journal/).

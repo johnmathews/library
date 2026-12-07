@@ -44,6 +44,11 @@ vi.mock('@/api/spending', async () => {
 vi.mock('@/api/facets', () => ({
   fetchFacetCounts: vi.fn(),
 }))
+// The fixed documents-added card fetches its own counts. Left pending here,
+// so it stays in its loading state and draws no chart of its own.
+vi.mock('@/api/stats', () => ({
+  fetchDocumentsOverTime: vi.fn(),
+}))
 
 import {
   createChart,
@@ -56,6 +61,7 @@ import {
 } from '@/api/spending'
 import { ApiError } from '@/api/client'
 import { fetchFacetCounts } from '@/api/facets'
+import { fetchDocumentsOverTime } from '@/api/stats'
 import SpendingBoardView from '../SpendingBoardView.vue'
 import QuestionDraft from '@/components/spending/QuestionDraft.vue'
 import SpendingEmptyState from '@/components/spending/SpendingEmptyState.vue'
@@ -154,6 +160,7 @@ describe('SpendingBoardView', () => {
     setActivePinia(createPinia())
     signedIn('member')
     capturedSortableOptions = null
+    vi.mocked(fetchDocumentsOverTime).mockReturnValue(new Promise(() => {}))
   })
 
   it('gives a viewer the charts and the question box, but no way to reorder, rename or delete', async () => {
@@ -524,5 +531,45 @@ describe('SpendingBoardView', () => {
     await flushPromises()
 
     expect(createChart).toHaveBeenCalledWith(expect.objectContaining({ display_currency: 'GBP' }))
+  })
+
+  // The documents-added card is fixed at the top of the board, above the
+  // saved charts, whatever state the board is in, and never inside the
+  // sortable grid (it is not a saved chart and must not be dragged).
+  describe('the documents-added card', () => {
+    function cardIsFirst(wrapper: VueWrapper): void {
+      const card = wrapper.get('[data-testid="documents-added-card"]')
+      const root = wrapper.get('#spending-board-view').element
+      const header = root.firstElementChild
+      // Directly after the page header, before the board's own content.
+      expect(header?.nextElementSibling).toBe(card.element)
+      expect(wrapper.find('[data-testid="spending-board-grid"] [data-testid="documents-added-card"]').exists()).toBe(
+        false,
+      )
+    }
+
+    it('sits above the grid when there are saved charts', async () => {
+      vi.mocked(fetchChartData).mockImplementation(async (id: number) => emptyData(id))
+      const wrapper = await mountedBoard(THREE_CHARTS)
+      expect(cards(wrapper)).toHaveLength(3)
+      cardIsFirst(wrapper)
+    })
+
+    it('sits above the empty state when there are no saved charts', async () => {
+      vi.mocked(fetchFacetCounts).mockResolvedValue([])
+      const wrapper = await mountedBoard([])
+      expect(wrapper.findComponent(SpendingEmptyState).exists()).toBe(true)
+      cardIsFirst(wrapper)
+    })
+
+    it('stays when the list of saved charts fails to load', async () => {
+      vi.mocked(listCharts).mockRejectedValue(new ApiError(500, 'list failed'))
+      await router.push('/charts')
+      await router.isReady()
+      const wrapper = mount(SpendingBoardView, { global: { plugins: [router] } })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="board-load-error"]').exists()).toBe(true)
+      cardIsFirst(wrapper)
+    })
   })
 })

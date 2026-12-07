@@ -17,6 +17,7 @@ import secrets
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -30,6 +31,7 @@ from library.jobs import job_app, procrastinate_conninfo
 from library.tenancy import NoHouseholdError
 from tests.conftest import AuthUser, _fetch_all
 from tests.test_auth import _execute_sql
+from tests.test_documents_api import _seed_document
 from tests.test_mcp import MCP_URL, _asgi_client, error_text, payload
 
 # Each entry point here must set its own household: the suite's test-side
@@ -193,6 +195,29 @@ async def test_a_token_bound_to_household_2_writes_in_household_2(
         api_database_url, "SELECT DISTINCT args->>'household_id' FROM procrastinate_jobs"
     )
     assert jobs == [(str(h),)]
+
+
+async def test_documents_over_time_counts_only_the_tokens_household(
+    connect: Connector, api_database_url: str, auth_user: AuthUser, second_household: int
+) -> None:
+    """Household 1 added one document in January and household 2 two in the same
+    month; each token's series holds only its own household's."""
+    await _join(api_database_url, auth_user.id, second_household)
+    january = datetime(2026, 1, 15, 12, tzinfo=UTC)
+    await _seed_document(api_database_url, "own-1", created_at=january)
+    for marker in ("other-1", "other-2"):
+        await _seed_document(
+            api_database_url, marker, household_id=second_household, created_at=january
+        )
+    arguments = {"date_from": "2026-01-01", "date_to": "2026-01-31"}
+    counts: dict[int, int] = {}
+    for household_id in (1, second_household):
+        token = await _token(api_database_url, auth_user.id, household_id)
+        async with connect(token) as session:
+            result = payload(await session.call_tool("documents_over_time", arguments))
+        assert result["coverage"]["matched"] == result["rows"][0]["count"]
+        counts[household_id] = result["rows"][0]["count"]
+    assert counts == {1: 1, second_household: 2}
 
 
 async def test_a_write_tool_writes_only_rows_with_a_household(

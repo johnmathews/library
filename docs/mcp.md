@@ -1,13 +1,13 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.4, "Demo accounts": a public-demo account cannot make a token or approve a client, and every tool call of one is refused; earlier the same day, a document only the keyword ranking finds carries its nearest passages, #163). 2026-12-04 (households audit: leaving or removal revokes that household's tokens and grants; a household being erased is refused at once; a viewer's write calls are refused). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the "Demo accounts" bullet read against `mcp_server.py` (`_household_for_call`), `auth/route_policy.py` (`DEMO_DENIED`), `auth/deps.py` and `SettingsView.vue` (`auth.isDemo` hides Connected apps), with `tests/test_demo_lockdown.py::test_mcp_refuses_a_demo_account_s_bearer` passing; the demo changes in `config.py` (the three `demo_*` settings) and `app.py` (the demo router, `BodyCap` with `McpBodyCap` kept as its `/mcp` subclass, `AskBodyCap`) read against §1.4's body-cap paragraph, which still holds. Earlier the same day, the semantic_search rows against `search.py` and `mcp_server.py`. 2026-12-04, full read against `mcp_server.py`, `auth/service.py`, `api/households.py`, `households/erase.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py` and `OAuthConsentView.vue` (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (new tool `documents_over_time`: documents per month, week or day, by added or document date; see *Documents over time* below). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the `documents_over_time` row and section read against `mcp_server.py` and `structured_query.py`, with the new tests in `tests/test_mcp.py` and `tests/test_mcp_households.py` passing. The rest was last read in full on 2026-12-04 (in this file's history).
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)
 server so LLM clients (Claude Code, claude.ai and Claude Desktop, ChatGPT,
 the Anthropic API MCP connector, or any MCP-capable agent) can search the
-archive by keyword or by meaning, read documents, total amounts, fetch
+archive by keyword or by meaning, read documents, total amounts, count documents over time, fetch
 files, ingest new documents, write notes, correct document details and
 add comments.
 
@@ -283,6 +283,7 @@ user to confirm any tool without it). The four write tools are
 | `get_library_context` | — | `{context}`: the connected user's identity and the archive vocabulary as text. See *Searching by meaning* below. |
 | `get_document` | `document_id`, `start_page` (default 1), `max_chars` (default 20 000, 1 000–50 000) | Every field of a search result except `snippet`/`rank` (including `review_status` and, when it is `needs_review`, `review_findings`), plus provenance (`source`, `original_filename`, `sha256`, `ocr_confidence`), `web_url`, the document's `text` with its paging fields (*Reading* below), `comments` `[{id, document_id, author_id, body, created_at}]` newest first, and the audit-trail `events` `[{event, created_at}]`. `topics` are read-only auto-extracted. |
 | `money_query` | `aggregate` (`sum_amount` default, `distinct_senders`, `list`), `group_by?` (`sender`/`kind`, `sum_amount` only), `kind?`, `sender?`, `recipient?`, `tags?`, `projects?`, `matters?`, `facets?`, `date_from?`, `date_to?` (the `semantic_search` filters), `review_status?` | `{result_type, rows, coverage}`, `structured_query.query_documents`' result unchanged. `sum_amount` rows: `{key, total, currency, document_count, document_ids}` (`document_ids` cites at most 25; `document_count` is the true count) per currency (and per sender or kind with `group_by`; `key` is `null` without it), `total` a signed decimal string. `distinct_senders` rows: `{sender, document_count, document_ids}`; both at most 50 rows, the largest kept. `list` rows: `{id, title, sender, recipient, kind, document_date, amount_total, currency, review_status}`, up to 50. `coverage` is `{matched, included, excluded, needs_review}`. See *Money* below. |
+| `documents_over_time` | `interval` (`month` default, `week`, `day`), `date_field` (`added` default, `document_date`), `group_by_source` (default `false`), `kind?`, `sender?`, `recipient?`, `tags?`, `projects?`, `matters?`, `facets?`, `source?`, `review_status?`, `date_from?`, `date_to?` (ISO dates, inclusive, on the field counted) | `{result_type, rows, coverage, timeline}`, `structured_query.query_documents`' `count_over_time` result. `rows`: one `{period, period_start, count}` per period from the first to the last, an empty period with `count` 0, plus `by_source` (`{source: count}`) when `group_by_source` is true. `coverage` is `{matched, included, excluded, needs_review}`; `timeline` is `{date_field, interval, time_zone, first_period, last_period, partial_last_period}`. See *Documents over time* below. |
 | `get_document_file` | `document_id`, `variant` = `"original"` (default) or `"searchable_pdf"` | MCP content blocks plus structured content `{document_id, variant, filename, mime_type, size_bytes, content_included, download_url, note}`. Up to 2 MB the file itself is a second content block; over 2 MB there are no bytes, `content_included` is `false` and `note` says why. Not an error either way. See *Files* below. A variant that was never produced, or a file missing on disk, is an error. |
 | `ingest_document` | `filename`, `content_base64` (PDF, JPEG, PNG, HEIC/HEIF, TIFF, plain text, Markdown, DOCX), `source_note?` | `{id, sha256, status, duplicate}`. Runs the same ingestion service as uploads (dedup by SHA-256, OCR + extraction queued); `source` is recorded as `mcp` and the calling token's user as uploader. A `source_note` is stored on the audit trail — but only when the ingest was not a duplicate, since a duplicate creates no new document to attach it to. Content matching a document in the trash is refused until it is restored or purged. |
 | `list_kinds` | — | `{kinds: [{slug, name, document_count}]}` |
@@ -303,8 +304,8 @@ semantics. Two differences: sender and recipient are matched by name
 substring (the web app filters by id), and a call returns at most 50
 results (the web app's list allows 100).
 
-**Filter values.** `search_documents`, `semantic_search` and `money_query`
-share their filter parameter types. Every text value (`kind`, `sender`,
+**Filter values.** `search_documents`, `semantic_search`, `money_query` and
+`documents_over_time` share their filter parameter types. Every text value (`kind`, `sender`,
 `recipient`, each tag, project and matter slug, each facet key and value)
 is stripped of surrounding whitespace and refused when nothing is left:
 a blank filter can only match nothing (or, for `sender`, everything), so
@@ -462,6 +463,35 @@ its result unchanged.
 - A total counts the household's documents only, so every member of the
   household gets the same total.
 
+**Documents over time: `documents_over_time`.** How many documents fall
+in each month, week or day: the way to answer whether documents are
+arriving faster or slower. It calls `structured_query.query_documents`
+with `aggregate="count_over_time"`, the same service as Ask's
+`query_documents` tool ([ask.md §1.2](ask.md)), and returns its result.
+
+- `date_field="added"` (the default) counts by when a document entered
+  the archive (`created_at`; for a Paperless import, when it was added
+  to Paperless). `"document_date"` counts by the date printed on it.
+  `date_from`/`date_to` bound the field being counted, not always
+  `document_date`.
+- Periods are calendar months, ISO weeks (from Monday) or days in
+  Europe/Amsterdam time. Every period from the first to the last is a
+  row, so a quiet month reads `count: 0`. The series starts at
+  `date_from`'s period, else at the first period with a document, and
+  ends at `date_to`'s period, else at the current period (`added`) or the
+  latest dated period (`document_date`). At most 400 periods are returned,
+  the most recent; the documents of earlier ones are `over_limit`.
+- `timeline.partial_last_period` is true when the last period is still
+  running: compare complete periods. `coverage.excluded` can hold
+  `no_document_date` (with `document_date`), `over_limit` and
+  `filtered_review_status`.
+- The filters, the unknown-value errors and the `date_from` after
+  `date_to` error are `money_query`'s; household scoping is the same.
+  `source` filters by how documents arrived and `group_by_source` splits
+  each row by it. The model-facing explanation is
+  `structured_query.COUNT_OVER_TIME_GUIDE`, quoted with `COVERAGE_GUIDE`
+  in the tool description and by Ask.
+
 **Editing: preview, then apply.** `update_document_metadata` never
 writes on the first call. Without `apply` it returns the current value
 of every field it would change and the value applying would store, plus
@@ -597,7 +627,8 @@ the returned content, and for a file over 2 MB.
   through row-level security: `get_document`, `get_document_file` and
   `update_document_metadata` load the document in the household, so another
   household's id answers `document N not found`, and the searches, the lists,
-  `library_stats`, `get_library_context` and every `money_query` answer count
+  `library_stats`, `get_library_context`, every `money_query` answer and every
+  `documents_over_time` series count
   and name only the household's documents. A query of more than
   4,000 terms and operators (about 2,000 words) is too long for full-text
   search: either search answers with the tool error `This search has too

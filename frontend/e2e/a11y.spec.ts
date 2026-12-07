@@ -51,6 +51,9 @@ const SIGNED_OUT = [
 
 /** A page whose content loads after its heading: wait for that, not a placeholder. */
 const READY: Record<string, string> = {
+  // The documents-added card loads its counts after the heading: audit its
+  // chart, legend and hidden table, not its loading line.
+  '/charts': '[data-testid="documents-added-card"]:not([data-state="loading"])',
   // Settings opens on the Account tab.
   '/settings': '[data-testid="account-email"]',
   '/household': '[data-testid^="member-row-"]',

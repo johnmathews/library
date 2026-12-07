@@ -542,6 +542,31 @@ def library_stats(ctx: ProbeContext) -> Observation:
     )
 
 
+@recipe("mcp.documents_over_time", MCP)
+def documents_over_time(ctx: ProbeContext) -> Observation:
+    """A's series, on either date and split by source, does not move with
+    B's and the decoy's documents added this month and dated in it."""
+    world = ctx.world
+
+    def make(scratch: Scratch, household_id: int, marker: str) -> None:
+        document = throwaway_document(household_id, f"hostile {marker}")
+        document.document_date = HOSTILE_DATE
+        scratch.one(document)
+
+    def series(date_field: str) -> Callable[[Actor], Reply]:
+        arguments = {"date_field": date_field, "group_by_source": True}
+        return lambda actor: call_tool(world, actor, "documents_over_time", arguments)
+
+    return _differential(
+        ctx,
+        {
+            "added": (series("added"), None),
+            "document_date": (series("document_date"), None),
+        },
+        _in_others(world, make),
+    )
+
+
 def _kind(household_id: int, marker: str) -> Kind:
     slug = f"probe-kind-{token()}"
     return Kind(household_id=household_id, slug=slug, name=f"Probe kind {marker}")

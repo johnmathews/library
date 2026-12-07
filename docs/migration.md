@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
-**Status:** active. **Last updated:** 2026-12-03 (§1.3.1: senders, kinds and tags are found or created in the household being imported into). Earlier the same day: a paperless id is unique within a household, and the importer looks for an earlier import only in that household; §1.2: `--household` names the household the import files into, default 1. Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial. Re-verified after the public demo's `cli.py` change (a new `library demo` group, `setup`, `seed`, `reset` and `remove`, with its own `_run_demo`; only imports and the new group were added, nothing removed but two import lines merged): `library import paperless` and `_run_household` are unchanged, so this page still holds. Earlier the same day, after the household follow-ups' `cli.py` change (#273): the import runs on the app role through `_run_household`, unchanged. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (§1.3.1 field table: Paperless `added` becomes the document's `created_at`, ADR 0004; migration 0095 corrected earlier imports). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial. The `added` row read against `importer/runner.py` (`_paperless_added`, `_apply_metadata`), with `tests/test_importer.py::test_import_maps_metadata_reuses_content_and_remaps_links` and `test_import_without_a_readable_added_date_keeps_the_import_day` passing. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running
@@ -112,7 +112,8 @@ Downloads run with small concurrency (4); trashed documents
 | custom field, select | option **label** (resolved from `extra_data.select_options`) in `extra["paperless"]["custom_fields"]` |
 | custom field, documentlink | `extra["paperless"]["linked_documents"]`, remapped to Library document ids in a second pass after all documents exist |
 | other custom fields | `extra["paperless"]["custom_fields"]` verbatim |
-| `added`, `archive_serial_number`, notes | `extra["paperless"]` (`added`, `asn`, `notes`) |
+| `added` | `created_at`, the date the document was added to the archive ([ADR 0004](adr/0004-added-date-is-archive-entry.md)), when it is an ISO timestamp with a UTC offset (`YYYY-MM-DDTHH:MM:SS`, optional fraction, then `±HH:MM` or `Z`) and a real date; otherwise the document keeps the moment of the import. Kept verbatim in `extra["paperless"]["added"]` too. Migration 0095 applied this to documents imported before it |
+| `archive_serial_number`, notes | `extra["paperless"]` (`asn`, `notes`) |
 | paperless id, document type name | always in `extra["paperless"]` as `id`; `document_type` when the document has one |
 | trashed (`deleted_at` set) | skipped |
 

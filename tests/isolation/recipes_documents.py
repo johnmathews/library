@@ -254,6 +254,40 @@ def document_list(ctx: ProbeContext) -> Observation:
     return _document_list(ctx, "/api/documents", deleted=False)
 
 
+@recipe("GET /api/stats/documents-over-time", RecipeKind.LIST_AGGREGATE)
+def documents_over_time(ctx: ProbeContext) -> Observation:
+    """A's count per month, split by source, does not move when B and the
+    decoy gain a document this month. A count carries no marker, so the
+    differential (byte-identical replies) is the whole test."""
+    world = ctx.world
+    corpus = world.corpus
+
+    def seed(scratch: Scratch) -> None:
+        scratch.add(
+            _hostile_document(corpus.b.household_id, corpus.a.marker, deleted=False),
+            _hostile_document(corpus.decoy_household_id, corpus.a.marker, deleted=False),
+        )
+
+    return probe_differential(
+        world,
+        reads={
+            f"{name} {date_field}": (
+                lambda actor=actor, date_field=date_field: world.reply(
+                    actor,
+                    "GET",
+                    "/api/stats/documents-over-time",
+                    params={"split": "source", "date_field": date_field},
+                ),
+                None,
+            )
+            for name, actor in _actors(corpus).items()
+            for date_field in ("added", "document_date")
+        },
+        seed=seed,
+        foreign_markers=_foreign_markers(corpus),
+    )
+
+
 @recipe("GET /api/documents/deleted", RecipeKind.LIST_AGGREGATE)
 def deleted_document_list(ctx: ProbeContext) -> Observation:
     """A's trash does not move when B's and the decoy's do."""

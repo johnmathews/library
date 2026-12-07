@@ -25,9 +25,11 @@ be identified — and deleted — wholesale.
 
 import asyncio
 import logging
+import re
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -155,6 +157,30 @@ def _tally(report: ImportReport, mapped: MappedDocument) -> None:
         report.tag_counts[tag.slug] += 1
 
 
+#: The shape Paperless's API writes ``added`` in: ISO-8601 with an explicit
+#: offset. Migration 0095 reads the documents imported before this with the
+#: same pattern, so a value is taken by both or by neither.
+PAPERLESS_ADDED_SHAPE: re.Pattern[str] = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:\d{2}|Z)$"
+)
+
+
+def _paperless_added(value: object) -> datetime | None:
+    """Paperless's ``added`` timestamp, or None unless it has that shape.
+
+    Migration 0095 applies the same rule to documents imported before this:
+    a missing, unreadable or offset-less value is not guessed at, and the
+    document keeps the moment it was imported.
+    """
+    if not isinstance(value, str) or not PAPERLESS_ADDED_SHAPE.fullmatch(value):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 async def _apply_metadata(
     session: AsyncSession, document: Document, mapped: MappedDocument, batch_id: str
 ) -> None:
@@ -195,6 +221,11 @@ async def _apply_metadata(
         if spec.slug not in existing_slugs:
             document.tags.append(await _get_or_create_tag(session, spec.slug, spec.name))
             existing_slugs.add(spec.slug)
+
+    # Added to the archive when it was added to Paperless (ADR 0004).
+    added = _paperless_added(mapped.extra.get("added"))
+    if added is not None:
+        document.created_at = added
 
     # `extra` has only a server-side default, so a freshly flushed row holds
     # None until refreshed (sessions run expire_on_commit=False).

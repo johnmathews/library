@@ -2824,3 +2824,80 @@ def test_0093_downgrade_refuses_while_demo_accounts_exist(admin_database_url: st
     asyncio.run(_execute(url, ["DELETE FROM users WHERE is_demo"]))
     command.downgrade(config, "0092")
     assert fetch_all(url, "SELECT version_num FROM alembic_version") == [("0092",)]
+
+
+#: Rows for 0095: an import with its Paperless added date, one without, one
+#: whose date is not an ISO timestamp, and an email that carries a Paperless
+#: key it must not be moved by. Each was "created" on the import day.
+_0095_DOCUMENTS: list[str] = [
+    "INSERT INTO documents (id, household_id, sha256, mime_type, status, source, created_at, "
+    "extra) VALUES "
+    "(951, 1, 'sha-951', 'application/pdf', 'indexed', 'import', "
+    "'2026-06-11 10:00:00+00', "
+    '\'{"paperless": {"id": 7, "added": "2025-08-12T19:48:59.078892+02:00"}}\'), '
+    "(952, 1, 'sha-952', 'application/pdf', 'indexed', 'import', "
+    "'2026-06-11 10:00:01+00', '{\"paperless\": {\"id\": 8}}'), "
+    "(953, 1, 'sha-953', 'application/pdf', 'indexed', 'import', "
+    '\'2026-06-11 10:00:02+00\', \'{"paperless": {"id": 9, "added": "last tuesday"}}\'), '
+    "(954, 1, 'sha-954', 'application/pdf', 'indexed', 'email', "
+    '\'2026-07-01 08:00:00+00\', \'{"paperless": {"added": "2025-01-01T00:00:00+00:00"}}\'), '
+    # Shaped like a timestamp, but no calendar has a month 13: casting it
+    # raises, which must not abort the migration.
+    "(955, 1, 'sha-955', 'application/pdf', 'indexed', 'import', "
+    "'2026-06-11 10:00:03+00', "
+    '\'{"paperless": {"id": 10, "added": "2024-13-01T00:00:00+00:00"}}\')',
+    # The import day, as the first ingestion event of each row records it.
+    "INSERT INTO ingestion_events (household_id, document_id, event, created_at) VALUES "
+    "(1, 951, 'received', '2026-06-11 10:00:00.5+00'), "
+    "(1, 951, 'indexed', '2026-06-11 10:05:00+00'), "
+    "(1, 952, 'received', '2026-06-11 10:00:01.5+00'), "
+    "(1, 953, 'received', '2026-06-11 10:00:02.5+00'), "
+    "(1, 954, 'received', '2026-07-01 08:00:00.5+00'), "
+    "(1, 955, 'received', '2026-06-11 10:00:03.5+00')",
+]
+
+_0095_CREATED_AT: str = (
+    "SELECT id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') "
+    "FROM documents WHERE id BETWEEN 951 AND 955 ORDER BY id"
+)
+
+
+def test_0095_dates_paperless_imports_by_their_paperless_added_date(
+    admin_database_url: str,
+) -> None:
+    """Upgrade moves an import's ``created_at`` to its Paperless ``added`` date,
+    and only that: an import with no date, an unreadable one or an impossible
+    one (month 13) keeps the import day, and a document from another source
+    is never moved. Downgrade puts back the import day from the document's
+    first ingestion event, and a second upgrade lands where the first did."""
+    url = create_database(admin_database_url, "library_import_added")
+    config = alembic_config(url)
+    command.upgrade(config, "0094")
+    asyncio.run(_execute(url, _0095_DOCUMENTS))
+    before = fetch_all(url, _0095_CREATED_AT)
+
+    command.upgrade(config, "0095")
+    upgraded = fetch_all(url, _0095_CREATED_AT)
+    assert upgraded == [
+        (951, "2025-08-12 17:48:59.078892"),
+        (952, "2026-06-11 10:00:01.000000"),
+        (953, "2026-06-11 10:00:02.000000"),
+        (954, "2026-07-01 08:00:00.000000"),
+        (955, "2026-06-11 10:00:03.000000"),
+    ]
+
+    command.downgrade(config, "0094")
+    assert fetch_all(url, _0095_CREATED_AT) == [
+        (951, "2026-06-11 10:00:00.500000"),
+        *before[1:],
+    ]
+
+    command.upgrade(config, "0095")
+    assert fetch_all(url, _0095_CREATED_AT) == upgraded
+    # The reader is the migration's own scaffolding, gone once it has run.
+    assert (
+        fetch_all(
+            url, "SELECT proname FROM pg_proc WHERE proname = 'migration_0095_paperless_added'"
+        )
+        == []
+    )

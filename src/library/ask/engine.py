@@ -17,7 +17,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from anthropic.types import MessageParam, TextBlockParam, ToolParam
 from pydantic import ValidationError
@@ -32,7 +32,7 @@ from library.extraction.extractor import estimate_cost_usd
 from library.filter_vocabulary import unknown_filter_values
 from library.llm import subscription
 from library.llm.metering import CallUsage, HouseholdBudgetExhausted, MeteredClient, Surface
-from library.models import Document, ReviewStatus
+from library.models import Document, DocumentSource, ReviewStatus
 from library.schemas import DocumentUpdate
 from library.search import (
     SEARCH_TOO_COMPLEX_MESSAGE,
@@ -43,8 +43,11 @@ from library.search import (
 from library.spend_lines import AllocationError
 from library.structured_query import (
     CONCEPT_TO_KIND,
+    COUNT_OVER_TIME_GUIDE,
     COVERAGE_GUIDE,
     SUM_AMOUNT_GUIDE,
+    DateField,
+    Interval,
     query_documents,
 )
 from library.tenancy import get_in_household, household_of
@@ -80,6 +83,10 @@ Use the tools to find evidence, then answer:
   who/how-many/how-much/which-over-time questions. Filter by kind, sender,
   recipient, date range, the curated facet labels, and the user's own
   projects, matters and tags.
+- For how many documents were added or ingested, or whether that rate is
+  changing, use query_documents with aggregate='count_over_time' and
+  date_field='added'. Compare complete periods, and say when the last period
+  is partial (`timeline.partial_last_period`).
 - get_document: read one document in full (structured fields, the user's
   comments, and its text) once you have located it via another tool. A
   document's comments are the user's own notes about it and are authoritative
@@ -166,6 +173,12 @@ def _kind_hint() -> str:
     return f"Concept→kind hints: {pairs}."
 
 
+#: The values ``count_over_time`` accepts, from the types ``structured_query``
+#: declares, so the schema, the validation and the query cannot drift apart.
+_INTERVALS: tuple[Interval, ...] = get_args(Interval)
+_DATE_FIELDS: tuple[DateField, ...] = get_args(DateField)
+
+
 # Filter parameters shared by the structured tool (query_documents) and
 # semantic_search's scoping. They map 1:1 onto ``DocumentFilters``; slugs are
 # the ones the archive-context block lists.
@@ -196,6 +209,14 @@ _FILTER_PROPERTIES: dict[str, Any] = {
     },
     "date_from": {"type": "string", "description": "Inclusive ISO date lower bound."},
     "date_to": {"type": "string", "description": "Inclusive ISO date upper bound."},
+    "source": {
+        "type": "string",
+        "enum": [member.value for member in DocumentSource],
+        "description": (
+            "How the document arrived in the archive: upload, consume (watched "
+            "folder), email, api, mcp, import (from Paperless) or note."
+        ),
+    },
     "facets": {
         "type": "object",
         "additionalProperties": {"type": "string"},
@@ -278,20 +299,21 @@ TOOLS: list[dict[str, Any]] = [
         "name": "query_documents",
         "description": (
             "Aggregate over structured metadata (sender, kind, document_date, "
-            "amount_total). Use for who/how-many/how-much/over-time questions. "
-            + COVERAGE_GUIDE
-            + " "
-            + _kind_hint()
+            "amount_total). Use for who/how-many/how-much/over-time questions, "
+            "including how many documents were added or dated per month, week "
+            "or day (count_over_time). " + COVERAGE_GUIDE + " " + _kind_hint()
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "aggregate": {
                     "type": "string",
-                    "enum": ["list", "distinct_senders", "sum_amount"],
+                    "enum": ["list", "distinct_senders", "sum_amount", "count_over_time"],
                     "description": (
                         "distinct_senders: unique senders (e.g. providers). "
                         + SUM_AMOUNT_GUIDE
+                        + " "
+                        + COUNT_OVER_TIME_GUIDE
                         + " list: matching documents."
                     ),
                 },
@@ -299,8 +321,25 @@ TOOLS: list[dict[str, Any]] = [
                 **_REVIEW_STATUS_PROPERTY,
                 "group_by": {
                     "type": "string",
-                    "enum": ["sender", "kind"],
-                    "description": "Group sum_amount by sender or kind.",
+                    "enum": ["sender", "kind", "source"],
+                    "description": (
+                        "sender or kind group a sum_amount. source splits a "
+                        "count_over_time series by how documents arrived."
+                    ),
+                },
+                "interval": {
+                    "type": "string",
+                    "enum": list(_INTERVALS),
+                    "description": "count_over_time period size. Default month.",
+                },
+                "date_field": {
+                    "type": "string",
+                    "enum": list(_DATE_FIELDS),
+                    "description": (
+                        "count_over_time: which date places a document. added "
+                        "(default) is when it entered the archive; document_date "
+                        "is the date printed on it."
+                    ),
                 },
             },
             "required": ["aggregate"],
@@ -720,7 +759,20 @@ def _filters_from_args(args: dict[str, Any]) -> DocumentFilters:
         date_to=_parse_date(args.get("date_to")),
         facets=_facet_args(args.get("facets")),
         review_status=_review_status_arg(args.get("review_status")),
+        source=_source_arg(args.get("source")),
     )
+
+
+def _source_arg(value: object) -> DocumentSource | None:
+    """A ``DocumentSource`` from a tool argument; an unknown value is no filter."""
+    text = _text_arg(value)
+    if text is None:
+        return None
+    try:
+        return DocumentSource(text)
+    except ValueError:
+        logger.info("ask: ignoring unknown source %r", text)
+        return None
 
 
 async def _run_query_documents(
@@ -735,6 +787,21 @@ async def _run_query_documents(
                 f"valid values are: {valid_values}"
             )
         }
+    interval = _text_arg(args.get("interval")) or "month"
+    date_field = _text_arg(args.get("date_field")) or "added"
+    # An unknown source would count every source, which reads as an answer
+    # about the one asked for, so it is refused like a bad interval.
+    source = _text_arg(args.get("source"))
+    checks: list[tuple[str, str | None, tuple[str, ...]]] = [
+        ("interval", interval, _INTERVALS),
+        ("date_field", date_field, _DATE_FIELDS),
+        ("source", source, tuple(member.value for member in DocumentSource)),
+    ]
+    for name, chosen, valid in checks:
+        if chosen is not None and chosen not in valid:
+            return {
+                "error": (f"unrecognised {name} {chosen!r}; valid values are: {', '.join(valid)}")
+            }
     filters = _filters_from_args(args)
     # A tag, project, matter, kind or facet the archive lacks would total to 0,
     # which reads like an answer. semantic_search stays permissive on purpose.
@@ -754,12 +821,18 @@ async def _run_query_documents(
                 "lists the valid kinds, tags, projects, matters and facet values."
             )
         }
-    result = await query_documents(
-        session,
-        filters=filters,
-        aggregate=args.get("aggregate", "list"),
-        group_by=args.get("group_by"),
-    )
+    try:
+        result = await query_documents(
+            session,
+            filters=filters,
+            aggregate=args.get("aggregate", "list"),
+            group_by=args.get("group_by"),
+            interval=cast(Interval, interval),
+            date_field=cast(DateField, date_field),
+        )
+    except ValueError as exc:
+        # A group_by that does not fit the aggregate: tell the model.
+        return {"error": str(exc)}
     for row in result["rows"]:
         if isinstance(row.get("document_ids"), list):
             cited.update(row["document_ids"])

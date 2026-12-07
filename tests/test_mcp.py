@@ -52,12 +52,13 @@ from library.models import (
     DocumentLabel,
     DocumentLanguage,
     DocumentPage,
+    DocumentSource,
     DocumentStatus,
     Facet,
     FacetValue,
     ReviewStatus,
 )
-from library.structured_query import COVERAGE_GUIDE, SUM_AMOUNT_GUIDE
+from library.structured_query import COUNT_OVER_TIME_GUIDE, COVERAGE_GUIDE, SUM_AMOUNT_GUIDE
 from tests.conftest import AuthUser, _fetch_all, _insert_user
 from tests.test_documents_api import _seed_document
 
@@ -80,6 +81,7 @@ EXPECTED_TOOLS = {
     "get_library_context",
     "get_document",
     "money_query",
+    "documents_over_time",
     "get_document_file",
     "ingest_document",
     "list_kinds",
@@ -1423,6 +1425,114 @@ async def test_library_stats(mcp_connect: McpConnector, api_database_url: str) -
         "oldest_document_date": "2001-02-03",
         "newest_document_date": "2001-02-03",
     }
+
+
+async def _seed_added(database_url: str) -> None:
+    """Two documents added in January 2026, none in February, one in March
+    (an email), and a trashed one in February that must not fill the gap."""
+    for marker, source, created in (
+        ("series-jan-1", DocumentSource.UPLOAD, datetime(2026, 1, 10, 12, tzinfo=UTC)),
+        ("series-jan-2", DocumentSource.UPLOAD, datetime(2026, 1, 20, 12, tzinfo=UTC)),
+        ("series-mar", DocumentSource.EMAIL, datetime(2026, 3, 5, 12, tzinfo=UTC)),
+    ):
+        await _seed_document(database_url, marker, source=source, created_at=created)
+    await _seed_document(
+        database_url,
+        "series-feb-deleted",
+        created_at=datetime(2026, 2, 5, 12, tzinfo=UTC),
+        deleted_at=datetime.now(UTC),
+    )
+
+
+async def test_documents_over_time_is_listed_read_only_and_quotes_the_guides(
+    mcp_connect: McpConnector,
+) -> None:
+    async with mcp_connect() as session:
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+    tool = tools["documents_over_time"]
+    assert tool.title == "Documents over time"
+    assert tool.annotations is not None
+    assert tool.annotations.readOnlyHint is True
+    assert tool.annotations.openWorldHint is False
+    assert tool.description is not None
+    assert COUNT_OVER_TIME_GUIDE in tool.description
+    assert COVERAGE_GUIDE in tool.description
+    assert set(tool.inputSchema["properties"]) == {
+        "interval",
+        "date_field",
+        "group_by_source",
+        "kind",
+        "sender",
+        "recipient",
+        "tags",
+        "projects",
+        "matters",
+        "facets",
+        "source",
+        "review_status",
+        "date_from",
+        "date_to",
+    }
+
+
+async def test_documents_over_time_returns_zero_filled_months_with_coverage(
+    mcp_connect: McpConnector, api_database_url: str
+) -> None:
+    await _seed_added(api_database_url)
+    async with mcp_connect() as session:
+        result = payload(
+            await session.call_tool(
+                "documents_over_time",
+                {"date_from": "2026-01-01", "date_to": "2026-03-31"},
+            )
+        )
+    assert result == {
+        "result_type": "count_over_time",
+        "rows": [
+            {"period": "2026-01", "period_start": "2026-01-01", "count": 2},
+            {"period": "2026-02", "period_start": "2026-02-01", "count": 0},
+            {"period": "2026-03", "period_start": "2026-03-01", "count": 1},
+        ],
+        "coverage": {"matched": 3, "included": 3, "excluded": {}, "needs_review": 0},
+        "timeline": {
+            "date_field": "added",
+            "interval": "month",
+            "time_zone": "Europe/Amsterdam",
+            "first_period": "2026-01",
+            "last_period": "2026-03",
+            "partial_last_period": False,
+        },
+    }
+
+
+async def test_documents_over_time_group_by_source_adds_by_source(
+    mcp_connect: McpConnector, api_database_url: str
+) -> None:
+    await _seed_added(api_database_url)
+    arguments = {"date_from": "2026-01-01", "date_to": "2026-03-31"}
+    async with mcp_connect() as session:
+        plain = payload(await session.call_tool("documents_over_time", arguments))
+        split = payload(
+            await session.call_tool("documents_over_time", {**arguments, "group_by_source": True})
+        )
+        emails = payload(
+            await session.call_tool("documents_over_time", {**arguments, "source": "email"})
+        )
+    assert all("by_source" not in row for row in plain["rows"])
+    assert [row["by_source"] for row in split["rows"]] == [{"upload": 2}, {}, {"email": 1}]
+    assert [row["count"] for row in emails["rows"]] == [0, 0, 1]
+
+
+async def test_documents_over_time_refuses_an_unknown_kind_and_an_inverted_window(
+    mcp_connect: McpConnector,
+) -> None:
+    async with mcp_connect() as session:
+        unknown = await session.call_tool("documents_over_time", {"kind": "no-such-kind"})
+        inverted = await session.call_tool(
+            "documents_over_time", {"date_from": "2026-03-01", "date_to": "2026-01-01"}
+        )
+    assert "unknown kind 'no-such-kind'" in error_text(unknown)
+    assert "is after date_to" in error_text(inverted)
 
 
 async def test_library_stats_lists_its_groups_in_a_fixed_order(

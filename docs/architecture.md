@@ -1,7 +1,7 @@
 # Architecture
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.5.1, "Demo accounts": the demo refusal in `enforce_route_policy`, `DEMO_DENIED` and `DEMO_ALLOWED`, and the MCP server's own refusal; §1.5: signup's terms and privacy pages are optional, all or none; earlier the same day, §1.6: the `src/library/demo/` row). Before that, 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, the "Demo accounts" paragraph read against `auth/deps.py` (`enforce_route_policy`: the `DEMO_DENIED` check before the access check), `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`) and `mcp_server.py` (`_household_for_call`), with `tests/test_route_policy.py` and `tests/test_demo_lockdown.py` passing; the rest of the route-classes text re-read against the same `deps.py`, unchanged otherwise; §1.5's signup bullet against `accounts/signup.py` (`static_refusals`, `terms_apply`, `legal_refusals`). Earlier the same day, §1.6's `src/library/demo/` row against the package's five modules, with `tests/test_check_docs.py::TestModuleMap` green. The rest carries its earlier verifications forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-07 (the `structured_query.py` module row and §1.5.2's MCP paragraph: the documents-over-time series). Before that, 2026-12-05 (§1.5.1, "Demo accounts": the demo refusal in `enforce_route_policy`, `DEMO_DENIED` and `DEMO_ALLOWED`, and the MCP server's own refusal; §1.5: signup's terms and privacy pages are optional, all or none; earlier the same day, §1.6: the `src/library/demo/` row). Before that, 2026-12-04 (§1.5.2 and §1.5.3: the api holds no system role). Earlier entries are in this file's history.
+**Last verified:** 2026-12-07 — method: partial, the `structured_query.py` row and the MCP household paragraph read against `structured_query.py` (`count_over_time` filters by `household_conditions`), `mcp_server.py` and `api/stats.py`. Before that, 2026-12-05 — method: partial, the "Demo accounts" paragraph read against `auth/deps.py` (`enforce_route_policy`: the `DEMO_DENIED` check before the access check), `auth/route_policy.py` (`DEMO_DENIED`, `DEMO_ALLOWED`) and `mcp_server.py` (`_household_for_call`), with `tests/test_route_policy.py` and `tests/test_demo_lockdown.py` passing; the rest of the route-classes text re-read against the same `deps.py`, unchanged otherwise; §1.5's signup bullet against `accounts/signup.py` (`static_refusals`, `terms_apply`, `legal_refusals`). Earlier the same day, §1.6's `src/library/demo/` row against the package's five modules, with `tests/test_check_docs.py::TestModuleMap` green. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/auth/deps.py, src/library/tenancy.py
 
 Library is a self-hosted document archive for one or more households. This document
@@ -867,8 +867,9 @@ views per household. A thread or saved view belongs to a user in one
 household, and another household's reads like an id no row has. So do the
 MCP tools (`mcp_server.py`): a document by id loads through
 `get_in_household`, `library_stats` counts the household's documents, and
-`structured_query`'s sender and list answers, behind `money_query` and Ask's
-`query_documents`, name the household as its total does. So do held mail and
+`structured_query`'s sender, list and documents-over-time answers, behind
+`money_query`, `documents_over_time` and Ask's `query_documents`, name the
+household as its total does. So do held mail and
 the email triage: `api/held_emails.py` and `email_ingest.py` load a held email
 through `get_in_household` and list them by household, the recent skips of
 `api/settings.py` name it, and the email poll, on system sessions, names the
@@ -1145,7 +1146,7 @@ top-level modules.
 | `src/library/tenancy.py` | The household a request or job works in: the context variable, the `after_begin` listener that hands it to Postgres, household and system session factories, the `household_id` column default and the log filter (§1.5.2). |
 | `src/library/app.py` | The FastAPI app factory: routers, the SPA fallback, `/metrics`, `/healthz`, and the `/mcp` slashless rewrite, and the lifespan (telemetry, the events broker, the scheduled Claude credential check, and disposing the shared DB engine on exit). |
 | `src/library/spend_lines.py` | Manual allocation of a document's amount across spend lines: the replace-whole write path behind the `spend_lines`/`line_labels` tables, whose sum against `documents.amount_total` is enforced by the deferred constraint triggers of migration 0035. |
-| `src/library/structured_query.py` | Structured aggregation over extracted metadata (`sum_amount`, `distinct_senders`, `list_documents`) behind the `/ask` `query_documents` tool and the MCP `money_query` tool, which also quote its model-facing wording on sign, dedup and coverage (`SUM_AMOUNT_GUIDE`, `COVERAGE_GUIDE`); each result carries a `Coverage` object reporting what the rows leave out. `sum_amount` builds its rows from the `spend_facts` view, so an Ask money total is signed, kind-filtered and payment-deduplicated like a chart's; coverage is still counted over `documents`. |
+| `src/library/structured_query.py` | Structured aggregation over extracted metadata (`sum_amount`, `distinct_senders`, `list_documents`, and `count_over_time`, documents per month, week or day) behind the `/ask` `query_documents` tool, the MCP `money_query` and `documents_over_time` tools and `GET /api/stats/documents-over-time`, which also quote its model-facing wording on sign, dedup and coverage (`SUM_AMOUNT_GUIDE`, `COVERAGE_GUIDE`); each result carries a `Coverage` object reporting what the rows leave out. `sum_amount` builds its rows from the `spend_facts` view, so an Ask money total is signed, kind-filtered and payment-deduplicated like a chart's; coverage is still counted over `documents`. |
 
 Everything else under `src/library/` is a single-purpose helper of under ~300
 lines — storage, FX, matters, projects, PDF unlock, the events broker and

@@ -11,7 +11,14 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from library.models import (
     AmountKind,
@@ -1302,3 +1309,76 @@ class MarkdownResponse(BaseModel):
 
     page_count: int
     pages: list[MarkdownPage]
+
+
+class DocumentsOverTimeQuery(BaseModel):
+    """The query string of ``GET /api/stats/documents-over-time``.
+
+    ``extra="forbid"``: a parameter the route does not know (a misspelt
+    ``date_form``) answers ``422`` instead of being dropped, which would
+    return the unfiltered series with a ``200``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    interval: Literal["month", "week", "day"] = "month"
+    date_field: Literal["added", "document_date"] = "added"
+    split: Literal["source"] | None = None
+    date_from: date | None = Field(
+        default=None, description="Inclusive lower bound on the counted date field."
+    )
+    date_to: date | None = Field(
+        default=None, description="Inclusive upper bound on the counted date field."
+    )
+    kind: str | None = Field(default=None, description="Kind slug, e.g. `invoice`.")
+    source: DocumentSource | None = None
+
+    @model_validator(mode="after")
+    def _window_is_in_order(self) -> "DocumentsOverTimeQuery":
+        # A reversed window would answer 200 with no rows, which reads as
+        # "nothing was added". The MCP tool refuses it the same way.
+        if (
+            self.date_from is not None
+            and self.date_to is not None
+            and self.date_from > self.date_to
+        ):
+            raise ValueError(f"date_from {self.date_from} is after date_to {self.date_to}")
+        return self
+
+
+class DocumentsOverTimeRow(BaseModel):
+    """One period of the series; ``by_source`` only when split by source."""
+
+    period: str
+    period_start: date
+    count: int
+    by_source: dict[str, int] | None = None
+
+
+class DocumentsOverTimeCoverage(BaseModel):
+    """How much of the matching set the rows account for."""
+
+    matched: int
+    included: int
+    excluded: dict[str, int]
+    needs_review: int
+
+
+class DocumentsOverTimeTimeline(BaseModel):
+    """What the series counts, and whether its last period is still running."""
+
+    date_field: Literal["added", "document_date"]
+    interval: Literal["month", "week", "day"]
+    time_zone: str
+    first_period: str | None
+    last_period: str | None
+    partial_last_period: bool
+
+
+class DocumentsOverTimeOut(BaseModel):
+    """The documents-over-time series (``structured_query.count_over_time``)."""
+
+    result_type: Literal["count_over_time"]
+    rows: list[DocumentsOverTimeRow]
+    coverage: DocumentsOverTimeCoverage
+    timeline: DocumentsOverTimeTimeline

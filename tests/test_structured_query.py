@@ -4,7 +4,7 @@ import hashlib
 import itertools
 import re
 from collections.abc import AsyncIterator, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -29,8 +29,11 @@ from library.models import (
 from library.search import DocumentFilters
 from library.spend_lines import LineInput, replace_lines
 from library.structured_query import (
+    MAX_PERIODS,
     Coverage,
+    Interval,
     count_coverage,
+    count_over_time,
     distinct_senders,
     list_documents,
     query_documents,
@@ -100,6 +103,8 @@ async def seed(
     reference: str | None = None,
     labels: dict[str, str] | None = None,
     lines: Sequence[tuple[str, dict[str, str] | None]] | None = None,
+    source: DocumentSource = DocumentSource.UPLOAD,
+    created_at: datetime | None = None,
 ) -> int:
     sender = await _sender(session, sender_name) if sender_name else None
     kind = None
@@ -115,7 +120,7 @@ async def seed(
     document = Document(
         sha256=hashlib.sha256(marker.encode()).hexdigest(),
         mime_type="application/pdf",
-        source=DocumentSource.UPLOAD,
+        source=source,
         sender=sender,
         kind=kind,
         document_date=document_date,
@@ -124,6 +129,8 @@ async def seed(
         reference=reference,
         currency=currency,
     )
+    if created_at is not None:
+        document.created_at = created_at
     session.add(document)
     await session.commit()
     for facet_key, value_key in (labels or {}).items():
@@ -2059,3 +2066,291 @@ async def test_twin_pin_grouping_puts_the_key_before_the_views_order(
     assert coverage == Coverage(
         matched=3, included=1, excluded={"duplicate_payment": 2}, needs_review=0
     )
+
+
+# ---------------------------------------------------------------------------
+# count_over_time: documents per period, on the added date or the document date
+# ---------------------------------------------------------------------------
+
+
+def _added(day: str, hour: int = 12) -> datetime:
+    """Noon UTC on ``day``: inside the same Amsterdam day, whatever the season."""
+    return datetime.fromisoformat(f"{day}T{hour:02d}:00:00+00:00")
+
+
+def _assert_partition(coverage: Coverage) -> None:
+    assert coverage.included + sum(coverage.excluded.values()) == coverage.matched
+
+
+async def test_count_over_time_zero_fills_the_months_between(session: AsyncSession) -> None:
+    """A month with nothing added is a row of 0, not a missing row, and the
+    series runs to the current month when ``date_to`` is not given."""
+    await seed(session, "cot-jan-1", created_at=_added("2026-01-05"))
+    await seed(session, "cot-jan-2", created_at=_added("2026-01-20"))
+    await seed(session, "cot-mar", created_at=_added("2026-03-02"))
+
+    series = await count_over_time(
+        session, filters=DocumentFilters(), interval="month", today=date(2026, 4, 10)
+    )
+
+    assert [(row.period, row.period_start, row.count) for row in series.rows] == [
+        ("2026-01", date(2026, 1, 1), 2),
+        ("2026-02", date(2026, 2, 1), 0),
+        ("2026-03", date(2026, 3, 1), 1),
+        ("2026-04", date(2026, 4, 1), 0),
+    ]
+    assert series.coverage == Coverage(matched=3, included=3, excluded={}, needs_review=0)
+    assert series.timeline.first_period == "2026-01"
+    assert series.timeline.last_period == "2026-04"
+    assert series.timeline.partial_last_period is True
+    assert series.timeline.time_zone == "Europe/Amsterdam"
+
+
+async def test_count_over_time_buckets_by_the_amsterdam_calendar(session: AsyncSession) -> None:
+    """23:30 UTC on 31 January is 00:30 on 1 February in Amsterdam: February."""
+    await seed(session, "cot-tz", created_at=datetime(2026, 1, 31, 23, 30, tzinfo=UTC))
+
+    series = await count_over_time(
+        session, filters=DocumentFilters(), interval="month", today=date(2026, 2, 10)
+    )
+
+    assert [(row.period, row.count) for row in series.rows] == [("2026-02", 1)]
+
+
+async def test_count_over_time_weeks_and_days(session: AsyncSession) -> None:
+    """Weeks are ISO weeks starting Monday; days are calendar days."""
+    await seed(session, "cot-sun", created_at=_added("2026-03-01"))  # Sunday, week 9
+    await seed(session, "cot-mon", created_at=_added("2026-03-02"))  # Monday, week 10
+    await seed(session, "cot-wed", created_at=_added("2026-03-04"))
+
+    weeks = await count_over_time(
+        session, filters=DocumentFilters(), interval="week", today=date(2026, 3, 4)
+    )
+    assert [(row.period, row.period_start, row.count) for row in weeks.rows] == [
+        ("2026-W09", date(2026, 2, 23), 1),
+        ("2026-W10", date(2026, 3, 2), 2),
+    ]
+
+    days = await count_over_time(
+        session, filters=DocumentFilters(), interval="day", today=date(2026, 3, 4)
+    )
+    assert [(row.period, row.count) for row in days.rows] == [
+        ("2026-03-01", 1),
+        ("2026-03-02", 1),
+        ("2026-03-03", 0),
+        ("2026-03-04", 1),
+    ]
+    assert days.timeline.partial_last_period is True
+
+
+async def test_count_over_time_window_bounds_the_bucketed_field(session: AsyncSession) -> None:
+    """With ``date_field='added'`` the window is on the added date, and a
+    document dated inside it but added outside it is not matched; with
+    ``document_date`` it is the other way round."""
+    inside_added = await seed(
+        session, "cot-w-1", created_at=_added("2026-05-10"), document_date=date(2020, 1, 1)
+    )
+    await seed(session, "cot-w-2", created_at=_added("2026-07-10"), document_date=date(2026, 5, 3))
+    window = DocumentFilters(date_from=date(2026, 5, 1), date_to=date(2026, 6, 30))
+
+    added = await count_over_time(session, filters=window, interval="month", today=date(2026, 8, 1))
+    assert [(row.period, row.count) for row in added.rows] == [("2026-05", 1), ("2026-06", 0)]
+    assert added.coverage.matched == 1
+    assert added.timeline.partial_last_period is False
+
+    dated = await count_over_time(
+        session,
+        filters=window,
+        interval="month",
+        date_field="document_date",
+        today=date(2026, 8, 1),
+    )
+    assert [(row.period, row.count) for row in dated.rows] == [("2026-05", 1), ("2026-06", 0)]
+    assert dated.coverage.matched == 1
+    assert inside_added  # the first document is the one only the added window holds
+
+
+async def test_count_over_time_reports_undated_documents(session: AsyncSession) -> None:
+    """On ``document_date`` an undated document cannot be placed: it is matched
+    and reported as ``no_document_date``, never silently dropped."""
+    await seed(session, "cot-d-1", document_date=date(2025, 11, 3))
+    await seed(session, "cot-d-2", document_date=date(2025, 12, 24))
+    await seed(session, "cot-d-3")
+
+    series = await count_over_time(
+        session,
+        filters=DocumentFilters(),
+        interval="month",
+        date_field="document_date",
+        today=date(2026, 6, 1),
+    )
+
+    assert [(row.period, row.count) for row in series.rows] == [("2025-11", 1), ("2025-12", 1)]
+    assert series.coverage == Coverage(
+        matched=3, included=2, excluded={"no_document_date": 1}, needs_review=0
+    )
+    # The last dated month is long over.
+    assert series.timeline.partial_last_period is False
+
+
+async def test_count_over_time_caps_the_periods_and_reports_the_rest(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past ``MAX_PERIODS`` the most recent periods are kept, and the documents
+    of the earlier ones are ``over_limit``."""
+    monkeypatch.setattr("library.structured_query.MAX_PERIODS", 3)
+    await seed(session, "cot-c-1", created_at=_added("2026-01-10"))
+    await seed(session, "cot-c-2", created_at=_added("2026-02-10"))
+    await seed(session, "cot-c-3", created_at=_added("2026-04-10"))
+
+    series = await count_over_time(
+        session, filters=DocumentFilters(), interval="month", today=date(2026, 4, 20)
+    )
+
+    assert [(row.period, row.count) for row in series.rows] == [
+        ("2026-02", 1),
+        ("2026-03", 0),
+        ("2026-04", 1),
+    ]
+    assert series.coverage.excluded == {"over_limit": 1}
+    _assert_partition(series.coverage)
+
+
+@pytest.mark.parametrize(
+    ("interval", "last_start"),
+    [("day", date(9999, 12, 31)), ("week", date(9999, 12, 27)), ("month", date(9999, 12, 1))],
+)
+async def test_count_over_time_survives_a_window_at_the_ends_of_the_calendar(
+    session: AsyncSession, interval: Interval, last_start: date
+) -> None:
+    """A window from year 1 to year 9999 keeps the last ``MAX_PERIODS``
+    periods, never steps past either end of the calendar, and costs no more
+    than the periods it keeps."""
+    filters = DocumentFilters(date_from=date(1, 1, 1), date_to=date(9999, 12, 31))
+
+    series = await count_over_time(
+        session, filters=filters, interval=interval, today=date(2026, 12, 7)
+    )
+
+    assert len(series.rows) == MAX_PERIODS
+    assert series.rows[-1].period_start == last_start
+    assert all(
+        earlier.period_start < later.period_start
+        for earlier, later in itertools.pairwise(series.rows)
+    )
+    assert series.timeline.partial_last_period is False
+
+
+async def test_count_over_time_steps_months_back_across_a_year(session: AsyncSession) -> None:
+    """Walking back from the last period crosses a January into December."""
+    filters = DocumentFilters(date_from=date(2025, 11, 15), date_to=date(2026, 2, 3))
+
+    series = await count_over_time(
+        session, filters=filters, interval="month", today=date(2026, 12, 7)
+    )
+
+    assert [row.period for row in series.rows] == ["2025-11", "2025-12", "2026-01", "2026-02"]
+
+
+async def test_count_over_time_of_a_reversed_window_has_no_periods(session: AsyncSession) -> None:
+    filters = DocumentFilters(date_from=date(2026, 3, 1), date_to=date(2026, 2, 1))
+
+    series = await count_over_time(
+        session, filters=filters, interval="month", today=date(2026, 12, 7)
+    )
+
+    assert series.rows == []
+
+
+async def test_count_over_time_splits_by_source(session: AsyncSession) -> None:
+    """``split_by_source`` breaks each period down; the parts add up to it."""
+    await seed(session, "cot-s-1", created_at=_added("2026-09-01"), source=DocumentSource.EMAIL)
+    await seed(session, "cot-s-2", created_at=_added("2026-09-02"), source=DocumentSource.EMAIL)
+    await seed(session, "cot-s-3", created_at=_added("2026-09-03"), source=DocumentSource.IMPORT)
+
+    series = await count_over_time(
+        session,
+        filters=DocumentFilters(),
+        interval="month",
+        split_by_source=True,
+        today=date(2026, 10, 2),
+    )
+
+    assert [(row.period, row.count, row.by_source) for row in series.rows] == [
+        ("2026-09", 3, {"email": 2, "import": 1}),
+        ("2026-10", 0, {}),
+    ]
+    unsplit = await count_over_time(
+        session, filters=DocumentFilters(), interval="month", today=date(2026, 10, 2)
+    )
+    assert [row.by_source for row in unsplit.rows] == [None, None]
+
+
+async def test_count_over_time_composes_with_filters_and_review_status(
+    session: AsyncSession,
+) -> None:
+    """The shared filters scope the series, and a trust filter is disclosed as
+    ``filtered_review_status`` instead of shrinking ``matched``."""
+    await seed(session, "cot-f-1", kind_slug="invoice", created_at=_added("2026-02-02"))
+    flagged = await seed(session, "cot-f-2", kind_slug="invoice", created_at=_added("2026-02-03"))
+    await seed(session, "cot-f-3", kind_slug="receipt", created_at=_added("2026-02-04"))
+    document = await session.get(Document, flagged)
+    assert document is not None
+    document.review_status = ReviewStatus.NEEDS_REVIEW
+    await session.commit()
+
+    invoices = await count_over_time(
+        session,
+        filters=DocumentFilters(kind_slug="invoice", review_status=ReviewStatus.UNREVIEWED),
+        interval="month",
+        today=date(2026, 2, 28),
+    )
+
+    assert [(row.period, row.count) for row in invoices.rows] == [("2026-02", 1)]
+    assert invoices.coverage == Coverage(
+        matched=2, included=1, excluded={"filtered_review_status": 1}, needs_review=0
+    )
+
+
+async def test_count_over_time_is_empty_without_documents(session: AsyncSession) -> None:
+    series = await count_over_time(
+        session, filters=DocumentFilters(), interval="month", today=date(2026, 4, 10)
+    )
+    assert series.rows == []
+    assert series.timeline.first_period is None
+    assert series.coverage == Coverage(matched=0, included=0, excluded={}, needs_review=0)
+
+
+async def test_query_documents_dispatches_count_over_time(session: AsyncSession) -> None:
+    """The JSON shape every surface returns: rows, coverage and timeline."""
+    await seed(session, "cot-q-1", created_at=_added("2026-06-15"), source=DocumentSource.EMAIL)
+
+    result = await query_documents(
+        session,
+        filters=DocumentFilters(date_from=date(2026, 6, 1), date_to=date(2026, 7, 31)),
+        aggregate="count_over_time",
+        interval="month",
+        date_field="added",
+        group_by="source",
+    )
+
+    assert result["result_type"] == "count_over_time"
+    assert result["rows"] == [
+        {"period": "2026-06", "period_start": "2026-06-01", "count": 1, "by_source": {"email": 1}},
+        {"period": "2026-07", "period_start": "2026-07-01", "count": 0, "by_source": {}},
+    ]
+    assert result["coverage"]["matched"] == 1
+    assert result["timeline"]["date_field"] == "added"
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "group_by"),
+    [("sum_amount", "source"), ("count_over_time", "sender"), ("list", "source")],
+)
+async def test_query_documents_refuses_a_group_by_the_aggregate_lacks(
+    session: AsyncSession, aggregate: Any, group_by: Any
+) -> None:
+    with pytest.raises(ValueError, match="group_by"):
+        await query_documents(
+            session, filters=DocumentFilters(), aggregate=aggregate, group_by=group_by
+        )
