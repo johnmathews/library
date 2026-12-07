@@ -38,6 +38,8 @@ import {
   MAX_BAR,
   SEGMENT_GAP,
 } from '@/utils/chartStyle'
+import { useChartTooltip } from '@/utils/chartTooltip'
+import ChartTooltip from '@/components/charts/ChartTooltip.vue'
 
 // Registration is global and additive (SpendingChart registers the same set).
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip)
@@ -253,6 +255,7 @@ const chartData = computed(() => ({
 
 const chartPlugins = [emptyPeriodStub(isEmptyMonth, paint)]
 const fonts = chartFonts()
+const { view: tooltipView, external: tooltipExternal } = useChartTooltip()
 const tickStyle = computed(() => ({ color: paint('var(--ink-secondary)'), font: fonts.tick }))
 
 const chartOptions = computed(() => ({
@@ -263,7 +266,10 @@ const chartOptions = computed(() => ({
     legend: { display: false },
     // Hovering a bar lists every source in it, top segment first so the
     // tooltip reads like the bar, then the month's total.
+    // Drawn in HTML over the page (`ChartTooltip`), like the spending charts.
     tooltip: {
+      enabled: false,
+      external: tooltipExternal,
       mode: 'index' as const,
       intersect: true,
       itemSort: (a: { datasetIndex: number }, b: { datasetIndex: number }) => b.datasetIndex - a.datasetIndex,
@@ -279,11 +285,6 @@ const chartOptions = computed(() => ({
           return row ? `Total: ${formatCount(row.count)}` : ''
         },
       },
-      titleFont: fonts.tooltipStrong,
-      bodyFont: fonts.tooltip,
-      footerFont: fonts.tooltipStrong,
-      padding: 10,
-      boxPadding: 4,
     },
   },
   scales: {
@@ -366,6 +367,7 @@ const chartOptions = computed(() => ({
           :plugins="chartPlugins"
           aria-label="Bar chart of the documents added each month, by source. The table that follows lists the same numbers."
         />
+        <ChartTooltip :view="tooltipView" />
       </div>
 
       <ul

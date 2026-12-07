@@ -13,8 +13,9 @@
  * Every colour is a design-system role, resolved for the current theme by
  * `chartColour()` because a canvas cannot read `var()`. Gridlines are
  * `chart-grid`, the zero line `control-border`, tick labels `ink-secondary`
- * at 12.5px (`type-small`), the tooltip at 14px (`type-body`), both in the
- * brand's font, the y ticks as money (`formatTick`). A period with no
+ * at 12.5px (`type-small`) in the brand's font, the y ticks as money
+ * (`formatTick`). The tooltip is HTML over the page (`ChartTooltip`), so a
+ * short card chart cannot clip it (#294). A period with no
  * documents keeps its place on the axis and shows a 3px `quiet` stub at the
  * zero line (`fillPeriods`, `emptyPeriodStub`), out to the edges of the
  * chart's window and no further than today's period.
@@ -36,6 +37,8 @@ import {
   MAX_BAR,
   SEGMENT_GAP,
 } from '@/utils/chartStyle'
+import { useChartTooltip } from '@/utils/chartTooltip'
+import ChartTooltip from '@/components/charts/ChartTooltip.vue'
 
 // A category scale, not a time scale: the x-axis is uniform periods, so
 // "nothing is 2px wide because two invoices landed three days apart" is true
@@ -287,10 +290,14 @@ function onBarClick(_event: unknown, elements: ActiveBarElement[]): void {
 }
 
 // An empty period's 3px `quiet` stub at the zero line (`@/utils/chartStyle`).
-// Ticks are `type-small` (12.5px) and the tooltip `type-body` (14px), in the
-// brand's font, which a canvas does not inherit.
+// Ticks are `type-small` (12.5px) in the brand's font, which a canvas does
+// not inherit.
 const chartPlugins = [emptyPeriodStub(isEmptyPeriod, paint)]
-const { tick: TICK_FONT, tooltip: TOOLTIP_FONT, tooltipStrong: TOOLTIP_STRONG } = chartFonts()
+const { tick: TICK_FONT } = chartFonts()
+
+// The tooltip's content and order are Chart.js's (the options below); it is
+// drawn by `ChartTooltip`, over the page (`@/utils/chartTooltip`).
+const { view: tooltipView, external: tooltipExternal } = useChartTooltip()
 
 const tickStyle = computed(() => ({ color: paint('var(--ink-secondary)'), font: TICK_FONT }))
 
@@ -311,8 +318,12 @@ const chartOptions = computed(() => ({
     // that period, top segment first so the list reads like the bar (bands
     // are largest first from the baseline, `palette.ts`), then the total.
     // `mode` is set on the tooltip only, so a click still drills into the one
-    // segment under the pointer.
+    // segment under the pointer. Chart.js does not draw it (`enabled: false`):
+    // the canvas would clip it on a short card (#294); `external` hands the
+    // model to the HTML tooltip.
     tooltip: {
+      enabled: false,
+      external: tooltipExternal,
       mode: 'index' as const,
       intersect: true,
       itemSort: (a: { datasetIndex: number }, b: { datasetIndex: number }) => b.datasetIndex - a.datasetIndex,
@@ -320,11 +331,6 @@ const chartOptions = computed(() => ({
       // hovered period, are not figures to read.
       filter: (item: { dataIndex: number; raw: unknown }) => !isEmptyPeriod(item.dataIndex) && item.raw !== 0,
       callbacks: { label: tooltipLabel, footer: tooltipFooter },
-      titleFont: TOOLTIP_STRONG,
-      bodyFont: TOOLTIP_FONT,
-      footerFont: TOOLTIP_STRONG,
-      padding: 10,
-      boxPadding: 4,
     },
   },
   scales: {
@@ -365,5 +371,6 @@ const chartOptions = computed(() => ({
       :options="chartOptions"
       :plugins="chartPlugins"
     />
+    <ChartTooltip :view="tooltipView" />
   </div>
 </template>

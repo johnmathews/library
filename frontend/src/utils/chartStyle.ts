@@ -1,7 +1,7 @@
 /**
  * The bar charts' shared drawing rules (design system, ChartStyle card), used
  * by `SpendingChart.vue` and `DocumentsAddedChart.vue` so the two read as one
- * system and cannot drift apart: bar width, the segment gap, the fonts, and
+ * system and cannot drift apart: bar width, the segment gap, the tick font, and
  * the `quiet` stub an empty period draws at the zero line.
  *
  * Colours are not decided here. Each chart resolves its roles with
@@ -29,14 +29,12 @@ export function barWidth(slot: number): number {
 // A canvas does not inherit the page's font, so the chart names it: the
 // brand's `--font-sans`, read from the tokens when a chart is set up (not at
 // import, which can run before the stylesheet is in the page). Ticks are
-// `type-small` (12.5px), the smallest text in the app; the tooltip is
-// `type-body` (14px), its period and total at 600 like a label.
+// `type-small` (12.5px), the smallest text in the app. The tooltip is HTML
+// (`@/utils/chartTooltip`), so it takes the page's font from CSS.
 const FALLBACK_FONT = 'system-ui, sans-serif'
 
 export interface ChartFonts {
   tick: { family: string; size: number }
-  tooltip: { family: string; size: number; lineHeight: number }
-  tooltipStrong: { family: string; size: number; lineHeight: number; weight: number }
 }
 
 export function chartFonts(): ChartFonts {
@@ -44,8 +42,7 @@ export function chartFonts(): ChartFonts {
     (typeof document === 'undefined'
       ? ''
       : getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim()) || FALLBACK_FONT
-  const tooltip = { family, size: 14, lineHeight: 1.5 }
-  return { tick: { family, size: 12.5 }, tooltip, tooltipStrong: { ...tooltip, weight: 600 } }
+  return { tick: { family, size: 12.5 } }
 }
 
 // The stub for an empty period: 3px of `quiet` at the zero line, as wide as a

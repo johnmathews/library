@@ -264,6 +264,34 @@ describe('DocumentsAddedChart: the tooltip', () => {
     expect(filter({ dataIndex: 0, raw: 0 })).toBe(false)
     expect(filter({ dataIndex: 0, raw: 5 })).toBe(true)
   })
+
+  // The same HTML tooltip as the spending charts (#294): drawn over the page,
+  // so it is never clipped by the chart's own height.
+  it('draws no tooltip on the canvas; the HTML tooltip shows the rows and the total', async () => {
+    const wrapper = await mountLoaded()
+    const tooltip = barProps(wrapper).options.plugins.tooltip as unknown as {
+      enabled: boolean
+      external: (ctx: { chart: { canvas: HTMLCanvasElement }; tooltip: object }) => void
+    }
+    expect(tooltip.enabled).toBe(false)
+    tooltip.external({
+      chart: { canvas: document.createElement('canvas') },
+      tooltip: {
+        opacity: 1,
+        title: ['Oct 2026'],
+        body: [{ lines: ['Email: 2'] }, { lines: ['Import: 5'] }],
+        footer: ['Total: 7'],
+        labelColors: [{ backgroundColor: '#100002' }, { backgroundColor: '#100001' }],
+        caretX: 10,
+        caretY: 10,
+      },
+    })
+    await wrapper.vm.$nextTick()
+    const tip = document.querySelector('[data-testid="chart-tooltip"]')!
+    expect(tip.querySelectorAll('[data-testid="chart-tooltip-row"]')).toHaveLength(2)
+    expect(tip.querySelector('[data-testid="chart-tooltip-footer"]')!.textContent!.trim()).toBe('Total: 7')
+    wrapper.unmount()
+  })
 })
 
 describe('DocumentsAddedChart: an empty month', () => {
