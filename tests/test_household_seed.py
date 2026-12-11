@@ -85,6 +85,10 @@ def test_the_default_kinds_are_the_kinds_extraction_assigns() -> None:
     assert {slug for slug, _ in DEFAULT_KINDS} == set(KIND_SLUGS)
 
 
+def test_tax_is_a_default_kind() -> None:
+    assert ("tax", "Tax") in DEFAULT_KINDS
+
+
 def test_the_default_kinds_are_what_the_migrations_seed_household_1_with(
     migrated_database_url: str,
 ) -> None:

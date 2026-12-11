@@ -22,7 +22,7 @@ from library.extraction.extractor import (
     ExtractionSkipped,
     extract,
 )
-from library.extraction.schema import ExtractedMetadata
+from library.extraction.schema import KIND_SLUGS, ExtractedMetadata
 from library.llm.metering import HouseholdBudgetExhausted
 from library.models import Document, DocumentSource
 
@@ -595,7 +595,7 @@ def test_system_prompt_forbids_generic_category_sender_names() -> None:
     assert "PRINTED" in SYSTEM_PROMPT
     assert '"Restaurant"' in SYSTEM_PROMPT
     assert "category word" in SYSTEM_PROMPT
-    assert PROMPT_VERSION == "2026-12-07.1"
+    assert PROMPT_VERSION == "2026-12-11.1"
 
 
 def test_a_receipt_reference_is_the_invoice_it_settles() -> None:
@@ -660,3 +660,29 @@ async def test_no_recipient_hint_leaves_content_unchanged(settings: Settings) ->
 
     content = client.messages.parse.await_args.kwargs["messages"][0]["content"]
     assert all("addressed to" not in b.get("text", "") for b in content)
+
+
+def _tax_rule() -> str:
+    """The prompt text of the tax rule, from ``tax = `` to the next kind rule."""
+    start = SYSTEM_PROMPT.index("tax = ")
+    return SYSTEM_PROMPT[start : SYSTEM_PROMPT.index("letter =", start)]
+
+
+def test_system_prompt_defines_the_tax_kind() -> None:
+    """Tax is a kind the model is offered and told what it covers (D1)."""
+    assert "tax" in KIND_SLUGS
+    rule = _tax_rule()
+    assert "tax authority" in rule
+    assert "aanslag" in rule
+    assert "belastingdienst" in rule
+    assert "waterschapsbelasting" in rule
+
+
+def test_system_prompt_utility_bill_is_providers_only() -> None:
+    """A municipal levy is tax, not a utility bill."""
+    start = SYSTEM_PROMPT.index("utility-bill = ")
+    rule = " ".join(SYSTEM_PROMPT[start : SYSTEM_PROMPT.index("vs tax = ", start)].split())
+    assert "energy, water, telecom or internet provider" in rule
+    assert "municipal" not in rule
+    # The tax rule itself says where the municipal levies go.
+    assert "waste and sewer charges are tax" in " ".join(SYSTEM_PROMPT.split())

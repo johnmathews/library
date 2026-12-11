@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 # Bump whenever the system prompt or schema changes meaningfully; stored per
 # run so old-prompt documents can be found and re-extracted later.
-PROMPT_VERSION: str = "2026-12-07.1"
+PROMPT_VERSION: str = "2026-12-11.1"
 
 # Short OCR text (<= this many characters) is sent whole: metadata lives on
 # the first pages, and this caps per-document spend for transactional docs.
@@ -66,8 +66,14 @@ Rules:
   quote = a priced offer or estimate for work not yet done and not yet owed
   (Dutch "offerte", "vrijblijvende aanbieding"); a quote carries a total but
   nothing is payable yet, so never call it an invoice; receipt = proof a
-  payment already happened; utility-bill = a recurring energy/water/
-  telecom/municipal charge (prefer it over invoice for utilities); letter =
+  payment already happened; utility-bill = a recurring charge from an energy,
+  water, telecom or internet provider (prefer it over invoice for utilities)
+  vs tax = an assessment, demand, refund decision, return request or other
+  letter from a tax authority about tax: the national tax office, a
+  municipality's tax department, a water board (Dutch cues "aanslag",
+  "belastingdienst", "voorlopige aanslag", "gemeentelijke belastingen",
+  "waterschapsbelasting"); property tax, waste and sewer charges are tax, never
+  utility-bill; letter =
   personal/official correspondence with no binding terms vs contract = an
   agreement both parties are bound by; certificate = attests a fact/
   qualification vs warranty = a guarantee tied to a purchase. Use "other" only

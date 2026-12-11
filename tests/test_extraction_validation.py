@@ -324,6 +324,20 @@ def test_missing_amount_fires_on_payment_cue_without_amount() -> None:
     assert finding.field == "amount_total"
 
 
+def test_missing_amount_fires_on_a_tax_assessment_without_amount() -> None:
+    """A tax assessment is a money document: it used to be filed as a utility
+    bill and kept this safety net, so moving it to the Tax kind must not lose it."""
+    doc = _doc(
+        amount_total=None,
+        ocr_text="Voorlopige aanslag. Te betalen voor 1 februari.",
+    )
+    finding = _finding(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY),
+        "missing_amount",
+    )
+    assert finding.field == "amount_total"
+
+
 def test_missing_amount_quiet_when_amount_present() -> None:
     doc = _doc(
         amount_total=Decimal("144.19"),

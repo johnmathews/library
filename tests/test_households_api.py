@@ -84,7 +84,7 @@ def test_a_new_household_is_owned_seeded_and_listed(
     kinds = fetch_all(
         api_database_url, "SELECT count(*) FROM kinds WHERE household_id = :h", h=household_id
     )
-    assert kinds[0][0] == 15
+    assert kinds[0][0] == 16
     recipients = fetch_all(
         api_database_url,
         "SELECT user_id FROM recipients WHERE household_id = :h",

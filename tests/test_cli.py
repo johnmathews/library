@@ -281,7 +281,7 @@ def test_user_add_new_household_and_its_user_sees_nothing_of_household_1(
     [(kinds,)] = fetch_all(
         cli_database_url, "SELECT count(*) FROM kinds WHERE household_id = :h", h=household_id
     )
-    assert kinds == 15
+    assert kinds == 16
 
     user = AuthUser(id=0, username=username, password="from-stdin-pw", household_id=household_id)
     connector = PsycopgConnector(conninfo=procrastinate_conninfo(app_database_url))

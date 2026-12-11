@@ -768,7 +768,7 @@ def test_reset_empties_the_content_and_keeps_the_members(
     assert after["household_pdf_passwords"] == 1
     assert after["household_email_tokens"] == after["household_email_senders"] == 1
     assert {t: after[t] for t in seeded} == seeded
-    assert seeded["kinds"] == 15
+    assert seeded["kinds"] == 16
     recipients = _fetch(
         api_database_url,
         "SELECT user_id FROM recipients WHERE household_id = :h ORDER BY user_id",
