@@ -20,6 +20,7 @@
     ["deficit", "canvas", 4.5], ["deficit", "panel", 4.5], ["deficit", "deficit-tint", 4.5],
     ["error-ink", "deficit-tint", 4.5], ["ink", "deficit-tint", 4.5],
     ["attention", "attention-tint", 4.5], ["ink", "attention-tint", 4.5], ["ink-secondary", "attention-tint", 4.5],
+    ["caution", "caution-tint", 4.5],
     ["on-ink", "ink", 4.5],
     ["brand-solid", "tile", 3.0],
     ["chart-income", "panel", 3.0], ["chart-spending", "panel", 3.0],

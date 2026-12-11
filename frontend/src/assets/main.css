@@ -42,6 +42,8 @@
   --color-deficit-tint: var(--deficit-tint);
   --color-attention: var(--attention);
   --color-attention-tint: var(--attention-tint);
+  --color-caution: var(--caution);
+  --color-caution-tint: var(--caution-tint);
   --color-chart-income: var(--chart-income);
   --color-chart-spending: var(--chart-spending);
   --color-chart-grid: var(--chart-grid);

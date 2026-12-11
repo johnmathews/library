@@ -1,4 +1,4 @@
-<!-- @dsCard group="Documents" height=630 subtitle="A document's details, label beside value" -->
+<!-- @dsCard group="Documents" height=630 subtitle="A document's details, label beside value, each edited in place" -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -46,6 +46,11 @@ dt:first-of-type, dt:first-of-type + dd { border-top: 0; }
 dt { color: var(--ink-secondary); font-size: 13px; line-height: 21px; font-weight: 600; }
 dd { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
 .missing { color: var(--ink-secondary); }
+.lb-val { all: unset; box-sizing: border-box; display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px -8px; padding: 4px 8px; border-radius: var(--radius-sm); cursor: text; max-width: 100%; }
+.lb-val:hover, .lb-val.is-hover { background: var(--tile); }
+.lb-val:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lb-val.missing { color: var(--ink-secondary); }
+.lb-input { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm); height: 32px; padding: 0 8px; margin: -5px 0; width: 100%; max-width: 280px; box-sizing: border-box; }
 @media (max-width: 640px) {
   dl { grid-template-columns: 1fr; }
   dt { padding-bottom: 0; }
@@ -55,15 +60,15 @@ dd { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0
 </head>
 <body>
 <div class="lb-pad"><section class="lb-card">
-  <div class="lb-card-head"><h2>Details</h2><a class="lb-link" href="#">Edit details</a></div>
+  <div class="lb-card-head"><h2>Details</h2></div>
   <dl>
-    <dt>Kind</dt><dd><span class="lb-tag">Invoice</span></dd>
-    <dt>Sender</dt><dd>Energiebedrijf Noord</dd>
-    <dt>Recipient</dt><dd>The household</dd>
-    <dt>Date on document</dt><dd>14 Nov 2026</dd>
-    <dt>Amount</dt><dd><span><span class="lb-num">€1,284.50</span> due by 28 Nov 2026</span></dd>
+    <dt>Kind</dt><dd><button class="lb-val"><span class="lb-tag">Invoice</span></button></dd>
+    <dt>Sender</dt><dd><input class="lb-input is-focus" aria-label="Sender" value="Energiebedrijf Noord"></dd>
+    <dt>Recipient</dt><dd><button class="lb-val is-hover">The household</button></dd>
+    <dt>Date on document</dt><dd><button class="lb-val">14 Nov 2026</button></dd>
+    <dt>Amount</dt><dd><button class="lb-val"><span><span class="lb-num">€1,284.50</span> due by 28 Nov 2026</span></button></dd>
     <dt>Tags</dt><dd><span class="lb-tag">Energy</span><span class="lb-tag">House</span></dd>
-    <dt>Matter</dt><dd class="missing">None yet</dd>
+    <dt>Matter</dt><dd><button class="lb-val missing">None yet</button></dd>
     <dt>File</dt><dd class="lb-mono">jaarafrekening-2026.pdf</dd>
   </dl>
 </section></div>
