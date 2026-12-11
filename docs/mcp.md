@@ -1,7 +1,7 @@
 # MCP server
 
-**Status:** active. **Last updated:** 2026-12-07 (new tool `documents_over_time`: documents per month, week or day, by added or document date; see *Documents over time* below). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the `documents_over_time` row and section read against `mcp_server.py` and `structured_query.py`, with the new tests in `tests/test_mcp.py` and `tests/test_mcp_households.py` passing. The rest was last read in full on 2026-12-04 (in this file's history).
+**Status:** active. **Last updated:** 2026-12-11 (no change of substance: re-read after `structured_query.CONCEPT_TO_KIND` gained tax, taxes and belasting for the new `tax` kind). Earlier, 2026-12-07 (new tool `documents_over_time`: documents per month, week or day, by added or document date; see *Documents over time* below). Earlier entries are in this file's history.
+**Last verified:** 2026-12-11 — method: partial, the unknown-`kind` sentence (the concept-to-kind example) re-read against `structured_query.CONCEPT_TO_KIND`, with `tests/test_structured_query.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
 **Covers:** src/library/mcp_server.py, src/library/auth/service.py, src/library/auth/ratelimit.py, src/library/auth/oauth_provider.py, src/library/auth/oauth_service.py, src/library/api/oauth.py, src/library/config.py, src/library/db.py, src/library/app.py, src/library/mcp_rejected_log.py, frontend/src/views/OAuthConsentView.vue, frontend/src/views/SettingsView.vue, frontend/src/api/oauth.ts, src/library/documents_service.py, src/library/comments_service.py, src/library/notes_service.py, src/library/document_reads.py, src/library/search.py, src/library/ask/context.py, src/library/structured_query.py, src/library/filter_vocabulary.py
 
 Library exposes a [Model Context Protocol](https://modelcontextprotocol.io)

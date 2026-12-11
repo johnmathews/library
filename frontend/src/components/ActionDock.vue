@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
  * The document-detail page's floating action dock: the hero's primary
- * actions (Ask, and the shared metadata Edit/Done toggle) kept reachable
- * once the hero itself has scrolled out of view. Extracted from
+ * action, Ask, kept reachable once the hero itself has scrolled out of view.
+ * (It also held an Edit/Done toggle until 2026-12-11, when fields began to
+ * edit in place: a click on the field does that job now.) Extracted from
  * `DocumentDetailView` (formerly the inline "island") so its screen position
  * can be driven by the user's `dockPosition` preference (Settings →
  * Appearance) rather than being hard-coded bottom-right.
@@ -34,19 +35,13 @@
 import { computed } from 'vue'
 import { AppButton } from '@/components/app'
 import { useAuthStore } from '@/stores/auth'
-import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
 
 defineProps<{
   askHref: string
 }>()
 
-const { editMode, toggle } = useMetadataEditMode()
-
 const auth = useAuthStore()
 const dockPosition = computed(() => auth.dockPosition)
-// A viewer gets no Edit/Done button: every edit it opens is a write the server
-// refuses (#267). The page's own toggle is gated the same way.
-const canWrite = computed(() => auth.canWrite)
 const isTop = computed(() => dockPosition.value.startsWith('top'))
 
 // Rail sticks to `top-16` (clearing the 4rem header) or `bottom-0`; the pill
@@ -79,32 +74,6 @@ const justifyClass = computed(() =>
         data-testid="action-dock"
         class="pointer-events-auto flex items-center gap-2 rounded-full bg-panel/95 p-1.5 shadow-pop backdrop-blur"
       >
-      <button
-        v-if="canWrite"
-        type="button"
-        class="btn-sm rounded-full gap-1.5"
-        :class="editMode ? 'bg-brand-tint text-brand-on-tint border-brand' : 'border-control-border bg-panel text-ink hover:bg-tile'"
-        data-testid="action-dock-edit-toggle"
-        :aria-pressed="editMode"
-        @click="toggle"
-      >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke-width="1.5"
-          stroke="currentColor"
-          class="w-4 h-4"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125"
-          />
-        </svg>
-        {{ editMode ? 'Done' : 'Edit' }}
-      </button>
       <AppButton
         :href="askHref"
         target="_blank"

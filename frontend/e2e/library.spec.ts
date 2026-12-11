@@ -181,14 +181,18 @@ test('detail: open from list, edit title, delete via confirmation page', async (
   await expect(page).toHaveURL(new RegExp(`/documents/${id}$`))
   await expect(page.getByText('Status', { exact: true })).toBeVisible()
 
-  // Edit the title via the page-wide Edit toggle: enable edit mode, change the
-  // field, and commit with Enter — each field autosaves on its own (no Save
-  // button). The hero heading reflecting the new title proves the PATCH landed.
+  // Rename it in place: the heading is the title's own field (no Edit mode).
+  // Click, type, Enter saves — wait for the PATCH itself, since the heading
+  // shows the typing before the save lands.
   const newTitle = `Titel ${marker}`
-  await page.getByTestId('edit-toggle').click()
-  await page.locator('#edit-title').fill(newTitle)
-  await page.locator('#edit-title').press('Enter')
-  await expect(page.getByTestId('saved-title')).toBeVisible()
+  const title = page.locator('#edit-title')
+  await title.click()
+  await title.fill(newTitle)
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/documents/${id}`) && r.request().method() === 'PATCH',
+  )
+  await title.press('Enter')
+  expect((await saved).ok()).toBe(true)
   await expect(page.getByRole('heading', { level: 1, name: newTitle })).toBeVisible()
 
   // The edit persisted: still there after a full reload.

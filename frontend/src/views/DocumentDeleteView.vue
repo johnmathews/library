@@ -88,8 +88,8 @@ async function confirmDelete(): Promise<void> {
         </h1>
 
         <p class="text-ink mb-6" data-testid="delete-warning">
-          “{{ doc.title ?? 'Untitled document' }}” will disappear from your library, search and the
-          API. This cannot be undone from the web app.
+          “{{ doc.title ?? 'Untitled document' }}” will leave your library, search and the API, and
+          move to Recently deleted. It can be restored from there until it is permanently removed.
         </p>
 
         <div class="flex flex-wrap items-center gap-3">

@@ -1,7 +1,7 @@
 /**
- * Journey: tags are EDITABLE in edit mode via a chip multiselect. A user can add
- * a tag (typing a new slug creates it), remove a tag, and — in read mode — sees
- * tags as badges linking to the tag-filtered dashboard.
+ * Journey: tags are EDITABLE in place via a chip multiselect, opened from the
+ * Tags row. A user can add a tag (typing a new slug creates it), remove a tag,
+ * and otherwise sees tags as badges linking to the tag-filtered dashboard.
  *
  * Mirrors topics-readonly.spec.ts / library.spec.ts: env-driven self-skip,
  * shared sign-in helper, and the API-seeding trick (POST /api/documents with the
@@ -15,7 +15,7 @@ import { signIn } from './fixtures/auth'
 
 requireStack()
 
-test('add, then remove a tag on a document in edit mode', async ({ page }, testInfo) => {
+test('add, then remove a tag on a document', async ({ page }, testInfo) => {
   await signIn(page)
 
   // Seed a unique throwaway document via the API.
@@ -38,8 +38,9 @@ test('add, then remove a tag on a document in edit mode', async ({ page }, testI
   await page.goto(`/documents/${id}`)
   await expect(page.getByText('Status', { exact: true })).toBeVisible()
 
-  // Enter edit mode: the tags editor is a chip multiselect (not a text input).
-  await page.getByTestId('edit-toggle').click()
+  // Open the Tags field (it has none yet, so its value reads "Not set"): the
+  // editor is a chip multiselect (not a text input).
+  await page.getByTestId('edit-field-tags').click()
   await expect(page.locator('#edit-tags')).toBeVisible()
 
   // Add a brand-new tag: type its slug and commit with Enter. Autosave PATCHes;
@@ -57,9 +58,10 @@ test('add, then remove a tag on a document in edit mode', async ({ page }, testI
   const badge = page.locator(`[data-testid="tag-badge"][href*="tag=${tag}"]`)
   await expect(badge).toBeVisible()
 
-  // Remove the tag: back in edit mode, click the chip's remove control. Autosave
-  // PATCHes the reduced list; after reload the badge is gone.
-  await page.getByTestId('edit-toggle').click()
+  // Remove the tag: open the editor from the Edit button beside the badges
+  // (the badges themselves stay links), then click the chip's remove control.
+  // Autosave PATCHes the reduced list; after reload the badge is gone.
+  await page.getByTestId('edit-field-tags').click()
   await page.getByTestId('edit-tags-remove').first().click()
   await expect(page.getByTestId('edit-tags-chip')).toHaveCount(0)
   await expect(page.getByTestId('saved-tags')).toBeVisible()

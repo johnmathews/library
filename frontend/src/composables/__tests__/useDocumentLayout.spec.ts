@@ -46,6 +46,33 @@ describe('reconcileHeroFields', () => {
     ])
   })
 
+  it('drops the retired timestamp keys from a saved layout and keeps the rest in order (D4)', () => {
+    // "Added" and "Edited" left the property list for the stamp line under the
+    // summary (2026-12-11), so `created_at` and `updated_at` are no longer
+    // picker keys. A layout saved before that names them; reconciling against
+    // the real defaults must drop them with no migration of its own.
+    const stored: HeroField[] = [
+      { key: 'amount', visible: true },
+      { key: 'created_at', visible: true },
+      { key: 'kind', visible: false },
+      { key: 'updated_at', visible: true },
+      { key: 'sender', visible: true },
+    ]
+    const result = reconcileHeroFields(stored, DEFAULT_HERO_FIELDS)
+    const keys = result.map((f) => f.key)
+
+    expect(keys).not.toContain('created_at')
+    expect(keys).not.toContain('updated_at')
+    // The survivors keep their saved order and visibility, ahead of the
+    // defaults appended for keys the old layout did not name.
+    expect(result.slice(0, 3)).toEqual([
+      { key: 'amount', visible: true },
+      { key: 'kind', visible: false },
+      { key: 'sender', visible: true },
+    ])
+    expect(keys).toHaveLength(DEFAULT_HERO_FIELDS.length)
+  })
+
   it('appends a newly-added known key (missing from old stored state) with its default visibility', () => {
     const defaults: HeroField[] = [
       { key: 'kind', visible: true },
@@ -369,15 +396,7 @@ describe('useDocumentLayout', () => {
     const { heroFields } = useDocumentLayout()
     const visible = heroFields.value.filter((f) => f.visible).map((f) => f.key)
     const hidden = heroFields.value.filter((f) => !f.visible).map((f) => f.key)
-    expect(visible).toEqual([
-      'kind',
-      'sender',
-      'recipient',
-      'document_date',
-      'created_at',
-      'updated_at',
-      'amount',
-    ])
+    expect(visible).toEqual(['kind', 'sender', 'recipient', 'document_date', 'amount'])
     expect(hidden).toEqual(['language', 'due_date', 'expiry_date'])
   })
 
@@ -390,8 +409,9 @@ describe('useDocumentLayout', () => {
     for (const field of DEFAULT_HERO_FIELDS) {
       expect(HERO_FIELD_LABELS[field.key]).toBeTruthy()
     }
-    expect(HERO_FIELD_LABELS.created_at).toBe('Date added to library')
-    expect(HERO_FIELD_LABELS.updated_at).toBe('Last edited')
+    // The timestamps are the stamp line's now, not picker keys (D4).
+    expect(HERO_FIELD_LABELS.created_at).toBeUndefined()
+    expect(HERO_FIELD_LABELS.updated_at).toBeUndefined()
   })
 
   // `editMode` used to live here as a second flag beside `useMetadataEditMode`'s.

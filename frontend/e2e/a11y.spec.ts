@@ -142,6 +142,27 @@ for (const path of PAGES) {
   })
 }
 
+// The document page: the hero (title, summary, property list, stamp line) and
+// the Actions card's caution and danger buttons, whose tints were picked for
+// contrast on the card (mockup 261211-document-detail, option B). A note is
+// seeded so the page needs no OCR or extraction to finish first.
+test('a document page has no WCAG A/AA violations in light or dark', async ({ page }) => {
+  await signIn(page)
+  const csrf = (await page.context().cookies()).find((c) => c.name === 'library_csrftoken')
+  const response = await page.request.post('/api/notes', {
+    headers: { 'X-CSRF-Token': csrf?.value ?? '' },
+    data: { title: 'a11y fixture — document page', body_markdown: 'A short note for the accessibility audit.' },
+  })
+  expect(response.status(), 'seeding the note failed').toBe(201)
+  const { id } = (await response.json()) as { id: number }
+
+  await page.goto(`/documents/${id}`)
+  await expect(page.getByTestId('document-stamp')).toBeVisible()
+  await expect(page.getByTestId('rerun-extraction')).toBeVisible()
+  await expect(page.getByTestId('delete-link')).toBeVisible()
+  await auditBothThemes(page, '/documents/:id')
+})
+
 // axe does not judge focus visibility, and the @tailwindcss/forms plugin once
 // hid the ring on every select and textarea (its rule outranked ours at equal
 // specificity). Tab onto a real select and measure the ring a keyboard user sees.

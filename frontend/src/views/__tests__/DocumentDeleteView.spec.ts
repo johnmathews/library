@@ -111,6 +111,17 @@ describe('DocumentDeleteView', () => {
     expect(backLink?.attributes('href')).toBe('/documents/12')
   })
 
+  it('says the document can be restored from Recently deleted, as the Delete button\'s caption promises', async () => {
+    // Deleting is a soft delete: the document waits in Recently deleted, where
+    // Restore brings it back until it is purged. The page used to say it
+    // "cannot be undone from the web app", which was not true.
+    const w = await mountView()
+    const warning = w.get('[data-testid="delete-warning"]').text()
+    expect(warning).toContain('Recently deleted')
+    expect(warning).toContain('restored')
+    expect(warning).not.toContain('cannot be undone')
+  })
+
   it('confirm sends DELETE, sets the flash message and redirects to the list', async () => {
     const w = await mountView()
     await w.find('[data-testid="confirm-delete"]').trigger('click')

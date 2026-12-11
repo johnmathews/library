@@ -50,19 +50,25 @@ test('create a project, assign a document, filter the dashboard by it', async ({
   const { id } = (await response.json()) as { id: number }
   const docTitle = `Titel ${marker}`
 
-  // Open the detail page, enter edit mode, give it a unique title (so we can
-  // identify its tile later) and assign the brand-new project. The projects
-  // editor is a token multiselect whose text input (#edit-projects) creates a
-  // new project when a typed name matches no existing option; Enter commits the
-  // token and autosaves the field.
+  // Open the detail page, give it a unique title (so we can identify its tile
+  // later) by clicking its heading, and assign the brand-new project. The
+  // projects editor opens from the row's value ("Not set" here) and is a token
+  // multiselect whose text input (#edit-projects) creates a new project when a
+  // typed name matches no existing option; Enter commits the token and
+  // autosaves the field.
   await page.goto(`/documents/${id}`)
   await expect(page.getByText('Status', { exact: true })).toBeVisible()
-  await page.getByTestId('edit-toggle').click()
 
-  await page.locator('#edit-title').fill(docTitle)
-  await page.locator('#edit-title').press('Enter')
-  await expect(page.getByTestId('saved-title')).toBeVisible()
+  const title = page.locator('#edit-title')
+  await title.click()
+  await title.fill(docTitle)
+  const titleSaved = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/documents/${id}`) && r.request().method() === 'PATCH',
+  )
+  await title.press('Enter')
+  expect((await titleSaved).ok()).toBe(true)
 
+  await page.getByTestId('edit-field-projects').click()
   await page.locator('#edit-projects').fill(projectName)
   await page.locator('#edit-projects').press('Enter')
   await expect(page.getByTestId('saved-projects')).toBeVisible()

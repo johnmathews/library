@@ -3,8 +3,8 @@
  * core contract this asserts. Topics are auto-extracted (which needs an LLM API
  * key that may be absent in CI), so this test does not depend on any topics
  * being present: it seeds a plain document and asserts there is no topics edit
- * control in edit mode, and — when topics happen to be present — that they
- * render as read-only badges with no input.
+ * control, and — when topics happen to be present — that they render as
+ * read-only badges with no input.
  *
  * Mirrors library.spec.ts: env-driven self-skip, shared sign-in helper, and the
  * API-seeding trick (POST /api/documents with the CSRF cookie).
@@ -16,7 +16,7 @@ import { signIn } from './fixtures/auth'
 
 requireStack()
 
-test('topics render read-only — no topics editor in edit mode', async ({ page }, testInfo) => {
+test('topics render read-only — no topics editor', async ({ page }, testInfo) => {
   await signIn(page)
 
   // Seed a unique throwaway document via the API.
@@ -46,11 +46,12 @@ test('topics render read-only — no topics editor in edit mode', async ({ page 
     await expect(topicsRow.locator('input, textarea, select')).toHaveCount(0)
   }
 
-  // Edit mode: the read-only contract. There is no topics editor at all — no
-  // `#edit-topics` control. The topics section renders read-only in both modes
-  // when topics are present; this seeded document has none, so its row stays
-  // absent here regardless of mode.
-  await page.getByTestId('edit-toggle').click()
+  // The read-only contract: fields edit in place from their value, and topics
+  // have no such value button and no `#edit-topics` control. This seeded
+  // document has no topics, so their row stays absent too. Another field's
+  // value button is there, so the absence is not just an unloaded page.
+  await expect(page.getByTestId('edit-field-language')).toBeVisible()
+  await expect(page.getByTestId('edit-field-topics')).toHaveCount(0)
   await expect(page.locator('#edit-topics')).toHaveCount(0)
   await expect(page.getByTestId('row-topics')).toHaveCount(0)
 

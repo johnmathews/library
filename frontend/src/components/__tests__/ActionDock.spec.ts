@@ -3,7 +3,6 @@ import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ActionDock from '../ActionDock.vue'
 import { useAuthStore, type HouseholdRole } from '@/stores/auth'
-import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
 import type { DockPosition } from '@/api/settings'
 
 /** Mounts ActionDock with the auth store's dockPosition set to `pos`. */
@@ -23,9 +22,6 @@ function mountDock(pos: DockPosition, role: HouseholdRole = 'member') {
 describe('ActionDock', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    // useMetadataEditMode is a module singleton — reset between tests so a
-    // toggle in one test never leaks into the next.
-    useMetadataEditMode().setEditMode(false)
   })
 
   // The sticky rail anchors to `top-16` (clearing AppHeader's fixed 4rem
@@ -52,21 +48,19 @@ describe('ActionDock', () => {
     expect(row.classes()).toContain(justifyClass)
   })
 
-  it('renders the Ask anchor pointing at askHref and toggles metadata edit mode', async () => {
+  it('renders the Ask anchor pointing at askHref, and no Edit button', () => {
     const w = mountDock('top-right')
     const ask = w.find('[data-testid="action-dock-ask"]')
     expect(ask.attributes('href')).toBe('/ask?q=hello')
     expect(ask.attributes('target')).toBe('_blank')
-
-    expect(useMetadataEditMode().editMode.value).toBe(false)
-    await w.find('[data-testid="action-dock-edit-toggle"]').trigger('click')
-    expect(useMetadataEditMode().editMode.value).toBe(true)
-    expect(w.find('[data-testid="action-dock-edit-toggle"]').text()).toContain('Done')
+    // The dock lost its Edit/Done on 2026-12-11: fields edit in place now.
+    expect(w.find('[data-testid="action-dock-edit-toggle"]').exists()).toBe(false)
+    expect(w.findAll('button')).toHaveLength(0)
   })
 
-  it('a viewer gets Ask but no Edit button (#267)', () => {
+  it('gives a viewer the same dock: Ask only (#267)', () => {
     const w = mountDock('top-right', 'viewer')
     expect(w.find('[data-testid="action-dock-ask"]').exists()).toBe(true)
-    expect(w.find('[data-testid="action-dock-edit-toggle"]').exists()).toBe(false)
+    expect(w.findAll('button')).toHaveLength(0)
   })
 })
