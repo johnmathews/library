@@ -295,17 +295,25 @@ export function deleteSender(id: number, reassignTo?: number | null): Promise<vo
 }
 
 // --- Kinds ------------------------------------------------------------------
-// Kinds are slug-keyed: rename edits the display name only (slug is immutable),
-// and delete reassigns to another kind by slug. There is no kind-merge — a name
-// collision on rename is a hard 409.
+// Kinds are slug-keyed: an update edits the display name and the hint (the slug
+// is immutable), and delete reassigns to another kind by slug. There is no
+// kind-merge — a name collision on update is a hard 409.
 
-/** The renamed kind. */
+/** The updated kind. */
 export interface KindRef {
   slug: string
   name: string
+  hint: string | null
 }
 
-/** 409 body from `renameKind` when the new name collides with another kind. */
+/** What `updateKind` changes. A field left out is left as it is. */
+export interface KindUpdate {
+  name?: string
+  /** `null` (or an empty string) clears the hint. */
+  hint?: string | null
+}
+
+/** 409 body from `updateKind` when the new name collides with another kind. */
 export interface KindRenameConflict {
   detail: string
   target_slug: string
@@ -318,9 +326,9 @@ export interface KindDeleteConflict {
   document_count: number
 }
 
-/** PATCH /api/admin/kinds/{slug} — rename the display name (slug is immutable). */
-export function renameKind(slug: string, name: string): Promise<KindRef> {
-  return apiFetch<KindRef>(`/api/admin/kinds/${slug}`, { method: 'PATCH', body: { name } })
+/** PATCH /api/admin/kinds/{slug} — change the display name, the hint, or both (slug is immutable). */
+export function updateKind(slug: string, changes: KindUpdate): Promise<KindRef> {
+  return apiFetch<KindRef>(`/api/admin/kinds/${slug}`, { method: 'PATCH', body: changes })
 }
 
 /**

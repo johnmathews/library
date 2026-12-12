@@ -109,6 +109,8 @@ const editName = ref('')
 const editHint = ref('')
 const rowError = ref<{ slug: string; message: string } | null>(null)
 const busySlug = ref<string | null>(null)
+// Which action is running on that row: only its button shows as working.
+const busyAction = ref<'save' | 'archive' | 'delete' | null>(null)
 
 function startEdit(matter: MatterOption): void {
   editingSlug.value = matter.slug
@@ -124,6 +126,7 @@ function cancelEdit(): void {
 async function saveEdit(slug: string): Promise<void> {
   if (!editName.value.trim() || busySlug.value) return
   busySlug.value = slug
+  busyAction.value = 'save'
   rowError.value = null
   try {
     await updateMatter(slug, {
@@ -136,12 +139,14 @@ async function saveEdit(slug: string): Promise<void> {
     rowError.value = { slug, message: errorText(error) }
   } finally {
     busySlug.value = null
+    busyAction.value = null
   }
 }
 
 async function toggleArchive(matter: MatterOption): Promise<void> {
   if (busySlug.value) return
   busySlug.value = matter.slug
+  busyAction.value = 'archive'
   rowError.value = null
   try {
     await updateMatter(matter.slug, { archived: !matter.archived })
@@ -150,6 +155,7 @@ async function toggleArchive(matter: MatterOption): Promise<void> {
     rowError.value = { slug: matter.slug, message: errorText(error) }
   } finally {
     busySlug.value = null
+    busyAction.value = null
   }
 }
 
@@ -169,6 +175,7 @@ function cancelDelete(): void {
 async function confirmDelete(slug: string): Promise<void> {
   if (busySlug.value) return
   busySlug.value = slug
+  busyAction.value = 'delete'
   rowError.value = null
   try {
     await deleteMatter(slug)
@@ -178,6 +185,7 @@ async function confirmDelete(slug: string): Promise<void> {
     rowError.value = { slug, message: errorText(error) }
   } finally {
     busySlug.value = null
+    busyAction.value = null
   }
 }
 </script>
@@ -247,7 +255,8 @@ async function confirmDelete(slug: string): Promise<void> {
           variant="primary"
           type="submit"
           data-testid="matter-create-submit"
-          :disabled="!newName.trim() || creating"
+          :disabled="!newName.trim()"
+          :busy="creating"
         >
           {{ creating ? 'Creating…' : 'Create matter' }}
         </AppButton>
@@ -313,6 +322,8 @@ async function confirmDelete(slug: string): Promise<void> {
               type="button"
               :data-testid="`matter-edit-save-${matter.slug}`"
               :disabled="!editName.trim() || busySlug === matter.slug"
+              :busy="busySlug === matter.slug && busyAction === 'save'"
+              busy-label="Saving…"
               @click="saveEdit(matter.slug)"
             >
               Save
@@ -380,6 +391,8 @@ async function confirmDelete(slug: string): Promise<void> {
               type="button"
               :data-testid="`matter-archive-${matter.slug}`"
               :disabled="busySlug === matter.slug"
+              :busy="busySlug === matter.slug && busyAction === 'archive'"
+              :busy-label="matter.archived ? 'Unarchiving…' : 'Archiving…'"
               @click="toggleArchive(matter)"
             >
               {{ matter.archived ? 'Unarchive' : 'Archive' }}
@@ -391,6 +404,8 @@ async function confirmDelete(slug: string): Promise<void> {
                 type="button"
                 :data-testid="`matter-delete-confirm-${matter.slug}`"
                 :disabled="busySlug === matter.slug"
+                :busy="busySlug === matter.slug && busyAction === 'delete'"
+                busy-label="Deleting…"
                 @click="confirmDelete(matter.slug)"
               >
                 Confirm delete

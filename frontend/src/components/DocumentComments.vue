@@ -150,6 +150,7 @@ async function removeComment(id: number): Promise<void> {
           variant="secondary"
           size="sm"
           :disabled="!canAdd"
+          :busy="adding"
           data-testid="comment-add-submit"
           @click="addComment"
         >

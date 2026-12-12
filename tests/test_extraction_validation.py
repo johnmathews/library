@@ -338,6 +338,81 @@ def test_missing_amount_fires_on_a_tax_assessment_without_amount() -> None:
     assert finding.field == "amount_total"
 
 
+# A yearly filing schedule from a tax office, invented: four filing periods, each
+# with a latest date for the return and the payment, an instruction to pay on
+# time, and no amount anywhere.
+_FILING_SCHEDULE = (
+    "Aangiftebrief Omzetbelasting 2031\n"
+    "Hieronder vindt u de aangiftetijdvakken van 2031 en de uiterste datums.\n"
+    "Aangiftetijdvak | Uiterste ontvangstdatum aangifte en betaling\n"
+    "01-01-2031 t/m 31-03-2031 | 30-04-2031\n"
+    "01-04-2031 t/m 30-06-2031 | 31-07-2031\n"
+    "Aan het eind van het aangiftetijdvak staat de aangifte voor u klaar.\n"
+    "Uw betaling moet op de uiterste betaaldatum binnen zijn."
+)
+
+
+def test_missing_amount_quiet_on_a_tax_filing_letter() -> None:
+    """A filing letter tells the reader when to file and pay. It states no
+    amount, so there is nothing for extraction to have missed (#311)."""
+    doc = _doc(amount_total=None, ocr_text=_FILING_SCHEDULE)
+    assert "missing_amount" not in _rules(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_missing_amount_quiet_on_a_filing_schedule_without_the_title_word() -> None:
+    """OCR can lose the title line. Three or more filing-period mentions mark
+    the schedule on their own, in Dutch or in English."""
+    dutch = _FILING_SCHEDULE.replace("Aangiftebrief Omzetbelasting 2031\n", "")
+    english = (
+        "Your filing periods for 2031.\n"
+        "Filing period 1: return and payment due by 30 April.\n"
+        "Filing period 2: return and payment due by 31 July.\n"
+        "Filing period 3: return and payment due by 31 October."
+    )
+    for text in (dutch, english):
+        doc = _doc(amount_total=None, ocr_text=text)
+        assert "missing_amount" not in _rules(
+            validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+        ), text
+
+
+def test_missing_amount_fires_on_an_assessment_that_names_one_period() -> None:
+    """An assessment names the period it covers once or twice. That is not a
+    schedule: its amount is still missing."""
+    doc = _doc(
+        amount_total=None,
+        ocr_text=(
+            "Naheffingsaanslag omzetbelasting. Tijdvak: 1 januari t/m 31 maart.\n"
+            "Over dit tijdvak is te weinig betaald. Te betalen voor 1 juni."
+        ),
+    )
+    assert "missing_amount" in _rules(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_missing_amount_fires_on_a_filing_letter_that_states_an_amount() -> None:
+    """The exemption is for a letter with no amount to find. One that prints
+    an amount which extraction did not read is the miss the rule exists for."""
+    doc = _doc(
+        amount_total=None,
+        ocr_text=_FILING_SCHEDULE + "\nTe betalen: € 1.234,00.",
+    )
+    assert "missing_amount" in _rules(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_missing_amount_filing_exemption_is_only_for_the_tax_kind() -> None:
+    """An invoice that happens to carry the same words keeps its safety net."""
+    doc = _doc(amount_total=None, ocr_text=_FILING_SCHEDULE)
+    assert "missing_amount" in _rules(
+        validate(doc, kind_slug="invoice", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
 def test_missing_amount_quiet_when_amount_present() -> None:
     doc = _doc(
         amount_total=Decimal("144.19"),

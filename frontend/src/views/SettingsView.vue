@@ -607,7 +607,7 @@ const tabClass = (active: boolean): string =>
           </p>
           <DashboardFieldsEditor v-model="selected" />
           <div class="mt-6">
-            <AppButton type="submit" :disabled="saving">Save changes</AppButton>
+            <AppButton type="submit" :busy="saving" busy-label="Saving…">Save changes</AppButton>
           </div>
         </form>
       </div>
@@ -907,7 +907,7 @@ const tabClass = (active: boolean): string =>
             />
           </div>
           <div class="mt-6">
-            <AppButton type="submit" :disabled="askProfileSaving">Save changes</AppButton>
+            <AppButton type="submit" :busy="askProfileSaving" busy-label="Saving…">Save changes</AppButton>
           </div>
         </form>
       </div>
@@ -1009,7 +1009,7 @@ const tabClass = (active: boolean): string =>
           </div>
 
           <div class="mt-6">
-            <AppButton type="submit" :disabled="notifSaving">Save changes</AppButton>
+            <AppButton type="submit" :busy="notifSaving" busy-label="Saving…">Save changes</AppButton>
           </div>
         </form>
       </div>
@@ -1138,7 +1138,8 @@ const tabClass = (active: boolean): string =>
                   type="button"
                   variant="primary"
                   size="sm"
-                  :disabled="revokingGrant === grant.id"
+                  :busy="revokingGrant === grant.id"
+                  busy-label="Disconnecting…"
                   :data-testid="`connected-app-confirm-revoke-${grant.id}`"
                   @click="confirmRevoke(grant)"
                 >

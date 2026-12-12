@@ -1052,6 +1052,10 @@ class Kind(Base):
     # Unique within the household (`__table_args__`), not across the instance (0052).
     slug: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(255))
+    # What the household says belongs under this kind, read by extraction when
+    # it picks a kind for a document (`extraction.kinds`). Null means no hint.
+    # The API caps it at `extraction.kinds.MAX_HINT_CHARS` (0097).
+    hint: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Sender(Base):

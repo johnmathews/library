@@ -8,6 +8,7 @@ document stays searchable by its OCR text.
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -22,6 +23,7 @@ from library.extraction.extractor import (
     ExtractionSkipped,
     extract,
 )
+from library.extraction.kinds import load_offered_kinds
 from library.extraction.validation import (
     Finding,
     derive_review_status,
@@ -386,9 +388,17 @@ _ALLOCATION_LOCKED_FIELDS: tuple[str, ...] = ("amount_total", "currency", "amoun
 
 
 async def _apply_outcome(
-    session: AsyncSession, document: Document, outcome: ExtractionOutcome
+    session: AsyncSession,
+    document: Document,
+    outcome: ExtractionOutcome,
+    *,
+    household_kinds: Sequence[str] = (),
 ) -> tuple[list[str], list[str]]:
     """Write extracted values onto the document; return (fields set, fields skipped).
+
+    ``household_kinds`` is the slugs of the household's own kinds that the
+    model was offered. It is stamped into ``extra["extraction"]`` when there
+    are any, so a later reader can tell which kinds this run could choose from.
 
     The second half is returned rather than left in ``extra["extraction"]`` alone
     because the caller has to put it in the ``extraction_completed`` **event**:
@@ -564,6 +574,7 @@ async def _apply_outcome(
                 else {}
             ),
             "input_mode": outcome.input_mode,
+            **({"household_kinds": list(household_kinds)} if household_kinds else {}),
             "fields_set": fields_set,
             # Present only when something was withheld, so the ordinary stamp is
             # unchanged and a skip is visible in the document's own record
@@ -753,6 +764,10 @@ async def apply_extraction(
     if isinstance(email_to, list) and email_to:
         recipient_hint = await resolve_recipient_hint(session, email_to)
 
+    # The kinds this household has now: its own included, a deleted one left
+    # out. The prompt and the output schema offer exactly these (#307).
+    kinds = await load_offered_kinds(session, document.household_id)
+
     meter = Meter(
         Surface.EXTRACTION,
         household_id=household_of(session),
@@ -767,6 +782,7 @@ async def apply_extraction(
                 client=client,
                 settings=settings,
                 recipient_hint=recipient_hint,
+                kinds=kinds,
             )
     except ExtractionSkipped as exc:
         await _record_event(
@@ -794,7 +810,12 @@ async def apply_extraction(
         )
         return
 
-    fields_set, skipped_fields = await _apply_outcome(session, document, outcome)
+    fields_set, skipped_fields = await _apply_outcome(
+        session,
+        document,
+        outcome,
+        household_kinds=[kind.slug for kind in kinds if not kind.builtin],
+    )
     try:
         await _apply_validation(session, document, settings)
     except Exception:  # validation is best-effort; never fail the document

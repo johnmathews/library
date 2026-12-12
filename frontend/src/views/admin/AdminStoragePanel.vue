@@ -82,6 +82,8 @@ const draftDocuments = ref('')
 let openedGb = ''
 let openedDocuments = ''
 const savingId = ref<number | null>(null)
+// The save running is "Use the defaults", so that button shows as working.
+const savingDefault = ref(false)
 const rowError = ref<Record<number, string>>({})
 
 function clearError(id: number): void {
@@ -131,6 +133,7 @@ async function save(
     setError(id, error instanceof ApiError ? error.detail : "The limits weren't saved. Try again.")
   } finally {
     savingId.value = null
+    savingDefault.value = false
   }
 }
 
@@ -156,6 +159,7 @@ function onSave(row: HouseholdStorage): void {
 }
 
 function onUseDefaults(row: HouseholdStorage): void {
+  savingDefault.value = true
   void save(row, { storage_quota_bytes: null, document_quota: null })
 }
 
@@ -283,6 +287,8 @@ const rowButton =
                       size="sm"
                       :data-testid="`admin-storage-save-${row.household_id}`"
                       :disabled="savingId === row.household_id"
+                      :busy="savingId === row.household_id && !savingDefault"
+                      busy-label="Saving…"
                     >
                       Save limits
                     </AppButton>
@@ -292,6 +298,8 @@ const rowButton =
                       variant="secondary"
                       :data-testid="`admin-storage-default-${row.household_id}`"
                       :disabled="savingId === row.household_id"
+                      :busy="savingId === row.household_id && savingDefault"
+                      busy-label="Saving…"
                       @click="onUseDefaults(row)"
                     >
                       Use the defaults

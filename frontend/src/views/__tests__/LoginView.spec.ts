@@ -258,7 +258,7 @@ describe('LoginView', () => {
 
       expect(w.get('[role="alert"]').text()).toContain('The demo is full. Try again tomorrow.')
       expect(hardNavigateMock).not.toHaveBeenCalled()
-      expect(w.get('#try-demo').attributes('disabled')).toBeUndefined()
+      expect(w.get('#try-demo').attributes('aria-disabled')).toBeUndefined()
     })
 
     it('says how long to wait after too many demo sessions, in the server\'s words', async () => {
@@ -301,7 +301,7 @@ describe('LoginView', () => {
       await flushPromises()
 
       await w.get('#try-demo').trigger('click')
-      expect(w.get('#try-demo').attributes('disabled')).toBeDefined()
+      expect(w.get('#try-demo').attributes('aria-busy')).toBe('true')
       await w.get('#try-demo').trigger('click')
       expect(demoStarts()).toHaveLength(1)
 

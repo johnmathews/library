@@ -71,7 +71,7 @@ const ZONE_ROW = 'grid items-center gap-x-3.5 gap-y-1.5 @sm:grid-cols-[12rem_min
         v-if="canWrite && props.doc.review_status === 'needs_review'"
         type="button"
         variant="secondary"
-        :disabled="props.verifying"
+        :busy="props.verifying"
         data-testid="mark-verified"
         @click="emit('verify')"
       >
@@ -119,7 +119,7 @@ const ZONE_ROW = 'grid items-center gap-x-3.5 gap-y-1.5 @sm:grid-cols-[12rem_min
           type="button"
           variant="caution"
           class="gap-1.5 justify-self-start"
-          :aria-busy="props.extracting ? 'true' : undefined"
+          :busy="props.extracting"
           aria-describedby="rerun-extraction-caption"
           data-testid="rerun-extraction"
           @click="emit('rerun')"

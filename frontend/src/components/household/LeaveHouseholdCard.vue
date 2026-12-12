@@ -65,8 +65,8 @@ async function leave(): Promise<void> {
     <AppButton
       type="button"
       variant="secondary"
-      :disabled="props.onlyOwner || leaving"
-      :aria-busy="leaving ? 'true' : undefined"
+      :disabled="props.onlyOwner"
+      :busy="leaving"
       data-testid="leave-household"
       @click="ask"
     >

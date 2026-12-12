@@ -10,6 +10,8 @@ const props = withDefaults(
     hint?: string
     errorMessage?: string
     autocomplete?: string
+    /** The most characters the field takes (the native `maxlength`). */
+    maxlength?: number
     /** Visually hide the label (kept for screen readers); see AppInput. */
     hideLabel?: boolean
     /** `data-testid` for the inner `<textarea>` itself (not the wrapper); see
@@ -48,6 +50,7 @@ const describedBy = computed(() => {
       :name="props.name ?? props.id"
       :rows="props.rows"
       :autocomplete="props.autocomplete"
+      :maxlength="props.maxlength"
       :data-testid="props.testid"
       :aria-describedby="describedBy"
       :aria-invalid="props.errorMessage ? 'true' : undefined"

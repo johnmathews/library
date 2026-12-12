@@ -60,16 +60,16 @@ describe('NewNoteView', () => {
 
   it('disables save until the body has a non-empty first line', async () => {
     const w = await mountView()
-    expect(w.find('#note-save').attributes('disabled')).toBeDefined()
+    expect(w.find('#note-save').attributes('aria-disabled')).toBe('true')
 
     // Whitespace-only body → no derivable title → still disabled.
     await w.find('#note-body').setValue('   \n  ')
     await flushPromises()
-    expect(w.find('#note-save').attributes('disabled')).toBeDefined()
+    expect(w.find('#note-save').attributes('aria-disabled')).toBe('true')
 
     await w.find('#note-body').setValue('My note\nand its body')
     await flushPromises()
-    expect(w.find('#note-save').attributes('disabled')).toBeUndefined()
+    expect(w.find('#note-save').attributes('aria-disabled')).toBeUndefined()
   })
 
   it('derives the title from the first line of the body on save', async () => {

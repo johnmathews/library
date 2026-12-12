@@ -10,6 +10,8 @@ export interface KindOption {
   slug: string
   name: string
   document_count: number
+  /** What the household says belongs under the kind; the AI reads it. */
+  hint: string | null
 }
 
 export interface SenderOption {
@@ -35,9 +37,10 @@ export interface TagOption {
 export interface CreatedKind {
   slug: string
   name: string
+  hint: string | null
 }
 
-/** GET /api/kinds — all known kinds (seeded set + any created), ordered by slug. */
+/** GET /api/kinds — the household's kinds (the seeded set less any deleted, plus any created), ordered by slug. */
 export function listKinds(signal?: AbortSignal): Promise<KindOption[]> {
   return apiFetch<KindOption[]>('/api/kinds', { signal })
 }
@@ -48,9 +51,13 @@ export function listKinds(signal?: AbortSignal): Promise<KindOption[]> {
  * The backend slugifies + sentence-cases the name, dedupes an exact match
  * (returning the existing kind), and rejects a near-duplicate with a 409 whose
  * body carries `existing_slug`/`existing_name` (read off `ApiError.body`).
+ * `hint` is optional: what belongs under the kind, for the AI to read. A kind
+ * that already exists keeps the hint it has.
  */
-export function createKind(name: string): Promise<CreatedKind> {
-  return apiFetch<CreatedKind>('/api/kinds', { method: 'POST', body: { name } })
+export function createKind(name: string, hint?: string): Promise<CreatedKind> {
+  const body: { name: string; hint?: string } = { name }
+  if (hint !== undefined) body.hint = hint
+  return apiFetch<CreatedKind>('/api/kinds', { method: 'POST', body })
 }
 
 /** GET /api/senders — all known senders, ordered by name. */

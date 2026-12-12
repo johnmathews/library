@@ -5,11 +5,11 @@ The three families share a rename/merge/reassign-delete shape but differ enough
 than parameterised — correctness over DRY.
 """
 
-from typing import Annotated
+from typing import Annotated, Self
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library.api.admin._base import (
@@ -20,16 +20,18 @@ from library.api.admin._base import (
     router,
 )
 from library.db import get_session
-from library.schemas import KindOut, RecipientOut, SenderOut
+from library.extraction.kinds import MAX_HINT_CHARS
+from library.schemas import KindDetailOut, RecipientOut, SenderOut
 from library.taxonomy import (
+    UNSET,
     create_recipient,
     create_sender,
     reassign_and_delete_kind,
     reassign_and_delete_recipient,
     reassign_and_delete_sender,
-    rename_kind,
     rename_recipient,
     rename_sender,
+    update_kind,
 )
 
 # ---------------------------------------------------------- recipient management
@@ -346,10 +348,31 @@ async def delete_sender_route(
 # --------------------------------------------------------------- kind management
 
 
-class KindRenameIn(BaseModel):
-    """Body of PATCH /api/admin/kinds/{slug} — the display name only (slug is immutable)."""
+class KindUpdateIn(BaseModel):
+    """Body of PATCH /api/admin/kinds/{slug}: the display name, the hint, or
+    both (the slug is immutable). A field left out is left as it is. An unknown
+    field is refused, so a misspelt ``hint`` cannot be dropped in silence."""
 
-    name: Annotated[str, StringConstraints(max_length=255)]
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(max_length=255)] | None = Field(
+        default=None, description="The new display name. Leave out to keep the name."
+    )
+    hint: Annotated[str, StringConstraints(max_length=MAX_HINT_CHARS)] | None = Field(
+        default=None,
+        description=(
+            "What belongs under this kind and what does not; extraction reads it. "
+            "Null or empty clears the hint. Leave out to keep the hint."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _names_a_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("give a name or a hint to change")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be null; leave it out to keep the name")
+        return self
 
 
 class KindRenameConflict(BaseModel):
@@ -369,23 +392,29 @@ class KindDeleteConflict(BaseModel):
 
 @router.patch(
     "/kinds/{slug}",
-    response_model=KindOut,
-    summary="Rename a kind's display name (slug is immutable)",
+    response_model=KindDetailOut,
+    summary="Change a kind's display name or hint (slug is immutable)",
     responses={
         400: {"description": "Empty name"},
         404: {"description": "Unknown kind"},
         409: {"model": KindRenameConflict, "description": "Name collides with another kind"},
     },
 )
-async def rename_kind_route(
+async def update_kind_route(
     slug: str,
-    payload: KindRenameIn,
+    payload: KindUpdateIn,
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> KindOut | JSONResponse:
-    """Rename a kind's display name. The slug is a stable identifier and never
-    changes. A name collision with another kind is refused (no kind-merge)."""
+) -> KindDetailOut | JSONResponse:
+    """Change a kind's display name, its hint, or both. The slug is a stable
+    identifier and never changes. A name collision with another kind is
+    refused (no kind-merge), and then the hint is not changed either."""
     await _acquire_admin_lock(session)
-    result = await rename_kind(session, slug, payload.name)
+    result = await update_kind(
+        session,
+        slug,
+        name=payload.name,
+        hint=payload.hint if "hint" in payload.model_fields_set else UNSET,
+    )
     if result.status == "empty_name":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="name must not be empty"
@@ -405,7 +434,7 @@ async def rename_kind_route(
             },
         )
     assert result.kind is not None
-    return KindOut(slug=result.kind.slug, name=result.kind.name)
+    return KindDetailOut(slug=result.kind.slug, name=result.kind.name, hint=result.kind.hint)
 
 
 @router.delete(

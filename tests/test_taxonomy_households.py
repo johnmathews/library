@@ -108,9 +108,9 @@ async def test_a_kind_renamed_in_one_household_keeps_its_name_in_the_other(
     session: AsyncSession, second_household: int
 ) -> None:
     """Same slug, separate rows: the rename and the lookup by slug find the household's own."""
-    result = await taxonomy.rename_kind(_in(session, second_household), "invoice", "Bill")
+    result = await taxonomy.update_kind(_in(session, second_household), "invoice", name="Bill")
 
-    assert result.status == "renamed"
+    assert result.status == "updated"
     assert result.kind is not None and result.kind.household_id == second_household
     names = {k.slug: k.name for k in await taxonomy.list_kinds(_in(session, second_household))}
     assert names["invoice"] == "Bill"

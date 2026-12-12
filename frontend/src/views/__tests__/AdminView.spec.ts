@@ -17,7 +17,7 @@ vi.mock('@/api/admin', () => ({
   createSender: vi.fn(),
   renameSender: vi.fn(),
   deleteSender: vi.fn(),
-  renameKind: vi.fn(),
+  updateKind: vi.fn(),
   deleteKind: vi.fn(),
   listCurrencies: vi.fn(),
   normalizeCurrency: vi.fn(),
@@ -158,9 +158,9 @@ const senderList = [
 ]
 
 const kindList = [
-  { slug: 'invoice', name: 'Invoice', document_count: 0 },
-  { slug: 'receipt', name: 'Receipt', document_count: 5 },
-  { slug: 'letter', name: 'Letter', document_count: 2 },
+  { slug: 'invoice', name: 'Invoice', document_count: 0, hint: null },
+  { slug: 'receipt', name: 'Receipt', document_count: 5, hint: null },
+  { slug: 'letter', name: 'Letter', document_count: 2, hint: null },
 ]
 
 const currencyList = [

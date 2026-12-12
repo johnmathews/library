@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Where a kind's hint for the AI goes</title>
+<meta name="claude:search" content="A design mockup of the Kinds card in a document archive's household settings, in light and dark. It compares three places for an optional hint that the AI reads when it picks a kind for a new document.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  Each stage is written once as a <template> and cloned into a light and a dark pane by the
+  first script below, so the two themes can never drift apart.
+  Kinds, hints and counts are invented.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) var(--space-16, 64px);
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option > p { margin: 0; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); font-size: 14px; line-height: 21px; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---- The product's own pieces (Card, Button, TextField cards; the Kinds card's row). ---- */
+  .card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 24px; }
+  .card h3 { margin: 0 0 16px; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; cursor: pointer; box-sizing: border-box; }
+  .btn:hover { background: var(--tile); }
+  .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.row { height: 26px; padding: 0 10px; font-size: 12px; font-weight: 500; }
+  .field { display: grid; gap: 6px; min-width: 0; }
+  .field label { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+  .field .cap { font-size: 13px; line-height: 18px; color: var(--ink-secondary); margin: 0; }
+  .input { font: 400 14px/20px var(--font-sans); height: 36px; padding: 0 12px; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  textarea.input { height: 60px; padding: 8px 12px; resize: vertical; }
+  @media (pointer: coarse) { .input { font-size: 16px; } }
+  .badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--radius-full); background: var(--tile); color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .link { color: var(--brand); font-weight: 600; font-size: 13.5px; background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
+
+  .add { display: grid; gap: 12px; margin-bottom: 16px; }
+  .add-line { display: flex; align-items: flex-end; gap: 8px; }
+  .add-line .field { flex: 1; }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .list > li { padding: 12px 0; border-top: 1px solid var(--line); }
+  .list > li:first-child { border-top: 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .row .name { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .acts { display: flex; flex: none; align-items: center; gap: 8px; }
+  .edit { display: grid; gap: 12px; }
+  .edit .acts { display: flex; gap: 8px; }
+  .note { color: var(--ink-secondary); font-size: 13px; line-height: 18px; margin: 0; }
+
+  /* ---- Candidates: the hint line under a kind's name. ---- */
+  #a, #a [data-theme], #c, #c [data-theme] { --candidate-hint-ink: var(--ink-secondary); --candidate-hint-size: 13px; --candidate-hint-gap: 2px; }
+  .hint-line { margin: var(--candidate-hint-gap) 0 0; color: var(--candidate-hint-ink); font-size: var(--candidate-hint-size); line-height: 18px; max-width: 68ch;
+               display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  /* Option B's marker: a quiet badge that says a hint exists. */
+  #b, #b [data-theme] { --candidate-marker-bg: var(--tile); --candidate-marker-ink: var(--ink-secondary); }
+  .marker { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--radius-full); background: var(--candidate-marker-bg); color: var(--candidate-marker-ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-12 · Library · issue 307</p>
+    <h1 class="title-1">Where a kind's hint for the AI goes</h1>
+    <p class="body">A kind can carry a short hint that the AI reads when it picks a kind for a new document. Where does the hint show, and where is it written, in the Kinds card of Household settings? The Senders and Recipients cards stay as they are, and so do delete and reassign.</p>
+    <p class="body">Each option shows the card with five kinds. "Payslip" and "School report" are the household's own. "Payslip" is open for editing in the second card.</p>
+  </header>
+
+  <section class="option" id="a" data-recommended aria-labelledby="a-h">
+    <div class="option-head">
+      <h2 class="title-2" id="a-h">A. The hint sits under the kind's name</h2>
+      <span class="label option-tag">Option A</span>
+    </div>
+    <p class="body">A kind with a hint shows it on a second line, at most two lines. Adding a kind asks for a name and, below it, an optional hint. "Rename" becomes "Edit" and opens both fields. You can see every hint without opening anything.</p>
+    <div class="panes" data-stage="stage-a"></div>
+    <ul class="measures caption">
+      <li data-fg="var(--candidate-hint-ink)" data-bg="var(--panel)" data-min="4.5">Hint line on the card</li>
+    </ul>
+  </section>
+
+  <section class="option" id="b" aria-labelledby="b-h">
+    <div class="option-head">
+      <h2 class="title-2" id="b-h">B. The hint shows only while editing</h2>
+      <span class="label option-tag">Option B</span>
+    </div>
+    <p class="body">The list and the add line stay as they are today. A kind with a hint gets a small "Hint" marker. "Rename" becomes "Edit" and opens the name and the hint. The card stays short, and reading a hint takes a click.</p>
+    <div class="panes" data-stage="stage-b"></div>
+    <ul class="measures caption">
+      <li data-fg="var(--candidate-marker-ink)" data-bg="var(--candidate-marker-bg)" data-min="4.5">"Hint" marker</li>
+    </ul>
+  </section>
+
+  <section class="option" id="c" aria-labelledby="c-h">
+    <div class="option-head">
+      <h2 class="title-2" id="c-h">C. Under the name, and adding stays one line</h2>
+      <span class="label option-tag">Option C</span>
+    </div>
+    <p class="body">The list is as in A. The add line keeps its one field, with an "Add a hint" link that opens the hint field under it. Adding a kind by name alone stays as quick as today.</p>
+    <div class="panes" data-stage="stage-c"></div>
+    <ul class="measures caption">
+      <li data-fg="var(--candidate-hint-ink)" data-bg="var(--panel)" data-min="4.5">Hint line on the card</li>
+      <li data-fg="var(--brand)" data-bg="var(--panel)" data-min="4.5">"Add a hint" link</li>
+    </ul>
+  </section>
+</main>
+
+<!-- Shared pieces -->
+<template id="hint-field">
+  <div class="field">
+    <label>Hint for the AI (optional)</label>
+    <textarea class="input" rows="2">Monthly salary statements from an employer. Not the yearly statement.</textarea>
+    <p class="cap">The AI reads this when it picks a kind for a new document. Say what belongs here and what does not.</p>
+  </div>
+</template>
+
+<template id="stage-a">
+  <div class="card">
+    <h3>Kinds</h3>
+    <div class="add">
+      <div class="field"><label>Add a kind</label><input class="input" value=""></div>
+      <div class="field">
+        <label>Hint for the AI (optional)</label>
+        <textarea class="input" rows="2"></textarea>
+        <p class="cap">The AI reads this when it picks a kind for a new document. Say what belongs here and what does not.</p>
+      </div>
+      <div><button class="btn primary" type="button">Add</button></div>
+    </div>
+    <ul class="list">
+      <li><div class="row"><span class="name">Invoice</span><span class="acts"><span class="badge">52 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Letter</span><span class="acts"><span class="badge">18 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Payslip</span><span class="acts"><span class="badge">6 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div>
+        <p class="hint-line">Monthly salary statements from an employer. Not the yearly statement.</p></li>
+      <li><div class="row"><span class="name">School report</span><span class="acts"><span class="badge">0 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Tax</span><span class="acts"><span class="badge">9 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div>
+        <p class="hint-line">Letters and assessments from a tax office, and returns we file. A bill from the council for local charges is a utility bill.</p></li>
+    </ul>
+  </div>
+  <p class="note" style="margin:16px 0 8px">Editing "Payslip":</p>
+  <div class="card">
+    <ul class="list">
+      <li><div class="edit">
+        <div class="field"><label>Name</label><input class="input" value="Payslip"></div>
+        <div data-use="hint-field"></div>
+        <div class="acts"><button class="btn primary" type="button">Save</button><button class="btn" type="button">Cancel</button></div>
+      </div></li>
+    </ul>
+  </div>
+</template>
+
+<template id="stage-b">
+  <div class="card">
+    <h3>Kinds</h3>
+    <div class="add">
+      <div class="add-line">
+        <div class="field"><label>Add a kind</label><input class="input" value=""></div>
+        <button class="btn primary" type="button">Add</button>
+      </div>
+    </div>
+    <ul class="list">
+      <li><div class="row"><span class="name">Invoice</span><span class="acts"><span class="badge">52 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Letter</span><span class="acts"><span class="badge">18 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Payslip</span><span class="acts"><span class="marker">Hint</span><span class="badge">6 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">School report</span><span class="acts"><span class="badge">0 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Tax</span><span class="acts"><span class="marker">Hint</span><span class="badge">9 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+    </ul>
+  </div>
+  <p class="note" style="margin:16px 0 8px">Editing "Payslip":</p>
+  <div class="card">
+    <ul class="list">
+      <li><div class="edit">
+        <div class="field"><label>Name</label><input class="input" value="Payslip"></div>
+        <div data-use="hint-field"></div>
+        <div class="acts"><button class="btn primary" type="button">Save</button><button class="btn" type="button">Cancel</button></div>
+      </div></li>
+    </ul>
+  </div>
+</template>
+
+<template id="stage-c">
+  <div class="card">
+    <h3>Kinds</h3>
+    <div class="add">
+      <div class="add-line">
+        <div class="field"><label>Add a kind</label><input class="input" value=""></div>
+        <button class="btn primary" type="button">Add</button>
+      </div>
+      <div><button class="link" type="button">Add a hint for the AI</button></div>
+    </div>
+    <ul class="list">
+      <li><div class="row"><span class="name">Invoice</span><span class="acts"><span class="badge">52 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Letter</span><span class="acts"><span class="badge">18 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Payslip</span><span class="acts"><span class="badge">6 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div>
+        <p class="hint-line">Monthly salary statements from an employer. Not the yearly statement.</p></li>
+      <li><div class="row"><span class="name">School report</span><span class="acts"><span class="badge">0 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div></li>
+      <li><div class="row"><span class="name">Tax</span><span class="acts"><span class="badge">9 docs</span><button class="btn row" type="button">Edit</button><button class="btn row" type="button">Delete</button></span></div>
+        <p class="hint-line">Letters and assessments from a tax office, and returns we file. A bill from the council for local charges is a utility bill.</p></li>
+    </ul>
+  </div>
+  <p class="note" style="margin:16px 0 8px">The add line after "Add a hint for the AI":</p>
+  <div class="card">
+    <div class="add" style="margin-bottom:0">
+      <div class="field"><label>Add a kind</label><input class="input" value="Payslip"></div>
+      <div data-use="hint-field"></div>
+      <div><button class="btn primary" type="button">Add</button></div>
+    </div>
+  </div>
+</template>
+
+<script>
+  // Clone each stage into a light and a dark pane, and expand the shared pieces.
+  for (const panes of document.querySelectorAll('.panes[data-stage]')) {
+    const stage = document.getElementById(panes.dataset.stage)
+    for (const theme of ['light', 'dark']) {
+      const pane = document.createElement('div')
+      pane.className = 'pane'
+      pane.dataset.theme = theme
+      const label = document.createElement('p')
+      label.className = 'label pane-label'
+      label.textContent = theme === 'light' ? 'Light' : 'Dark'
+      pane.append(label, stage.content.cloneNode(true))
+      for (const slot of pane.querySelectorAll('[data-use]')) {
+        slot.replaceWith(document.getElementById(slot.dataset.use).content.cloneNode(true))
+      }
+      // Give every label its control, so the mockup is as accessible as the product.
+      pane.querySelectorAll('.field').forEach((field, index) => {
+        const control = field.querySelector('.input')
+        const fieldLabel = field.querySelector('label')
+        if (!control || !fieldLabel) return
+        control.id = `${panes.dataset.stage}-${theme}-${index}`
+        fieldLabel.htmlFor = control.id
+      })
+      panes.append(pane)
+    }
+  }
+</script>
+<script>
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

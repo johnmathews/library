@@ -443,7 +443,7 @@ onMounted(() => {
         <p v-if="isNewHousehold" class="text-xs text-ink-secondary">
           The user owns the new household.
         </p>
-        <AppButton type="submit" data-testid="create-user-submit" :disabled="!canCreate">
+        <AppButton type="submit" data-testid="create-user-submit" :disabled="!canCreate" :busy="creating">
           {{ creating ? 'Creating…' : 'Create user' }}
         </AppButton>
       </form>

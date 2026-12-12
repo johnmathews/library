@@ -92,7 +92,7 @@ async function onSubmit(): Promise<void> {
           revealable
           :error-message="passwordError || undefined"
         />
-        <AppButton type="submit" class="w-full" :disabled="saving">Save the new password</AppButton>
+        <AppButton type="submit" class="w-full" :busy="saving" busy-label="Saving…">Save the new password</AppButton>
         <p class="text-sm text-ink-secondary">Every device signed in to this account is signed out, so sign in again afterwards.</p>
       </form>
     </template>

@@ -251,8 +251,7 @@ async function removeSender(email: string): Promise<void> {
             <AppButton
               type="button"
               variant="secondary"
-              :disabled="rotating"
-              :aria-busy="rotating ? 'true' : undefined"
+              :busy="rotating"
               data-testid="email-in-rotate"
               @click="mail.address ? (askRotate = true) : rotate()"
             >
@@ -326,7 +325,7 @@ async function removeSender(email: string): Promise<void> {
               variant="secondary"
               class="shrink-0 sm:mt-6"
               :disabled="saving !== null || full"
-              :aria-busy="saving?.kind === 'add' ? 'true' : undefined"
+              :busy="saving?.kind === 'add'"
               data-testid="email-in-add"
             >
               {{ saving?.kind === 'add' ? 'Adding…' : 'Add sender' }}

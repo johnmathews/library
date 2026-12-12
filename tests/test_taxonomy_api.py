@@ -89,18 +89,54 @@ def test_taxonomy_requires_authentication(anon_client: TestClient) -> None:
 def test_create_kind_adds_a_new_kind(api_client: TestClient) -> None:
     response = api_client.post("/api/kinds", json={"name": "Brochure"})
     assert response.status_code == 201, response.text
-    assert response.json() == {"slug": "brochure", "name": "Brochure"}
+    assert response.json() == {"slug": "brochure", "name": "Brochure", "hint": None}
 
     # It now shows up in the listing (the seeded set is not a fixed list).
     slugs = {kind["slug"] for kind in get_json(api_client, "/api/kinds")}
     assert "brochure" in slugs
 
 
+def test_create_kind_with_a_hint_stores_it_and_the_listing_returns_it(
+    api_client: TestClient,
+) -> None:
+    """A kind can carry a hint that extraction reads (#307). It is stored as
+    one line, and the listing returns it so the settings card can show it."""
+    response = api_client.post(
+        "/api/kinds",
+        json={"name": "Hinted leaflet", "hint": "  Folded adverts.\nNot a  manual. "},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json() == {
+        "slug": "hinted-leaflet",
+        "name": "Hinted leaflet",
+        "hint": "Folded adverts. Not a manual.",
+    }
+    by_slug = {kind["slug"]: kind for kind in get_json(api_client, "/api/kinds")}
+    assert by_slug["hinted-leaflet"]["hint"] == "Folded adverts. Not a manual."
+    # A kind made without one has none, and a blank hint is no hint.
+    assert by_slug["invoice"]["hint"] is None
+    blank = api_client.post("/api/kinds", json={"name": "Blank hinted", "hint": "   "})
+    assert blank.json()["hint"] is None
+
+
+def test_create_kind_refuses_an_unknown_field_and_a_hint_that_is_too_long(
+    api_client: TestClient,
+) -> None:
+    """A misspelt field must not be dropped in silence: the caller would think
+    the hint was saved."""
+    misspelt = api_client.post("/api/kinds", json={"name": "Misspelt hint", "hints": "x"})
+    assert misspelt.status_code == 422, misspelt.text
+    too_long = api_client.post("/api/kinds", json={"name": "Long hint", "hint": "x" * 301})
+    assert too_long.status_code == 422, too_long.text
+    slugs = {kind["slug"] for kind in get_json(api_client, "/api/kinds")}
+    assert not {"misspelt-hint", "long-hint"} & slugs
+
+
 def test_create_kind_standardizes_casing_and_slug(api_client: TestClient) -> None:
     response = api_client.post("/api/kinds", json={"name": "  BANK   STATEMENT  "})
     assert response.status_code == 201, response.text
     # Whitespace collapsed, sentence-cased name, slugified slug (matches seeds).
-    assert response.json() == {"slug": "bank-statement", "name": "Bank statement"}
+    assert response.json() == {"slug": "bank-statement", "name": "Bank statement", "hint": None}
 
 
 def test_create_kind_dedupes_case_and_whitespace_insensitively(api_client: TestClient) -> None:
@@ -108,7 +144,7 @@ def test_create_kind_dedupes_case_and_whitespace_insensitively(api_client: TestC
     # returns the existing row with 200 (no duplicate created).
     response = api_client.post("/api/kinds", json={"name": "  QuOtE  "})
     assert response.status_code == 200, response.text
-    assert response.json() == {"slug": "quote", "name": "Quote"}
+    assert response.json() == {"slug": "quote", "name": "Quote", "hint": None}
 
     quote_rows = [kind for kind in get_json(api_client, "/api/kinds") if kind["slug"] == "quote"]
     assert len(quote_rows) == 1

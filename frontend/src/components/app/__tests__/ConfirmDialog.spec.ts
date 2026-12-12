@@ -67,7 +67,9 @@ describe('ConfirmDialog', () => {
     const wrapper = mountDialog({ busy: true })
     const accept = wrapper.get('[data-testid="confirm-accept"]')
     expect(accept.text()).toBe('Deleting…')
-    expect(accept.attributes('aria-disabled')).toBe('true')
+    // Working, so never faded: aria-busy, not aria-disabled.
+    expect(accept.attributes('aria-busy')).toBe('true')
+    expect(accept.attributes('aria-disabled')).toBeUndefined()
   })
 
   it('does not cancel while busy: cancel is disabled and ESC/close is a no-op', async () => {

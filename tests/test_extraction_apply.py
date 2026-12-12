@@ -941,7 +941,9 @@ async def test_apply_sets_needs_review_on_flagged_extraction(
         calls=[CallUsage("claude-haiku-4-5", 10, 10, 0.0)],
     )
 
-    async def fake_extract(document, ocr_text, *, client, settings, recipient_hint=None):
+    async def fake_extract(
+        document, ocr_text, *, client, settings, recipient_hint=None, kinds=None
+    ):
         return outcome
 
     monkeypatch.setattr(apply_module, "extract", fake_extract)
@@ -997,7 +999,9 @@ async def test_apply_sets_unreviewed_on_clean_extraction(
         calls=[CallUsage("claude-haiku-4-5", 10, 10, 0.0)],
     )
 
-    async def fake_extract(document, ocr_text, *, client, settings, recipient_hint=None):
+    async def fake_extract(
+        document, ocr_text, *, client, settings, recipient_hint=None, kinds=None
+    ):
         return outcome
 
     monkeypatch.setattr(apply_module, "extract", fake_extract)
