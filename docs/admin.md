@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §1.1.3's route list read against `auth/route_policy.py`, with `tests/test_route_policy.py` passing. The rest carries its 2026-12-05 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
+**Last verified:** 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
@@ -563,7 +563,7 @@ entries) is for household admins; creating one is for any member. A recipient or
 within its household, not across the instance: a rename collides, or merges,
 only with a row of the same household, and a reassignment target must be in
 the same household too (another household's id or slug is answered as
-unknown). A new household starts with the default kinds (the fifteen
+unknown). A new household starts with the default kinds (the sixteen
 `extraction/schema.py` lists) and the shipped facet vocabulary
 ([facets.md](facets.md) §2), seeded by
 `library.households.seed.seed_household`; it starts with no senders, tags,

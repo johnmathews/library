@@ -228,7 +228,9 @@ const DOCUMENT_READONLY = 'Only a member, an admin or an owner can change this d
 
 /** The document page's write controls (#267). Each is left out of the DOM for a viewer. */
 const DOCUMENT_WRITES = {
-  'edit mode': '[data-testid="edit-toggle"]',
+  arrange: '[data-testid="arrange-toggle"]',
+  'title textbox': '#edit-title',
+  'field value buttons': '[data-testid^="edit-field-"]',
   'mark verified': '[data-testid="mark-verified"]',
   're-run extraction': '[data-testid="rerun-extraction"]',
   'delete link': '[data-testid="delete-link"]',
@@ -327,7 +329,9 @@ test('a member sees the document page\'s write controls', async ({ page }, testI
     await openDocument(page, id)
 
     await expect(page.getByTestId('document-readonly-note')).toHaveCount(0)
-    await expect(page.getByTestId('edit-toggle')).toBeVisible()
+    await expect(page.getByTestId('arrange-toggle')).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Title' })).toBeVisible()
+    await expect(page.getByTestId('edit-field-language')).toBeVisible()
     await expect(page.getByTestId('rerun-extraction')).toBeVisible()
     await expect(page.getByTestId('delete-link')).toBeVisible()
     await expect(page.getByTestId('comment-add-body')).toBeVisible()

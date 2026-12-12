@@ -65,6 +65,7 @@ EXPECTED_KIND_SLUGS: set[str] = {
     "ticket",
     "other",
     "quote",
+    "tax",
 }
 
 
@@ -198,7 +199,7 @@ def test_the_activity_report_names_another_session_and_its_lock(
 
 def test_kinds_seeded(migrated_database_url: str) -> None:
     slugs = asyncio.run(_fetch_scalars(migrated_database_url, "SELECT slug FROM kinds"))
-    assert len(slugs) == 15
+    assert len(slugs) == 16
     assert {str(slug) for slug in slugs} == EXPECTED_KIND_SLUGS
 
 
@@ -2901,3 +2902,63 @@ def test_0095_dates_paperless_imports_by_their_paperless_added_date(
         )
         == []
     )
+
+
+def _tax_kinds(url: str) -> dict[int, list[str]]:
+    """Each household's ``tax`` kind names, by household id."""
+    rows = fetch_all(url, "SELECT household_id, name FROM kinds WHERE slug = 'tax' ORDER BY id")
+    by_household: dict[int, list[str]] = {}
+    for household_id, name in rows:
+        by_household.setdefault(int(str(household_id)), []).append(str(name))
+    return by_household
+
+
+def test_0096_seeds_a_tax_kind_into_every_household_once(admin_database_url: str) -> None:
+    """Every household gets exactly one ``tax`` kind; a hand-made one is left alone.
+
+    Adversarial fixture: three households at 0095 (the migrated first one, a
+    bare second, and a third whose owner already made a ``tax`` kind by hand
+    under another name). A second upgrade, after a downgrade, must add nothing
+    and the downgrade must keep a ``tax`` kind a document uses.
+    """
+    url = create_database(admin_database_url, "library_0096")
+    config = alembic_config(url)
+    command.upgrade(config, "0095")
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO households (id, name) VALUES (2, 'Second'), (3, 'Third')",
+                "INSERT INTO kinds (household_id, slug, name) VALUES (3, 'tax', 'Belasting')",
+                "INSERT INTO kinds (household_id, slug, name) VALUES (2, 'invoice', 'Invoice')",
+            ],
+        )
+    )
+    assert _tax_kinds(url) == {3: ["Belasting"]}
+
+    command.upgrade(config, "head")
+
+    # Exactly one per household; household 3 keeps its own name.
+    assert _tax_kinds(url) == {1: ["Tax"], 2: ["Tax"], 3: ["Belasting"]}
+    # Nothing else in household 2 was touched.
+    assert fetch_all(
+        url, "SELECT count(*) FROM kinds WHERE household_id = 2 AND slug = 'invoice'"
+    ) == [(1,)]
+
+    # A document uses household 2's tax kind; the downgrade must not delete it.
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO documents (household_id, sha256, mime_type, status, source, language, "
+                "kind_id) SELECT 2, 'sha-tax-0096', 'application/pdf', 'indexed', 'upload', 'eng', "
+                "id FROM kinds WHERE household_id = 2 AND slug = 'tax'",
+            ],
+        )
+    )
+    command.downgrade(config, "0095")
+    assert _tax_kinds(url) == {2: ["Tax"], 3: ["Belasting"]}
+
+    # Upgrading again adds one for household 1 only; the others are not doubled.
+    command.upgrade(config, "head")
+    assert _tax_kinds(url) == {1: ["Tax"], 2: ["Tax"], 3: ["Belasting"]}

@@ -4,8 +4,8 @@ Kinds and facets belong to a household (docs/architecture.md §1.3), so a
 household created after the migrations ran has none of the rows they seeded
 into household 1. :func:`seed_household` gives it the same starting set:
 
-* :data:`DEFAULT_KINDS`, the fifteen kinds the migrations seed (0001, 0010
-  and 0017), which are also every slug extraction may assign
+* :data:`DEFAULT_KINDS`, the sixteen kinds the migrations seed (0001, 0010,
+  0017 and 0096), which are also every slug extraction may assign
   (``extraction.schema.KIND_SLUGS``);
 * the shipped facet vocabulary (``facets.seed.SEED_VOCABULARY``);
 * given a founding member (``founder_user_id``), that member's recipient in
@@ -51,6 +51,7 @@ DEFAULT_KINDS: tuple[tuple[str, str], ...] = (
     ("research", "Research paper"),
     ("note", "Note"),
     ("quote", "Quote"),
+    ("tax", "Tax"),
 )
 
 #: The advisory-lock key seeding takes, with the household, so two seeds of

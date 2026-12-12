@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-07 (§2: the ChipPicker card, 25 components; §4: the chart-values-field mockup and its decision, #300). Earlier the same day (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, the ChipPicker card read against `AppChipPicker.vue`, its preview rendered at 375px in both themes, and §4's new row against `mockups/261207-chart-values-field/README.md`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-11 (§4: the document-detail mockup and its decision; §6.2: red also marks an action that destroys something, and the new `caution` roles; §6.4: the a11y row lists the screens the spec audits today). Before that, 2026-12-07 (§2: the ChipPicker card, 25 components; §4: the chart-values-field mockup and its decision, #300). Earlier the same day (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
+**Last verified:** 2026-12-11 — method: partial, §4's new row read against `mockups/261211-document-detail/README.md`; §6.2 against `tokens.json`, the Button card and `AppButton.vue`; §6.4's a11y row against `frontend/e2e/a11y.spec.ts`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0, and fails on a `caution-tint` broken in either theme. Before that, 2026-12-07 — method: partial, the ChipPicker card read against `AppChipPicker.vue`, its preview rendered at 375px in both themes, and §4's new row against `mockups/261207-chart-values-field/README.md`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -105,6 +105,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261203-email-in/` | How a household's members see and run its mail-in address: the address, a new address, and who may send mail in | A, the senders as a list with Remove and an Add field, each change saving at once |
 | `261205-demo-banner/` | How a visitor inside the public demo learns it is one, and how a visitor on the sign-in page gets in | B, the information Banner as the first line of each page's content (Ask leaves it out); D, an "or" rule and a secondary "Try the demo" button under Sign in |
 | `261207-chart-values-field/` | How a chart filter's row shows the values it matches, in place of a pill reading "Values : Software +1" | A, a box of removable chips; no typing into the field, and a lost value stays as an amber chip. Round 2 moved the checklist into a dialog with a search field |
+| `261211-document-detail/` | How the top of a document's page orders what matters once every field is edited in place, and how Re-run extraction and Delete look once they get a colour | E, a property list beside the summary; B, tinted red Delete and tinted orange Re-run extraction |
 
 ## 5. The icon
 
@@ -147,20 +148,29 @@ As of 2026-11-21 every screen is on the system. [frontend.md](frontend.md) §1.2
 
 ### 6.2 What a colour means
 
-A meaningful colour means one thing ([spec](superpowers/specs/2026-11-21-brand-design.md) §3.2):
+A meaningful colour means one thing ([spec](superpowers/specs/2026-11-21-brand-design.md) §3.2).
+Red is the one exception: since 2026-12-11 it also marks an action that destroys something.
 
 | Colour | Means | Where |
 | --- | --- | --- |
 | `attention` on `attention-tint` (yellow) | The owner has something to do | Needs review, held emails, the review queue bar |
-| `error-ink` on `deficit-tint` (red) | Something failed | Failed jobs, error banners, the error summary |
+| `error-ink` on `deficit-tint` (red) | Something failed, or an action destroys something | Failed jobs, error banners, the error summary; the `danger` button (Delete document) |
+| `caution` on `caution-tint` (orange) | An action redoes work and can change the document's details | The `caution` button (Re-run extraction) only |
 | `income` / `deficit` figures | Money in, a negative net | The spending and payments views only |
 | `category-1` to `category-5`, `category-other` | A series in a chart, or a document type's default colour | Charts, the row's left band, the tile's top band |
 | `brand` (violet) | Something that can be acted on | Links, the active sidebar item, the primary button |
 
 Everything else is `ink` on `tile`. That covers tags, projects, matters and topics, which are
-neutral chips, and finished states, which `AppBadge` draws neutral with a check icon. No button is
-red: `AppButton`'s `warning` variant renders as the outline button, and a destructive action's
-confirming button in `ConfirmDialog` is the primary.
+neutral chips, and finished states, which `AppBadge` draws neutral with a check icon.
+
+Two buttons take a colour, both tinted (Button card). `AppButton`'s `danger` variant, `error-ink`
+on `deficit-tint`, is for an action that destroys something, always with its verb and an icon, one
+per screen and never the main action. `caution`, `caution` on `caution-tint`, is for an action
+that redoes work and may overwrite details. Orange is kept apart from the yellow `attention`, which
+still means only that the owner has something to do. The step that carries a destructive action
+out is still the primary of its confirming `ConfirmDialog`. The older `warning` variant renders as
+the outline button so its call sites keep working; a new destructive action uses `danger`. The
+decision is the `261211-document-detail/` mockup (§4).
 
 ### 6.3 The focus ring
 
@@ -179,4 +189,4 @@ control, so a violet button's white label gave a white ring on a white card. The
 | `frontend/src/__tests__/no-raw-colour.spec.ts` | A source file uses a Tailwind palette class, a white or black colour utility (`bg`, `text`, `ring-offset`, `fill`, `stroke`, `shadow`, ...), or a literal colour (3-, 4-, 6- or 8-digit hex, `rgb()`, `hsl()`, `oklch()`, ...) outside its allow-list of data and generated files. A named colour counts as a literal right after a colour property and `:` or `=` (`color: white`, `ctx.fillStyle = 'black'`, `fill="red"`); `transparent`, `currentColor`, `inherit`, `initial`, `unset` and `none` do not. Comments are stripped first, so `#140` in a comment is not a colour |
 | `frontend/src/assets/__tests__/canvas-tones.spec.ts` | A page tone's swatch differs from its CSS, or the default differs from `tokens.json`'s canvas |
 | `frontend/src/__tests__/app-icon.spec.ts` | An icon file has the wrong size or colours |
-| `frontend/e2e/a11y.spec.ts` | axe finds a WCAG 2 A or AA violation on sign-in or seven signed-in screens, in light or dark (chromium only) |
+| `frontend/e2e/a11y.spec.ts` | axe finds a WCAG 2 A or AA violation on sign-in, the six other signed-out pages and the signup password step, or nine signed-in screens (Household's Email-in tab counted apart), in light or dark (chromium only). It also fails when switching to dark leaves `--canvas` unchanged, or a focused select shows no focus ring |

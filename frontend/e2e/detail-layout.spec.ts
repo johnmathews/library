@@ -130,6 +130,71 @@ test('the action dock honours the stored dock-position preference', async ({ pag
   })
 })
 
+/** Vertical centre of a rect: "on one line" means the centres agree. */
+function middle(rect: { top: number; bottom: number }): number {
+  return (rect.top + rect.bottom) / 2
+}
+
+test('the hero puts its property list beside the summary on a wide page and under it on a phone', async ({ page }, testInfo) => {
+  // Option E of the 2026-12-11 mockup. The columns are a container query on
+  // the hero card (40rem), so what is asserted is the outcome at the
+  // project's real width: beside at 1280 (chromium), stacked at 375
+  // (mobile-webkit). At 656 (tablet-webkit) only the overflow check runs: the
+  // card there sits close to the threshold, and either arrangement is right.
+  const project = testInfo.project.name
+  await signIn(page)
+  const documentId = await seedTallNote(page, 'hero-columns')
+  await page.goto(`/documents/${documentId}`)
+  await expect(page.getByTestId('hero-fields')).toBeVisible()
+  await expect(page.getByTestId('document-stamp')).toBeVisible()
+
+  const main = await rectOf(page, '[data-testid="hero-main"]')
+  const list = await rectOf(page, '[data-testid="hero-fields"]')
+  expect(list.width, 'the property list must have been measured').toBeGreaterThan(0)
+
+  if (project === 'chromium') {
+    expect(
+      list.left,
+      `beside: the list (left ${list.left}) starts right of the summary column (right ${main.right})`,
+    ).toBeGreaterThanOrEqual(main.right)
+    expect(list.top, 'beside: the list starts level with the title, not under it').toBeLessThan(
+      main.top + 40,
+    )
+  } else if (project === 'mobile-webkit') {
+    expect(
+      list.top,
+      `under: the list (top ${list.top}) starts below the summary column (bottom ${main.bottom})`,
+    ).toBeGreaterThanOrEqual(main.bottom)
+    expect(Math.abs(list.left - main.left), 'under: the list keeps the column\'s left edge').toBeLessThanOrEqual(1)
+  }
+
+  await expectNoHorizontalOverflow(page, `/documents/:id hero @${project}`)
+})
+
+test('the top row keeps Documents, Previous and Next, and Arrange on one line', async ({ page }, testInfo) => {
+  await signIn(page)
+  const documentId = await seedTallNote(page, 'top-row')
+  await page.goto(`/documents/${documentId}`)
+  const row = page.getByTestId('doc-toprow')
+  await expect(row.getByRole('link', { name: 'Documents' })).toBeVisible()
+  await expect(page.getByTestId('arrange-toggle')).toBeVisible()
+
+  const back = await rectOf(page, '[data-testid="doc-toprow"] > a')
+  const arrange = await rectOf(page, '[data-testid="arrange-toggle"]')
+  const parts = [arrange]
+  // The newest document has an older neighbour, so Previous is there.
+  if ((await page.getByTestId('doc-neighbors').count()) > 0) {
+    parts.push(await rectOf(page, '[data-testid="doc-neighbors"]'))
+  }
+  for (const part of parts) {
+    expect(
+      Math.abs(middle(part) - middle(back)),
+      `${testInfo.project.name}: a top-row control sits ${middle(part) - middle(back)}px off the back link's line`,
+    ).toBeLessThanOrEqual(4)
+  }
+  await expectNoHorizontalOverflow(page, `/documents/:id top row @${testInfo.project.name}`)
+})
+
 test('the detail view does not overflow horizontally at any width', async ({ page }, testInfo) => {
   test.skip(
     testInfo.project.name !== 'mobile-webkit',

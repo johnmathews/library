@@ -1,19 +1,21 @@
 import { ref, type Ref } from 'vue'
 
 /**
- * Shared, ephemeral "editing the metadata" flag for the document-detail page.
+ * Shared, ephemeral "arranging the document page" flag (decision D2 of the
+ * 2026-12-11 plan: Edit mode became Arrange).
  *
- * `DocumentMetadataEditor`'s single page-wide Edit toggle used to own this as a
- * local ref. It is lifted here (mirroring `useDocumentLayout`'s `editMode`) so
- * the floating Action dock — a separate component on the same page — can also read
- * and flip it: clicking the Action dock's Edit/Done button must open the very same
- * per-field editors the Details card's own toggle does, not a second
- * independent mode.
+ * While it is on, the document-detail page shows the card drag handles, the
+ * hero field chooser and Reset layout. It opens NO field editor: since
+ * 2026-12-11 the title and every metadata value edit in place, one field at a
+ * time, with no mode (`InlineTitle`, `DocumentMetadataEditor`). The name is
+ * historical — until then this flag was the page-wide "Edit mode" that opened
+ * every editor at once — and is kept because `useDocumentLayout`'s spec and
+ * comments refer to it.
  *
  * This is singleton state (a module-level ref, not a `useStorage`): it is
  * intentionally NOT persisted, so a reload or SPA navigation never comes back
- * with the editors already open. The document-detail view resets it to false
- * on unmount, exactly like `useDocumentLayout`'s `editMode`.
+ * arranging. The document-detail view resets it to false on unmount and when
+ * it moves to another document.
  */
 
 const editMode = ref(false)
@@ -27,7 +29,7 @@ function setEditMode(value: boolean): void {
 }
 
 export interface MetadataEditMode {
-  /** Ephemeral "the metadata editors are open" flag (not persisted). */
+  /** Ephemeral "arranging the page" flag (not persisted). */
   editMode: Ref<boolean>
   toggle: () => void
   setEditMode: (value: boolean) => void

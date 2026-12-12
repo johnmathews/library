@@ -51,7 +51,7 @@ _SALUTATION_CUES = re.compile(
 # kinds where it means an EXPIRY (passes, warranties, contracts). The
 # due/expiry cross-check only fires in the direction the kind makes unambiguous,
 # so a passport's "vervaldatum" is not misread as a mislabeled due date.
-_MONETARY_KINDS: frozenset[str] = frozenset({"invoice", "utility-bill", "receipt", "quote"})
+_MONETARY_KINDS: frozenset[str] = frozenset({"invoice", "utility-bill", "receipt", "quote", "tax"})
 _VALIDITY_KINDS: frozenset[str] = frozenset({"certificate", "warranty", "contract", "ticket"})
 # Bilingual (Dutch/English) CATEGORY words that are not merchant names. A sender
 # resolved to one of these (classically a till receipt where the model fell back

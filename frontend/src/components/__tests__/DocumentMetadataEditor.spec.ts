@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore, type HouseholdRole } from '@/stores/auth'
 
@@ -31,10 +31,11 @@ vi.mock('@/composables/taxonomyOptions', () => ({
   }),
 }))
 
-import { ref } from 'vue'
+import { ref, type Component } from 'vue'
 import { updateDocument, type DocumentDetail } from '@/api/documents'
 import { listKinds, listRecipients, listSenders } from '@/api/taxonomy'
 import { refreshTaxonomyOptions } from '@/composables/taxonomyOptions'
+import { ApiError } from '@/api/client'
 import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
 import DocumentMetadataEditor from '../DocumentMetadataEditor.vue'
 
@@ -95,21 +96,46 @@ function makeDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
 /** The panel renders every group at once, so there is no longer a section to
  * select — it took a `section` prop from 2026-07-09 until 2026-09-06, when the
  * four tiles were consolidated back into one card. Facets are passed through to
- * the embedded editor; most tests here do not exercise them and pass empties. */
-function mountEditor(doc: DocumentDetail = makeDetail()) {
-  const wrapper = mount(DocumentMetadataEditor, {
-    props: { doc, facets: [], facetLabels: {} },
-    global: { stubs: { RouterLink: true } },
+ * the embedded editor; most tests here do not exercise them and pass empties.
+ *
+ * Attached to the document so focus moves as in a browser: opening a field
+ * focuses its editor, and closing one puts focus back on the value. */
+let mounted: VueWrapper | undefined
+function mountEditor(
+  doc: DocumentDetail = makeDetail(),
+  extraProps: Record<string, unknown> = {},
+  stubs: Record<string, Component | boolean> = { RouterLink: true },
+) {
+  // Bound like the page binds it (`v-model:doc`): a save's fresh document
+  // comes back down as the prop.
+  const wrapper: VueWrapper = mount(DocumentMetadataEditor, {
+    props: {
+      doc,
+      facets: [],
+      facetLabels: {},
+      'onUpdate:doc': (fresh: DocumentDetail) => wrapper.setProps({ doc: fresh }),
+      ...extraProps,
+    },
+    global: { stubs },
+    attachTo: document.body,
   })
+  mounted = wrapper
   return { wrapper, doc }
 }
 
-/** Enter the shared page-wide metadata edit mode. The Edit toggle now lives in
- * the detail view's hero (not on any tile), so tests flip the same singleton the
- * hero button flips, exactly as the Action dock does. */
-async function enterEditMode() {
-  useMetadataEditMode().setEditMode(true)
+/** Click a field's value to edit it in place (the only way in since the page's
+ * Edit mode became Arrange, 2026-12-11). */
+async function openField(wrapper: VueWrapper, field: string): Promise<void> {
+  await wrapper.get(`[data-testid="edit-field-${field}"]`).trigger('click')
   await flushPromises()
+}
+
+/** Type into an input the way a browser reports a keystroke: `input` only,
+ * no `change` (which a browser fires when the field is left). */
+async function typeInto(wrapper: VueWrapper, selector: string, value: string): Promise<void> {
+  const input = wrapper.get(selector)
+  ;(input.element as HTMLInputElement).value = value
+  await input.trigger('input')
 }
 
 /** Sign in with `role` in the household this session works in (#267: the
@@ -133,10 +159,15 @@ beforeEach(() => {
   signInAs('member')
 })
 
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+})
+
 describe('DocumentMetadataEditor', () => {
   beforeEach(() => {
-    // editMode is a module singleton (useMetadataEditMode) — reset it so a
-    // toggle in one test never leaks "already editing" into the next.
+    // The Arrange flag is a module singleton — reset it so one test never
+    // leaks "arranging" into the next.
     useMetadataEditMode().setEditMode(false)
     vi.clearAllMocks()
     vi.mocked(updateDocument).mockReset()
@@ -145,21 +176,172 @@ describe('DocumentMetadataEditor', () => {
     vi.mocked(listRecipients).mockResolvedValue(structuredClone(RECIPIENTS))
   })
 
-  it('autosaves a field on commit and emits update:doc with the fresh doc', async () => {
-    const fresh = makeDetail({ title: 'Nieuwe titel' })
+  // --- Editing in place -------------------------------------------------------
+
+  it('shows values, not editors, until one is clicked', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.find('textarea').exists()).toBe(false)
+  })
+
+  it('clicking a value opens exactly that field\'s editor, focused', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+
+    await openField(wrapper, 'sender')
+
+    const input = wrapper.get('#edit-sender')
+    expect((input.element as HTMLInputElement).value).toBe('Eneco')
+    expect(document.activeElement).toBe(input.element)
+    // One field at a time: nothing else opened with it.
+    expect(wrapper.find('#edit-kind').exists()).toBe(false)
+    expect(wrapper.find('#edit-recipient').exists()).toBe(false)
+    expect(wrapper.find('#edit-amount').exists()).toBe(false)
+    expect(wrapper.findAll('input, select, textarea')).toHaveLength(1)
+  })
+
+  it('names each value button after its field and value', async () => {
+    const { wrapper } = mountEditor(makeDetail({ due_date: null }))
+    await flushPromises()
+    const sender = wrapper.get('[data-testid="edit-field-sender"]')
+    expect(sender.element.tagName).toBe('BUTTON')
+    expect(sender.attributes('type')).toBe('button')
+    expect(sender.attributes('aria-label')).toBe('Change Sender, Eneco')
+    const due = wrapper.get('[data-testid="edit-field-due_date"]')
+    expect(due.attributes('aria-label')).toBe('Change Due date, not set')
+    expect(due.text()).toBe('Not set')
+  })
+
+  it('Enter saves the field once, closes the editor and puts focus back on the value', async () => {
+    const fresh = makeDetail({ sender: { id: 9, name: 'Example B.V.' } })
     vi.mocked(updateDocument).mockResolvedValue(fresh)
     const { wrapper, doc } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
-    // AppInput's native @change commits the field; VTU's setValue dispatches it.
-    await wrapper.find('#edit-title').setValue('Nieuwe titel')
+    await openField(wrapper, 'sender')
+    // A browser fires `change` on Enter as well as the keyup: both commit, and
+    // the second must not send a second PATCH.
+    await wrapper.get('#edit-sender').setValue('Example B.V.')
+    await wrapper.get('#edit-sender').trigger('keyup', { key: 'Enter' })
     await flushPromises()
 
-    expect(updateDocument).toHaveBeenCalledWith(doc.id, { title: 'Nieuwe titel' })
-    const updates = wrapper.emitted('update:doc')
-    expect(updates).toHaveLength(1)
-    expect(updates![0]![0]).toBe(fresh)
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { sender: 'Example B.V.' })
+    expect(wrapper.emitted('update:doc')).toEqual([[fresh]])
+    expect(wrapper.find('#edit-sender').exists()).toBe(false)
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-testid="edit-field-sender"]').element,
+    )
+  })
+
+  it('Escape puts the value back and closes the editor without a PATCH', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+
+    await openField(wrapper, 'sender')
+    await typeInto(wrapper, '#edit-sender', 'Half typed')
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(wrapper.find('#edit-sender').exists()).toBe(false)
+    expect(updateDocument).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(
+      wrapper.get('[data-testid="edit-field-sender"]').element,
+    )
+    // Opening it again starts from the stored value, not the abandoned typing.
+    await openField(wrapper, 'sender')
+    expect((wrapper.get('#edit-sender').element as HTMLInputElement).value).toBe('Eneco')
+  })
+
+  it('closes the editor when focus leaves the row, and keeps it open when focus moves inside it', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+
+    // Kind's "Add kind…" moves focus from the select to an input and buttons
+    // in the same row: that must not close the editor.
+    await openField(wrapper, 'kind')
+    await wrapper.get('#edit-kind').setValue('__add_kind__')
+    await flushPromises()
+    const addInput = wrapper.get('#kind-add-input')
+    expect(document.activeElement).toBe(addInput.element)
+    await addInput.trigger('focusout', {
+      relatedTarget: wrapper.get('[data-testid="kind-add-confirm"]').element,
+    })
+    await flushPromises()
+    expect(wrapper.find('#kind-add-input').exists()).toBe(true)
+
+    // Focus going to another row's value closes it.
+    await addInput.trigger('focusout', {
+      relatedTarget: wrapper.get('[data-testid="edit-field-language"]').element,
+    })
+    await flushPromises()
+    expect(wrapper.find('#kind-add-input').exists()).toBe(false)
+    expect(wrapper.find('#edit-kind').exists()).toBe(false)
+    expect(updateDocument).not.toHaveBeenCalled()
+  })
+
+  it('closes the editor on a click outside its row', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+    await openField(wrapper, 'sender')
+
+    // A click inside the row (WebKit gives a clicked button no focus, so the
+    // pointer, not focus, says where the user went) keeps it open…
+    wrapper.get('#edit-sender').element.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('#edit-sender').exists()).toBe(true)
+
+    // …one anywhere else closes it.
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('#edit-sender').exists()).toBe(false)
+  })
+
+  it('a select saves on choosing and closes', async () => {
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail({ language: 'eng' }))
+    const { wrapper, doc } = mountEditor()
+    await flushPromises()
+
+    await openField(wrapper, 'language')
+    await wrapper.get('#edit-language').setValue('eng')
+    await flushPromises()
+
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { language: 'eng' })
+    expect(wrapper.find('#edit-language').exists()).toBe(false)
+  })
+
+  it('a failed save keeps the editor open and says which field failed and why', async () => {
+    vi.mocked(updateDocument).mockRejectedValue(new ApiError(422, 'sender name is too long'))
+    const { wrapper } = mountEditor()
+    await flushPromises()
+
+    await openField(wrapper, 'sender')
+    await wrapper.get('#edit-sender').setValue('Example B.V.')
+    await wrapper.get('#edit-sender').trigger('keyup', { key: 'Enter' })
+    await flushPromises()
+
+    expect(wrapper.find('#edit-sender').exists()).toBe(true)
+    expect((wrapper.get('#edit-sender').element as HTMLInputElement).value).toBe('Example B.V.')
+    expect(wrapper.get('#edit-sender-error').text()).toBe(
+      "Couldn't save the sender: sender name is too long",
+    )
+  })
+
+  it('an unreachable server is reported as that, with what to do', async () => {
+    vi.mocked(updateDocument).mockRejectedValue(new ApiError(0, 'Failed to fetch'))
+    const { wrapper } = mountEditor()
+    await flushPromises()
+
+    await openField(wrapper, 'sender')
+    await wrapper.get('#edit-sender').setValue('Example B.V.')
+    await flushPromises()
+
+    expect(wrapper.get('#edit-sender-error').text()).toBe(
+      "Couldn't save the sender: the server could not be reached. Check your connection and try again.",
+    )
   })
 
   it('guards against a concurrent second save of the same field while one is in flight', async () => {
@@ -171,121 +353,225 @@ describe('DocumentMetadataEditor', () => {
     const { wrapper } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
-    await wrapper.find('#edit-title').setValue('Nieuwe titel') // first save — now pending
-    await wrapper.find('#edit-title').trigger('change') // second save — must no-op
+    await openField(wrapper, 'sender')
+    await wrapper.get('#edit-sender').setValue('Example B.V.') // first save — now pending
+    await wrapper.get('#edit-sender').trigger('change') // second save — must no-op
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledTimes(1)
 
-    resolveUpdate(makeDetail({ title: 'Nieuwe titel' }))
+    resolveUpdate(makeDetail({ sender: { id: 9, name: 'Example B.V.' } }))
     await flushPromises()
   })
 
-  it('does not clobber an in-progress draft when the doc prop changes mid-edit', async () => {
-    // GOTCHA: drafts hydrate ONLY on the Edit toggle, never on a prop change —
-    // an external SSE/refresh replacing `doc` must not overwrite the user's typing.
-    // Hold the incidental autosave open so it can't hydrate the draft back either;
-    // this isolates the prop-change path as the thing under test.
-    vi.mocked(updateDocument).mockImplementation(() => new Promise(() => {}))
+  it('a different value committed while the field is saving is saved after it, and kept on screen', async () => {
+    let resolveFirst: (doc: DocumentDetail) => void = () => {}
+    vi.mocked(updateDocument)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockImplementation(async () => makeDetail({ sender: { id: 10, name: 'Example C.V.' } }))
     const { wrapper } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
-    await wrapper.find('#edit-title').setValue('Half-typed edit')
+    await openField(wrapper, 'sender')
+    await wrapper.get('#edit-sender').setValue('Example B.V.') // first save — now pending
+    await wrapper.get('#edit-sender').setValue('Example C.V.') // a second, different value
+    await flushPromises()
+    expect(updateDocument).toHaveBeenCalledTimes(1)
 
-    // An outside update lands while the field is dirty and edit mode is open.
-    await wrapper.setProps({ doc: makeDetail({ title: 'Server-pushed title' }) })
+    // The first answer lands: it must not overwrite the newer typing…
+    resolveFirst(makeDetail({ sender: { id: 9, name: 'Example B.V.' } }))
     await flushPromises()
 
-    // The draft is pinned to the user's typing, not the incoming prop value.
-    expect((wrapper.find('#edit-title').element as HTMLInputElement).value).toBe('Half-typed edit')
+    // …and the newer value is saved too.
+    expect(vi.mocked(updateDocument).mock.calls.map((call) => call[1])).toEqual([
+      { sender: 'Example B.V.' },
+      { sender: 'Example C.V.' },
+    ])
+    expect((wrapper.get('#edit-sender').element as HTMLInputElement).value).toBe('Example C.V.')
   })
 
-  it('hydrates drafts when the shared edit mode is flipped by an external caller (e.g. the Action dock), not just this card\'s own toggle', async () => {
-    // Regression test: the shared `useMetadataEditMode` flag can be flipped by
-    // DocumentDetailView's floating Action dock as well as this card's own
-    // `edit-toggle` button. Flip it directly here (bypassing the card's own
-    // button entirely) to simulate the Action dock's path.
-    const { wrapper, doc } = mountEditor()
+  it('does not clobber an in-progress draft when the same document is refreshed mid-edit', async () => {
+    // Drafts hydrate when a field OPENS, never on a prop change — an SSE
+    // refresh replacing `doc` must not overwrite the user's typing.
+    const { wrapper } = mountEditor()
     await flushPromises()
 
-    // Flip the shared flag directly (bypassing any button) to simulate the dock.
-    useMetadataEditMode().editMode.value = true
+    await openField(wrapper, 'sender')
+    await typeInto(wrapper, '#edit-sender', 'Half-typed edit')
+
+    // An outside update of the SAME document lands while the field is open.
+    await wrapper.setProps({ doc: makeDetail({ sender: { id: 4, name: 'Server-pushed' } }) })
     await flushPromises()
 
-    expect((wrapper.find('#edit-title').element as HTMLInputElement).value).toBe(doc.title)
+    expect((wrapper.get('#edit-sender').element as HTMLInputElement).value).toBe('Half-typed edit')
+  })
 
-    // A sibling section tile (Sender & dates) hydrates from the same flag — and,
-    // if it only mounts once editing is already on, still hydrates on mount.
-    const parties = mountEditor(doc)
+  it('closes the open editor when the document changes to another one', async () => {
+    // The detail view is reused across documents (prev/next and the review
+    // queue only change props), so an editor open on one document must not
+    // survive into the next — with the first one's typing in it.
+    const { wrapper } = mountEditor()
     await flushPromises()
-    expect((parties.wrapper.find('#edit-sender').element as HTMLInputElement).value).toBe(
-      doc.sender?.name ?? '',
-    )
-    // Entering edit mode alone (no field committed) must never autosave.
+
+    await openField(wrapper, 'sender')
+    await typeInto(wrapper, '#edit-sender', 'Typed for document 12')
+    await wrapper.setProps({ doc: makeDetail({ id: 13, sender: { id: 4, name: 'Other' } }) })
+    await flushPromises()
+
+    expect(wrapper.find('#edit-sender').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="row-sender"] [data-testid="row-value"]').text()).toBe('Other')
     expect(updateDocument).not.toHaveBeenCalled()
   })
 
-  it('assigns a matter and PATCHes matters as a full-replacement name list', async () => {
-    const fresh = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
-    vi.mocked(updateDocument).mockResolvedValue(fresh)
-    const { wrapper, doc } = mountEditor()
-    await flushPromises()
-
-    await enterEditMode()
-    // Type a new matter name and commit it with Enter (AppMultiSelect emits change).
-    await wrapper.find('#edit-matters').setValue('Acme merger')
-    await wrapper.find('#edit-matters').trigger('keydown.enter')
-    await flushPromises()
-
-    expect(updateDocument).toHaveBeenCalledWith(doc.id, { matters: ['Acme merger'] })
-  })
-
-  it('replaces an existing matter set when removing all pins (clears with [])', async () => {
-    const doc = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
-    vi.mocked(updateDocument).mockResolvedValue(makeDetail({ matters: [] }))
-    const { wrapper } = mountEditor(doc)
-    await flushPromises()
-
-    await enterEditMode()
-    await wrapper.find('[data-testid="edit-matters-remove"]').trigger('click')
-    await flushPromises()
-
-    expect(updateDocument).toHaveBeenCalledWith(doc.id, { matters: [] })
-  })
-
-  it('renders matter badges linking to the matter-filtered dashboard in read mode', async () => {
-    const doc = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
-    const wrapper = mount(DocumentMetadataEditor, {
-      props: { doc, facets: [], facetLabels: {} },
-      global: { stubs: { RouterLink: RouterLinkStub } },
-    })
-    await flushPromises()
-
-    const badge = wrapper.find('[data-testid="matter-badge"]')
-    expect(badge.exists()).toBe(true)
-    // Scope to the matter badge's own link: the doc also carries a tag, whose
-    // read-mode badge renders a RouterLink too, so `findComponent` (first match)
-    // would pick that up instead.
-    expect(wrapper.getComponent<typeof RouterLinkStub>('[data-testid="matter-badge"]').props('to')).toEqual({
-      path: '/',
-      query: { matter: 'acme-merger' },
-    })
-    expect(badge.text()).toContain('Acme merger')
-  })
-
-  it('renders the document tags as chips in edit mode', async () => {
+  it('discards a save that lands after the document changed', async () => {
+    let resolveUpdate: (doc: DocumentDetail) => void = () => {}
+    vi.mocked(updateDocument).mockImplementation(
+      () => new Promise((resolve) => (resolveUpdate = resolve)),
+    )
     const { wrapper } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
+    await openField(wrapper, 'sender')
+    await wrapper.get('#edit-sender').setValue('Example B.V.')
+    await wrapper.setProps({ doc: makeDetail({ id: 13 }) })
+    resolveUpdate(makeDetail({ sender: { id: 9, name: 'Example B.V.' } }))
+    await flushPromises()
 
+    // Emitting it would replace document 13 with document 12 on the page.
+    expect(wrapper.emitted('update:doc')).toBeUndefined()
+  })
+
+  it('opens no editor when the page is arranging (Edit mode became Arrange)', async () => {
+    const { wrapper } = mountEditor()
+    await flushPromises()
+    useMetadataEditMode().setEditMode(true)
+    await flushPromises()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.find('select').exists()).toBe(false)
+  })
+
+  it('a viewer sees plain values: no value buttons and no editors (#267)', async () => {
+    signInAs('viewer')
+    const { wrapper } = mountEditor(makeDetail({ due_date: null }))
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid^="edit-field-"]')).toHaveLength(0)
+    expect(wrapper.get('[data-testid="row-sender"] [data-testid="row-value"]').text()).toBe('Eneco')
+    expect(wrapper.get('[data-testid="row-due_date"] [data-testid="row-value"]').text()).toBe('—')
+    expect(wrapper.find('input').exists()).toBe(false)
+  })
+
+  it('the summary variant draws the summary as the hero\'s lead: no visible label, and it still edits in place', async () => {
+    // Option E of the 2026-12-11 mockup: the summary sits under the title as
+    // a paragraph, not as a labelled row of the property list beside it.
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail({ summary: 'A new summary.' }))
+    const { wrapper, doc } = mountEditor(makeDetail({ summary: 'An old summary.' }), {
+      variant: 'summary',
+    })
+    await flushPromises()
+
+    // Its own id and hook: the hero's property list is a second instance on
+    // the same page, so sharing `document-hero-fields` would duplicate an id.
+    expect(wrapper.get('#document-hero-summary').attributes('data-testid')).toBe('hero-summary')
+    // The label is there for a screen reader, not on screen.
+    expect(wrapper.get('[data-testid="row-summary"] dt').classes()).toContain('sr-only')
+    // It holds only the summary, and needs none of the option lists.
+    expect(wrapper.findAll('[data-testid^="row-"]').map((r) => r.attributes('data-testid'))).toEqual([
+      'row-summary',
+      'row-value',
+    ])
+    expect(listKinds).not.toHaveBeenCalled()
+    expect(listSenders).not.toHaveBeenCalled()
+    expect(listRecipients).not.toHaveBeenCalled()
+
+    await openField(wrapper, 'summary')
+    const textarea = wrapper.get('#edit-summary')
+    expect(document.activeElement).toBe(textarea.element)
+    await textarea.setValue('A new summary.')
+    await flushPromises()
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { summary: 'A new summary.' })
+  })
+
+  it('shows a flagged summary\'s label, so its warning badge can be seen', async () => {
+    const { wrapper } = mountEditor(
+      makeDetail({
+        summary: 'A summary.',
+        validation: {
+          findings: [{ rule: 'summary_empty', field: 'summary', severity: 'warn', message: 'Check the summary' }],
+        },
+      }),
+      { variant: 'summary' },
+    )
+    await flushPromises()
+    const label = wrapper.get('[data-testid="row-summary"] dt')
+    expect(label.classes()).not.toContain('sr-only')
+    expect(label.find('[data-testid="validation-badge"]').exists()).toBe(true)
+  })
+
+  it('shows an empty hero field to a writer as a Not set button, and leaves it out for a viewer', async () => {
+    const doc = makeDetail({ amount_total: null, currency: null })
+    const { wrapper } = mountEditor(doc, { variant: 'hero', fields: ['kind', 'amount'] })
+    await flushPromises()
+    const amount = wrapper.get('[data-testid="edit-field-amount"]')
+    expect(amount.text()).toBe('Not set')
+    await amount.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('#edit-amount').element)
+    wrapper.unmount()
+
+    signInAs('viewer')
+    const viewer = mountEditor(doc, { variant: 'hero', fields: ['kind', 'amount'] })
+    await flushPromises()
+    expect(viewer.wrapper.find('[data-testid="row-amount"]').exists()).toBe(false)
+  })
+
+  it('opens a click-to-edit summary', async () => {
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail({ summary: 'A short summary.' }))
+    const { wrapper, doc } = mountEditor(makeDetail({ summary: 'Old summary.' }))
+    await flushPromises()
+
+    await openField(wrapper, 'summary')
+    const textarea = wrapper.get('#edit-summary')
+    expect(document.activeElement).toBe(textarea.element)
+    await textarea.setValue('A short summary.')
+    await flushPromises()
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { summary: 'A short summary.' })
+  })
+
+  // --- Chip fields: tags, projects, matters ----------------------------------
+
+  it('keeps tag badges as links, with a separate button to edit the tags', async () => {
+    const { wrapper } = mountEditor(makeDetail(), {}, { RouterLink: RouterLinkStub })
+    await flushPromises()
+
+    expect(
+      wrapper.getComponent<typeof RouterLinkStub>('[data-testid="tag-badge"]').props('to'),
+    ).toEqual({ path: '/', query: { tag: 'energie' } })
+    // Clicking the badge navigates; it does not open the editor.
+    await wrapper.get('[data-testid="tag-badge"]').trigger('click')
+    expect(wrapper.find('#edit-tags').exists()).toBe(false)
+
+    const edit = wrapper.get('[data-testid="edit-field-tags"]')
+    expect(edit.attributes('aria-label')).toBe('Edit tags')
+    await edit.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('#edit-tags').element)
     const chips = wrapper.findAll('[data-testid="edit-tags-chip"]')
     expect(chips.map((chip) => chip.text().replace('×', '').trim())).toEqual(['energie'])
   })
 
-  it('adds a tag and PATCHes tags as a full-replacement slug list', async () => {
+  it('an empty chip field opens from its Not set button', async () => {
+    const { wrapper } = mountEditor(makeDetail({ projects: [] }))
+    await flushPromises()
+    const edit = wrapper.get('[data-testid="edit-field-projects"]')
+    expect(edit.text()).toBe('Not set')
+    expect(edit.attributes('aria-label')).toBe('Change Projects, not set')
+    await edit.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#edit-projects').exists()).toBe(true)
+  })
+
+  it('adds a tag and PATCHes tags as a full-replacement slug list, staying open for more', async () => {
     const fresh = makeDetail({
       tags: [
         { slug: 'energie', name: 'Energie' },
@@ -296,13 +582,16 @@ describe('DocumentMetadataEditor', () => {
     const { wrapper, doc } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
+    await openField(wrapper, 'tags')
     // Type an existing tag slug and commit it with Enter (AppMultiSelect emits change).
-    await wrapper.find('#edit-tags').setValue('wonen')
-    await wrapper.find('#edit-tags').trigger('keydown.enter')
+    await wrapper.get('#edit-tags').setValue('wonen')
+    await wrapper.get('#edit-tags').trigger('keydown.enter')
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledWith(doc.id, { tags: ['energie', 'wonen'] })
+    // A chip editor stays open after each chip, so several can be added.
+    expect(wrapper.find('#edit-tags').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="saved-tags"]').exists()).toBe(true)
   })
 
   it('creates a brand-new tag inline and refreshes the shared taxonomy cache', async () => {
@@ -316,9 +605,9 @@ describe('DocumentMetadataEditor', () => {
     const { wrapper, doc } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
-    await wrapper.find('#edit-tags').setValue('verzekering')
-    await wrapper.find('#edit-tags').trigger('keydown.enter')
+    await openField(wrapper, 'tags')
+    await wrapper.get('#edit-tags').setValue('verzekering')
+    await wrapper.get('#edit-tags').trigger('keydown.enter')
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledWith(doc.id, { tags: ['energie', 'verzekering'] })
@@ -330,48 +619,74 @@ describe('DocumentMetadataEditor', () => {
     const { wrapper, doc } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
-    await wrapper.find('[data-testid="edit-tags-remove"]').trigger('click')
+    await openField(wrapper, 'tags')
+    await wrapper.get('[data-testid="edit-tags-remove"]').trigger('click')
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledWith(doc.id, { tags: [] })
   })
 
-  it('renders tag badges linking to the tag-filtered dashboard in read mode', async () => {
-    const doc = makeDetail({ tags: [{ slug: 'energie', name: 'Energie' }] })
-    const wrapper = mount(DocumentMetadataEditor, {
-      props: { doc, facets: [], facetLabels: {} },
-      global: { stubs: { RouterLink: RouterLinkStub } },
-    })
+  it('assigns a matter and PATCHes matters as a full-replacement name list', async () => {
+    const fresh = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
+    vi.mocked(updateDocument).mockResolvedValue(fresh)
+    const { wrapper, doc } = mountEditor()
     await flushPromises()
 
-    const badge = wrapper.find('[data-testid="tag-badge"]')
+    await openField(wrapper, 'matters')
+    await wrapper.get('#edit-matters').setValue('Acme merger')
+    await wrapper.get('#edit-matters').trigger('keydown.enter')
+    await flushPromises()
+
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { matters: ['Acme merger'] })
+  })
+
+  it('replaces an existing matter set when removing all pins (clears with [])', async () => {
+    const doc = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail({ matters: [] }))
+    const { wrapper } = mountEditor(doc)
+    await flushPromises()
+
+    await openField(wrapper, 'matters')
+    await wrapper.get('[data-testid="edit-matters-remove"]').trigger('click')
+    await flushPromises()
+
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { matters: [] })
+  })
+
+  it('renders matter badges linking to the matter-filtered dashboard', async () => {
+    const doc = makeDetail({ matters: [{ slug: 'acme-merger', name: 'Acme merger' }] })
+    const { wrapper } = mountEditor(doc, {}, { RouterLink: RouterLinkStub })
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="matter-badge"]')
     expect(badge.exists()).toBe(true)
-    expect(wrapper.getComponent<typeof RouterLinkStub>('[data-testid="tag-badge"]').props('to')).toEqual({
-      path: '/',
-      query: { tag: 'energie' },
-    })
-    expect(badge.text()).toContain('Energie')
+    // Scope to the matter badge's own link: the doc also carries a tag, whose
+    // badge renders a RouterLink too, so `findComponent` (first match) would
+    // pick that up instead.
+    expect(
+      wrapper.getComponent<typeof RouterLinkStub>('[data-testid="matter-badge"]').props('to'),
+    ).toEqual({ path: '/', query: { matter: 'acme-merger' } })
+    expect(badge.text()).toContain('Acme merger')
+    expect(wrapper.get('[data-testid="edit-field-matters"]').attributes('aria-label')).toBe(
+      'Edit matters',
+    )
   })
 
   it('renders the sender datalist adjacent to the sender input', async () => {
     const { wrapper } = mountEditor()
     await flushPromises()
 
-    await enterEditMode()
+    await openField(wrapper, 'sender')
 
-    expect(wrapper.find('#edit-sender').attributes('list')).toBe('sender-options')
-    const options = wrapper.find('datalist#sender-options').findAll('option')
+    expect(wrapper.get('#edit-sender').attributes('list')).toBe('sender-options')
+    const options = wrapper.get('datalist#sender-options').findAll('option')
     expect(options.map((option) => option.attributes('value'))).toEqual(['Eneco'])
   })
 
-  it('opens no editor for a viewer, even with the shared edit mode on (#267)', async () => {
-    signInAs('viewer')
+  it('has no title row: the page heading is the title\'s one editor', async () => {
     const { wrapper } = mountEditor()
-    await enterEditMode()
-
-    expect(wrapper.find('input').exists()).toBe(false)
-    expect(wrapper.find('select').exists()).toBe(false)
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="row-title"]').exists()).toBe(false)
+    expect(wrapper.find('#edit-title').exists()).toBe(false)
   })
 })

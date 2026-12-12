@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The document page: what leads the eye, and how its actions look</title>
+<meta name="claude:search" content="A design mockup of a document archive's document page, in light and dark. It compares two ways to order the top of the page around an editable title, and three colour treatments for the Re-run extraction and Delete buttons. Options are lettered with contrast measures under each.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  Each stage is written once as a <template> and cloned into a light and a dark pane by the
+  first script below, so the two themes can never drift apart.
+  Document data is invented: no real sender, amount, name or address.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) var(--space-16, 64px);
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option h2, .q h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option p, .q > p { margin: 0; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .q { display: grid; gap: var(--space-8, 32px); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .panes { display: grid; grid-template-columns: 1fr; gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); overflow-x: auto; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---- The product's own pieces (Button, Card, TextLink, TagChip cards). ---- */
+  .i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; box-sizing: border-box; cursor: pointer; }
+  .btn:hover { background: var(--tile); }
+  .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .btn.icon { width: 34px; padding: 0; }
+  .link { color: var(--brand); font-weight: 600; text-decoration: none; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: var(--radius-full); background: var(--tile); color: var(--ink); font-size: 12.5px; font-weight: 600; }
+  .chip .band { width: 8px; height: 8px; border-radius: 2px; background: var(--category-other); }
+  .card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 24px; display: grid; gap: 16px; }
+  .card h3 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .cap { color: var(--ink-secondary); font-size: 13px; line-height: 18px; margin: 0; }
+
+  /* The page's top row: back link and previous/next as one line, not two. */
+  .toprow { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+  .toprow .spacer { flex: 1; }
+
+  /* Click-to-edit: no edge or fill at rest; a tile fill on hover; the focus ring while editing.
+     The same treatment for the title and for every property value. */
+  .editable.editable { border-radius: var(--radius-sm); margin-inline: -6px; padding-inline: 6px; cursor: text; transition: background-color .12s; }
+  .editable:hover, .editable.is-hover { background: var(--tile); }
+  .editable.is-editing { background: var(--panel); outline: 2px solid var(--focus); outline-offset: 0; }
+  .title { margin: 0; font-size: 26px; line-height: 32px; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
+  .summary { margin: 0; font-size: 15px; line-height: 22px; color: var(--ink-secondary); max-width: 72ch; }
+  .caret { display: inline-block; width: 1.5px; height: 1em; background: var(--ink); vertical-align: -0.12em; margin-left: 1px; }
+  .stamp { color: var(--ink-secondary); font-size: 12.5px; line-height: 16px; margin: 0; }
+
+  /* Option D: a property grid under the summary. Labels quiet, values plain, the money large. */
+  .hero-d .head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; }
+  .hero-d .head > div { flex: 1 1 320px; min-width: 0; display: grid; gap: 8px; }
+  .props-d { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .prop-d { display: grid; gap: 2px; min-width: 0; }
+  .prop-d dt { color: var(--ink-secondary); font-size: 13px; line-height: 18px; }
+  .prop-d dd { margin: 0; font-size: 14px; line-height: 24px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .money { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+  .money .fig { font-size: 22px; line-height: 28px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .money .due { font-size: 14px; color: var(--ink); }
+
+  /* Option E: the summary on the left, a property list on the right (label left, value right). */
+  .hero-e { grid-template-columns: minmax(0, 1fr) 300px; gap: 24px 32px; align-items: start; }
+  .hero-e .main { display: grid; gap: 10px; min-width: 0; }
+  .props-e { margin: 0; display: grid; gap: 2px; padding-left: 24px; border-left: 1px solid var(--line); }
+  .prop-e { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; min-height: 32px; }
+  .prop-e dt { color: var(--ink-secondary); font-size: 13px; }
+  .prop-e dd { margin: 0; font-size: 14px; line-height: 28px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @container (max-width: 640px) { .hero-e { grid-template-columns: 1fr; } .props-e { padding-left: 0; border-left: 0; } }
+  .stage { container-type: inline-size; }
+
+  /* The Actions card: files first, then the two costly actions apart, each with a line saying what it does. */
+  .actions { max-width: 560px; }
+  .files { display: flex; flex-wrap: wrap; gap: 8px; }
+  .zone { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .zone-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); align-items: center; gap: 6px 14px; }
+  .zone-row .btn { justify-self: start; }
+  @container (max-width: 420px) { .zone-row { grid-template-columns: 1fr; } }
+  .actions { container-type: inline-size; }
+
+  /* Q2 candidates: the danger (red) and caution (orange) buttons. */
+  .btn.danger { background: var(--candidate-danger-bg); border-color: var(--candidate-danger-edge); color: var(--candidate-danger-ink); }
+  .btn.caution { background: var(--candidate-caution-bg); border-color: var(--candidate-caution-edge); color: var(--candidate-caution-ink); }
+  .btn.danger:hover, .btn.caution:hover { filter: brightness(1.08); }
+
+  /* A: solid fills, white text. */
+  #a, #a [data-theme] {
+    --candidate-danger-bg: #c52727; --candidate-danger-edge: #c52727; --candidate-danger-ink: #ffffff;
+    --candidate-caution-bg: #c2410c; --candidate-caution-edge: #c2410c; --candidate-caution-ink: #ffffff;
+  }
+  /* In dark, #c52727 is 2.9:1 on the card; one step brighter clears 3:1 and keeps white at 4.5:1. */
+  #a [data-theme="dark"] { --candidate-danger-bg: #d63a3a; --candidate-danger-edge: #d63a3a; }
+  /* B: tinted fills, coloured text (the system's error pairing, and an orange one beside it). */
+  #b, #b [data-theme] {
+    --candidate-danger-bg: var(--deficit-tint); --candidate-danger-edge: var(--deficit-tint); --candidate-danger-ink: var(--error-ink);
+    --candidate-caution-bg: #ffedd5; --candidate-caution-edge: #ffedd5; --candidate-caution-ink: #9a3412;
+  }
+  #b [data-theme="dark"] { --candidate-caution-bg: #3a2a1e; --candidate-caution-edge: #3a2a1e; --candidate-caution-ink: #ffa465; }
+  /* C: the outline button with a coloured edge and label. */
+  #c, #c [data-theme] {
+    --candidate-danger-bg: var(--panel); --candidate-danger-edge: var(--error-ink); --candidate-danger-ink: var(--error-ink);
+    --candidate-caution-bg: var(--panel); --candidate-caution-edge: #c2410c; --candidate-caution-ink: #c2410c;
+  }
+  #c [data-theme="dark"] { --candidate-caution-edge: #ff9a52; --candidate-caution-ink: #ff9a52; }
+
+  .states { display: flex; flex-wrap: wrap; gap: 24px; }
+  .states > div { display: grid; gap: 6px; min-width: 260px; flex: 1; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-11 · Library</p>
+    <h1 class="title-1">The document page: what leads the eye, and how its actions look</h1>
+    <p class="body">Two questions. How the top of a document's page orders what matters, now that every field is edited in place. And how Re-run extraction and Delete look once they get a colour. The two-column cards, the preview and the document text stay as they are.</p>
+  </header>
+
+  <section class="q" aria-labelledby="q0">
+    <h2 class="title-2" id="q0">How editing in place looks (the same in every option)</h2>
+    <p class="body">No Edit mode button. Click the title or any value to edit it. Enter or clicking away saves; Escape puts the old value back. At rest nothing looks like a form; hover shows a quiet fill so it is clear the text can be changed. Arranging the cards moves to a quiet "Arrange" button.</p>
+    <div class="panes" data-stage="states"></div>
+  </section>
+
+  <section class="q" aria-labelledby="q1">
+    <h2 class="title-2" id="q1">1. The top of the page</h2>
+
+    <section class="option" id="d" data-recommended aria-labelledby="d-h">
+      <div class="option-head"><h2 class="title-3" id="d-h">D. Title, summary, then the amount, then quiet properties</h2><span class="label option-tag">Option D</span></div>
+      <p class="body">The order of the eye: the title (26px), the summary, what is owed and by when as the one large figure, then the other properties with quiet grey labels. When it was added and edited drops to one small line at the bottom. Recommended: it keeps today's grid, so your saved field choices still apply, and the money stops being one row among eight.</p>
+      <div class="panes" data-stage="hero-d"></div>
+    </section>
+
+    <section class="option" id="e" aria-labelledby="e-h">
+      <div class="option-head"><h2 class="title-3" id="e-h">E. Summary on the left, a property list on the right</h2><span class="label option-tag">Option E</span></div>
+      <p class="body">Closer to Linear: the title and summary take the width, and the properties sit in a narrow list beside them, label on the left, value on the right. Below 640px the list drops under the summary. It is denser, but the amount reads as one row among the others.</p>
+      <div class="panes" data-stage="hero-e"></div>
+    </section>
+  </section>
+
+  <section class="q" aria-labelledby="q2">
+    <h2 class="title-2" id="q2">2. Re-run extraction and Delete</h2>
+    <p class="body">Both move out of the row of links into their own part of the Actions card, each with a line saying what it does. Red means "this destroys something", orange means "this redoes work and can change your details". Orange is kept apart from the yellow that marks a to-do.</p>
+
+    <section class="option" id="a" data-recommended aria-labelledby="a-h">
+      <div class="option-head"><h2 class="title-3" id="a-h">A. Solid red and solid orange</h2><span class="label option-tag">Option A</span></div>
+      <p class="body">What you asked for: a red background on Delete and an orange one on Re-run extraction, with white labels. The loudest option; it suits two buttons that should never be pressed by accident.</p>
+      <div class="panes" data-stage="actions"></div>
+      <ul class="measures caption">
+        <li data-fg="var(--candidate-danger-ink)" data-bg="var(--candidate-danger-bg)" data-min="4.5">Delete label on red</li>
+        <li data-fg="var(--candidate-caution-ink)" data-bg="var(--candidate-caution-bg)" data-min="4.5">Re-run label on orange</li>
+        <li data-fg="var(--candidate-danger-bg)" data-bg="var(--panel)" data-min="3">Red fill on the card</li>
+        <li data-fg="var(--candidate-caution-bg)" data-bg="var(--panel)" data-min="3">Orange fill on the card</li>
+      </ul>
+    </section>
+
+    <section class="option" id="b" aria-labelledby="b-h">
+      <div class="option-head"><h2 class="title-3" id="b-h">B. Tinted red and tinted orange</h2><span class="label option-tag">Option B</span></div>
+      <p class="body">A pale red and a pale orange background with coloured labels. Clearly coloured, but calmer than A. The red is the same pairing the app uses for errors.</p>
+      <div class="panes" data-stage="actions"></div>
+      <ul class="measures caption">
+        <li data-fg="var(--candidate-danger-ink)" data-bg="var(--candidate-danger-bg)" data-min="4.5">Delete label on its tint</li>
+        <li data-fg="var(--candidate-caution-ink)" data-bg="var(--candidate-caution-bg)" data-min="4.5">Re-run label on its tint</li>
+      </ul>
+    </section>
+
+    <section class="option" id="c" aria-labelledby="c-h">
+      <div class="option-head"><h2 class="title-3" id="c-h">C. Coloured outline</h2><span class="label option-tag">Option C</span></div>
+      <p class="body">Today's outline button with a red or orange edge and label, and no background. The quietest; closest to the system as it is.</p>
+      <div class="panes" data-stage="actions"></div>
+      <ul class="measures caption">
+        <li data-fg="var(--candidate-danger-ink)" data-bg="var(--candidate-danger-bg)" data-min="4.5">Delete label on the card</li>
+        <li data-fg="var(--candidate-caution-ink)" data-bg="var(--candidate-caution-bg)" data-min="4.5">Re-run label on the card</li>
+      </ul>
+    </section>
+  </section>
+</main>
+
+<!-- ======================= Stages ======================= -->
+
+<template id="tpl-states">
+  <div class="states">
+    <div><p class="cap">At rest</p><h1 class="title editable">Provisional corporate tax assessment 2026</h1></div>
+    <div><p class="cap">Hover</p><h1 class="title editable is-hover">Provisional corporate tax assessment 2026</h1></div>
+    <div><p class="cap">Editing (Enter saves, Escape cancels)</p><h1 class="title editable is-editing">Provisional corporate tax assessment 2026<span class="caret"></span></h1></div>
+  </div>
+</template>
+
+<template id="tpl-hero-d">
+  <div class="stage">
+    <div class="toprow">
+      <a class="link" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Documents</a>
+      <span class="spacer"></span>
+      <button class="btn icon" aria-label="Previous document"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button class="btn icon" aria-label="Next document"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+      <button class="btn">Arrange</button>
+    </div>
+    <article class="card hero-d">
+      <div class="head">
+        <div>
+          <span><span class="chip"><span class="band"></span>Tax</span></span>
+          <h1 class="title editable">Provisional corporate tax assessment 2026</h1>
+          <p class="summary editable">A provisional corporate tax assessment from the tax office for Example Trading B.V. for 2026, based on an estimated taxable profit of €30,500. It cannot be paid in instalments.</p>
+        </div>
+        <button class="btn primary"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Ask about this document</button>
+      </div>
+      <div class="money"><span class="fig editable">€5,795.00</span><span class="due">due <span class="editable">16 Jan 2027</span></span></div>
+      <dl class="props-d">
+        <div class="prop-d"><dt>Sender</dt><dd class="editable">Example Tax Office</dd></div>
+        <div class="prop-d"><dt>Recipient</dt><dd class="editable">Example Trading B.V.</dd></div>
+        <div class="prop-d"><dt>Date on document</dt><dd class="editable">5 Dec 2026</dd></div>
+        <div class="prop-d"><dt>Kind</dt><dd class="editable">Tax</dd></div>
+      </dl>
+      <p class="stamp">Added 11 Dec 2026, 21:25 · Edited 11 Dec, 21:26</p>
+    </article>
+  </div>
+</template>
+
+<template id="tpl-hero-e">
+  <div class="stage">
+    <div class="toprow">
+      <a class="link" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Documents</a>
+      <span class="spacer"></span>
+      <button class="btn icon" aria-label="Previous document"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button class="btn icon" aria-label="Next document"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+      <button class="btn">Arrange</button>
+    </div>
+    <article class="card hero-e">
+      <div class="main">
+        <h1 class="title editable">Provisional corporate tax assessment 2026</h1>
+        <p class="summary editable">A provisional corporate tax assessment from the tax office for Example Trading B.V. for 2026, based on an estimated taxable profit of €30,500. It cannot be paid in instalments.</p>
+        <div><button class="btn primary"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Ask about this document</button></div>
+        <p class="stamp">Added 11 Dec 2026, 21:25 · Edited 11 Dec, 21:26</p>
+      </div>
+      <dl class="props-e">
+        <div class="prop-e"><dt>Kind</dt><dd class="editable">Tax</dd></div>
+        <div class="prop-e"><dt>Sender</dt><dd class="editable">Example Tax Office</dd></div>
+        <div class="prop-e"><dt>Recipient</dt><dd class="editable">Example Trading B.V.</dd></div>
+        <div class="prop-e"><dt>Date</dt><dd class="editable">5 Dec 2026</dd></div>
+        <div class="prop-e"><dt>Due</dt><dd class="editable">16 Jan 2027</dd></div>
+        <div class="prop-e"><dt>Amount</dt><dd class="editable" style="font-variant-numeric: tabular-nums">€5,795.00</dd></div>
+      </dl>
+    </article>
+  </div>
+</template>
+
+<template id="tpl-actions">
+  <article class="card actions">
+    <h3>Actions</h3>
+    <div class="files">
+      <button class="btn"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download original</button>
+      <button class="btn"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download searchable PDF</button>
+      <a class="link" href="#" style="align-self:center; margin-left:4px">View job history</a>
+    </div>
+    <div class="zone">
+      <div class="zone-row">
+        <button class="btn caution"><svg class="i" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>Re-run extraction</button>
+        <p class="cap">Reads the document again and fills in its details.</p>
+      </div>
+      <div class="zone-row">
+        <button class="btn danger"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete document</button>
+        <p class="cap">Moves it to Recently deleted. It can be restored from there.</p>
+      </div>
+    </div>
+  </article>
+</template>
+
+<script>
+  // Clone each stage into a light and a dark pane, before the measures run.
+  for (const slot of document.querySelectorAll('[data-stage]')) {
+    const tpl = document.getElementById('tpl-' + slot.dataset.stage)
+    for (const theme of ['light', 'dark']) {
+      const pane = document.createElement('div')
+      pane.className = 'pane'
+      pane.dataset.theme = theme
+      const label = document.createElement('p')
+      label.className = 'label pane-label'
+      label.textContent = theme === 'light' ? 'Light' : 'Dark'
+      pane.append(label, tpl.content.cloneNode(true))
+      slot.append(pane)
+    }
+  }
+</script>
+<script>
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

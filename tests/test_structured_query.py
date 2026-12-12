@@ -2354,3 +2354,12 @@ async def test_query_documents_refuses_a_group_by_the_aggregate_lacks(
         await query_documents(
             session, filters=DocumentFilters(), aggregate=aggregate, group_by=group_by
         )
+
+
+def test_tax_words_map_to_the_tax_kind() -> None:
+    """A model that says "belasting" or "taxes" is pointed at the ``tax`` slug."""
+    from library.structured_query import CONCEPT_TO_KIND
+
+    assert CONCEPT_TO_KIND["tax"] == "tax"
+    assert CONCEPT_TO_KIND["taxes"] == "tax"
+    assert CONCEPT_TO_KIND["belasting"] == "tax"

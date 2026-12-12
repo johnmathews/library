@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { useMetadataEditMode } from '../useMetadataEditMode'
 
+// The document page's Arrange flag (it was the page-wide Edit mode until
+// 2026-12-11; the name stayed). It opens no editor: see
+// DocumentMetadataEditor.spec.ts, "opens no editor when the page is arranging".
 describe('useMetadataEditMode', () => {
   beforeEach(() => {
     useMetadataEditMode().setEditMode(false)

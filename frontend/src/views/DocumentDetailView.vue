@@ -3,12 +3,11 @@
  * Document detail page (route `/documents/:id`).
  *
  * Two-column on desktop (metadata left, preview right), stacked on
- * mobile/iPad-portrait. Metadata follows the GOV.UK
- * summary-list "Change" pattern with an inline reveal per row (a full
- * one-thing-per-page flow would be heavy for single-field edits): the
- * row's Change button swaps the value cell for the right input with
- * Save/Cancel. Each save PATCHes only that row's field(s) and replaces
- * local state with the server response — no optimistic updates.
+ * mobile/iPad-portrait. Everything edits in place, as in a Linear issue: the
+ * title is the heading's own field (`InlineTitle`), and each metadata value is
+ * a button that opens that field's editor (`DocumentMetadataEditor`). Each save
+ * PATCHes only that field and replaces local state with the server response —
+ * no optimistic updates. The one page-wide control, Arrange, only rearranges.
  *
  * PDF preview uses DocumentPdfPreview (pdf.js canvas renderer) for
  * consistent cross-browser rendering on every viewport.
@@ -34,6 +33,7 @@ import {
   restoreDocument,
   searchablePdfUrl,
   thumbnailUrl,
+  updateDocument,
   verifyDocument,
   type DocumentDetail,
   type DocumentMarkdownResponse,
@@ -51,6 +51,9 @@ import DownloadLink from '@/components/DownloadLink.vue'
 import DocumentHistoryTimeline from '@/components/DocumentHistoryTimeline.vue'
 import NoteEditorPanel from '@/components/NoteEditorPanel.vue'
 import DocumentMetadataEditor from '@/components/DocumentMetadataEditor.vue'
+import InlineTitle from '@/components/InlineTitle.vue'
+import DocumentStampLine from '@/components/DocumentStampLine.vue'
+import DocumentActionsCard from '@/components/DocumentActionsCard.vue'
 import PaymentGroup from '@/components/payments/PaymentGroup.vue'
 import DocumentComments from '@/components/DocumentComments.vue'
 import ActionDock from '@/components/ActionDock.vue'
@@ -126,7 +129,8 @@ async function loadFacetLabels(id: number): Promise<void> {
 const flash = useFlashStore()
 const isDeleted = computed(() => Boolean(doc.value?.deleted_at))
 
-// Previous/next document links (below the back link, above the hero). Computed
+// Previous/next document buttons (in the top row, beside the back link and
+// Arrange). Computed
 // from the current route id against the user's remembered list order — see
 // useDocumentNeighbors. Derives straight from the URL so it survives deep-links.
 const currentDocId = computed<number | null>(() => {
@@ -178,6 +182,23 @@ const neighbourScopeLabel = computed<string | null>(() => {
   }
   return 'In your filtered results'
 })
+/** The design system's icon button: a 34px outline square, named by its
+ * `aria-label` (design system: Button, Icon). */
+const ICON_BUTTON =
+  'inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-sm border border-control-border bg-panel text-ink transition-colors hover:bg-tile'
+/** An icon drawn the system's way: a 24px grid, 2px round strokes in
+ * `currentColor`, shown at 16px and hidden from screen readers. */
+const ICON = {
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': 2,
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
+  'aria-hidden': 'true',
+  class: 'h-4 w-4 shrink-0',
+} as const
+
 const restoringFromTrash = ref(false)
 const pendingPurge = ref(false)
 const purging = ref(false)
@@ -212,11 +233,15 @@ async function confirmPurge(): Promise<void> {
   }
 }
 
-// --- Hero header (title + key stats + tags) -----------------------------------
+// --- Hero header (option E of the 2026-12-11 mockup) ---------------------------
 //
-// The hero is customisable: edit mode lets the user show/hide and drag-reorder
-// the labelled stat fields. Order + visibility persist per-machine via
-// `useDocumentLayout`; the mode itself is ephemeral (resets on reload).
+// One card, two columns: on the left the title, the summary, Ask and the stamp
+// line (when it was added and last edited); on the right the property list.
+// Below a 640px container the list drops under the left column.
+//
+// The property list is customisable: Arrange lets the user show/hide and
+// drag-reorder its fields. Order + visibility persist per-machine via
+// `useDocumentLayout`; arranging itself is ephemeral (resets on reload).
 
 const {
   heroFields,
@@ -227,20 +252,17 @@ const {
   resetLayout,
 } = useDocumentLayout()
 
-// ONE edit mode for the whole page. Until 2026-09-06 there were two adjacent
-// buttons — "Edit details" (field values) and "Edit layout" (arrangement) —
-// driving two independent flags, and pressing the wrong one was the page's
-// most-reported annoyance. Now a single "Edit mode" reveals the field editors,
-// the hero field-visibility toggles and the card drag handles together.
-//
-// Dragging is scoped to `[data-card-drag-handle]` / `[data-hero-drag-handle]`,
-// so showing handles alongside live text inputs does not make the two compete.
-// The hero button and the ActionDock's Edit/Done button flip the same
-// singleton; the view resets it on unmount and on in-queue navigation.
+// ARRANGE: the page's one mode, and it only rearranges — the hero field
+// chooser, the card drag handles and Reset layout. Fields no longer need a
+// mode: each edits in place (2026-12-11; until then this was "Edit mode",
+// which also opened every field's editor at once). The flag is the
+// `useMetadataEditMode` singleton; the view resets it on unmount and on
+// in-queue navigation. Dragging is scoped to `[data-card-drag-handle]` /
+// `[data-hero-drag-handle]`, so it never competes with a field being edited.
 const {
-  editMode: sharedEditMode,
-  toggle: toggleEditMode,
-  setEditMode,
+  editMode: sharedArranging,
+  toggle: toggleArranging,
+  setEditMode: setArranging,
 } = useMetadataEditMode()
 
 // Which writes this page offers (#267). A viewer may read and download but not
@@ -249,21 +271,64 @@ const {
 // is gated on `canWrite` (member and up); "Delete permanently" is a household
 // admin's (`route_policy.py`). Each child component reads the same store, so
 // a component mounted elsewhere (FacetEditor in the spending drill) is gated
-// too. A viewer gets no Edit mode at all, layout editing included (D3 in the
-// 2026-12-05 plan): splitting the two is a design change of its own.
+// too. A viewer gets no Arrange and no field editors (D3 in the 2026-12-05
+// plan kept layout editing a writer's).
 const auth = useAuthStore()
 const canWrite = computed(() => auth.canWrite)
 const isHouseholdAdmin = computed(() => auth.isHouseholdAdmin)
-// The page's edit mode: the shared flag, and only for someone who may write.
-// Gating here as well as hiding the toggles keeps the layout editors (hero
-// field chooser, drag handles, Reset layout) shut for a viewer even if the
-// flag is left on.
-const editMode = computed(() => sharedEditMode.value && canWrite.value)
+// Arranging: the shared flag, and only for someone who may write. Gating here
+// as well as hiding the toggle keeps the layout controls (hero field chooser,
+// drag handles, Reset layout) shut for a viewer even if the flag is left on.
+const arranging = computed(() => sharedArranging.value && canWrite.value)
 // A role can drop while the page is open (switching household reloads the
-// user). Close the editors then, so a viewer is never left in Edit mode.
+// user). Stop arranging then, so a viewer is never left with the controls.
 watch(canWrite, (can) => {
-  if (!can) setEditMode(false)
+  if (!can) setArranging(false)
 })
+
+// --- The title, edited in place ------------------------------------------------
+//
+// The heading's `InlineTitle` emits `save` with a trimmed, changed title; this
+// sends the same per-field PATCH the metadata editor sends for every other
+// field (`updateDocument`, one field) and replaces the page's `doc` with the
+// answer, exactly as that editor's `v-model:doc` does.
+
+const titleSaving = ref(false)
+const titleError = ref<string | null>(null)
+/** A title left while the last one was still saving: saved once that save
+ * settles, so a slow connection cannot swallow the second edit. */
+let queuedTitle: string | null = null
+
+async function saveTitle(title: string): Promise<void> {
+  const current = doc.value
+  if (!current) return
+  if (titleSaving.value) {
+    queuedTitle = title
+    return
+  }
+  const id = current.id
+  titleError.value = null
+  titleSaving.value = true
+  try {
+    const updated = await updateDocument(id, { title })
+    // The page moved to another document (or away) meanwhile: drop the answer,
+    // or the old document would come back onto the page.
+    if (!unmounted && doc.value?.id === id) doc.value = updated
+  } catch (error: unknown) {
+    if (unmounted || doc.value?.id !== id) return
+    titleError.value =
+      error instanceof ApiError && error.status !== 0
+        ? `Couldn't save the title: ${error.detail}`
+        : error instanceof ApiError
+          ? "Couldn't save the title: the server could not be reached. Check your connection and try again."
+          : "Couldn't save the title: something in the page went wrong. Reload the page and try again."
+  } finally {
+    titleSaving.value = false
+    const next = queuedTitle
+    queuedTitle = null
+    if (next !== null && !unmounted && doc.value?.id === id && next !== doc.value.title) void saveTitle(next)
+  }
+}
 
 // The hero's display values used to be resolved here, duplicating the row
 // definitions in DocumentMetadataEditor. The hero now embeds that component
@@ -301,10 +366,8 @@ const HERO_EDITABLE_KEYS = [
   'language',
   'due_date',
   'expiry_date',
-  // Rendered by the same component but marked read-only there: they are
-  // server-assigned timestamps a user can show, hide and reorder but not edit.
-  'created_at',
-  'updated_at',
+  // Not `created_at` / `updated_at`: since 2026-12-11 (D4) they are the stamp
+  // line under the summary (`DocumentStampLine`), not property rows.
 ] as const
 
 type HeroEditableKey = (typeof HERO_EDITABLE_KEYS)[number]
@@ -318,31 +381,19 @@ const heroOwnedFields = computed<HeroEditableKey[]>(() =>
   heroFields.value.filter((f) => f.visible).map((f) => f.key).filter(isHeroEditableKey),
 )
 
-/**
- * What the hero's embedded editor draws, in order: summary first (it is the
- * document in one sentence), then the visible stat fields.
- *
- * `title` joins the list only in edit mode. In read mode it is the page's
- * <h1>, so listing it would print the title twice — the exact duplication this
- * change removes. Keeping it out of the picker entirely also avoids two traps:
- * `reconcileHeroFields` appends a newly-added key LAST for every existing user
- * (so a picker `title` would land after `expiry_date`), and two surfaces able
- * to render `#edit-title` at once would break Playwright's strict-mode locator
- * that two e2e specs depend on.
- */
-const heroPanelFields = computed(() => [
-  ...(editMode.value ? (['title'] as const) : []),
-  'summary' as const,
-  ...heroOwnedFields.value,
-])
+// The hero draws its fields with two instances of the metadata editor: the
+// summary under the title (`variant="summary"`), and the visible picker fields
+// as the property list (`variant="hero"`). Never `title`: the page's <h1> is
+// the title, and its own editor (`InlineTitle`), so there is exactly one
+// `#edit-title` on the page — the strict-mode Playwright locator several e2e
+// specs use depends on that. The metadata editor has no title row at all.
+// Keeping it out of the picker also avoids `reconcileHeroFields` appending a
+// newly-added key LAST for every existing user (a picker `title` would land
+// after `expiry_date`).
 
-/** Everything the hero is showing, so the panel can omit it. `title` and
- * `summary` are always hero-owned regardless of mode. */
-const panelExcludedFields = computed(() => [
-  'title' as const,
-  'summary' as const,
-  ...heroOwnedFields.value,
-])
+/** Everything the hero is showing, so the panel can omit it. `summary` is
+ * always hero-owned. */
+const panelExcludedFields = computed(() => ['summary' as const, ...heroOwnedFields.value])
 
 /** Pre-filled text for the "Ask about this document" button. It just names the
  * current document so the existing Ask RAG retrieval surfaces it — there is no
@@ -378,10 +429,10 @@ const askPrompt = computed<string>(() => {
  */
 const askHref = computed(() => router.resolve({ name: 'ask', query: { q: askPrompt.value } }).href)
 
-// --- ActionDock (Ask + metadata Edit/Done) ------------------------------------
+// --- ActionDock (Ask) -----------------------------------------------------------
 //
-// The hero's primary actions (Ask, and — via the dock only — metadata Edit)
-// stay reachable once the hero itself has scrolled out of view: an
+// The hero's primary action, Ask, stays reachable once the hero itself has
+// scrolled out of view: an
 // IntersectionObserver on #document-hero flips `heroVisible`, which mounts
 // `ActionDock`. `v-if` (not `v-show`) keeps it fully out of the DOM while the
 // hero is visible, so it never interferes with mobile e2e specs that assert
@@ -739,7 +790,7 @@ function cardPresent(id: string): boolean {
   // loaded and turned out empty — the "no preview available" fallback. A text
   // document with a readable body (a note, a .md) has none of these, so treating
   // it as always-present would render an empty `.card` (a stray thin line) and,
-  // in edit mode, a drag handle attached to no panel. The `markdownData` guard
+  // while arranging, a drag handle attached to no panel. The `markdownData` guard
   // waits for the text fetch to resolve so a note never flashes the fallback
   // before its body arrives.
   if (id === 'preview') {
@@ -825,9 +876,9 @@ function onCardDragEnd(evt: Sortable.SortableEvent): void {
   moveCard(cardId, toCol, toIndex)
 }
 
-// --- Drag wiring: sortablejs, live only while editing the layout --------------
+// --- Drag wiring: sortablejs, live only while arranging -------------------------
 //
-// Sortable instances attach when edit mode turns on and are destroyed when it
+// Sortable instances attach when arranging turns on and are destroyed when it
 // turns off (or on unmount). Each `onEnd` translates the DOM move into a call to
 // the composable's reorder helper — the reactive array is the source of truth,
 // and Vue re-renders from it (we never treat the DOM move as authoritative).
@@ -878,7 +929,7 @@ function buildSortables(): void {
   }
 }
 
-watch(editMode, async (on) => {
+watch(arranging, async (on) => {
   if (on) {
     await nextTick()
     buildSortables()
@@ -887,20 +938,20 @@ watch(editMode, async (on) => {
   }
 })
 
-// Reset the (module-singleton) edit-mode flag on unmount so it never persists
-// across SPA navigation. Without this, leaving the view in edit mode and
-// returning would render the edit affordances with `editMode` still true but no
+// Reset the (module-singleton) arranging flag on unmount so it never persists
+// across SPA navigation. Without this, leaving the view while arranging and
+// returning would render the drag handles with the flag still true but no
 // Sortable instances attached (the watcher above only fires on a *change*), so
-// dragging would be silently dead until the user toggled Done→Edit again.
+// dragging would be silently dead until the user toggled Done→Arrange again.
 onBeforeUnmount(() => {
   destroySortables()
-  setEditMode(false)
+  setArranging(false)
   heroObserver?.disconnect()
   heroObserver = null
 })
 
 // --- Load on navigation (registered last: the handler runs immediately and
-// --- touches the edit/notice state declared above) ----------------------------
+// --- touches the arranging/notice state declared above) -----------------------
 
 watch(
   () => route.params.id,
@@ -915,13 +966,13 @@ watch(
     markdownLoading.value = false
     markdownError.value = false
     facetLabels.value = {}
-    // The edit-mode flag is a module singleton (shared with ActionDock), and
-    // this view is reused across in-queue Prev/Next navigation (the RouterView
-    // in App.vue is unkeyed, so no unmount happens). Reset it here too, or a
-    // still-true editMode survives into the new document while the editor's
-    // non-immediate hydration watcher never re-fires, leaving blank edit inputs
-    // that can PATCH an empty value on Enter.
-    setEditMode(false)
+    titleError.value = null
+    // The arranging flag is a module singleton, and this view is reused across
+    // Prev/Next navigation (the RouterView in App.vue is unkeyed, so no unmount
+    // happens). Reset it here too, so arranging never carries over into the
+    // next document. (Field editors reset themselves: `doc` goes null while
+    // the next one loads, and each component also watches the document id.)
+    setArranging(false)
     const numericId = Number(id)
     if (!Number.isInteger(numericId) || numericId < 1) {
       notFound.value = true
@@ -945,51 +996,86 @@ watch(
 </script>
 
 <template>
-  <AppBackLink to="/" text="Back to documents" class="mb-4" />
+  <!-- The top row (mockup 261211-document-detail): the way back, Previous and
+       Next, and Arrange, on one line. Until 2026-12-11 the back link and the
+       previous/next links were two lines above the hero, and Arrange sat in
+       the hero beside the title. It wraps rather than overflows on a phone,
+       where a filter's scope label can make it too long for one line. -->
+  <div data-testid="doc-toprow" class="mb-4 flex flex-wrap items-center gap-2">
+    <AppBackLink to="/" text="Documents" class="mr-auto" />
+
+    <template v-if="doc">
+      <!-- Previous/next: walks the ACTIVE FILTER SET when the route carries
+           one (#140), and the whole archive in id order otherwise — always in
+           id order either way. The filter rides along on each link, so
+           stepping keeps following it. Hidden while reviewing a queue (that
+           bar owns navigation) and for trashed docs (excluded from the list,
+           so they have no neighbours).
+
+           The scope label is deliberately rendered even when both links are
+           absent, so a single-result filter still says so rather than showing
+           nothing at all. A missing neighbour keeps its place as a faded,
+           inert arrow, so the other one does not jump. -->
+      <nav
+        v-if="!inQueue && !isDeleted && (prevDocId || nextDocId || neighbourScopeLabel)"
+        data-testid="doc-neighbors"
+        aria-label="Previous and next document"
+        class="flex items-center gap-2"
+      >
+        <span
+          v-if="neighbourScopeLabel"
+          data-testid="doc-neighbors-scope"
+          class="mr-1 text-[13px] text-ink-secondary"
+        >
+          {{ neighbourScopeLabel }}
+        </span>
+        <template v-if="prevDocId || nextDocId">
+          <RouterLink
+            v-if="prevDocId"
+            :to="{ name: 'document-detail', params: { id: prevDocId }, query: neighbourQuery }"
+            data-testid="doc-prev"
+            aria-label="Previous document"
+            :class="ICON_BUTTON"
+          >
+            <svg v-bind="ICON"><path d="M15 18l-6-6 6-6" /></svg>
+          </RouterLink>
+          <span v-else :class="[ICON_BUTTON, 'opacity-40']" aria-hidden="true">
+            <svg v-bind="ICON"><path d="M15 18l-6-6 6-6" /></svg>
+          </span>
+          <RouterLink
+            v-if="nextDocId"
+            :to="{ name: 'document-detail', params: { id: nextDocId }, query: neighbourQuery }"
+            data-testid="doc-next"
+            aria-label="Next document"
+            :class="ICON_BUTTON"
+          >
+            <svg v-bind="ICON"><path d="M9 18l6-6-6-6" /></svg>
+          </RouterLink>
+          <span v-else :class="[ICON_BUTTON, 'opacity-40']" aria-hidden="true">
+            <svg v-bind="ICON"><path d="M9 18l6-6-6-6" /></svg>
+          </span>
+        </template>
+      </nav>
+
+      <!-- The page's one mode, and it only rearranges: the hero field
+           chooser, the card drag handles and Reset layout. Fields edit in
+           place, so this is no longer "Edit mode" (2026-12-11). A quiet
+           outline button, as in the mockup. -->
+      <button
+        v-if="canWrite"
+        type="button"
+        class="btn h-[34px] py-0"
+        :class="arranging ? 'bg-brand-tint text-brand-on-tint border-brand' : 'border-control-border bg-panel text-ink hover:bg-tile'"
+        data-testid="arrange-toggle"
+        :aria-pressed="arranging"
+        @click="toggleArranging"
+      >
+        {{ arranging ? 'Done' : 'Arrange' }}
+      </button>
+    </template>
+  </div>
 
   <template v-if="doc">
-    <!-- Previous/next document links: below the back link, above the hero.
-         Walks the ACTIVE FILTER SET when the route carries one (#140), and the
-         whole archive in id order otherwise — always in id order either way.
-         The filter rides along on each link, so stepping keeps following it.
-         Hidden while reviewing a queue (that bar owns navigation) and for
-         trashed docs (excluded from the list, so they have no neighbours).
-
-         The scope label is deliberately rendered even when both links are
-         absent, so a single-result filter still says so rather than showing
-         nothing at all. -->
-    <nav
-      v-if="!inQueue && !isDeleted && (prevDocId || nextDocId || neighbourScopeLabel)"
-      data-testid="doc-neighbors"
-      class="mb-4 flex items-center justify-between gap-3 text-sm"
-    >
-      <RouterLink
-        v-if="prevDocId"
-        :to="{ name: 'document-detail', params: { id: prevDocId }, query: neighbourQuery }"
-        data-testid="doc-prev"
-        class="text-brand hover:underline"
-      >
-        ← Previous document
-      </RouterLink>
-      <span v-else></span>
-      <span
-        v-if="neighbourScopeLabel"
-        data-testid="doc-neighbors-scope"
-        class="text-ink-secondary"
-      >
-        {{ neighbourScopeLabel }}
-      </span>
-      <RouterLink
-        v-if="nextDocId"
-        :to="{ name: 'document-detail', params: { id: nextDocId }, query: neighbourQuery }"
-        data-testid="doc-next"
-        class="text-brand hover:underline"
-      >
-        Next document →
-      </RouterLink>
-      <span v-else></span>
-    </nav>
-
     <!-- Trash banner: shown when this document is soft-deleted (reached from
          Recently Deleted). Offers the two exits — restore, or permanent
          (confirmed) deletion. -->
@@ -1094,95 +1180,109 @@ watch(
       </ul>
     </div>
 
+    <!-- The hero: option E of the 2026-12-11 mockup. On the left the title,
+         the summary, the page's one primary button and the stamp line; on the
+         right the property list, label beside value. The two columns are a
+         CONTAINER query on the card (40rem), not a viewport one: the page sits
+         in a column that is viewport-minus-sidebar
+         (docs/frontend-view-principles.md §5.1). Below it the list drops
+         under the left column. -->
     <div
       id="document-hero"
       :ref="setHeroEl"
-      class="card p-5 sm:p-6 mb-6"
+      class="card mb-6 p-5 sm:p-6"
     >
-      <!-- Title row. `break-words` lets a long title wrap rather than overflow;
-           the layout controls sit top-right, stacking under the title on narrow
-           screens (flex keeps them reachable when the grid stacks below lg). -->
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <!-- The page's heading, always. In edit mode a Title row appears in
-             the field grid below to change it, and this reflects the result —
-             a heading is context, not a duplicated form field, and dropping it
-             while editing left the page with nothing naming the document.
-             There is still exactly one `#edit-title` in the DOM (the row), so
-             the strict-mode e2e locator is safe. -->
-        <h1
-          id="document-title"
-          class="text-2xl text-ink font-[650] break-words app-detail-title"
+      <div class="@container">
+        <div
+          data-testid="hero-layout"
+          class="grid items-start gap-x-8 gap-y-6"
+          :class="heroOwnedFields.length ? '@min-[40rem]:grid-cols-[minmax(0,1fr)_18.75rem]' : ''"
         >
-          {{ doc.title ?? 'Untitled document' }}
-        </h1>
-        <div class="flex shrink-0 items-center gap-2">
-          <!-- The page's ONE edit control. It replaced an adjacent pair
-               ("Edit details" / "Edit layout") that drove two independent
-               flags: the labels did not make the split obvious and pressing
-               the wrong one was the page's most-reported annoyance. Keeps the
-               `edit-toggle` testid because that is the one with e2e coverage —
-               `edit-layout-toggle` had none. -->
-          <button
-            v-if="canWrite"
-            type="button"
-            class="btn-sm gap-1.5"
-            :class="editMode ? 'bg-brand-tint text-brand-on-tint border-brand' : 'border-control-border bg-panel text-ink hover:bg-tile'"
-            data-testid="edit-toggle"
-            :aria-pressed="editMode"
-            @click="toggleEditMode"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke-width="1.5"
-              stroke="currentColor"
-              class="w-4 h-4"
-              aria-hidden="true"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125"
-              />
-            </svg>
-            {{ editMode ? 'Done' : 'Edit mode' }}
-          </button>
-          <button
-            v-if="editMode"
-            type="button"
-            class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
-            data-testid="reset-layout"
-            @click="resetLayout"
-          >
-            Reset layout
-          </button>
+          <div data-testid="hero-main" class="grid min-w-0 gap-2.5">
+            <!-- The page's heading IS the title's field: click it and type, as
+                 in a Linear issue (`InlineTitle`, a contenteditable textbox
+                 inside the <h1>, so the heading still reads as the title).
+                 Exactly one `#edit-title` exists on the page — the metadata
+                 editor has no title row — so the strict-mode e2e locator is
+                 safe. A viewer gets plain text. Keyed by document: a draft
+                 never survives into the next one. -->
+            <div class="min-w-0">
+              <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -- InlineTitle renders the title's text: a textbox for a writer, plain text for a viewer -->
+              <h1
+                id="document-title"
+                class="type-title-1 break-words text-ink app-detail-title"
+              >
+                <InlineTitle
+                  :key="doc.id"
+                  :value="doc.title"
+                  :editable="canWrite"
+                  :error-id="titleError ? 'edit-title-error' : undefined"
+                  @save="saveTitle"
+                />
+              </h1>
+              <p
+                v-if="titleError"
+                id="edit-title-error"
+                class="mt-1 text-sm text-error-ink"
+                role="alert"
+              >
+                {{ titleError }}
+              </p>
+            </div>
+
+            <!-- The summary, the document in a sentence or two: `type-lead` in
+                 `ink-secondary`, and edited in place like every other value
+                 (the same editor component, `variant="summary"`). -->
+            <DocumentMetadataEditor variant="summary" v-model:doc="doc" />
+
+            <div class="pt-1">
+              <AppButton
+                :href="askHref"
+                target="_blank"
+                :variant="inQueue ? 'secondary' : 'primary'"
+                class="gap-1.5"
+                data-testid="ask-about-document"
+              >
+                <svg v-bind="ICON"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /></svg>
+                Ask about this document
+              </AppButton>
+            </div>
+
+            <!-- When it was added and last edited (D4): provenance, so one
+                 quiet line rather than two rows of the property list. -->
+            <DocumentStampLine :created-at="doc.created_at" :updated-at="doc.updated_at" />
+          </div>
+
+          <!-- The property list: the hero picker's visible fields, drawn by
+               the SAME editor component the panel below uses
+               (variant="hero"). Reusing it is what lets the hero be editable
+               at all: a hand-rolled hero would have to re-implement the inline
+               kind/recipient adders, the three-part date group, the
+               amount+currency pair and the per-field validation badges, and
+               would drift from the panel's copy the first time one of them
+               changed.
+
+               For a viewer it omits an empty field; for a writer an empty
+               visible field shows as its "Not set" button, so it can still be
+               filled in. That matters: the panel omits whatever the hero
+               owns, so a hero field the hero also hid would be editable
+               nowhere. -->
+          <DocumentMetadataEditor
+            v-if="heroOwnedFields.length"
+            class="min-w-0 @min-[40rem]:border-l @min-[40rem]:border-line @min-[40rem]:pl-6"
+            variant="hero"
+            :fields="[...heroOwnedFields]"
+            v-model:doc="doc"
+          />
         </div>
       </div>
 
-      <!-- The hero's own fields, drawn by the SAME editor component the panel
-           below uses (variant="hero"). Reusing it is what lets the hero be
-           editable at all: a hand-rolled hero would have to re-implement the
-           inline kind/recipient adders, the three-part date group, the
-           amount+currency pair and the per-field validation badges, and would
-           drift from the panel's copy the first time one of them changed.
-
-           Read mode omits an empty field; edit mode shows every visible field
-           so an empty one can still be filled in. That second half matters:
-           the panel omits whatever the hero owns, so a hero field the hero also
-           hid would be editable nowhere. -->
-      <DocumentMetadataEditor
-        v-if="heroPanelFields.length"
-        class="mt-8"
-        variant="hero"
-        :fields="[...heroPanelFields]"
-        v-model:doc="doc"
-      />
-
-      <!-- Which fields the hero shows, and in what order. A CHOOSER, not a
-           second rendering of the values: the editable copy is the grid above,
-           so these rows carry only a checkbox, a drag handle and a label. -->
-      <div v-if="editMode" class="mt-6 border-t border-line pt-4" data-testid="hero-fields-editor">
+      <!-- Which fields the property list shows, and in what order. A CHOOSER,
+           not a second rendering of the values: the editable copy is the list
+           above, so these rows carry only a checkbox, a drag handle and a
+           label. Reset layout lives here too, with the other arranging
+           controls, rather than crowding the top row on a phone. -->
+      <div v-if="arranging" class="mt-6 border-t border-line pt-4" data-testid="hero-fields-editor">
         <p class="mb-2 text-xs text-ink-secondary">
           Choose which fields appear here, and drag to reorder them. Cards below can be dragged to reorder them or move them between columns.
         </p>
@@ -1215,41 +1315,14 @@ watch(
             </span>
           </li>
         </ul>
-      </div>
-
-      <!-- Bottom row: tag pills on the left, the primary "Ask" action pinned
-           bottom-right and baseline-aligned with the pills (sm:items-end). On a
-           narrow screen the row stacks (flex-col) so the button drops neatly
-           below the pills, left-aligned to match them. `sm:ml-auto` keeps the
-           button hard-right even when a document has no tags. -->
-      <div
-        id="document-hero-bottom-row"
-        class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-end"
-      >
-        <AppButton
-          :href="askHref"
-          target="_blank"
-          :variant="inQueue ? 'secondary' : 'primary'"
-          class="shrink-0 gap-1.5 self-start sm:self-end sm:ml-auto"
-          data-testid="ask-about-document"
+        <button
+          type="button"
+          class="btn-sm mt-3 border-control-border bg-panel text-ink hover:bg-tile"
+          data-testid="reset-layout"
+          @click="resetLayout"
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke-width="1.5"
-            stroke="currentColor"
-            class="w-4 h-4"
-            aria-hidden="true"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              d="M8.625 12a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0H8.25m4.125 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0H12m4.125 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm0 0h-.375M21 12c0 4.556-4.03 8.25-9 8.25a9.764 9.764 0 0 1-2.555-.337A5.972 5.972 0 0 1 5.41 20.97a5.969 5.969 0 0 1-.474-.065 4.48 4.48 0 0 0 .978-2.025c.09-.457-.133-.901-.467-1.226C3.93 16.178 3 14.189 3 12c0-4.556 4.03-8.25 9-8.25s9 3.694 9 8.25Z"
-            />
-          </svg>
-          Ask about this document
-        </AppButton>
+          Reset layout
+        </button>
       </div>
     </div>
 
@@ -1259,7 +1332,7 @@ watch(
          card between columns keeps it visible instead of dropping it. -->
     <DefineCard v-slot="{ cardId }">
         <button
-          v-if="editMode"
+          v-if="arranging"
           type="button"
           data-card-drag-handle
           :data-testid="`card-drag-handle-${cardId}`"
@@ -1488,76 +1561,17 @@ watch(
           @changed="reloadDocument"
         />
 
-        <div
+        <!-- Actions (option B): files first, then Re-run extraction and
+             Delete document apart, each with a line saying what it does. -->
+        <DocumentActionsCard
           v-else-if="cardId === 'actions'"
-          id="document-actions-card"
-          class="card p-5"
-        >
-          <h2 class="text-base font-[650] text-ink mb-3">Actions</h2>
-          <p class="text-sm mb-2">
-            <DownloadLink
-              class="text-brand hover:underline"
-              :href="originalUrl(doc.id, { includeDeleted: isDeleted })"
-              data-testid="download-original"
-            >
-              Download the original file
-            </DownloadLink>
-          </p>
-          <p v-if="doc.has_searchable_pdf" class="text-sm mb-2">
-            <DownloadLink
-              class="text-brand hover:underline"
-              :href="searchablePdfUrl(doc.id, { includeDeleted: isDeleted })"
-              data-testid="download-searchable"
-            >
-              Download the searchable PDF
-            </DownloadLink>
-          </p>
-          <p class="text-sm mb-4">
-            <RouterLink
-              class="text-brand hover:underline"
-              :to="`/jobs?document_id=${doc.id}`"
-              data-testid="view-job-history"
-            >
-              View job history
-            </RouterLink>
-          </p>
-          <p
-            v-if="!canWrite"
-            class="text-sm text-ink-secondary"
-            data-testid="document-readonly-note"
-          >
-            Only a member, an admin or an owner can change this document.
-          </p>
-          <div v-else class="flex flex-wrap gap-3">
-            <AppButton
-              v-if="doc.review_status === 'needs_review'"
-              type="button"
-              variant="secondary"
-              :disabled="verifying"
-              data-testid="mark-verified"
-              @click="markVerified"
-            >
-              {{ verifying ? 'Saving…' : 'Mark verified' }}
-            </AppButton>
-            <AppButton
-              type="button"
-              variant="secondary"
-              :disabled="extracting"
-              data-testid="rerun-extraction"
-              @click="rerunExtraction"
-            >
-              {{ extracting ? 'Extraction running…' : 'Re-run extraction' }}
-            </AppButton>
-            <AppButton
-              v-if="!isDeleted"
-              variant="warning"
-              :to="`/documents/${doc.id}/delete`"
-              data-testid="delete-link"
-            >
-              Delete this document
-            </AppButton>
-          </div>
-        </div>
+          :doc="doc"
+          :is-deleted="isDeleted"
+          :extracting="extracting"
+          :verifying="verifying"
+          @rerun="rerunExtraction"
+          @verify="markVerified"
+        />
 
         <DocumentHistoryTimeline
           v-else-if="cardId === 'history'"
@@ -1576,7 +1590,7 @@ watch(
         data-col="right"
         class="min-w-0 space-y-4 lg:order-2"
       >
-        <!-- Each card is a reorderable wrapper (drag handle shown in edit mode).
+        <!-- Each card is a reorderable wrapper (drag handle shown while arranging).
              `empty:hidden` drops a wrapper whose card rendered nothing. -->
         <div
           v-for="cardId in previewCards"

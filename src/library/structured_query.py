@@ -91,6 +91,9 @@ CONCEPT_TO_KIND: dict[str, str] = {
     "parking": "parking-ticket",
     "quote": "quote",
     "estimate": "quote",
+    "tax": "tax",
+    "taxes": "tax",
+    "belasting": "tax",
 }
 
 #: The aggregates over documents and their money, which ``money_query`` offers.

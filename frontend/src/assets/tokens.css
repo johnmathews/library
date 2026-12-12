@@ -22,6 +22,8 @@
   --deficit-tint: #ffe8e8;
   --attention: #7a5c0f;
   --attention-tint: #fdf3d4;
+  --caution: #9a3412;
+  --caution-tint: #ffedd5;
   --chart-income: #239f52;
   --chart-spending: #c52727;
   --chart-grid: #e5e7eb;
@@ -58,6 +60,8 @@
   --deficit-tint: #362930;
   --attention: #f0bb33;
   --attention-tint: #2f2a1a;
+  --caution: #ffa465;
+  --caution-tint: #3a2a1e;
   --chart-income: #239f52;
   --chart-spending: #fa4949;
   --chart-grid: #2c323d;

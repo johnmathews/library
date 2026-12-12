@@ -44,19 +44,19 @@ export const COLLAPSED_SECTIONS_STORAGE_KEY = 'library:doc-layout-collapsed-sect
 /**
  * Human labels for every hero-eligible field key. Kept separate from the
  * ordered list so a component can render a label for a key regardless of its
- * current position/visibility. The two dates are named to disambiguate them:
- * `document_date` is the date printed on the document ("Date on document"),
- * `created_at` is when it entered the library ("Date added to library").
- * `updated_at` reads as "Last edited". These match the dashboard sort control
- * and the tile field picker.
+ * current position/visibility.
+ *
+ * No `created_at` / `updated_at`: since 2026-12-11 (D4 of the document-detail
+ * redesign) when a document was added and last edited is one quiet stamp line
+ * under the summary, not two rows of the property list. A saved layout that
+ * still names them loses them in `reconcileHeroFields`, which drops any key
+ * absent from the defaults.
  */
 export const HERO_FIELD_LABELS: Record<string, string> = {
   kind: 'Kind',
   sender: 'Sender',
   recipient: 'Recipient',
   document_date: 'Date on document',
-  created_at: 'Date added to library',
-  updated_at: 'Last edited',
   amount: 'Amount',
   language: 'Language',
   due_date: 'Due date',
@@ -73,8 +73,6 @@ export const DEFAULT_HERO_FIELDS: readonly HeroField[] = [
   { key: 'sender', visible: true },
   { key: 'recipient', visible: true },
   { key: 'document_date', visible: true },
-  { key: 'created_at', visible: true },
-  { key: 'updated_at', visible: true },
   { key: 'amount', visible: true },
   { key: 'language', visible: false },
   { key: 'due_date', visible: false },

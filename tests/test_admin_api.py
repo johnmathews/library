@@ -427,7 +427,7 @@ def test_create_user_in_a_new_household_they_own(
         "FROM households h WHERE h.id = :h",
         h=household_id,
     )
-    assert (name, kinds) == ("Example household", 15)
+    assert (name, kinds) == ("Example household", 16)
     assert "Founder Example" not in _recipients(admin_client)
 
 

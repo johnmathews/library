@@ -44,13 +44,13 @@ vi.mock('sortablejs', () => ({
 
 /** The shared `onEnd` handler wired to both section-card columns (they use one
  * function reference, so either captured column Sortable exposes it). Throws
- * if edit mode was never turned on (no Sortable instances were created). */
+ * if Arrange was never turned on (no Sortable instances were created). */
 function cardColumnOnEnd(): NonNullable<Sortable.Options['onEnd']> {
   const found = capturedSortables.find(
     (s) => s.el.dataset.col === 'left' || s.el.dataset.col === 'right',
   )
   if (!found?.options.onEnd) {
-    throw new Error('no section-card Sortable was captured — is edit mode on?')
+    throw new Error('no section-card Sortable was captured — is Arrange on?')
   }
   return found.options.onEnd
 }
@@ -225,8 +225,9 @@ describe('DocumentDetailView', () => {
   let wrapper: VueWrapper | undefined
   /** What GET /api/documents/12 currently returns; tests mutate this. */
   let detail: DocumentDetail
-  /** What PATCH returns; defaults to echoing `detail`. */
-  let patchResponse: () => Response
+  /** What PATCH returns; defaults to echoing `detail`. A test may hold one
+   * open by returning a promise. */
+  let patchResponse: () => Response | Promise<Response>
   /** What POST /api/kinds returns; defaults to echoing the posted name as a
    * created kind. Tests override it to assert dedupe/near-duplicate handling. */
   let createKindResponse: (init?: RequestInit) => Response
@@ -252,10 +253,10 @@ describe('DocumentDetailView', () => {
 
   beforeEach(async () => {
     // useDocumentLayout is a module singleton — reset its persisted state and
-    // leave edit mode so hero/card customisation tests don't leak into others.
+    // stop arranging so hero/card customisation tests don't leak into others.
     useDocumentLayout().resetLayout()
-    // One edit-mode singleton since 2026-09-06 — reset it so a toggle in one
-    // test never leaks into the next.
+    // The Arrange singleton (once the one Edit mode) — reset it so a toggle in
+    // one test never leaks into the next.
     useMetadataEditMode().setEditMode(false)
     detail = makeDetail()
     patchResponse = () => jsonResponse(detail)
@@ -378,11 +379,23 @@ describe('DocumentDetailView', () => {
   async function mountView(
     path = '/documents/12',
     props: Record<string, unknown> = {},
+    /** Attach to the document, for tests where focus has to move. */
+    attach = false,
   ): Promise<VueWrapper> {
     await router.push(path)
-    wrapper = mount(DocumentDetailView, { props, global: { plugins: [router, pinia] } })
+    wrapper = mount(DocumentDetailView, {
+      props,
+      global: { plugins: [router, pinia] },
+      ...(attach ? { attachTo: document.body } : {}),
+    })
     await flushPromises()
     return wrapper
+  }
+
+  /** Click a field's value to open its editor in place. */
+  async function openField(w: VueWrapper, field: string): Promise<void> {
+    await w.get(`[data-testid="edit-field-${field}"]`).trigger('click')
+    await flushPromises()
   }
 
   function rowValue(w: VueWrapper, field: string): string {
@@ -409,15 +422,15 @@ describe('DocumentDetailView', () => {
     expect(rowValue(w, 'language')).toBe('Dutch')
     expect(rowValue(w, 'tags')).toBe('Energie')
     expect(rowValue(w, 'amount')).toBe('123.45 EUR')
-    // Value-less fields inside the PANEL still render with an em-dash, so a
-    // field keeps its position when the Edit toggle flips.
-    expect(rowValue(w, 'due_date')).toBe('—')
-    // `title` and `summary` are hero-owned. In read mode the hero omits an
-    // empty field (it is a summary, not a form) and the title is the <h1>, so
-    // neither has a row here — they are reachable in edit mode, which is what
-    // stops them becoming unfillable.
+    // A value-less field still has its row, with a "Not set" button to fill
+    // it in (a viewer sees an em-dash: see the roles block).
+    expect(rowValue(w, 'due_date')).toBe('Not set')
+    // `title` is the <h1> and has no row anywhere. `summary` is hero-owned:
+    // empty, it shows under the title as "Not set" for someone who may write it.
     expect(w.find('[data-testid="row-title"]').exists()).toBe(false)
-    expect(w.find('[data-testid="row-summary"]').exists()).toBe(false)
+    expect(
+      w.find('[data-testid="hero-summary"] [data-testid="row-summary"] [data-testid="row-value"]').text(),
+    ).toBe('Not set')
     // Read-only system rows still render: status, source, and OCR confidence —
     // which for a born-digital doc (null confidence) reads "Not applicable".
     const text = w.text()
@@ -463,33 +476,175 @@ describe('DocumentDetailView', () => {
     expect(ocr).not.toContain('Paperless')
   })
 
-  it('shows no per-field "Change" buttons; an Edit toggle reveals all editors at once', async () => {
-    const w = await mountView()
-    // No editors and no legacy per-row Change links in read mode.
-    expect(w.findAll('.app-link-button')).toHaveLength(0)
-    expect(w.find('#edit-title').exists()).toBe(false)
+  describe('editing in place', () => {
+    /** Type into the heading's title field as a browser reports it. */
+    async function typeTitle(w: VueWrapper, text: string): Promise<void> {
+      const el = w.get('#edit-title').element as HTMLElement
+      el.focus()
+      el.textContent = text
+      await w.get('#edit-title').trigger('input')
+    }
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    it('clicking the title, typing and pressing Enter saves it once and the heading shows it', async () => {
+      const w = await mountView('/documents/12', {}, true)
+      patchResponse = () => jsonResponse(makeDetail({ title: 'Nieuwe titel' }))
 
-    // Every field's editor is revealed simultaneously.
-    expect(w.find('#edit-title').exists()).toBe(true)
-    expect(w.find('#edit-kind').exists()).toBe(true)
-    expect(w.find('#edit-sender').exists()).toBe(true)
-    expect(w.find('#edit-tags').exists()).toBe(true)
-    expect(w.find('#edit-amount').exists()).toBe(true)
-    // Read-only values are gone while editing. `title` is hero-owned, so its
-    // read value is the <h1> rather than a row — the row exists only in edit
-    // mode, carrying the input.
-    expect(w.find('[data-testid="row-kind"] [data-testid="row-value"]').exists()).toBe(false)
+      // The title is the heading's own field: no mode to enter first.
+      const title = w.get('h1#document-title #edit-title')
+      expect(title.attributes('role')).toBe('textbox')
+      await title.trigger('click')
+      await typeTitle(w, 'Nieuwe titel')
+      await title.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-    expect(w.find('#edit-title').exists()).toBe(false)
-    expect(w.find('[data-testid="row-kind"] [data-testid="row-value"]').exists()).toBe(true)
-    // The heading is what shows the title in read mode, and it is never a
-    // second editable copy: exactly one `#edit-title` exists in edit mode.
-    expect(w.find('h1#document-title').text()).toBe('Energierekening mei 2026')
+      const calls = patchCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.url).toBe('/api/documents/12')
+      expect(calls[0]!.body).toEqual({ title: 'Nieuwe titel' })
+      expect(w.get('h1#document-title').text()).toBe('Nieuwe titel')
+      // The new title reaches the rest of the page too (it is the page's doc).
+      const ask = new URL(w.get('[data-testid="ask-about-document"]').attributes('href') ?? '', 'http://localhost')
+      expect(ask.searchParams.get('q')).toContain('Nieuwe titel')
+    })
+
+    it('Escape restores the old title and sends nothing', async () => {
+      const w = await mountView('/documents/12', {}, true)
+      await typeTitle(w, 'Iets anders')
+      await w.get('#edit-title').trigger('keydown', { key: 'Escape' })
+      await flushPromises()
+
+      expect(patchCalls()).toHaveLength(0)
+      expect(w.get('h1#document-title').text()).toBe('Energierekening mei 2026')
+    })
+
+    it('a title saved while the last save is still on its way is saved after it, not dropped', async () => {
+      const w = await mountView('/documents/12', {}, true)
+      let release: () => void = () => {}
+      patchResponse = () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(jsonResponse(makeDetail({ title: 'Eerste' })))
+        })
+      await typeTitle(w, 'Eerste')
+      await w.get('#edit-title').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      // The first save is slow; the title is edited again and left meanwhile.
+      await typeTitle(w, 'Tweede')
+      await w.get('#edit-title').trigger('blur')
+      await flushPromises()
+      expect(patchCalls()).toHaveLength(1)
+
+      patchResponse = () => jsonResponse(makeDetail({ title: 'Tweede' }))
+      release()
+      await flushPromises()
+
+      expect(patchCalls().map((call) => call.body)).toEqual([{ title: 'Eerste' }, { title: 'Tweede' }])
+      expect(w.get('h1#document-title').text()).toBe('Tweede')
+    })
+
+    it('says under the heading why a title could not be saved', async () => {
+      const w = await mountView('/documents/12', {}, true)
+      patchResponse = () => jsonResponse({ detail: 'title must be at most 500 characters' }, 422)
+      await typeTitle(w, 'Nieuwe titel')
+      await w.get('#edit-title').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+
+      expect(w.get('#edit-title-error').text()).toBe(
+        "Couldn't save the title: title must be at most 500 characters",
+      )
+      expect(w.get('#edit-title').attributes('aria-describedby')).toBe('edit-title-error')
+      // What was typed stays, so it can be fixed rather than retyped.
+      expect(w.get('h1#document-title').text()).toBe('Nieuwe titel')
+    })
+
+    it('renders exactly one #edit-title: the heading\'s, never a second copy in a panel', async () => {
+      const w = await mountView()
+      expect(w.findAll('#edit-title')).toHaveLength(1)
+      expect(w.find('[data-testid="row-title"]').exists()).toBe(false)
+      await w.get('[data-testid="edit-field-kind"]').trigger('click')
+      await flushPromises()
+      expect(w.findAll('#edit-title')).toHaveLength(1)
+    })
+
+    it('clicking a value opens only that field\'s editor', async () => {
+      const w = await mountView('/documents/12', {}, true)
+      expect(w.find('[data-testid="metadata-panel"] input').exists()).toBe(false)
+      expect(w.find('[data-testid="hero-fields"] select').exists()).toBe(false)
+
+      await w.get('[data-testid="edit-field-kind"]').trigger('click')
+      await flushPromises()
+
+      expect(document.activeElement).toBe(w.get('#edit-kind').element)
+      expect(w.find('#edit-sender').exists()).toBe(false)
+      expect(w.find('#edit-tags').exists()).toBe(false)
+      expect(w.find('#edit-amount').exists()).toBe(false)
+    })
+
+    it('has no Edit mode button: the page-wide control is Arrange', async () => {
+      const w = await mountView()
+      expect(w.find('[data-testid="edit-toggle"]').exists()).toBe(false)
+      expect(w.text()).not.toContain('Edit mode')
+      const arrange = w.get('[data-testid="arrange-toggle"]')
+      expect(arrange.text()).toBe('Arrange')
+      expect(arrange.attributes('aria-pressed')).toBe('false')
+    })
+
+    it('Arrange shows the drag handles, the hero field chooser and Reset layout, and opens no editor', async () => {
+      const w = await mountView()
+      await w.get('[data-testid="arrange-toggle"]').trigger('click')
+      await flushPromises()
+
+      expect(w.get('[data-testid="arrange-toggle"]').text()).toBe('Done')
+      expect(w.get('[data-testid="arrange-toggle"]').attributes('aria-pressed')).toBe('true')
+      expect(w.find('[data-testid="hero-fields-editor"]').exists()).toBe(true)
+      expect(w.find('[data-testid="hero-field-toggle-kind"]').exists()).toBe(true)
+      expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(true)
+      expect(w.find('[data-testid="reset-layout"]').exists()).toBe(true)
+      // Arranging is not editing: no field editor opens with it. (The facet
+      // selects are always live for a writer, so they are not counted.)
+      expect(w.find('[data-editing]').exists()).toBe(false)
+      expect(w.find('#edit-kind').exists()).toBe(false)
+      expect(w.find('#edit-sender').exists()).toBe(false)
+      expect(w.find('[data-testid="hero-fields"] input').exists()).toBe(false)
+    })
+
+    it('a viewer\'s title is plain text, and the page offers no editor and no Arrange', async () => {
+      signInAs('viewer')
+      const w = await mountView()
+      expect(w.get('h1#document-title').text()).toBe('Energierekening mei 2026')
+      expect(w.find('#edit-title').exists()).toBe(false)
+      expect(w.find('[role="textbox"]').exists()).toBe(false)
+      expect(w.findAll('[data-testid^="edit-field-"]')).toHaveLength(0)
+      expect(w.find('[data-testid="arrange-toggle"]').exists()).toBe(false)
+    })
+
+    it('drops a title save that lands after the page moved to another document', async () => {
+      const detailB = makeDetail({ id: 13, title: 'Doc B' })
+      let resolvePatch: (r: Response) => void = () => {}
+      const base = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+        const url = String(input).split('?')[0]
+        const method = init?.method ?? 'GET'
+        if (url === '/api/documents/12' && method === 'PATCH')
+          return new Promise<Response>((resolve) => (resolvePatch = resolve))
+        if (url === '/api/documents/13' && method === 'GET') return Promise.resolve(jsonResponse(detailB))
+        if (url === '/api/documents/13/markdown') return Promise.resolve(markdownResponse())
+        if (url === '/api/documents/13/labels') return Promise.resolve(jsonResponse({ labels: {} }))
+        if (url === '/api/documents/13/payment') return Promise.resolve(jsonResponse({ payment_id: 1, documents: [] }))
+        return base(input, init)
+      })
+      const w = await mountView('/documents/12', {}, true)
+      await typeTitle(w, 'Titel voor 12')
+      await w.get('#edit-title').trigger('keydown', { key: 'Enter' })
+      await router.push('/documents/13')
+      await flushPromises()
+
+      resolvePatch(jsonResponse(makeDetail({ title: 'Titel voor 12' })))
+      await flushPromises()
+
+      // Document 13 stays on the page: the late answer for 12 is not applied.
+      expect(w.get('h1#document-title').text()).toBe('Doc B')
+      expect(w.find('#edit-title-error').exists()).toBe(false)
+    })
   })
 
   it('aligns the Amount and Currency inputs (both labels hidden, no inline hint)', async () => {
@@ -500,8 +655,7 @@ describe('DocumentDetailView', () => {
     // share a baseline. JSDOM has no layout, so we assert the DOM that causes the
     // offset rather than pixel positions.
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'amount')
 
     const amountLabel = w.find('label[for="edit-amount"]')
     const currencyLabel = w.find('label[for="edit-currency"]')
@@ -515,54 +669,34 @@ describe('DocumentDetailView', () => {
     expect(w.find('#edit-amount-hint').exists()).toBe(false)
   })
 
-  it('keeps panels multi-column in edit mode (narrow fields do not span both columns)', async () => {
+  it('does not duplicate the field label in an open editor (its label is sr-only)', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-    // kind + language are narrow fields: in edit mode they must keep the
-    // two-column grid, not collapse to a single full-width column. The
-    // breakpoint is a CONTAINER query (`@xl:`) — the panel sits in a column
-    // that is viewport-minus-sidebar, so a viewport query would break at the
-    // wrong width (docs/frontend-view-principles.md §5.1).
-    expect(w.find('[data-testid="row-kind"]').classes()).not.toContain('@xl:col-span-2')
-    expect(w.find('[data-testid="row-language"]').classes()).not.toContain('@xl:col-span-2')
-    // Wide fields still span both columns.
-    expect(w.find('[data-testid="row-title"]').classes()).toContain('@xl:col-span-2')
-  })
-
-  it('does not duplicate the field label in edit mode (inline editor label is sr-only)', async () => {
-    const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-    // The <dt> uppercase label remains the single visible label; the editor's
-    // own <label> is present for a11y but visually hidden.
+    await openField(w, 'kind')
+    // The <dt> label remains the single visible label; the editor's own
+    // <label> is present for a11y but visually hidden.
     expect(w.find('label[for="edit-kind"]').classes()).toContain('sr-only')
-    expect(w.find('label[for="edit-title"]').classes()).toContain('sr-only')
   })
 
   it('autosaves a text field on change, PATCHing only that field', async () => {
     const w = await mountView()
-    patchResponse = () => jsonResponse(makeDetail({ title: 'Nieuwe titel' }))
+    patchResponse = () => jsonResponse(makeDetail({ sender: { id: 9, name: 'Example B.V.' } }))
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-    await w.find('#edit-title').setValue('Nieuwe titel')
-    await w.find('#edit-title').trigger('change')
+    await openField(w, 'sender')
+    await w.find('#edit-sender').setValue('Example B.V.')
+    await w.find('#edit-sender').trigger('change')
     await flushPromises()
 
     const calls = patchCalls()
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('/api/documents/12')
-    expect(calls[0]!.body).toEqual({ title: 'Nieuwe titel' }) // exactly one field
-    expect(w.find('h1').text()).toBe('Nieuwe titel')
-    expect(w.find('[data-testid="saved-title"]').exists()).toBe(true)
+    expect(calls[0]!.body).toEqual({ sender: 'Example B.V.' }) // exactly one field
+    expect(w.find('[data-testid="saved-sender"]').exists()).toBe(true)
   })
 
   it('does not PATCH a field that was focused but left unchanged', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-    await w.find('#edit-title').trigger('change') // no edit
+    await openField(w, 'sender')
+    await w.find('#edit-sender').trigger('change') // no edit
     await flushPromises()
     expect(patchCalls()).toHaveLength(0)
   })
@@ -572,8 +706,7 @@ describe('DocumentDetailView', () => {
     patchResponse = () =>
       jsonResponse(makeDetail({ kind: { slug: 'receipt', name: 'Receipt' } }))
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
     const options = w.find('#edit-kind').findAll('option')
     expect(options.map((option) => option.text())).toEqual([
       'Not set',
@@ -592,8 +725,7 @@ describe('DocumentDetailView', () => {
     const w = await mountView()
     patchResponse = () => jsonResponse(makeDetail({ kind: { slug: 'quote', name: 'Quote' } }))
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
 
     // Picking the "Add kind…" sentinel reveals an inline input + confirm.
     await w.find('#edit-kind').setValue('__add_kind__')
@@ -613,9 +745,10 @@ describe('DocumentDetailView', () => {
     expect(JSON.parse(String((postCall![1] as RequestInit).body))).toEqual({ name: 'Quote' })
     expect(patchCalls()[0]!.body).toEqual({ kind_slug: 'quote' })
 
-    // The inline input collapses back to the select, now holding the new slug.
+    // The editor closes on the saved kind, and the row shows it.
     expect(w.find('#kind-add-input').exists()).toBe(false)
-    expect((w.find('#edit-kind').element as HTMLSelectElement).value).toBe('quote')
+    expect(w.find('#edit-kind').exists()).toBe(false)
+    expect(rowValue(w, 'kind')).toBe('Quote')
   })
 
   it('keeps the add-kind input open and shows the conflict on a near-duplicate (409)', async () => {
@@ -630,8 +763,7 @@ describe('DocumentDetailView', () => {
         409,
       )
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
     await w.find('#edit-kind').setValue('__add_kind__')
     await flushPromises()
     await w.find('#kind-add-input').setValue('Quotes')
@@ -646,8 +778,7 @@ describe('DocumentDetailView', () => {
 
   it('sender editor has a datalist fed by /api/senders', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'sender')
     expect(w.find('#edit-sender').attributes('list')).toBe('sender-options')
     const options = w.find('datalist#sender-options').findAll('option')
     expect(options.map((option) => option.attributes('value'))).toEqual(['Eneco'])
@@ -663,8 +794,7 @@ describe('DocumentDetailView', () => {
     const w = await mountView()
     patchResponse = () => jsonResponse(makeDetail({ recipient: { id: 6, name: 'Wife' } }))
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'recipient')
     const options = w.find('#edit-recipient').findAll('option')
     expect(options.map((option) => option.text())).toEqual([
       'Not set',
@@ -677,7 +807,9 @@ describe('DocumentDetailView', () => {
     await flushPromises()
 
     expect(patchCalls()[0]!.body).toEqual({ recipient: 'Wife' })
-    expect((w.find('#edit-recipient').element as HTMLSelectElement).value).toBe('Wife')
+    // Choosing closes the editor: the row shows the new value, saved.
+    expect(w.find('#edit-recipient').exists()).toBe(false)
+    expect(rowValue(w, 'recipient')).toBe('Wife')
     expect(w.find('[data-testid="saved-recipient"]').exists()).toBe(true)
   })
 
@@ -685,8 +817,7 @@ describe('DocumentDetailView', () => {
     const w = await mountView()
     patchResponse = () => jsonResponse(makeDetail({ recipient: { id: 7, name: 'Landlord' } }))
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'recipient')
 
     // Picking the "Add recipient…" sentinel reveals an inline input + confirm.
     await w.find('#edit-recipient').setValue('__add_recipient__')
@@ -699,17 +830,16 @@ describe('DocumentDetailView', () => {
     await flushPromises()
 
     expect(patchCalls()[0]!.body).toEqual({ recipient: 'Landlord' })
-    // The inline input collapses back to the select, now holding the new name.
+    // The editor closes on the saved name, and the row shows it.
     expect(w.find('#recipient-add-input').exists()).toBe(false)
-    expect((w.find('#edit-recipient').element as HTMLSelectElement).value).toBe('Landlord')
+    expect(rowValue(w, 'recipient')).toBe('Landlord')
   })
 
   it('tags multiselect adds a tag via Enter and PATCHes a full-replacement slug list', async () => {
     // The doc starts with the `energie` chip; typing a new slug and pressing
     // Enter adds it, PATCHing the whole slug set (the backend upserts unknowns).
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'tags')
     expect(w.findAll('[data-testid="edit-tags-chip"]')).toHaveLength(1)
     await w.find('#edit-tags').setValue('wonen')
     await w.find('#edit-tags').trigger('keydown.enter')
@@ -719,8 +849,7 @@ describe('DocumentDetailView', () => {
 
   it('tags multiselect removes a tag and PATCHes the reduced slug list', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'tags')
     await w.find('[data-testid="edit-tags-remove"]').trigger('click')
     await flushPromises()
     expect(patchCalls()[0]!.body).toEqual({ tags: [] })
@@ -728,8 +857,7 @@ describe('DocumentDetailView', () => {
 
   it('projects multiselect adds an existing project from the menu', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'projects')
     await w.find('#edit-projects').trigger('focus')
     // The existing project (from GET /api/projects) is offered in the menu.
     const option = w.find('[data-testid="edit-projects-option"]')
@@ -741,8 +869,7 @@ describe('DocumentDetailView', () => {
 
   it('projects multiselect creates a new project inline via Enter', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'projects')
     await w.find('#edit-projects').setValue('Taxes')
     await w.find('#edit-projects').trigger('focus')
     // A name that matches no existing option offers a "Create" affordance.
@@ -755,8 +882,7 @@ describe('DocumentDetailView', () => {
   it('projects multiselect removes a project and PATCHes the reduced list', async () => {
     detail = makeDetail({ projects: [{ slug: 'taxes', name: 'Taxes' }] })
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'projects')
     await w.find('[data-testid="edit-projects-remove"]').trigger('click')
     await flushPromises()
     expect(patchCalls()[0]!.body).toEqual({ projects: [] })
@@ -767,8 +893,7 @@ describe('DocumentDetailView', () => {
     // round-trip through a comma-joined string.
     detail = makeDetail({ projects: [{ slug: 'smith-jones', name: 'Smith, Jones' }] })
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'projects')
     // One chip, not two — the comma is part of the name, not a separator.
     expect(w.findAll('[data-testid="edit-projects-chip"]')).toHaveLength(1)
     // Adding another project PATCHes both names intact (the comma name unsplit).
@@ -778,11 +903,10 @@ describe('DocumentDetailView', () => {
     expect(patchCalls()[0]!.body).toEqual({ projects: ['Smith, Jones', 'Taxes'] })
   })
 
-  it('has no topics editor in edit mode (topics are read-only)', async () => {
+  it('has no topics editor (topics are read-only)', async () => {
     detail = makeDetail({ topics: ['thermostat installation', 'boiler maintenance'] })
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    expect(w.find('[data-testid="edit-field-topics"]').exists()).toBe(false)
     expect(w.find('#edit-topics').exists()).toBe(false)
   })
 
@@ -823,31 +947,29 @@ describe('DocumentDetailView', () => {
     expect(badges[1]!.attributes('href')).toBe('/?project=taxes')
   })
 
-  it('shows the projects row with an em-dash in read mode when there are none', async () => {
+  it('shows the projects row as Not set when there are none', async () => {
     detail = makeDetail({ projects: [] })
     const w = await mountView()
     expect(w.find('[data-testid="row-projects"]').exists()).toBe(true)
-    expect(rowValue(w, 'projects')).toBe('—')
+    expect(rowValue(w, 'projects')).toBe('Not set')
   })
 
   it('shows an inline field error and keeps editing on a 422', async () => {
     const w = await mountView()
     patchResponse = () => jsonResponse({ detail: "unknown kind slug: 'bogus'" }, 422)
 
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
     await w.find('#edit-kind').setValue('receipt')
     await flushPromises()
 
-    expect(w.find('#edit-kind-error').text()).toContain('unknown kind slug')
+    expect(w.find('#edit-kind-error').text()).toBe("Couldn't save the kind: unknown kind slug: 'bogus'")
     expect(w.find('#edit-kind').exists()).toBe(true) // still editing
     expect(w.find('[data-testid="detail-banner"]').exists()).toBe(false)
   })
 
   it('validates the amount locally and does not PATCH a non-numeric value', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'amount')
     await w.find('#edit-amount').setValue('not-a-number')
     await w.find('#edit-amount').trigger('change')
     await flushPromises()
@@ -857,8 +979,7 @@ describe('DocumentDetailView', () => {
 
   it('autosaves a date once, when focus leaves the day/month/year group', async () => {
     const w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'document_date')
 
     // Edit a sub-field; the per-sub-field change must NOT fire a save yet.
     await w.find('#edit-document-date-day').setValue('16')
@@ -914,32 +1035,30 @@ describe('DocumentDetailView', () => {
 
   it('hero header shows the key stats and the title falls back to a placeholder', async () => {
     detail = makeDetail({ title: null, amount_total: null })
+    signInAs('viewer')
     const w = await mountView()
     expect(w.find('h1').text()).toBe('Untitled document')
     const stats = w.find('[data-testid="hero-fields"]').text()
     expect(stats).toContain('Invoice') // kind
     expect(stats).toContain('Eneco') // sender
     expect(stats).toContain('15 May 2026') // document date
-    // The read-only added date and last-edited timestamp round out the trio.
-    expect(stats).toContain('Date added to library')
-    expect(stats).toContain('10 June 2026') // created_at, formatted
-    expect(stats).toContain('Last edited')
-    expect(stats).toContain('11 June 2026') // updated_at, formatted
-    // A null amount is dropped from the read-mode hero entirely — no em-dash
-    // placeholder. (It comes back, editable, in edit mode: see the
-    // reachability test below.)
+    // When it was added and last edited are the stamp line's (D4), not stats.
+    expect(stats).not.toContain('Date added to library')
+    expect(stats).not.toContain('Last edited')
+    expect(w.get('[data-testid="document-stamp"]').text()).toContain('Added 10 Jun 2026')
+    // For a viewer a null amount is dropped from the hero entirely — no
+    // em-dash placeholder. (Someone who may write sees it as "Not set": see
+    // the reachability test below.)
     expect(stats).not.toContain('Amount')
     expect(stats).not.toContain('—')
   })
 
-  it('keeps an empty hero-owned field reachable: hidden in read mode, editable on edit', async () => {
+  it('keeps an empty hero-owned field reachable: a Not set button that opens its editor', async () => {
     // THE reachability contract, and the one thing a naive de-duplication gets
-    // wrong. The hero omits an empty field (it is a summary, not a form) and
-    // the panel omits whatever the hero owns — so if the hero also hid the
-    // field while EDITING, a document with no amount would offer nowhere at
-    // all to enter one. The four-tile layout had the same hazard and solved it
-    // card-side, by revealing an empty Financial tile on edit; this is the
-    // hero's version of that rule.
+    // wrong. The panel omits whatever the hero owns, so if the hero also
+    // dropped an EMPTY field, a document with no amount would offer nowhere at
+    // all to enter one. Edit mode used to reveal it; with no mode, the hero
+    // shows it to a writer as a "Not set" button instead.
     detail = makeDetail({
       title: 'Brief van de gemeente',
       kind: { slug: 'letter', name: 'Letter' },
@@ -948,31 +1067,21 @@ describe('DocumentDetailView', () => {
       currency: null,
       tags: [],
     })
-    const w = await mountView()
+    const w = await mountView('/documents/12', {}, true)
 
-    // Read mode: the hero shows only what has a value.
-    const stats = w.find('[data-testid="hero-fields"]').text()
-    expect(stats).toContain('Letter') // kind
-    expect(stats).toContain('15 May 2026') // document date
-    expect(stats).not.toContain('Sender')
-    expect(stats).not.toContain('Amount')
-
-    // Both are hero-owned, so neither appears in the panel either — they are
-    // genuinely absent from the page in read mode, not merely moved.
+    // Both are hero-owned, so neither appears in the panel.
     const panel = w.find('[data-testid="metadata-panel"]')
     expect(panel.find('[data-testid="row-sender"]').exists()).toBe(false)
     expect(panel.find('[data-testid="row-amount"]').exists()).toBe(false)
 
-    // Edit mode: every visible field renders, empty ones included, WITH an
-    // editor. This is what stops "absent in read mode" becoming "unfillable".
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
-
+    // The hero shows them, empty, as buttons…
     const hero = w.find('[data-testid="hero-fields"]')
-    expect(hero.find('[data-testid="row-sender"]').exists()).toBe(true)
-    expect(hero.find('[data-testid="row-amount"]').exists()).toBe(true)
-    expect(w.find('#edit-sender').exists()).toBe(true)
-    expect(w.find('#edit-amount').exists()).toBe(true)
+    expect(hero.get('[data-testid="edit-field-sender"]').text()).toBe('Not set')
+    expect(hero.get('[data-testid="edit-field-amount"]').text()).toBe('Not set')
+
+    // …that open the field's editor, focused.
+    await openField(w, 'amount')
+    expect(document.activeElement).toBe(w.get('#edit-amount').element)
   })
 
   it('gives the panel a title and one collapsible section per group', async () => {
@@ -1087,10 +1196,11 @@ describe('DocumentDetailView', () => {
     // It was `text-2xl font-semibold` — right when Financial was its own card
     // showing one big number, jarring in the hero's stat grid beside Kind and
     // Sender. The Financial group is gone, so that branch only ever fired here.
+    // In the property list (option E) every value is `type-body`, 14px.
     const w = await mountView()
     const amount = w.find('[data-testid="row-amount"] [data-testid="row-value"]')
     expect(amount.exists()).toBe(true)
-    expect(amount.classes()).toContain('text-base')
+    expect(amount.classes()).toContain('text-sm')
     expect(amount.classes()).not.toContain('text-2xl')
 
     const kind = w.find('[data-testid="row-kind"] [data-testid="row-value"]')
@@ -1112,10 +1222,9 @@ describe('DocumentDetailView', () => {
           .filter((id) => id !== 'row-value'),
       )
 
-    // State 1: the shipped defaults.
+    // State 1: the shipped defaults, with a field open in the hero.
     let w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
     let overlap = [...fieldsIn(w, 'hero-fields')].filter((f) =>
       fieldsIn(w, 'metadata-panel').has(f),
     )
@@ -1131,8 +1240,7 @@ describe('DocumentDetailView', () => {
     w.unmount()
     useDocumentLayout().setHeroFieldVisible('kind', false)
     w = await mountView()
-    await w.find('[data-testid="edit-toggle"]').trigger('click')
-    await flushPromises()
+    await openField(w, 'kind')
     expect(fieldsIn(w, 'hero-fields').has('row-kind')).toBe(false)
     expect(fieldsIn(w, 'metadata-panel').has('row-kind')).toBe(true)
     overlap = [...fieldsIn(w, 'hero-fields')].filter((f) => fieldsIn(w, 'metadata-panel').has(f))
@@ -1555,8 +1663,9 @@ describe('DocumentDetailView', () => {
       expect(bar.exists()).toBe(true)
       const prev = w.get('[data-testid="doc-prev"]')
       const next = w.get('[data-testid="doc-next"]')
-      expect(prev.text()).toContain('Previous document')
-      expect(next.text()).toContain('Next document')
+      // Icon buttons since 2026-12-11: the name is the aria-label.
+      expect(prev.attributes('aria-label')).toBe('Previous document')
+      expect(next.attributes('aria-label')).toBe('Next document')
       // router-link resolves the target route to /documents/<id>.
       expect(prev.attributes('href')).toBe('/documents/8')
       expect(next.attributes('href')).toBe('/documents/20')
@@ -1825,6 +1934,159 @@ describe('DocumentDetailView', () => {
     expect(q).not.toContain('(')
   })
 
+  describe('the hero (option E) and the stamp line (D4)', () => {
+    it('leads with the title, the summary, Ask and the stamp line, with the property list beside them', async () => {
+      detail = makeDetail({ summary: 'An energy bill for May, due in June.' })
+      const w = await mountView()
+      const main = w.get('#document-hero [data-testid="hero-main"]')
+
+      // The left column, in reading order.
+      const order = ['#document-title', '[data-testid="hero-summary"]', '[data-testid="ask-about-document"]', '[data-testid="document-stamp"]']
+      const nodes = order.map((selector) => main.get(selector).element)
+      for (let i = 1; i < nodes.length; i++) {
+        expect(
+          nodes[i - 1]!.compareDocumentPosition(nodes[i]!) & Node.DOCUMENT_POSITION_FOLLOWING,
+          `${order[i - 1]} comes before ${order[i]}`,
+        ).toBeTruthy()
+      }
+      expect(main.get('[data-testid="hero-summary"]').text()).toContain('An energy bill for May, due in June.')
+
+      // The property list is the hero's other column, not part of the first.
+      const list = w.get('#document-hero [data-testid="hero-fields"]')
+      expect(main.find('[data-testid="hero-fields"]').exists()).toBe(false)
+      expect(list.get('[data-testid="row-kind"] [data-testid="row-value"]').text()).toBe('Invoice')
+      expect(list.get('[data-testid="row-sender"] [data-testid="row-value"]').text()).toBe('Eneco')
+      expect(list.get('[data-testid="row-amount"] [data-testid="row-value"]').text()).toBe('123.45 EUR')
+    })
+
+    it('says when the document was added and last edited, on the stamp line', async () => {
+      const w = await mountView()
+      const stamp = w.get('[data-testid="document-stamp"]')
+      // created_at 2026-06-10T12:00Z, updated_at 2026-06-11T09:30Z: the day
+      // holds in any zone from UTC−9 to UTC+11, the clock time does not.
+      expect(stamp.text()).toMatch(/^Added 10 Jun 2026, \d{2}:\d{2} · Edited 11 Jun, \d{2}:\d{2}$/)
+    })
+
+    it('renders Added and Edited once each: in the stamp line, never as property rows', async () => {
+      const w = await mountView()
+      for (const surface of ['hero-fields', 'metadata-panel']) {
+        const text = w.get(`[data-testid="${surface}"]`).text()
+        expect(text, surface).not.toContain('Date added to library')
+        expect(text, surface).not.toContain('Last edited')
+      }
+      expect(w.find('[data-testid="row-created_at"]').exists()).toBe(false)
+      expect(w.find('[data-testid="row-updated_at"]').exists()).toBe(false)
+      expect(w.findAll('time[datetime="2026-06-10T12:00:00Z"]')).toHaveLength(1)
+      expect(w.findAll('time[datetime="2026-06-11T09:30:00Z"]')).toHaveLength(1)
+
+      // …and Arrange no longer offers them as fields to show.
+      await w.get('[data-testid="arrange-toggle"]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid="hero-field-toggle-created_at"]').exists()).toBe(false)
+      expect(w.find('[data-testid="hero-field-toggle-updated_at"]').exists()).toBe(false)
+      expect(w.find('[data-testid="hero-field-toggle-kind"]').exists()).toBe(true)
+    })
+
+    it('a viewer sees the summary and the stamp line too, as plain text', async () => {
+      signInAs('viewer')
+      detail = makeDetail({ summary: 'An energy bill for May.' })
+      const w = await mountView()
+      expect(w.get('[data-testid="hero-summary"]').text()).toContain('An energy bill for May.')
+      expect(w.find('[data-testid="edit-field-summary"]').exists()).toBe(false)
+      expect(w.get('[data-testid="document-stamp"]').text()).toContain('Added 10 Jun 2026')
+    })
+  })
+
+  describe('the top row', () => {
+    it('holds Documents, Previous, Next and Arrange in one row', async () => {
+      neighborsList = [{ id: 8 }, { id: 12 }, { id: 20 }]
+      const w = await mountView()
+      const row = w.get('[data-testid="doc-toprow"]')
+
+      const back = row.get('a[href="/"]')
+      expect(back.text()).toBe('Documents')
+      // Icon buttons: the name is the aria-label, the arrow is decoration.
+      expect(row.get('[data-testid="doc-prev"]').attributes('aria-label')).toBe('Previous document')
+      expect(row.get('[data-testid="doc-next"]').attributes('aria-label')).toBe('Next document')
+      expect(row.get('[data-testid="doc-prev"] svg').attributes('aria-hidden')).toBe('true')
+      expect(row.find('[data-testid="arrange-toggle"]').exists()).toBe(true)
+      // One back link on the page: the old "Back to documents" line is gone.
+      expect(w.text()).not.toContain('Back to documents')
+    })
+
+    it('keeps the queue bar, not Previous and Next, in review-queue mode', async () => {
+      seedQueue([12, 13])
+      detail = makeDetail({ review_status: 'needs_review' })
+      const w = await mountView('/documents/12?queue=1')
+      const row = w.get('[data-testid="doc-toprow"]')
+      expect(row.find('[data-testid="doc-neighbors"]').exists()).toBe(false)
+      expect(row.find('[data-testid="arrange-toggle"]').exists()).toBe(true)
+      expect(w.find('[data-testid="review-queue-bar"]').exists()).toBe(true)
+    })
+  })
+
+  describe('the Actions card (option B)', () => {
+    /** The caption a button names as its description. */
+    function captionOf(w: VueWrapper, testid: string): string {
+      const id = w.get(`[data-testid="${testid}"]`).attributes('aria-describedby') ?? ''
+      expect(id, `${testid} has a caption`).not.toBe('')
+      return w.get(`#${id}`).text()
+    }
+
+    it('gives Re-run extraction the caution button and Delete the danger button, each with its caption', async () => {
+      const w = await mountView()
+      const rerun = w.get('[data-testid="rerun-extraction"]')
+      expect(rerun.classes()).toEqual(expect.arrayContaining(['bg-caution-tint', 'text-caution']))
+      expect(rerun.text()).toBe('Re-run extraction')
+      expect(captionOf(w, 'rerun-extraction')).toBe('Reads the document again and fills in its details.')
+
+      const remove = w.get('[data-testid="delete-link"]')
+      expect(remove.classes()).toEqual(expect.arrayContaining(['bg-deficit-tint', 'text-error-ink']))
+      expect(remove.text()).toBe('Delete document')
+      expect(remove.attributes('href')).toBe('/documents/12/delete')
+      expect(captionOf(w, 'delete-link')).toBe('Moves it to Recently deleted. It can be restored from there.')
+    })
+
+    it('offers the downloads as outline buttons and job history as a link', async () => {
+      const w = await mountView()
+      const card = w.get('#document-actions-card')
+      expect(card.get('[data-testid="download-original"]').text()).toBe('Download original')
+      expect(card.get('[data-testid="download-searchable"]').text()).toBe('Download searchable PDF')
+      expect(card.get('[data-testid="download-original"]').classes()).toContain('border-control-border')
+      expect(card.get('[data-testid="view-job-history"]').classes()).toContain('text-brand')
+    })
+
+    it('keeps Re-run in full colour and busy while extraction runs', async () => {
+      const w = await mountView('/documents/12', { pollIntervalMs: 100_000, extractTimeoutMs: 500_000 })
+      await w.get('[data-testid="rerun-extraction"]').trigger('click')
+      await flushPromises()
+
+      const rerun = w.get('[data-testid="rerun-extraction"]')
+      expect(rerun.text()).toBe('Extraction running…')
+      expect(rerun.attributes('aria-busy')).toBe('true')
+      // Working is not unavailable: no fade, and it keeps its focus.
+      expect(rerun.attributes('disabled')).toBeUndefined()
+      expect(rerun.classes()).not.toContain('opacity-60')
+
+      // A second press while it runs queues nothing more.
+      await rerun.trigger('click')
+      await flushPromises()
+      const extracts = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === '/api/documents/12/extract',
+      )
+      expect(extracts).toHaveLength(1)
+    })
+
+    it('a viewer sees neither Re-run nor Delete, nor their captions', async () => {
+      signInAs('viewer')
+      const w = await mountView()
+      expect(w.find('[data-testid="rerun-extraction"]').exists()).toBe(false)
+      expect(w.find('[data-testid="delete-link"]').exists()).toBe(false)
+      expect(w.text()).not.toContain('Reads the document again')
+      expect(w.text()).not.toContain('Moves it to Recently deleted')
+    })
+  })
+
   describe('note editing and version history', () => {
     function noteDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
       return makeDetail({
@@ -1964,12 +2226,12 @@ describe('DocumentDetailView', () => {
 
   // --- Layout customisation: hero fields + section cards --------------------
 
-  describe('layout customisation (Edit layout)', () => {
-    /** Ordered hero-field testids currently in the hero (read or edit mode). */
+  describe('layout customisation (Arrange)', () => {
+    /** Ordered hero-field testids currently in the hero. */
     // The hero's fields are drawn by the shared metadata editor, so its rows
-    // carry `row-<field>` like the panel's. `hero-field-<key>` now belongs to
-    // the edit-mode CHOOSER (checkbox + drag handle), which is a different
-    // list — scope to `hero-fields` to read what the hero actually displays.
+    // carry `row-<field>` like the panel's. `hero-field-<key>` belongs to the
+    // Arrange CHOOSER (checkbox + drag handle), which is a different list —
+    // scope to `hero-fields` to read what the hero actually displays.
     function heroFieldOrder(w: VueWrapper): string[] {
       return w
         .find('[data-testid="hero-fields"]')
@@ -2001,10 +2263,11 @@ describe('DocumentDetailView', () => {
       ).toBe(true)
     })
 
-    it('drops a visible-but-empty field from the read-mode hero', async () => {
+    it('drops a visible-but-empty field from a viewer\'s hero', async () => {
       // due_date is hidden by default; make it visible but leave it null.
       useDocumentLayout().setHeroFieldVisible('due_date', true)
       detail = makeDetail({ due_date: null })
+      signInAs('viewer')
       const w = await mountView()
       expect(w.find('[data-testid="hero-fields"] [data-testid="row-due_date"]').exists()).toBe(
         false,
@@ -2018,18 +2281,18 @@ describe('DocumentDetailView', () => {
       expect(order.indexOf('row-sender')).toBeLessThan(order.indexOf('row-kind'))
     })
 
-    it('shows no edit-only controls when edit mode is off', async () => {
+    it('shows no arrange-only controls until Arrange is on', async () => {
       const w = await mountView()
       expect(w.find('[data-testid="hero-fields-editor"]').exists()).toBe(false)
       expect(w.findAll('[data-testid^="hero-field-toggle-"]')).toHaveLength(0)
       expect(w.findAll('[data-testid^="card-drag-handle-"]')).toHaveLength(0)
       expect(w.find('[data-testid="reset-layout"]').exists()).toBe(false)
-      expect(w.find('[data-testid="edit-toggle"]').text()).toBe('Edit mode')
+      expect(w.find('[data-testid="arrange-toggle"]').text()).toBe('Arrange')
     })
 
-    it('reveals hero field toggles and card drag handles when edit mode is on', async () => {
+    it('reveals hero field toggles and card drag handles while arranging', async () => {
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       // Every known field is listed for toggling — including ones hidden by
@@ -2040,18 +2303,18 @@ describe('DocumentDetailView', () => {
       // Section cards expose a drag handle in both columns.
       expect(w.find('[data-testid="card-drag-handle-preview"]').exists()).toBe(true)
       expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(true)
-      // Reset appears only in edit mode, and the toggle now reads "Done".
+      // Reset appears only while arranging, and the toggle now reads "Done".
       expect(w.find('[data-testid="reset-layout"]').exists()).toBe(true)
-      expect(w.find('[data-testid="edit-toggle"]').text()).toBe('Done')
+      expect(w.find('[data-testid="arrange-toggle"]').text()).toBe('Done')
     })
 
     it('hiding a field via its toggle persists and removes it from the read-mode hero', async () => {
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       await w.find('[data-testid="hero-field-toggle-kind"]').setValue(false)
-      await w.find('[data-testid="edit-toggle"]').trigger('click') // back to read
+      await w.find('[data-testid="arrange-toggle"]').trigger('click') // Done
       await flushPromises()
 
       expect(w.find('#document-hero [data-testid="hero-field-kind"]').exists()).toBe(false)
@@ -2101,7 +2364,7 @@ describe('DocumentDetailView', () => {
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       // Both column Sortables share one onEnd (group: 'doc-cards'); grab it
@@ -2148,14 +2411,14 @@ describe('DocumentDetailView', () => {
     it('does not render an empty preview card for a text-only note', async () => {
       // Regression: a note has no image/PDF preview and its original is text,
       // so the preview card would render an empty `.card` (a stray thin line)
-      // and, in edit mode, a drag handle detached from any visible panel.
+      // and, while arranging, a drag handle detached from any visible panel.
       detail = makeDetail({ source: 'note', mime_type: 'text/markdown', has_searchable_pdf: false })
       const w = await mountView()
       expect(w.find('[data-testid="section-card-preview"]').exists()).toBe(false)
       expect(w.find('#document-preview-card').exists()).toBe(false)
 
-      // …and no stray drag handle for it in edit mode.
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      // …and no stray drag handle for it while arranging.
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
       expect(w.find('[data-testid="card-drag-handle-preview"]').exists()).toBe(false)
     })
@@ -2171,7 +2434,7 @@ describe('DocumentDetailView', () => {
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView() // detail defaults to source: 'upload' (not a note)
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       const onEnd = cardColumnOnEnd()
@@ -2197,7 +2460,7 @@ describe('DocumentDetailView', () => {
       layout.setColumn('left', [...DEFAULT_CARD_COLUMNS.left].reverse())
       layout.setColumn('right', [...DEFAULT_CARD_COLUMNS.right].reverse())
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
       await w.find('[data-testid="reset-layout"]').trigger('click')
       await flushPromises()
@@ -2206,25 +2469,24 @@ describe('DocumentDetailView', () => {
       expect(layout.cardColumns.value).toEqual(DEFAULT_CARD_COLUMNS)
     })
 
-    it('resets edit mode when the view unmounts so it never persists across navigation', async () => {
+    it('stops arranging when the view unmounts so it never persists across navigation', async () => {
       const mode = useMetadataEditMode()
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
       expect(mode.editMode.value).toBe(true)
 
       // Leaving the view (SPA navigation) must clear the singleton flag, otherwise
-      // returning would show edit affordances with no Sortable instances attached.
+      // returning would show drag handles with no Sortable instances attached.
       w.unmount()
       expect(mode.editMode.value).toBe(false)
     })
 
-    it('resets metadata edit mode when in-view queue navigation changes route.params.id without unmounting', async () => {
+    it('stops arranging and closes an open editor when in-view navigation changes route.params.id without unmounting', async () => {
       // Prev/Next in the review queue changes route.params.id while the same
       // DocumentDetailView instance stays mounted (App.vue's RouterView is
-      // unkeyed). If the module-singleton editMode flag survived that
-      // navigation, the metadata editor's non-immediate hydration watcher
-      // would never re-fire for the new document, leaving blank edit inputs.
+      // unkeyed). Neither arranging nor a field editor open on the old
+      // document may carry over into the new one.
       const detailB = makeDetail({ id: 13, title: 'Doc B' })
       fetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
         const url = String(input)
@@ -2245,10 +2507,11 @@ describe('DocumentDetailView', () => {
       })
 
       const w = await mountView('/documents/12')
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
       expect(useMetadataEditMode().editMode.value).toBe(true)
-      expect(w.find('#edit-title').exists()).toBe(true)
+      await openField(w, 'sender')
+      expect(w.find('#edit-sender').exists()).toBe(true)
 
       // Simulate queue Prev/Next: the route changes but the view is not
       // remounted (same as an unkeyed <RouterView>).
@@ -2256,8 +2519,8 @@ describe('DocumentDetailView', () => {
       await flushPromises()
 
       expect(useMetadataEditMode().editMode.value).toBe(false)
-      expect(w.find('#edit-title').exists()).toBe(false)
-      // `title` is hero-owned, so out of edit mode it reads from the heading.
+      expect(w.find('[data-testid="reset-layout"]').exists()).toBe(false)
+      expect(w.find('#edit-sender').exists()).toBe(false)
       expect(w.find('h1#document-title').text()).toBe('Doc B')
     })
 
@@ -2282,7 +2545,7 @@ describe('DocumentDetailView', () => {
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView() // default (non-note) doc
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       const onEnd = cardColumnOnEnd()
@@ -2325,44 +2588,33 @@ describe('DocumentDetailView', () => {
       expect(w.find('[data-testid="card-drag-handle-facets"]').exists()).toBe(false)
     })
 
-    it('one Edit mode click reveals field editors AND layout affordances together', async () => {
-      // The whole point of the merge. Until 2026-09-06 "Edit details" and
-      // "Edit layout" were separate adjacent buttons driving separate flags:
-      // pressing the wrong one showed half of what you wanted and nothing
-      // said which was which. Assert the observable outcome — all three
-      // affordances present after ONE click on ONE button.
+    it('has exactly one page-wide control, and it only arranges', async () => {
+      // Until 2026-09-06 "Edit details" and "Edit layout" were separate
+      // adjacent buttons; until 2026-12-11 the merged "Edit mode" opened every
+      // field editor as well. Fields now edit in place, so the one control
+      // left only arranges.
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView()
 
-      // Read mode: none of the three.
-      expect(w.find('#edit-title').exists()).toBe(false)
-      expect(w.find('[data-testid="hero-field-toggle-kind"]').exists()).toBe(false)
-      expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(false)
-
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
-      // A metadata field editor (values), a hero visibility toggle and a card
-      // drag handle (arrangement) — one mode, all of it.
-      expect(w.find('#edit-title').exists()).toBe(true)
       expect(w.find('[data-testid="hero-field-toggle-kind"]').exists()).toBe(true)
       expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(true)
-      expect(w.find('[data-testid="edit-toggle"]').text()).toBe('Done')
-      expect(w.find('[data-testid="edit-toggle"]').attributes('aria-pressed')).toBe('true')
-
-      // And exactly one edit button: the second one is what caused the
-      // confusion, so its absence is part of the contract.
-      expect(w.find('[data-testid="edit-layout-toggle"]').exists()).toBe(false)
+      expect(w.find('[data-editing]').exists()).toBe(false)
+      for (const retired of ['edit-toggle', 'edit-layout-toggle', 'action-dock-edit-toggle']) {
+        expect(w.find(`[data-testid="${retired}"]`).exists(), retired).toBe(false)
+      }
     })
 
-    it('gives the metadata panel a drag handle in edit mode, like every other card', async () => {
+    it('gives the metadata panel a drag handle while arranging, like every other card', async () => {
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView()
       expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(false)
 
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
       expect(w.find('[data-testid="card-drag-handle-metadata"]').exists()).toBe(true)
     })
@@ -2376,7 +2628,7 @@ describe('DocumentDetailView', () => {
       layout.setColumn('left', ['notes', 'comments', 'actions', 'history'])
       layout.setColumn('right', ['preview', METADATA_CARD_ID, 'markdown'])
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       const onEnd = cardColumnOnEnd()
@@ -2414,7 +2666,7 @@ describe('DocumentDetailView', () => {
       const layout = useDocumentLayout()
       layout.resetLayout()
       const w = await mountView()
-      await w.find('[data-testid="edit-toggle"]').trigger('click')
+      await w.find('[data-testid="arrange-toggle"]').trigger('click')
       await flushPromises()
 
       const onEnd = cardColumnOnEnd()
@@ -2437,7 +2689,7 @@ describe('DocumentDetailView', () => {
     })
   })
 
-  // --- ActionDock (Ask + lifted metadata Edit/Done) ----------------------------
+  // --- ActionDock (Ask) -----------------------------------------------------------
 
   describe('ActionDock', () => {
     it('is absent while the hero still intersects the viewport', async () => {
@@ -2464,27 +2716,14 @@ describe('DocumentDetailView', () => {
       expect(disconnectSpy).toHaveBeenCalled()
     })
 
-    it('action-dock-edit-toggle flips the shared metadata edit mode, and the Details card reflects it', async () => {
+    it('holds Ask and no Edit button: a click on a field does that job now', async () => {
       const w = await mountView()
       lastIntersectionObserver().trigger(false)
       await flushPromises()
 
-      expect(w.find('[data-testid="action-dock-edit-toggle"]').text()).toContain('Edit')
-      expect(w.find('#edit-title').exists()).toBe(false)
-
-      await w.find('[data-testid="action-dock-edit-toggle"]').trigger('click')
-      await flushPromises()
-
-      expect(useMetadataEditMode().editMode.value).toBe(true)
-      // The Details card's own toggle and inline editors reflect the same flag.
-      expect(w.find('#edit-title').exists()).toBe(true)
-      expect(w.find('[data-testid="edit-toggle"]').text()).toBe('Done')
-      expect(w.find('[data-testid="action-dock-edit-toggle"]').text()).toContain('Done')
-
-      // Toggling back off from the dock closes the card's editors too.
-      await w.find('[data-testid="action-dock-edit-toggle"]').trigger('click')
-      await flushPromises()
-      expect(w.find('#edit-title').exists()).toBe(false)
+      expect(w.find('[data-testid="action-dock-ask"]').exists()).toBe(true)
+      expect(w.find('[data-testid="action-dock-edit-toggle"]').exists()).toBe(false)
+      expect(w.find('[data-testid="action-dock"]').findAll('button')).toHaveLength(0)
     })
 
     it('action-dock-ask links to the same shared /ask href as the hero button', async () => {
@@ -2725,7 +2964,9 @@ describe('DocumentDetailView', () => {
   // only fail. "Delete permanently" is a household admin's.
   describe('roles (#267)', () => {
     const WRITE_CONTROLS = [
-      'edit-toggle',
+      'arrange-toggle',
+      'edit-field-kind',
+      'edit-field-tags',
       'mark-verified',
       'rerun-extraction',
       'delete-link',
@@ -2757,6 +2998,8 @@ describe('DocumentDetailView', () => {
       for (const id of WRITE_CONTROLS) {
         expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(false)
       }
+      // The title is plain text: no textbox in the heading.
+      expect(w.find('#edit-title').exists()).toBe(false)
       expect(w.find('[data-testid="document-readonly-note"]').text()).toBe(
         'Only a member, an admin or an owner can change this document.',
       )
@@ -2784,10 +3027,11 @@ describe('DocumentDetailView', () => {
       for (const id of WRITE_CONTROLS) {
         expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(true)
       }
+      expect(w.find('#edit-title').attributes('role')).toBe('textbox')
       expect(w.find('[data-testid="document-readonly-note"]').exists()).toBe(false)
     })
 
-    it('a viewer cannot open the metadata editors, even with the shared flag left on', async () => {
+    it('a viewer gets no Arrange controls and no editors, even with the shared flag left on', async () => {
       signInAs('viewer')
       useMetadataEditMode().setEditMode(true)
       const w = await mountView()
@@ -2795,13 +3039,15 @@ describe('DocumentDetailView', () => {
       await flushPromises()
 
       expect(w.find('[data-testid="hero-fields-editor"]').exists()).toBe(false)
+      expect(w.find('[data-testid="reset-layout"]').exists()).toBe(false)
       expect(w.find('#edit-title').exists()).toBe(false)
+      expect(w.findAll('[data-testid^="edit-field-"]')).toHaveLength(0)
     })
 
-    it('closes the editors when the role drops to viewer while the page is open', async () => {
+    it('stops arranging when the role drops to viewer while the page is open', async () => {
       signInAs('member')
       const w = await mountView()
-      await w.get('[data-testid="edit-toggle"]').trigger('click')
+      await w.get('[data-testid="arrange-toggle"]').trigger('click')
       expect(useMetadataEditMode().editMode.value).toBe(true)
 
       signInAs('viewer')

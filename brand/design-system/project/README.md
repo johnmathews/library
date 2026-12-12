@@ -24,9 +24,10 @@ The direction is Family Finances' Quiet, taken whole: functional and clear, but 
 - Text is `ink`. Supporting text is `ink-secondary`, at 13px or larger.
 - Every control has a 1px `control-border` edge: inputs, selects, outline buttons, filter chips, checkboxes and the upload drop zone. Hairlines between rows are `line`, which is never a control's edge.
 - **Violet is chrome.** `brand` marks what can be acted on: links, the active sidebar item (`brand-tint` with `brand-on-tint`), an active filter chip, the current page, and the primary button (`brand-fill` with `on-brand`). Never a state, never a document type.
-- **A meaningful colour means one thing:**
+- **A meaningful colour means one thing, and red two:**
   - **Yellow, the owner has something to do.** `attention` on `attention-tint`: Needs review, held emails, a job waiting on input, the to-do strip.
-  - **Red, something failed.** `error-ink` on `deficit-tint`, always with an alert icon and words: a failed job, a failed upload, a form error.
+  - **Red, something failed, or an action destroys something.** `error-ink` on `deficit-tint`, always with words and an icon. A failure takes an alert icon: a failed job, a failed upload, a form error. The one destroying action on a screen takes the danger button, named by its verb: "Delete document".
+  - **Orange, an action redoes work and can change the document's details.** `caution` on `caution-tint`, only on the caution button: "Re-run extraction". Kept apart from the yellow, which means the owner has something to do.
   - **Green and red figures are money, in the spending and payments views only.** `income` is money in and a positive net. `deficit` is a negative net. An amount on a document is `ink`.
   - **A document type's colour** is a 4px band across the top of its tile. The defaults are `category-1` to `category-5`: Letter, Receipt, Invoice, Warranty, Contract. A colour the owner picked for a type wins.
 - **Everything else is neutral**, `ink` on `tile`: tags, projects, matters, a document's type chip, and finished states. A job that succeeded or a document that was indexed takes a check icon, not green.

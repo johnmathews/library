@@ -4,7 +4,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 
 const props = withDefaults(
   defineProps<{
-    variant?: 'primary' | 'secondary' | 'warning' | 'inverse'
+    variant?: 'primary' | 'secondary' | 'danger' | 'caution' | 'warning' | 'inverse'
     /** Base sizing class: default `.btn`, `sm` → `.btn-sm`, `lg` → `.btn-lg`. */
     size?: 'sm' | 'lg'
     type?: 'submit' | 'button' | 'reset'
@@ -26,10 +26,16 @@ const variantClasses: Record<NonNullable<typeof props.variant>, string> = {
   // Design system: Button. One primary per screen; everything else is outline.
   primary: 'bg-brand-fill text-on-brand hover:brightness-110',
   secondary: 'bg-panel border-control-border text-ink hover:bg-tile',
-  // No red button (design system: Button): red means "failed". A destructive
-  // action opens a confirmation, whose confirming button is the primary.
-  // `warning` stays as a name so call sites need not change, and renders as
-  // the outline button.
+  // Design system: Button, Danger. An action that destroys something
+  // ("Delete document"), one per screen and never the main action. Red on its
+  // tint; hover strengthens the edge to the label's colour, so the label's
+  // contrast never changes. The confirming step is still ConfirmDialog's primary.
+  danger: 'bg-deficit-tint border-deficit-tint text-error-ink hover:border-error-ink',
+  // Design system: Button, Caution. An action that redoes work and can change
+  // the document's details ("Re-run extraction"). Orange, never the to-do yellow.
+  caution: 'bg-caution-tint border-caution-tint text-caution hover:border-caution',
+  // An older name that renders as the outline button, so its call sites keep
+  // working. A new destructive action uses `danger`.
   warning: 'bg-panel border-control-border text-ink hover:bg-tile',
   inverse: 'bg-panel text-brand hover:bg-tile',
 }

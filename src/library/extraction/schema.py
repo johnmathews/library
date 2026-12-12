@@ -48,6 +48,7 @@ KindSlug = Literal[
     "contract",
     "ticket",
     "quote",
+    "tax",
     "other",
 ]
 
@@ -151,8 +152,11 @@ class ExtractedMetadata(BaseModel):
             "offer or estimate for work not yet done and not yet owed (Dutch "
             "'offerte'), which is NOT an invoice even though it carries a total; "
             "receipt = proof a payment "
-            "already happened; utility-bill = a recurring energy/water/telecom/"
-            "municipal charge (prefer over invoice for utilities); letter = "
+            "already happened; utility-bill = a recurring charge from an "
+            "energy, water, telecom or internet provider (prefer over invoice for "
+            "utilities); tax = an assessment, demand, refund decision, return "
+            "request or other letter from a tax authority about tax (national tax "
+            "office, municipal tax department, water board); letter = "
             "personal or official correspondence with no contractual terms; "
             "contract = an agreement both parties are bound by; certificate = "
             "attests a fact or qualification; warranty = a guarantee tied to a "
