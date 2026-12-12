@@ -43,9 +43,15 @@ _FILING_PERIOD = re.compile(
     r"aangiftetijdvak|tijdvak|filing\s+period|return\s+period|tax\s+period", re.IGNORECASE
 )
 _FILING_SCHEDULE_MIN_PERIODS = 3
-# A printed money amount: a currency sign or code beside a digit, either order.
+# A printed money amount. Either a currency sign or code beside a digit, in
+# either order and with or without a space ("EUR1234" as well as "€ 12"), or a
+# figure written as money with no sign at all ("1.234,00", "987,50"): OCR often
+# drops or misreads the euro sign. Dates, dotted tax numbers and grouped payment
+# references have no comma followed by exactly two digits, so they do not match.
 _PRINTED_AMOUNT = re.compile(
-    r"(?:€|\bEUR\b|\beuro\b|\$|£|\bUSD\b|\bGBP\b)\s*\d|\d\s*(?:€|\bEUR\b|\beuro\b)",
+    r"(?:€|\$|£|(?<![a-z])(?:EUR|euro|USD|GBP))\s*\d"
+    r"|\d\s*(?:€|(?:EUR|euro)(?![a-z]))"
+    r"|(?<![\d.,])\d+(?:\.\d{3})*,\d{2}(?![\d,])",
     re.IGNORECASE,
 )
 _EXPIRY_CUES = re.compile(

@@ -710,7 +710,7 @@ created inline through a document edit.
   the flat body carries `detail`, `existing_slug`, and `existing_name` so
   the client can point the user at the existing kind.
 - **Success.** A genuinely new kind is created and returned as
-  `{slug, name}` with **`201`**.
+  `{slug, name, hint}` with **`201`**.
 
 ## 1.8.5 Live job events (SSE) — `GET /api/events`
 

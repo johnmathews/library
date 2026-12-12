@@ -607,8 +607,8 @@ shared taxonomy cache so other views' recipient dropdowns/filters update.
 exactly like recipients (create/dedupe, rename-or-merge, reassign-then-delete;
 `Document.sender_id` is `ON DELETE SET NULL`). **Kinds**
 (`PATCH/DELETE /api/admin/kinds/{slug}`) are keyed by their stable `slug`,
-unique within the household: rename edits the **display name only** (the slug never changes, and a
-name collision with another kind is refused — there is no kind merge), and
+unique within the household: `PATCH` changes the **display name, the hint extraction reads, or both**
+(the slug never changes, and a name collision with another kind is refused — there is no kind merge), and
 delete reassigns documents to another kind **by slug**. Create for kinds stays on
 the public `POST /api/kinds`. Deleting any reference row never deletes documents
 — it only nulls their pointer.
@@ -799,8 +799,8 @@ Two pages, split by who they are for:
   **Currencies** card and the **FX rates** subsection (§1.2.5, §1.2.6). Each
   recipient row has an inline **Rename** (revealing a merge prompt on a `409`
   collision) and an inline **Delete** (with a reassign-target picker for
-  in-use recipients); senders behave the same way, and kinds are
-  rename-only. A link can open a tab directly: `/household?tab=ai-usage`.
+  in-use recipients); senders behave the same way, and kinds have an
+  inline **Edit** (name and hint, no merge). A link can open a tab directly: `/household?tab=ai-usage`.
 
 Settings (`/settings`) keeps only what is the user's own.
 

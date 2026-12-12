@@ -662,7 +662,7 @@ components use `defineModel()`.
 |-----------|----------|--------------|
 | `AppButton` | GovButton | `.btn` + `variant`: `primary` (`bg-brand-fill text-on-brand`, one per screen), `secondary` (the outline button: `bg-panel`, `control-border` edge), `danger` (`bg-deficit-tint` fill and edge, `text-error-ink`, the edge taking the label's colour on hover: the one action on a screen that destroys something, "Delete document"; its confirming step is still the primary in `ConfirmDialog` or the confirmation page), `caution` (`bg-caution-tint` fill and edge, `text-caution`: an action that redoes work and can change the document's details, "Re-run extraction"; orange, never the to-do yellow), `warning` (an older name that still renders as the outline button, so its call sites keep working; a new destructive action uses `danger`), `inverse` (`text-brand` on `bg-panel`); optional `size` (`sm` → `.btn-sm`, `lg` → `.btn-lg`, default `.btn`); renders `<RouterLink>` for `to`, `<a role=button>` for `href`, else `<button>`. `preventDoubleClick` retained. Two states, as the Button card says (mockup `261212-unavailable-button`, option A; #309): `disabled` is **unavailable** (`aria-disabled="true"`, `opacity-40`, `cursor-not-allowed`, no hover change) and `busy` is **working** (`aria-busy="true"`, full colour, and `busy-label` or the slot says what is happening: "Saving…"). Neither sets the native `disabled` attribute, so the button keeps its place in the Tab order and its focus; a click on either is ignored (no `click` event, no form submit, no navigation). `busy` wins when both are set. `AppButtonUsage.spec.ts` checks that every working button has such a label. |
 | `AppInput` | GovInput | `.form-input` with label/hint/error wiring + `aria-describedby`/`aria-invalid`; optional `list` for a `<datalist>`. |
-| `AppTextarea` | GovTextarea | `.form-textarea` with the same label/hint/error wiring. |
+| `AppTextarea` | GovTextarea | `.form-textarea` with the same label/hint/error wiring. Optional `maxlength` sets the native limit (the kind hint uses 300). |
 | `AppSelect` | GovSelect | `.form-select`, options from `items: SelectItem[]` (`{value, text, disabled?}` — `disabled` is what lets a caller render a stored-but-invalid value truthfully instead of blank, as `ChartRuleEditor` does). Takes `testid` for the inner `<select>`, like `AppInput`. |
 | `AppCheckboxes` | GovCheckboxes | `<fieldset>`/`<legend>` + `.form-checkbox` rows from `items: ChoiceItem[]`; Vue-driven conditional reveals via `conditional-<value>` slots; `string[]` model. |
 | `AppRadios` | GovRadios | as `AppCheckboxes`, `.form-radio`, scalar model. |
@@ -1287,7 +1287,7 @@ the operator. It manages the reference taxonomy with full CRUD, grouped into
 **Senders**, **Recipients**, **Kinds**, and **Currencies** cards (lazy-loaded on
 first open). Senders and recipients share the id-keyed create / rename-or-merge /
 delete-with-reassign UI (`sender-*`, `recipient-*` testids); kinds are slug-keyed
-with a name-only rename (a name collision is a row error — no merge) and
+with an Edit of the name and the hint (a name collision is a row error — no merge) and
 reassign-by-slug delete (`kind-*` testids). The **Currencies** card lists codes
 in use with counts and offers a **normalise** form (from-select +
 to-input) behind a confirm step, surfacing the per-table result, an FX-missing
@@ -1314,11 +1314,13 @@ three entities diverge — `keyOf` (id vs slug), `hasMerge` (kinds have none),
 `parseReassign`, and the API callables — so the shared panel stays
 behaviour-identical to the original three inline blocks. A descriptor with
 `hint` (only kinds set it) adds a hint field to the add and edit forms
-(`AppTextarea`, two rows, 300 characters), shows each row's hint under its name
+(`AppTextarea`, three rows, 300 characters), shows each row's hint under its name
 (two lines at most, `[data-testid="kind-hint-<slug>"]`) and renames the row
 button from Rename to Edit: the hint is what extraction reads when it picks a
 kind (mockup `261212-kind-hint`, option A; #307). An emptied hint field clears
-the hint. A row with a running action marks only that action's button as
+the hint. Adding a name that already exists does not change that kind's hint
+(`POST /api/kinds` returns the row there is), so the add form then says the
+hint was not saved and keeps what was typed. A row with a running action marks only that action's button as
 working (`pendingActions`). Currencies + FX stay
 inline in `AdminMetadataPanel` (a different per-row-state idiom, not taxonomy).
 

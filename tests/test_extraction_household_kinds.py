@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import (
 
 from library.config import Settings
 from library.extraction import apply as apply_module
+from library.extraction import kinds as kinds_module
 from library.extraction.apply import apply_extraction
 from library.extraction.extractor import SYSTEM_PROMPT, system_prompt_for
 from library.extraction.kinds import load_offered_kinds, metadata_model_for
@@ -217,3 +218,30 @@ async def test_kinds_are_loaded_for_one_household_only(
             await session.execute(delete(Kind).where(Kind.household_id == other_id))
             await session.execute(delete(Household).where(Household.id == other_id))
             await session.commit()
+
+
+async def test_only_the_first_own_kinds_are_offered_past_the_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A household can add any number of kinds, and each one adds a line to
+    every extraction prompt. Past the cap the oldest own kinds are offered, the
+    built-in ones always are, and the log says how many were left out."""
+    monkeypatch.setattr(kinds_module, "MAX_OWN_KINDS", 2)
+    marker = uuid.uuid4().hex[:8]
+    async with session_factory() as session:
+        household = Household(name=f"Many kinds {marker}")
+        session.add(household)
+        await session.flush()
+        # Added newest-name-first, so the order by slug differs from the order
+        # of creation: the cap keeps the first two made, not the first two by name.
+        for name in ("zebra", "yak", "invoice", "ant"):
+            session.add(Kind(household_id=household.id, slug=name, name=name.title()))
+            await session.flush()
+        with caplog.at_level("WARNING", logger=kinds_module.__name__):
+            offered = await load_offered_kinds(session, household.id)
+        await session.rollback()
+
+    assert [kind.slug for kind in offered] == ["invoice", "yak", "zebra"]
+    assert "1 of its own kinds" in caplog.text

@@ -52,6 +52,11 @@ const createError = ref<string | null>(null)
 
 const keyOf = (row: T): TaxonomyKey => props.descriptor.keyOf(row)
 
+/** What `create` resolved to is a row of this panel (it carries a name). */
+function isRow(value: unknown): value is T {
+  return typeof value === 'object' && value !== null && 'name' in value
+}
+
 type RowAction = 'rename' | 'merge' | 'delete'
 // Which action is running on a pending row: only its button shows as working.
 const pendingActions = ref<Map<TaxonomyKey, RowAction>>(new Map())
@@ -215,7 +220,18 @@ async function onCreate(): Promise<void> {
   createError.value = null
   try {
     if (props.descriptor.hint) {
-      await props.descriptor.create(name, createHint.value.trim() || undefined)
+      const hint = createHint.value.trim() || undefined
+      const known = new Set(items.value.map(keyOf))
+      const created = await props.descriptor.create(name, hint)
+      // Adding a name that exists returns the row there is and keeps its hint.
+      // Say so and keep what was typed, or the hint is lost without a word.
+      if (hint !== undefined && isRow(created) && known.has(keyOf(created))) {
+        await afterMutation()
+        createError.value =
+          `A ${props.descriptor.noun} named “${created.name}” already exists, so the hint ` +
+          'was not saved. Use Edit on its row to change the hint.'
+        return
+      }
     } else {
       await props.descriptor.create(name)
     }

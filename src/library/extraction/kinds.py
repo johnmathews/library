@@ -14,6 +14,7 @@ the built-in kinds and no hints gets ``ExtractedMetadata`` itself and the
 unchanged prompt.
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -34,6 +35,14 @@ MAX_HINT_CHARS: int = 300
 #: The longest kind name rendered into the prompt. ``kinds.name`` holds up to
 #: 255 characters; a name that long is not a name the model needs in full.
 MAX_NAME_CHARS: int = 80
+
+#: The most kinds of its own a household is offered. Each one adds a line to
+#: every extraction prompt and a value to the output schema, and nothing limits
+#: how many a household adds. Past the cap the oldest are offered, so the
+#: prompt does not change each time another kind is added.
+MAX_OWN_KINDS: int = 50
+
+logger = logging.getLogger(__name__)
 
 _BUILTIN_ORDER: dict[str, int] = {slug: index for index, slug in enumerate(KIND_SLUGS)}
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]+")
@@ -96,13 +105,35 @@ def is_default_offer(kinds: Iterable[OfferedKind]) -> bool:
 
 async def load_offered_kinds(session: AsyncSession, household_id: int) -> tuple[OfferedKind, ...]:
     """The household's kinds, ordered for the prompt. Names ``household_id``
-    explicitly, as every kind query does."""
+    explicitly, as every kind query does.
+
+    Every built-in kind the household has is offered, and the first
+    :data:`MAX_OWN_KINDS` of its own in the order they were added.
+    """
     rows = (
         await session.execute(
-            select(Kind.slug, Kind.name, Kind.hint).where(Kind.household_id == household_id)
+            select(Kind.slug, Kind.name, Kind.hint)
+            .where(Kind.household_id == household_id)
+            .order_by(Kind.id)
         )
     ).all()
-    return order_offered(OfferedKind(slug=row.slug, name=row.name, hint=row.hint) for row in rows)
+    offered: list[OfferedKind] = []
+    own = 0
+    for row in rows:
+        kind = OfferedKind(slug=row.slug, name=row.name, hint=row.hint)
+        if not kind.builtin:
+            own += 1
+            if own > MAX_OWN_KINDS:
+                continue
+        offered.append(kind)
+    if own > MAX_OWN_KINDS:
+        logger.warning(
+            "household %s: extraction is not offered %d of its own kinds (the cap is %d)",
+            household_id,
+            own - MAX_OWN_KINDS,
+            MAX_OWN_KINDS,
+        )
+    return order_offered(offered)
 
 
 @lru_cache(maxsize=128)

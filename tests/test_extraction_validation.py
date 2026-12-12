@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from library.extraction.validation import (
     Finding,
     derive_review_status,
@@ -401,6 +403,43 @@ def test_missing_amount_fires_on_a_filing_letter_that_states_an_amount() -> None
         ocr_text=_FILING_SCHEDULE + "\nTe betalen: € 1.234,00.",
     )
     assert "missing_amount" in _rules(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+@pytest.mark.parametrize(
+    "amount_line",
+    [
+        "Te betalen: 1.234,00",  # the currency sign lost in OCR
+        "Te betalen 987,50 voor 1 juni",
+        "Te betalen: EUR1234",  # the code run into the figure
+        "Te betalen: 1234EUR",
+    ],
+)
+def test_missing_amount_fires_on_a_filing_letter_whose_amount_lost_its_currency_sign(
+    amount_line: str,
+) -> None:
+    """OCR often drops or misreads the euro sign. A figure written as money is
+    still an amount the letter prints, so the letter is not exempt."""
+    doc = _doc(amount_total=None, ocr_text=_FILING_SCHEDULE + "\n" + amount_line)
+    assert "missing_amount" in _rules(
+        validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_missing_amount_quiet_on_a_filing_letter_with_dates_and_reference_numbers() -> None:
+    """Dates, a dotted tax number and grouped payment references are figures a
+    filing letter always carries. None of them is an amount."""
+    doc = _doc(
+        amount_total=None,
+        ocr_text=(
+            _FILING_SCHEDULE
+            + "\nTax number: 1234.56.789.B.01\n"
+            + "Period 01-01-2031 to 31-03-2031, file by 30-04-2031 or 30.04.2031.\n"
+            + "Payment reference: 1234 5678 9012 3456\n"
+        ),
+    )
+    assert "missing_amount" not in _rules(
         validate(doc, kind_slug="tax", sender_name=None, ocr_floor=FLOOR, today=TODAY)
     )
 

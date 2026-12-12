@@ -806,13 +806,16 @@ household gets:
 
 A kind's **hint** (`kinds.hint`, migration 0097, 300 characters at most) is what
 the household says belongs under the kind and what does not; it is set in
-Household → Vocabulary → Kinds, or with `POST /api/kinds` and
+Household → Taxonomy → Kinds, or with `POST /api/kinds` and
 `PATCH /api/admin/kinds/{slug}`. Names and hints are household text inside a
 prompt, so `prompt_safe` flattens each to one line and caps its length. The
 schema is cached by its slug tuple, so editing a hint changes only the prompt.
 `extra["extraction"]["household_kinds"]` records the household's own slugs that
-were offered on a run. The review rules still know only the built-in kinds: a
-household's own kind is never a money kind there.
+were offered on a run. A household is offered at most 50 kinds of its own
+(`MAX_OWN_KINDS`), the first it added: each one adds a line to every prompt,
+and nothing else limits how many a household has. A household past the cap gets
+a warning in the worker log on each extraction. The review rules still know
+only the built-in kinds: a household's own kind is never a money kind there.
 `"2026-07-26.1"` added the quote rule: a quote (Dutch
 "offerte", "vrijblijvende aanbieding") is a priced offer for work not yet done
 and not yet owed, so carrying a total never on its own makes it an invoice.
@@ -1022,7 +1025,7 @@ Pure, deterministic, zero API cost. `validate(document, ...)` returns a list of
 | `empty_extraction` | (document) | Kind is `other` or unset **and** no sender, no `document_date`, no `amount_total`, **and** no `title` and no `summary`. A clean general document (reference/research/note) that has a real title/summary but no sender/amount/date is therefore **not** flagged. |
 | `missing_sender` | `sender_id` | `sender_id` is unset **and** either `amount_total` is set (a bill/receipt whose payee we couldn't identify) **or** the document is signed — a sign-off cue (`met vriendelijke groet`, `best regards`, …) or a stored `signer_raw` — but no sender was resolved. |
 | `missing_recipient` | `recipient_id` | `recipient_id` is unset but the document appears to name an addressee — a stored `addressee_raw`, or a salutation cue (`dear`, `beste`, `geachte`, `t.a.v.`, …) in the OCR text. Surfaces the "a personally-addressed document has a recipient" expectation. |
-| `missing_amount` | `amount_total` | `amount_total` is null but the OCR text carries a payment/due cue (`te betalen`, `vervaldatum`, `due by`, …) **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The classic thin-OCR image-PDF miss — the letterhead's payment line was OCR'd but the body's total was not. Scoped to monetary kinds so a passport's "vervaldatum" (expiry) doesn't spuriously flag. A safety net for the confident-but-wrong case the vision escalation (low-confidence only) does not catch. **A tax filing letter is exempt:** kind `tax`, no printed amount in the text, and either the tax office's filing-letter title word or three or more filing-period mentions. It says when to file and pay and never how much, so there is no amount to have missed (#311). An assessment names its period once or twice and stays flagged. |
+| `missing_amount` | `amount_total` | `amount_total` is null but the OCR text carries a payment/due cue (`te betalen`, `vervaldatum`, `due by`, …) **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The classic thin-OCR image-PDF miss — the letterhead's payment line was OCR'd but the body's total was not. Scoped to monetary kinds so a passport's "vervaldatum" (expiry) doesn't spuriously flag. A safety net for the confident-but-wrong case the vision escalation (low-confidence only) does not catch. **A tax filing letter is exempt:** kind `tax`, no printed amount in the text (a currency sign or code beside a digit, or a figure written as money such as `1.234,00`, because OCR often drops the euro sign), and either the tax office's filing-letter title word or three or more filing-period mentions. It says when to file and pay and never how much, so there is no amount to have missed (#311). An assessment names its period once or twice and stays flagged. |
 | `missing_date` | `document_date` | `amount_total` is set but `document_date` is null **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The date analogue of `missing_amount` for the confident-but-wrong thin-OCR case: a receipt/invoice whose total was read but whose printed date was not — a bill or receipt always carries one. |
 | `generic_sender` | `sender` | The resolved sender's **name** case-insensitively equals — full-string, never substring — one of the bilingual (Dutch/English) category words in `_GENERIC_SENDER_NAMES` (`restaurant`, `café`, `shop`, `winkel`, `supermarkt`, `garage`, `apotheek`, …). A category word is not a merchant name, so the extraction is effectively useless for finding the document later. A real name that merely *contains* a category word ("Garage Spaarndam") does **not** fire, and a null sender does not fire (that is `missing_sender`'s job). Requires the caller to thread the resolved sender name into `validate(..., sender_name=…)`. |
 | `self_reported_low` | (document) | `extra["extraction"]["confidence"] == "low"`. The message carries the model's own one-line `reasoning_note` when present (e.g. "the extractor was unsure: two candidate totals on page 2"), falling back to a generic line otherwise. |
@@ -2440,9 +2443,16 @@ summaries are **not** pinned: those are the model's judgement, they move with an
 prompt change, and asserting them would make the suite flaky and therefore
 deleted.
 
-The cassette key is `(model, sha256(content))`, so a prompt change **misses** the
-cassette and raises rather than replaying an answer to a question no longer being
-asked. Re-record with `scripts/record_golden_extractions.py` — the one step that
+The cassette key is `(model, sha256(content))`, where `content` is the user
+message (the OCR text or the page images). A change to that content **misses**
+the cassette and raises rather than replaying an answer to a question no longer
+being asked. The key does not include the system prompt or the output schema, so
+a change to the prompt text does not miss: re-record after one, or the replay
+keeps answering the old prompt. Both stand-ins for `_attempt` live in
+`tests/golden_cassette.py` (`replay`, and `recording` for the script), and
+`tests/test_golden_cassette.py` calls them with every argument `_attempt`
+declares, with no corpus needed. Re-record with
+`scripts/record_golden_extractions.py` — the one step that
 needs an API key and real spend (~$0.12 for the whole corpus at the current
 models). It refuses to run when tesseract lacks the configured language packs,
 because without them OCR silently falls back to each PDF's embedded text layer

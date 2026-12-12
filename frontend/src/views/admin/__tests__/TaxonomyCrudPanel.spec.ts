@@ -340,6 +340,40 @@ describe('TaxonomyCrudPanel', () => {
     expect(create).toHaveBeenLastCalledWith('Leaflet', undefined)
   })
 
+  it('says so, and keeps what was typed, when the name exists and the hint was not saved', async () => {
+    const { descriptor, create } = makeHintedKindDescriptor()
+    // The API answers with the row there is, which keeps the hint it had (none).
+    create.mockResolvedValue({ slug: 'invoice', name: 'Invoice', hint: null })
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('#kind-create-input').setValue('invoice')
+    await wrapper.find('#kind-create-hint').setValue('Bills from suppliers.')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="kind-create-error"]').text()).toBe(
+      'A kind named “Invoice” already exists, so the hint was not saved. ' +
+        'Use Edit on its row to change the hint.',
+    )
+    expect((wrapper.find('#kind-create-hint').element as HTMLTextAreaElement).value).toBe(
+      'Bills from suppliers.',
+    )
+    expect((wrapper.find('#kind-create-input').element as HTMLInputElement).value).toBe('invoice')
+  })
+
+  it('adds an existing name without a hint as before: no message, the field is cleared', async () => {
+    const { descriptor, create } = makeHintedKindDescriptor()
+    create.mockResolvedValue({ slug: 'invoice', name: 'Invoice', hint: null })
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('#kind-create-input').setValue('invoice')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="kind-create-error"]').exists()).toBe(false)
+    expect((wrapper.find('#kind-create-input').element as HTMLInputElement).value).toBe('')
+  })
+
   it('edits a kind\'s name and hint together, starting from what the kind has', async () => {
     const { descriptor, rename } = makeHintedKindDescriptor()
     rename.mockResolvedValue({ slug: 'payslip', name: 'Payslip', hint: 'Salary slips only.' })
