@@ -328,7 +328,7 @@ describe('EmailInPanel', () => {
       await w.get('[data-testid="email-in-remove-robin@example.com"]').trigger('click')
       // Everything that would change the list is disabled while it saves...
       expect(w.get('[data-testid="email-in-remove-sam@example.com"]').attributes('disabled')).toBeDefined()
-      expect(w.get('[data-testid="email-in-add"]').attributes('disabled')).toBeDefined()
+      expect(w.get('[data-testid="email-in-add"]').attributes('aria-disabled')).toBe('true')
       // ...and a click that gets through anyway is dropped, not raced.
       await w.get('[data-testid="email-in-remove-sam@example.com"]').trigger('click')
       await w.get('#email-in-sender').setValue('new@example.com')
@@ -349,7 +349,7 @@ describe('EmailInPanel', () => {
       state = mailIn({ senders: Array.from({ length: 100 }, (_, i) => `p${String(i).padStart(3, '0')}@example.com`) })
       const w = await mountAs('owner')
       expect(w.get('[data-testid="email-in-count"]').text()).toBe('100 of 100 senders')
-      expect(w.get('[data-testid="email-in-add"]').attributes('disabled')).toBeDefined()
+      expect(w.get('[data-testid="email-in-add"]').attributes('aria-disabled')).toBe('true')
       expect(w.get('[data-testid="email-in-full"]').text()).toBe('The list is full. Remove a sender to add another.')
     })
   })

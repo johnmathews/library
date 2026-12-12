@@ -94,7 +94,7 @@ async function onSubmit(): Promise<void> {
             {{ m.label }}
           </button>
         </div>
-        <AppButton id="note-save" type="button" :disabled="!canSave" @click="onSubmit">
+        <AppButton id="note-save" type="button" :disabled="!canSave" :busy="saving" @click="onSubmit">
           {{ saving ? 'Saving…' : 'Save note' }}
         </AppButton>
       </template>

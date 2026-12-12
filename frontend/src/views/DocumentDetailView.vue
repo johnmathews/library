@@ -1093,7 +1093,7 @@ watch(
           type="button"
           variant="secondary"
           size="sm"
-          :disabled="restoringFromTrash"
+          :busy="restoringFromTrash"
           data-testid="trash-restore"
           @click="restoreFromTrash"
         >
@@ -1140,7 +1140,8 @@ watch(
           v-if="canWrite && doc.review_status === 'needs_review'"
           type="button"
           variant="secondary"
-          :disabled="verifying"
+          :busy="verifying"
+          busy-label="Saving…"
           data-testid="queue-verify-next"
           @click="verifyAndNext"
         >

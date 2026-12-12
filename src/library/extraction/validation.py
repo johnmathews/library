@@ -33,6 +33,27 @@ _DUE_CUES = re.compile(
     r"|betaal\s+voor|due\s+by|due\s+date|payable\s+by|pay\s+by|payment\s+due|amount\s+due",
     re.IGNORECASE,
 )
+# A tax filing letter: the tax office's yearly notice of when returns and their
+# payments are due. It carries a due cue and states no amount, so missing_amount
+# has nothing to have missed (#311). Two marks, either is enough: the letter's
+# title word, or a schedule's repeated filing-period term. An assessment names
+# its one period once or twice, so the count keeps it out.
+_FILING_LETTER_TITLE = re.compile(r"aangiftebrief|filing\s+letter", re.IGNORECASE)
+_FILING_PERIOD = re.compile(
+    r"aangiftetijdvak|tijdvak|filing\s+period|return\s+period|tax\s+period", re.IGNORECASE
+)
+_FILING_SCHEDULE_MIN_PERIODS = 3
+# A printed money amount. Either a currency sign or code beside a digit, in
+# either order and with or without a space ("EUR1234" as well as "€ 12"), or a
+# figure written as money with no sign at all ("1.234,00", "987,50"): OCR often
+# drops or misreads the euro sign. Dates, dotted tax numbers and grouped payment
+# references have no comma followed by exactly two digits, so they do not match.
+_PRINTED_AMOUNT = re.compile(
+    r"(?:€|\$|£|(?<![a-z])(?:EUR|euro|USD|GBP))\s*\d"
+    r"|\d\s*(?:€|(?:EUR|euro)(?![a-z]))"
+    r"|(?<![\d.,])\d+(?:\.\d{3})*,\d{2}(?![\d,])",
+    re.IGNORECASE,
+)
 _EXPIRY_CUES = re.compile(
     r"geldig\s+tot|vervalt\s+op|verloopt|houdbaar\s+tot|valid\s+(?:until|through|to)"
     r"|expir(?:es|y|ation)",
@@ -153,6 +174,17 @@ def email_findings(extra: dict[str, Any] | None) -> list[Finding]:
         findings.append(Finding("email_item_ambiguous", None, "warn", message))
 
     return findings
+
+
+def _is_amountless_filing_letter(text: str) -> bool:
+    """True for a tax filing letter that prints no amount: when to file and pay,
+    never how much. A letter that does print an amount is not exempt, because an
+    amount extraction failed to read is what missing_amount is for."""
+    if _PRINTED_AMOUNT.search(text):
+        return False
+    return bool(_FILING_LETTER_TITLE.search(text)) or (
+        len(_FILING_PERIOD.findall(text)) >= _FILING_SCHEDULE_MIN_PERIODS
+    )
 
 
 def _amount_appears(amount: Decimal, text: str) -> bool:
@@ -378,11 +410,13 @@ def validate(
     # only fires on low confidence) does not catch. Scoped to monetary kinds so the
     # Dutch homograph "vervaldatum" (expiry on a passport/ID/warranty, not a due
     # date) does not spuriously flag those — same guard as due_expiry_grounding.
+    # A tax filing letter is exempt: it has a due cue and no amount to find.
     if (
         document.amount_total is None
         and kind_slug in _MONETARY_KINDS
         and text
         and _DUE_CUES.search(text)
+        and not (kind_slug == "tax" and _is_amountless_filing_letter(text))
     ):
         findings.append(
             Finding(

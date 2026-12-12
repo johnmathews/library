@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
+**Status:** active. **Last updated:** 2026-12-12 (`PROMPT_VERSION` `2026-12-12.1`: extraction offers a household's own kinds and their hints, #307; `missing_amount` leaves a tax filing letter alone, #311). Before that, 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-12 — method: partial, the "A household's own kinds" paragraph read against `extraction/kinds.py`, `extractor.py` and `apply.py`, with `tests/test_extraction_kinds.py` and `tests/test_extraction_household_kinds.py` passing; the `missing_amount` row against `validation.py` with `tests/test_extraction_validation.py` passing. Before that, 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -687,7 +687,7 @@ the SDK converts the model to a JSON schema (with
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `kind_slug` | enum | The 16 seeded kind slugs (`invoice` … `other`, plus `tax`, including the general-reference kinds `reference`, `research`, `note` and `quote` — a priced offer not yet owed, excluded from spend totals); enforced by the JSON schema, so the model cannot invent kinds. The enum is the single source: `KIND_SLUGS = get_args(KindSlug)` in `library.extraction.schema`, pinned to the migration-seeded set by `tests/test_migrations.py`. |
+| `kind_slug` | enum | The 16 seeded kind slugs (`invoice` … `other`, plus `tax`, including the general-reference kinds `reference`, `research`, `note` and `quote` — a priced offer not yet owed, excluded from spend totals); enforced by the JSON schema, so the model cannot invent kinds. The enum is the single source for the built-in set: `KIND_SLUGS = get_args(KindSlug)` in `library.extraction.schema`, pinned to the migration-seeded set by `tests/test_migrations.py`. A household that added or deleted kinds gets its own enum for the call: see "A household's own kinds" below. |
 | `sender_name` | `str \| None` | Canonical short organisation/person name. The **signer** (sign-off) is the sender for letters/emails. |
 | `recipient_name` | `str \| None` | The person the document is addressed **to**, in short canonical form (e.g. "John"). The salutation ("Dear/Beste/Geachte/T.a.v. …") is the primary signal. `None` only for impersonal material. |
 | `addressee_raw`, `signer_raw` | `str \| None` | The **verbatim** salutation-target / sign-off names, copied as printed before canonicalisation. Additive (default `None`); feed the hybrid recipient path and the deterministic cross-checks. |
@@ -777,7 +777,8 @@ distinguished from **expiry_date** (a validity end), including the Dutch
 "vervaldatum" (due) vs "verloopt/geldig tot" (expiry) trap; and a short rubric
 disambiguates overlapping `kind_slug` pairs (invoice vs receipt, **quote vs
 invoice**, utility-bill vs invoice, **tax vs utility-bill**, letter vs contract, …).
-`PROMPT_VERSION` is currently `"2026-12-11.1"`, which added the `tax` kind: an
+`PROMPT_VERSION` is currently `"2026-12-12.1"`, which made the kind list the
+household's own (next paragraph). `"2026-12-11.1"` added the `tax` kind: an
 assessment, demand, refund decision, return request or other letter from a tax
 authority about tax (the national tax office, a municipality's tax department, a
 water board; Dutch cues "aanslag", "belastingdienst", "voorlopige aanslag",
@@ -788,6 +789,33 @@ documents keep their kind until re-extracted or edited. `"2026-12-07.1"` made a 
 invoice it pays rather than its own receipt number: two documents whose
 references differ are never one payment, so a receipt carrying its own number
 was counted beside its invoice (#296, [money-facts.md](money-facts.md) §3).
+
+**A household's own kinds (#307).** The kinds a document can get are the
+household's rows in `kinds`, read for each extraction by `load_offered_kinds`
+(`library.extraction.kinds`): the built-in kinds it still has, then the kinds it
+added, by slug. A household whose kinds are exactly the built-in set gets the
+unchanged prompt and the unchanged `ExtractedMetadata` schema. Any other
+household gets:
+
+- a schema whose `kind_slug` enum is its own slugs (`metadata_model_for`, a
+  `pydantic.create_model` subclass of `ExtractedMetadata`, so every validator
+  still applies). A kind the household deleted is not offered; a household with
+  no kinds gets `kind_slug: null`.
+- a prompt whose kind list is those slugs, followed by one line per kind of its
+  own (`slug (Name): hint`), and one line per built-in kind it gave a hint.
+
+A kind's **hint** (`kinds.hint`, migration 0097, 300 characters at most) is what
+the household says belongs under the kind and what does not; it is set in
+Household → Taxonomy → Kinds, or with `POST /api/kinds` and
+`PATCH /api/admin/kinds/{slug}`. Names and hints are household text inside a
+prompt, so `prompt_safe` flattens each to one line and caps its length. The
+schema is cached by its slug tuple, so editing a hint changes only the prompt.
+`extra["extraction"]["household_kinds"]` records the household's own slugs that
+were offered on a run. A household is offered at most 50 kinds of its own
+(`MAX_OWN_KINDS`), the first it added: each one adds a line to every prompt,
+and nothing else limits how many a household has. A household past the cap gets
+a warning in the worker log on each extraction. The review rules still know
+only the built-in kinds: a household's own kind is never a money kind there.
 `"2026-07-26.1"` added the quote rule: a quote (Dutch
 "offerte", "vrijblijvende aanbieding") is a priced offer for work not yet done
 and not yet owed, so carrying a total never on its own makes it an invoice.
@@ -997,7 +1025,7 @@ Pure, deterministic, zero API cost. `validate(document, ...)` returns a list of
 | `empty_extraction` | (document) | Kind is `other` or unset **and** no sender, no `document_date`, no `amount_total`, **and** no `title` and no `summary`. A clean general document (reference/research/note) that has a real title/summary but no sender/amount/date is therefore **not** flagged. |
 | `missing_sender` | `sender_id` | `sender_id` is unset **and** either `amount_total` is set (a bill/receipt whose payee we couldn't identify) **or** the document is signed — a sign-off cue (`met vriendelijke groet`, `best regards`, …) or a stored `signer_raw` — but no sender was resolved. |
 | `missing_recipient` | `recipient_id` | `recipient_id` is unset but the document appears to name an addressee — a stored `addressee_raw`, or a salutation cue (`dear`, `beste`, `geachte`, `t.a.v.`, …) in the OCR text. Surfaces the "a personally-addressed document has a recipient" expectation. |
-| `missing_amount` | `amount_total` | `amount_total` is null but the OCR text carries a payment/due cue (`te betalen`, `vervaldatum`, `due by`, …) **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The classic thin-OCR image-PDF miss — the letterhead's payment line was OCR'd but the body's total was not. Scoped to monetary kinds so a passport's "vervaldatum" (expiry) doesn't spuriously flag. A safety net for the confident-but-wrong case the vision escalation (low-confidence only) does not catch. |
+| `missing_amount` | `amount_total` | `amount_total` is null but the OCR text carries a payment/due cue (`te betalen`, `vervaldatum`, `due by`, …) **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The classic thin-OCR image-PDF miss — the letterhead's payment line was OCR'd but the body's total was not. Scoped to monetary kinds so a passport's "vervaldatum" (expiry) doesn't spuriously flag. A safety net for the confident-but-wrong case the vision escalation (low-confidence only) does not catch. **A tax filing letter is exempt:** kind `tax`, no printed amount in the text (a currency sign or code beside a digit, or a figure written as money such as `1.234,00`, because OCR often drops the euro sign), and either the tax office's filing-letter title word or three or more filing-period mentions. It says when to file and pay and never how much, so there is no amount to have missed (#311). An assessment names its period once or twice and stays flagged. |
 | `missing_date` | `document_date` | `amount_total` is set but `document_date` is null **and the kind is monetary** (invoice/receipt/utility-bill/quote/tax). The date analogue of `missing_amount` for the confident-but-wrong thin-OCR case: a receipt/invoice whose total was read but whose printed date was not — a bill or receipt always carries one. |
 | `generic_sender` | `sender` | The resolved sender's **name** case-insensitively equals — full-string, never substring — one of the bilingual (Dutch/English) category words in `_GENERIC_SENDER_NAMES` (`restaurant`, `café`, `shop`, `winkel`, `supermarkt`, `garage`, `apotheek`, …). A category word is not a merchant name, so the extraction is effectively useless for finding the document later. A real name that merely *contains* a category word ("Garage Spaarndam") does **not** fire, and a null sender does not fire (that is `missing_sender`'s job). Requires the caller to thread the resolved sender name into `validate(..., sender_name=…)`. |
 | `self_reported_low` | (document) | `extra["extraction"]["confidence"] == "low"`. The message carries the model's own one-line `reasoning_note` when present (e.g. "the extractor was unsure: two candidate totals on page 2"), falling back to a generic line otherwise. |
@@ -2415,9 +2443,16 @@ summaries are **not** pinned: those are the model's judgement, they move with an
 prompt change, and asserting them would make the suite flaky and therefore
 deleted.
 
-The cassette key is `(model, sha256(content))`, so a prompt change **misses** the
-cassette and raises rather than replaying an answer to a question no longer being
-asked. Re-record with `scripts/record_golden_extractions.py` — the one step that
+The cassette key is `(model, sha256(content))`, where `content` is the user
+message (the OCR text or the page images). A change to that content **misses**
+the cassette and raises rather than replaying an answer to a question no longer
+being asked. The key does not include the system prompt or the output schema, so
+a change to the prompt text does not miss: re-record after one, or the replay
+keeps answering the old prompt. Both stand-ins for `_attempt` live in
+`tests/golden_cassette.py` (`replay`, and `recording` for the script), and
+`tests/test_golden_cassette.py` calls them with every argument `_attempt`
+declares, with no corpus needed. Re-record with
+`scripts/record_golden_extractions.py` — the one step that
 needs an API key and real spend (~$0.12 for the whole corpus at the current
 models). It refuses to run when tesseract lacks the configured language packs,
 because without them OCR silently falls back to each PDF's embedded text layer

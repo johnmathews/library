@@ -14,10 +14,10 @@ import {
   listFxRates,
   listUsers,
   normalizeCurrency,
-  renameKind,
   renameRecipient,
   renameSender,
   seedFxRate,
+  updateKind,
   updateUser,
 } from '../admin'
 
@@ -349,14 +349,26 @@ describe('admin API', () => {
   })
 
   describe('kinds', () => {
-    it('renameKind PATCHes /api/admin/kinds/{slug} with the name body', async () => {
-      respondWith({ slug: 'invoice', name: 'Invoices' })
-      const renamed = await renameKind('invoice', 'Invoices')
+    it('updateKind PATCHes /api/admin/kinds/{slug} with only the fields it was given', async () => {
+      respondWith({ slug: 'invoice', name: 'Invoices', hint: null })
+      const renamed = await updateKind('invoice', { name: 'Invoices' })
       const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
       expect(url).toBe('/api/admin/kinds/invoice')
       expect(init.method).toBe('PATCH')
       expect(JSON.parse(String(init.body))).toEqual({ name: 'Invoices' })
-      expect(renamed).toEqual({ slug: 'invoice', name: 'Invoices' })
+      expect(renamed).toEqual({ slug: 'invoice', name: 'Invoices', hint: null })
+    })
+
+    it('updateKind sends a hint, and null to clear one', async () => {
+      respondWith({ slug: 'invoice', name: 'Invoice', hint: 'Bills to pay.' })
+      await updateKind('invoice', { name: 'Invoice', hint: 'Bills to pay.' })
+      const [, withHint] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect(JSON.parse(String(withHint.body))).toEqual({ name: 'Invoice', hint: 'Bills to pay.' })
+
+      respondWith({ slug: 'invoice', name: 'Invoice', hint: null })
+      await updateKind('invoice', { hint: null })
+      const [, cleared] = fetchMock.mock.calls[1] as [string, RequestInit]
+      expect(JSON.parse(String(cleared.body))).toEqual({ hint: null })
     })
 
     it('deleteKind omits reassign_to when reassignTo is undefined', async () => {

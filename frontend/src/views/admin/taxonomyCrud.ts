@@ -13,6 +13,18 @@ export type TaxonomyKey = string | number
 export interface TaxonomyRow {
   name: string
   document_count: number
+  /** What the household says belongs under the row; kinds only (see `hint`). */
+  hint?: string | null
+}
+
+/** The copy and limit of a row's hint field (kinds only). */
+export interface TaxonomyHintField {
+  /** Field label, e.g. 'Hint for the AI (optional)'. */
+  label: string
+  /** What the hint is for, shown with the field. */
+  caption: string
+  /** The most characters the API takes. */
+  maxLength: number
 }
 
 /** The merge target read off a 409 rename body (id-entities only). */
@@ -39,9 +51,23 @@ export interface TaxonomyDescriptor<T extends TaxonomyRow> {
   hasMerge: boolean
   /** Row key accessor: id for senders/recipients, slug for kinds. */
   keyOf: (row: T) => TaxonomyKey
+  /**
+   * Rows carry a hint (kinds: what the AI reads when it picks a kind). When
+   * set, the add and edit forms gain a hint field, a row shows its hint under
+   * its name, and the row button reads "Edit". `create` and `rename` then get
+   * the hint as their last argument.
+   */
+  hint?: TaxonomyHintField
   list: () => Promise<T[]>
-  create: (name: string) => Promise<unknown>
-  rename: (key: TaxonomyKey, name: string, merge: boolean) => Promise<unknown>
+  /** `hint` is passed only when the descriptor has `hint`; undefined = none. */
+  create: (name: string, hint?: string) => Promise<unknown>
+  /** `hint` is passed only when the descriptor has `hint`; null clears it. */
+  rename: (
+    key: TaxonomyKey,
+    name: string,
+    merge: boolean,
+    hint?: string | null,
+  ) => Promise<unknown>
   /** Delete; omit reassignTo to delete a zero-document row outright. */
   remove: (key: TaxonomyKey, reassignTo?: TaxonomyKey | null) => Promise<void>
   /** Parse a reassign select value ('' → null) into a target key. */

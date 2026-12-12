@@ -55,10 +55,16 @@ def load_cassettes() -> dict[str, dict[str, Any]]:
 
 
 def replay(cassettes: dict[str, dict[str, Any]]) -> Any:
-    """Build a stand-in for ``extractor._attempt`` backed by ``cassettes``."""
+    """Build a stand-in for ``extractor._attempt`` backed by ``cassettes``.
+
+    ``_request`` is the rest of what ``extract`` passes (the system prompt, the
+    output model). The key stays the model and the content: the corpus is
+    replayed for a household with the built-in kinds, whose prompt and output
+    model are the defaults the cassettes were recorded with.
+    """
 
     async def _replayed(
-        client: Any, model: str, content: list[dict[str, Any]]
+        client: Any, model: str, content: list[dict[str, Any]], **_request: Any
     ) -> tuple[ExtractedMetadata, CallUsage]:
         key = content_key(model, content)
         entry = cassettes.get(key)
@@ -82,6 +88,30 @@ def replay(cassettes: dict[str, dict[str, Any]]) -> Any:
         return metadata, usage
 
     return _replayed
+
+
+def recording(cassettes: dict[str, dict[str, Any]], real_attempt: Any) -> Any:
+    """Build a stand-in for ``extractor._attempt`` that calls ``real_attempt``
+    and keeps each answer in ``cassettes``, keyed as :func:`replay` looks it up.
+
+    ``request`` is the rest of what ``extract`` passes (the system prompt, the
+    output model). It goes to the real call untouched.
+    """
+
+    async def _recording(
+        client: Any, model: str, content: list[dict[str, Any]], **request: Any
+    ) -> tuple[ExtractedMetadata, CallUsage]:
+        metadata, usage = await real_attempt(client, model, content, **request)
+        cassettes[content_key(model, content)] = {
+            "metadata": json.loads(metadata.model_dump_json()),
+            "model": usage.model,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cost_usd": usage.cost_usd,
+        }
+        return metadata, usage
+
+    return _recording
 
 
 def apply_metadata_for_validation(

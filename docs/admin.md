@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
-**Last verified:** 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-12 (the kinds row: `PATCH /api/admin/kinds/{slug}` also sets the hint extraction reads, #307). Before that, 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
+**Last verified:** 2026-12-12 — method: partial, the kinds row read against `api/admin/taxonomy.py`, with the kind tests in `tests/test_admin_api.py` passing. Before that, 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
@@ -529,7 +529,7 @@ member. The prefix is historical: not everything under it is the operator's.
 | `PATCH /api/admin/recipients/{id}` | household admin | rename a recipient, or merge it into another (§1.2.3) |
 | `DELETE /api/admin/recipients/{id}` | household admin | delete a recipient, reassigning its documents first (§1.2.3) |
 | `POST` / `PATCH` / `DELETE /api/admin/senders[/{id}]` | member to create, household admin to rename or delete | senders: create / rename-or-merge / reassign-then-delete — identical contract to recipients (§1.2.3) |
-| `PATCH` / `DELETE /api/admin/kinds/{slug}` | household admin | kinds (slug-keyed): rename the display name only (no merge), or reassign-then-delete by slug (§1.2.3) |
+| `PATCH` / `DELETE /api/admin/kinds/{slug}` | household admin | kinds (slug-keyed): change the display name or the hint extraction reads (no merge), or reassign-then-delete by slug (§1.2.3) |
 | `GET /api/admin/currencies` | household admin | distinct currency codes in use, with document counts (§1.2.5) |
 | `POST /api/admin/currencies/normalize` | household admin | rename a currency code across the household's documents (§1.2.5) |
 | `GET /api/admin/fx-rates` | any member, a viewer included | FX-rate seeding status per in-use currency (§1.2.6) |
@@ -607,8 +607,8 @@ shared taxonomy cache so other views' recipient dropdowns/filters update.
 exactly like recipients (create/dedupe, rename-or-merge, reassign-then-delete;
 `Document.sender_id` is `ON DELETE SET NULL`). **Kinds**
 (`PATCH/DELETE /api/admin/kinds/{slug}`) are keyed by their stable `slug`,
-unique within the household: rename edits the **display name only** (the slug never changes, and a
-name collision with another kind is refused — there is no kind merge), and
+unique within the household: `PATCH` changes the **display name, the hint extraction reads, or both**
+(the slug never changes, and a name collision with another kind is refused — there is no kind merge), and
 delete reassigns documents to another kind **by slug**. Create for kinds stays on
 the public `POST /api/kinds`. Deleting any reference row never deletes documents
 — it only nulls their pointer.
@@ -799,8 +799,8 @@ Two pages, split by who they are for:
   **Currencies** card and the **FX rates** subsection (§1.2.5, §1.2.6). Each
   recipient row has an inline **Rename** (revealing a merge prompt on a `409`
   collision) and an inline **Delete** (with a reassign-target picker for
-  in-use recipients); senders behave the same way, and kinds are
-  rename-only. A link can open a tab directly: `/household?tab=ai-usage`.
+  in-use recipients); senders behave the same way, and kinds have an
+  inline **Edit** (name and hint, no merge). A link can open a tab directly: `/household?tab=ai-usage`.
 
 Settings (`/settings`) keeps only what is the user's own.
 

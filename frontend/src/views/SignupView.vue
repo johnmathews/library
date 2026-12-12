@@ -301,7 +301,7 @@ async function onSubmit(): Promise<void> {
             @statechange="onCheck"
           />
         </div>
-        <AppButton type="submit" class="w-full" :disabled="sending">Create account</AppButton>
+        <AppButton type="submit" class="w-full" :busy="sending" busy-label="Creating your account…">Create account</AppButton>
       </form>
       <p class="mt-5 text-center text-sm text-ink-secondary">
         Already have an account?

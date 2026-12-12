@@ -153,7 +153,7 @@ describe('AdminUsersPanel', () => {
     await w.find('[data-testid="new-user-household"]').setValue('new')
     await w.find('#new-username').setValue('carol')
     await w.find('#new-password').setValue('s3cret')
-    expect(w.find('[data-testid="create-user-submit"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-testid="create-user-submit"]').attributes('aria-disabled')).toBe('true')
     await w.find('[data-testid="create-user-form"]').trigger('submit.prevent')
     await flushPromises()
     expect(createUser).not.toHaveBeenCalled()

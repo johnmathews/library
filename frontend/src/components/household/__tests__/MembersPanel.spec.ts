@@ -240,20 +240,20 @@ describe('MembersPanel', () => {
     const w = await mountPanel('owner')
 
     const leave = () => w.get('[data-testid="leave-household"]')
-    expect(leave().attributes('disabled')).toBeDefined()
+    expect(leave().attributes('aria-disabled')).toBe('true')
     expect(w.text()).toContain('A household always keeps an owner. Make someone else an owner before you leave.')
 
     await w.get(`[data-testid="member-role-${ALEX.user_id}"]`).setValue('owner')
     await flushPromises()
 
-    expect(leave().attributes('disabled')).toBeUndefined()
+    expect(leave().attributes('aria-disabled')).toBeUndefined()
     expect(w.text()).not.toContain('A household always keeps an owner.')
   })
 
   it('lets an admin leave even when there is one owner', async () => {
     const w = await mountPanel('admin', ALEX)
 
-    expect(w.get('[data-testid="leave-household"]').attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="leave-household"]').attributes('aria-disabled')).toBeUndefined()
   })
 
   it('says so when the members do not load', async () => {

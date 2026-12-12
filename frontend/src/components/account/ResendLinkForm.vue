@@ -48,7 +48,7 @@ async function onSubmit(): Promise<void> {
       :spellcheck="false"
       :error-message="emailError || undefined"
     />
-    <AppButton type="submit" variant="secondary" class="w-full" :disabled="sending">Send a new link</AppButton>
+    <AppButton type="submit" variant="secondary" class="w-full" :busy="sending" busy-label="Sending…">Send a new link</AppButton>
     <p class="min-h-5 text-sm text-ink-secondary" role="status" data-testid="resend-status">{{ status }}</p>
   </form>
 </template>
