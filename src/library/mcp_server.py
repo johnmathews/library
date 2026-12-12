@@ -2413,7 +2413,9 @@ async def create_note(
 async def list_kinds() -> dict[str, Any]:
     """List all document kinds (categories) with per-kind document counts.
 
-    Use the returned slugs as the `kind` filter of search_documents.
+    Returns {kinds: [{slug, name, document_count, hint}]}, ordered by slug.
+    `hint` is the household's own note on what belongs under the kind, or
+    null. Use the returned slugs as the `kind` filter of search_documents.
     """
     async with _session() as session:
         kinds = await taxonomy.list_kinds(session)

@@ -3,11 +3,12 @@
  * Shared CRUD card for a taxonomy entity (senders / recipients / kinds),
  * driven by a {@link TaxonomyDescriptor}. Owns list load, per-row pending/error
  * state, create, rename (branching on `descriptor.hasMerge`) and delete-with-
- * reassign. Loads lazily: the parent flips `active` true when the Metadata tab
+ * reassign. A descriptor with `hint` (kinds) also gets a hint field in the add
+ * and edit forms and shows each row's hint under its name. Loads lazily: the parent flips `active` true when the Metadata tab
  * opens and this panel fetches on the first false→true transition.
  */
 import { ref, watch, type Ref } from 'vue'
-import { AppBadge, AppButton, AppInput, AppSelect } from '@/components/app'
+import { AppBadge, AppButton, AppInput, AppSelect, AppTextarea } from '@/components/app'
 import type { SelectItem } from '@/components/app'
 import { ApiError, isHouseholdChanged } from '@/api/client'
 import { refreshTaxonomyOptions } from '@/composables/taxonomyOptions'
@@ -35,6 +36,8 @@ const rowError = ref<Record<string, string>>({})
 // Inline rename state: at most one row in edit mode at a time.
 const renameKey = ref<TaxonomyKey | null>(null)
 const renameValue = ref('')
+// The hint beside the name while editing (descriptors with `hint` only).
+const renameHint = ref('')
 // When a rename hits a 409 (id-entities), the proposed merge target.
 const mergeTarget = ref<TaxonomyMergeTarget | null>(null)
 // Inline delete state: at most one row in confirm mode at a time.
@@ -43,16 +46,33 @@ const deleteKey = ref<TaxonomyKey | null>(null)
 const reassignValue = ref('')
 // Create control (above the list).
 const createValue = ref('')
+const createHint = ref('')
 const creating = ref(false)
 const createError = ref<string | null>(null)
 
 const keyOf = (row: T): TaxonomyKey => props.descriptor.keyOf(row)
 
-function setPending(key: TaxonomyKey, pending: boolean): void {
+/** What `create` resolved to is a row of this panel (it carries a name). */
+function isRow(value: unknown): value is T {
+  return typeof value === 'object' && value !== null && 'name' in value
+}
+
+type RowAction = 'rename' | 'merge' | 'delete'
+// Which action is running on a pending row: only its button shows as working.
+const pendingActions = ref<Map<TaxonomyKey, RowAction>>(new Map())
+
+function setPending(key: TaxonomyKey, action: RowAction | null): void {
   const next = new Set(pendingKeys.value)
-  if (pending) next.add(key)
-  else next.delete(key)
+  const actions = new Map(pendingActions.value)
+  if (action) {
+    next.add(key)
+    actions.set(key, action)
+  } else {
+    next.delete(key)
+    actions.delete(key)
+  }
   pendingKeys.value = next
+  pendingActions.value = actions
 }
 
 function setError(key: TaxonomyKey, message: string | null): void {
@@ -98,6 +118,7 @@ function startRename(row: T): void {
   cancelDelete()
   renameKey.value = keyOf(row)
   renameValue.value = row.name
+  renameHint.value = row.hint ?? ''
   mergeTarget.value = null
   setError(keyOf(row), null)
 }
@@ -105,6 +126,7 @@ function startRename(row: T): void {
 function cancelRename(): void {
   renameKey.value = null
   renameValue.value = ''
+  renameHint.value = ''
   mergeTarget.value = null
 }
 
@@ -117,10 +139,15 @@ async function saveRename(row: T, merge = false): Promise<void> {
     setError(key, 'Enter a name.')
     return
   }
-  setPending(key, true)
+  setPending(key, merge ? 'merge' : 'rename')
   setError(key, null)
   try {
-    await props.descriptor.rename(key, name, merge)
+    if (props.descriptor.hint) {
+      // An emptied field clears the hint.
+      await props.descriptor.rename(key, name, merge, renameHint.value.trim() || null)
+    } else {
+      await props.descriptor.rename(key, name, merge)
+    }
     cancelRename()
     await afterMutation()
   } catch (err) {
@@ -143,7 +170,7 @@ async function saveRename(row: T, merge = false): Promise<void> {
       )
     }
   } finally {
-    setPending(key, false)
+    setPending(key, null)
   }
 }
 
@@ -163,7 +190,7 @@ function cancelDelete(): void {
  * clear); zero-document rows delete outright. */
 async function confirmDelete(row: T): Promise<void> {
   const key = keyOf(row)
-  setPending(key, true)
+  setPending(key, 'delete')
   setError(key, null)
   try {
     if (row.document_count > 0) {
@@ -182,7 +209,7 @@ async function confirmDelete(row: T): Promise<void> {
         : `Could not delete the ${props.descriptor.noun}. Try again.`,
     )
   } finally {
-    setPending(key, false)
+    setPending(key, null)
   }
 }
 
@@ -192,8 +219,24 @@ async function onCreate(): Promise<void> {
   creating.value = true
   createError.value = null
   try {
-    await props.descriptor.create(name)
+    if (props.descriptor.hint) {
+      const hint = createHint.value.trim() || undefined
+      const known = new Set(items.value.map(keyOf))
+      const created = await props.descriptor.create(name, hint)
+      // Adding a name that exists returns the row there is and keeps its hint.
+      // Say so and keep what was typed, or the hint is lost without a word.
+      if (hint !== undefined && isRow(created) && known.has(keyOf(created))) {
+        await afterMutation()
+        createError.value =
+          `A ${props.descriptor.noun} named “${created.name}” already exists, so the hint ` +
+          'was not saved. Use Edit on its row to change the hint.'
+        return
+      }
+    } else {
+      await props.descriptor.create(name)
+    }
     createValue.value = ''
+    createHint.value = ''
     await afterMutation()
   } catch (err) {
     createError.value =
@@ -232,20 +275,33 @@ watch(
       >
         {{ descriptor.addLabel }}
       </label>
-      <div class="flex items-end gap-2">
+      <!-- With a hint field the form stacks: name, hint, then the button. -->
+      <div :class="descriptor.hint ? 'space-y-3' : 'flex items-end gap-2'">
         <input
           :id="`${descriptor.testid}-create-input`"
           v-model="createValue"
           type="text"
           autocomplete="off"
-          class="form-input flex-1"
+          class="form-input"
+          :class="descriptor.hint ? 'w-full' : 'flex-1'"
           :data-testid="`${descriptor.testid}-create-input`"
           @keyup.enter="onCreate()"
+        />
+        <AppTextarea
+          v-if="descriptor.hint"
+          :id="`${descriptor.testid}-create-hint`"
+          v-model="createHint"
+          :label="descriptor.hint.label"
+          :hint="descriptor.hint.caption"
+          :rows="3"
+          :maxlength="descriptor.hint.maxLength"
+          autocomplete="off"
+          :testid="`${descriptor.testid}-create-hint`"
         />
         <AppButton
           type="button"
           :data-testid="`${descriptor.testid}-create-button`"
-          :disabled="creating"
+          :busy="creating"
           @click="onCreate()"
         >
           {{ creating ? 'Adding…' : 'Add' }}
@@ -307,7 +363,7 @@ watch(
               class="rounded-sm border border-control-border bg-panel px-2.5 py-1 text-xs font-medium text-ink hover:bg-tile disabled:opacity-50 cursor-pointer"
               @click="startRename(row)"
             >
-              Rename
+              {{ descriptor.hint ? 'Edit' : 'Rename' }}
             </button>
             <button
               type="button"
@@ -320,11 +376,19 @@ watch(
             </button>
           </div>
         </div>
+        <!-- The row's hint, under its name: at most two lines. -->
+        <p
+          v-if="descriptor.hint && row.hint && renameKey !== keyOf(row)"
+          :data-testid="`${descriptor.testid}-hint-${keyOf(row)}`"
+          class="mt-0.5 line-clamp-2 max-w-[68ch] text-[13px] leading-[18px] text-ink-secondary"
+        >
+          {{ row.hint }}
+        </p>
 
-        <!-- Rename editor -->
-        <div v-else class="space-y-2">
-          <div class="flex items-end gap-2">
-            <div class="flex-1">
+        <!-- Rename editor (name and hint, stacked, when the rows carry a hint) -->
+        <div v-if="renameKey === keyOf(row)" class="space-y-2">
+          <div :class="descriptor.hint ? 'space-y-3' : 'flex items-end gap-2'">
+            <div :class="descriptor.hint ? '' : 'flex-1'">
               <AppInput
                 :id="`${descriptor.testid}-rename-input-${keyOf(row)}`"
                 v-model="renameValue"
@@ -334,22 +398,38 @@ watch(
                 @keyup.enter="saveRename(row)"
               />
             </div>
-            <AppButton
-              type="button"
-              :data-testid="`${descriptor.testid}-rename-save`"
-              :disabled="pendingKeys.has(keyOf(row))"
-              @click="saveRename(row)"
-            >
-              Save
-            </AppButton>
-            <AppButton
-              type="button"
-              variant="secondary"
-              :data-testid="`${descriptor.testid}-rename-cancel`"
-              @click="cancelRename()"
-            >
-              Cancel
-            </AppButton>
+            <AppTextarea
+              v-if="descriptor.hint"
+              :id="`${descriptor.testid}-rename-hint-${keyOf(row)}`"
+              v-model="renameHint"
+              :label="descriptor.hint.label"
+              :hint="descriptor.hint.caption"
+              :rows="3"
+              :maxlength="descriptor.hint.maxLength"
+              autocomplete="off"
+              :testid="`${descriptor.testid}-rename-hint`"
+            />
+            <!-- Beside the name field without a hint; a row of their own with one. -->
+            <div :class="descriptor.hint ? 'flex gap-2' : 'contents'">
+              <AppButton
+                type="button"
+                :data-testid="`${descriptor.testid}-rename-save`"
+                :disabled="pendingKeys.has(keyOf(row))"
+                :busy="pendingActions.get(keyOf(row)) === 'rename'"
+                busy-label="Saving…"
+                @click="saveRename(row)"
+              >
+                Save
+              </AppButton>
+              <AppButton
+                type="button"
+                variant="secondary"
+                :data-testid="`${descriptor.testid}-rename-cancel`"
+                @click="cancelRename()"
+              >
+                Cancel
+              </AppButton>
+            </div>
           </div>
 
           <!-- Merge prompt (id-entities only; kinds have hasMerge=false) -->
@@ -368,6 +448,8 @@ watch(
               class="mt-2"
               :data-testid="`${descriptor.testid}-merge-confirm`"
               :disabled="pendingKeys.has(keyOf(row))"
+              :busy="pendingActions.get(keyOf(row)) === 'merge'"
+              busy-label="Merging…"
               @click="saveRename(row, true)"
             >
               Merge and remove
@@ -400,6 +482,8 @@ watch(
               type="button"
               :data-testid="`${descriptor.testid}-delete-confirm`"
               :disabled="pendingKeys.has(keyOf(row))"
+              :busy="pendingActions.get(keyOf(row)) === 'delete'"
+              busy-label="Deleting…"
               @click="confirmDelete(row)"
             >
               Delete

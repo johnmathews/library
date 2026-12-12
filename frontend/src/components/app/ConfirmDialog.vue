@@ -106,7 +106,7 @@ function onDialogClick(event: MouseEvent): void {
         <AppButton
           variant="primary"
           type="button"
-          :disabled="props.busy"
+          :busy="props.busy"
           data-testid="confirm-accept"
           @click="emit('confirm')"
         >

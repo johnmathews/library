@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How an unavailable button looks and behaves</title>
+<meta name="claude:search" content="A design mockup of a button that cannot be used right now and of a button that is working, in a document archive's settings pages, in light and dark. It compares three treatments: two states as the design system's Button card says, one faded state, and the app as it is today.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  Each stage is written once as a <template> and cloned into a light and a dark pane, so the two
+  themes can never drift apart. The household name is invented.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) var(--space-16, 64px);
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 70ch; }
+  .mockup-head h1, .option h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option > p { margin: 0; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); font-size: 14px; line-height: 21px; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---- The product's own pieces (Card, Button, TextField cards). ---- */
+  .card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 20px; }
+  .card h3 { margin: 0 0 4px; font-size: 16px; line-height: 22px; font-weight: 650; }
+  .card .sec { margin: 0 0 16px; color: var(--ink-secondary); font-size: 14px; line-height: 21px; }
+  .btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; cursor: pointer; box-sizing: border-box; }
+  .btn:hover { background: var(--tile); }
+  .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .field { display: grid; gap: 6px; min-width: 0; margin-bottom: 16px; }
+  .field label { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+  .input { font: 400 14px/20px var(--font-sans); height: 36px; padding: 0 12px; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--ink); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  @media (pointer: coarse) { .input { font-size: 16px; } }
+  .stack { display: grid; gap: 16px; }
+  .note { color: var(--ink-secondary); font-size: 13px; line-height: 18px; margin: 0; }
+  .states { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 12px 16px; align-items: center; }
+  @media (max-width: 640px) { .states { grid-template-columns: minmax(0, 1fr); gap: 4px; } .states .pair { margin-bottom: 12px; } }
+  .states .what { color: var(--ink-secondary); font-size: 13px; line-height: 18px; }
+  .states .pair { display: flex; flex-wrap: wrap; gap: 8px; }
+  .is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---- Candidates: the two states, per option. ---- */
+  #a, #a [data-theme] { --candidate-unavailable-opacity: .4; --candidate-working-opacity: 1; }
+  #b, #b [data-theme] { --candidate-unavailable-opacity: .4; --candidate-working-opacity: .4; }
+  #c, #c [data-theme] { --candidate-unavailable-opacity: .6; --candidate-working-opacity: .6; }
+  .btn.unavailable { opacity: var(--candidate-unavailable-opacity); cursor: not-allowed; }
+  .btn.working { opacity: var(--candidate-working-opacity); cursor: progress; }
+  #c .btn.unavailable, #c .btn.working { cursor: default; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-12 · Library · issue 309</p>
+    <h1 class="title-1">How an unavailable button looks and behaves</h1>
+    <p class="body">The Button card and the app disagree. The card says a button you cannot use right now keeps keyboard focus and fades to 40%, and a button that is working keeps its full colour. The app removes both from the Tab order and fades both to 60%. Which one is right? Every other button state stays as it is.</p>
+    <p class="body">The app has about 65 buttons with a disabled state. About 55 of them are "working" (a save or a send is under way) and about 10 are "unavailable" (a rule or an empty field blocks the action).</p>
+  </header>
+
+  <section class="option" id="a" data-recommended aria-labelledby="a-h">
+    <div class="option-head">
+      <h2 class="title-2" id="a-h">A. Two states, as the Button card says</h2>
+      <span class="label option-tag">Option A</span>
+    </div>
+    <p class="body">Unavailable: 40%, still reachable with Tab, so a keyboard or screen-reader user lands on it and hears the reason beside it. Working: full colour, and the label says what is happening. Neither reacts to a click. Cost: about 55 buttons change from "disabled" to a new "busy" setting.</p>
+    <div class="panes" data-stage="stage" data-working-label="1" data-focus="1"></div>
+    <ul class="measures caption">
+      <li data-fg="color-mix(in srgb, var(--ink) 40%, var(--panel))" data-bg="var(--panel)">Unavailable outline label (no minimum applies)</li>
+      <li data-fg="color-mix(in srgb, var(--on-brand) 40%, var(--panel))" data-bg="color-mix(in srgb, var(--brand-fill) 40%, var(--panel))">Unavailable primary label (no minimum applies)</li>
+      <li data-fg="var(--on-brand)" data-bg="var(--brand-fill)" data-min="4.5">Working primary label</li>
+    </ul>
+  </section>
+
+  <section class="option" id="b" aria-labelledby="b-h">
+    <div class="option-head">
+      <h2 class="title-2" id="b-h">B. One faded state at 40%, reachable with Tab</h2>
+      <span class="label option-tag">Option B</span>
+    </div>
+    <p class="body">Unavailable and working look the same: 40%, reachable with Tab, no reaction to a click. The smallest change to the app. A working button fades more than it does today, and the card's rule "never fade a working button" is dropped.</p>
+    <div class="panes" data-stage="stage" data-working-label="1" data-focus="1"></div>
+    <ul class="measures caption">
+      <li data-fg="color-mix(in srgb, var(--on-brand) 40%, var(--panel))" data-bg="color-mix(in srgb, var(--brand-fill) 40%, var(--panel))">Working primary label, which people must read</li>
+    </ul>
+  </section>
+
+  <section class="option" id="c" aria-labelledby="c-h">
+    <div class="option-head">
+      <h2 class="title-2" id="c-h">C. The app as it is today</h2>
+      <span class="label option-tag">Option C</span>
+    </div>
+    <p class="body">Both states fade to 60% and leave the Tab order. No change to the app. The Button card is rewritten to say this. A keyboard user cannot reach "Leave household" to learn why it is unavailable.</p>
+    <div class="panes" data-stage="stage"></div>
+    <ul class="measures caption">
+      <li data-fg="color-mix(in srgb, var(--ink) 60%, var(--panel))" data-bg="var(--panel)">Unavailable outline label (no minimum applies)</li>
+      <li data-fg="color-mix(in srgb, var(--on-brand) 60%, var(--panel))" data-bg="color-mix(in srgb, var(--brand-fill) 60%, var(--panel))">Working primary label, which people must read</li>
+    </ul>
+  </section>
+</main>
+
+<template id="stage">
+  <div class="stack">
+    <div class="card">
+      <h3>Leave Vos household</h3>
+      <p class="sec">A household always keeps an owner. Make someone else an owner before you leave.</p>
+      <button class="btn unavailable" type="button" aria-disabled="true" data-focusable>Leave household</button>
+    </div>
+    <div class="card">
+      <h3>Profile</h3>
+      <p class="sec">A save is under way.</p>
+      <div class="field"><label>Display name</label><input class="input" value="Sanne Vos"></div>
+      <button class="btn primary working" type="button" aria-busy="true" aria-disabled="true" data-working>Save changes</button>
+    </div>
+    <div class="card">
+      <h3>Each state, side by side</h3>
+      <p class="sec">Outline and primary.</p>
+      <div class="states">
+        <span class="what">Ready</span><span class="pair"><button class="btn" type="button">Leave household</button><button class="btn primary" type="button">Save changes</button></span>
+        <span class="what">Unavailable</span><span class="pair"><button class="btn unavailable" type="button" aria-disabled="true">Leave household</button><button class="btn primary unavailable" type="button" aria-disabled="true">Save changes</button></span>
+        <span class="what" data-focus-row>Unavailable, with keyboard focus</span><span class="pair" data-focus-row><button class="btn unavailable is-focus" type="button" aria-disabled="true">Leave household</button><button class="btn primary unavailable is-focus" type="button" aria-disabled="true">Save changes</button></span>
+        <span class="what">Working</span><span class="pair"><button class="btn working" type="button" aria-disabled="true" data-working data-working-text="Leaving…">Leave household</button><button class="btn primary working" type="button" aria-disabled="true" data-working>Save changes</button></span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+  // Clone the stage into a light and a dark pane per option. An option that keeps focus shows the
+  // focused row; one that does not (today's app) says so instead. Working labels say what is
+  // happening where the option asks for it.
+  for (const panes of document.querySelectorAll('.panes[data-stage]')) {
+    const stage = document.getElementById(panes.dataset.stage)
+    for (const theme of ['light', 'dark']) {
+      const pane = document.createElement('div')
+      pane.className = 'pane'
+      pane.dataset.theme = theme
+      const label = document.createElement('p')
+      label.className = 'label pane-label'
+      label.textContent = theme === 'light' ? 'Light' : 'Dark'
+      pane.append(label, stage.content.cloneNode(true))
+      if (panes.dataset.workingLabel) {
+        for (const button of pane.querySelectorAll('[data-working]')) button.textContent = button.dataset.workingText || 'Saving…'
+      }
+      if (!panes.dataset.focus) {
+        const rows = pane.querySelectorAll('[data-focus-row]')
+        rows[0].textContent = 'Unavailable, with keyboard focus'
+        const none = document.createElement('span')
+        none.className = 'note'
+        none.textContent = 'Cannot be focused: Tab skips it.'
+        rows[1].replaceWith(none)
+        for (const button of pane.querySelectorAll('.unavailable, .working')) { button.disabled = true; button.removeAttribute('aria-disabled') }
+      }
+      pane.querySelectorAll('.field').forEach((field, index) => {
+        const control = field.querySelector('.input')
+        control.id = `${panes.closest('.option').id}-${theme}-${index}`
+        field.querySelector('label').htmlFor = control.id
+      })
+      panes.append(pane)
+    }
+  }
+</script>
+<script>
+  // Measures: for each <li data-fg data-bg data-min>, the WCAG contrast of the two colours in each
+  // theme, resolved inside the option (so --candidate-* values apply), written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const text = getComputedStyle(probe).color
+      const parts = text.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return text.startsWith('color(') ? parts.slice(0, 3).map((c) => c * 255) : parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.option') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

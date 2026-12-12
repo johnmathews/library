@@ -40,8 +40,8 @@ import { useMetadataEditMode } from '@/composables/useMetadataEditMode'
 import DocumentMetadataEditor from '../DocumentMetadataEditor.vue'
 
 const KINDS = [
-  { slug: 'invoice', name: 'Invoice', document_count: 3 },
-  { slug: 'receipt', name: 'Receipt', document_count: 0 },
+  { slug: 'invoice', name: 'Invoice', document_count: 3, hint: null },
+  { slug: 'receipt', name: 'Receipt', document_count: 0, hint: null },
 ]
 const SENDERS = [{ id: 3, name: 'Eneco', document_count: 3, colour: null }]
 const RECIPIENTS = [

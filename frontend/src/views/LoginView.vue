@@ -148,7 +148,7 @@ async function onSubmit(): Promise<void> {
             Forgot your password?
           </RouterLink>
         </p>
-        <AppButton type="submit" class="w-full" :disabled="submitting">Sign in</AppButton>
+        <AppButton type="submit" class="w-full" :busy="submitting" busy-label="Signing in…">Sign in</AppButton>
       </form>
       <template v-if="demoOn">
         <p class="login-or mt-4 flex items-center gap-2.5 text-xs text-ink-secondary" data-testid="login-demo-or">or</p>
@@ -157,7 +157,8 @@ async function onSubmit(): Promise<void> {
           type="button"
           variant="secondary"
           class="mt-4 w-full"
-          :disabled="startingDemo"
+          :busy="startingDemo"
+          busy-label="Starting the demo…"
           data-testid="login-try-demo"
           @click="onTryDemo"
         >

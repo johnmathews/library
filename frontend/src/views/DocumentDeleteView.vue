@@ -96,7 +96,8 @@ async function confirmDelete(): Promise<void> {
           <AppButton
             type="button"
             variant="primary"
-            :disabled="deleting"
+            :busy="deleting"
+            busy-label="Deleting…"
             data-testid="confirm-delete"
             @click="confirmDelete"
           >

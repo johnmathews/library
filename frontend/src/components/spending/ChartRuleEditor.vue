@@ -464,7 +464,7 @@ async function apply(): Promise<void> {
         size="sm"
         variant="secondary"
         data-testid="rule-editor-preview"
-        :disabled="previewBusy"
+        :busy="previewBusy"
         @click="runPreview"
       >
         {{ previewBusy ? 'Previewing…' : 'Preview' }}
@@ -472,7 +472,8 @@ async function apply(): Promise<void> {
       <AppButton
         size="sm"
         data-testid="rule-editor-apply"
-        :disabled="saveBusy"
+        :busy="saveBusy"
+        busy-label="Applying…"
         @click="apply"
       >
         {{ confirmingEmpty ? 'Apply anyway' : 'Apply' }}

@@ -132,7 +132,8 @@ async function confirmDelete(): Promise<void> {
             <AppButton
               type="button"
               variant="secondary"
-              :disabled="resending"
+              :busy="resending"
+              busy-label="Sending…"
               data-testid="account-resend"
               @click="resend"
             >
@@ -178,7 +179,7 @@ async function confirmDelete(): Promise<void> {
         <p class="text-sm text-ink-secondary">
           {{ PASSWORD_HINT }} Every other device you are signed in on is signed out.
         </p>
-        <AppButton type="submit" :disabled="changing">Change password</AppButton>
+        <AppButton type="submit" :busy="changing" busy-label="Changing password…">Change password</AppButton>
         <p v-if="passwordFormError" class="text-sm text-error-ink" role="alert">{{ passwordFormError }}</p>
         <p v-if="passwordDone" class="text-sm text-ink" role="status" data-testid="account-password-done">
           Password changed. Every other device was signed out.

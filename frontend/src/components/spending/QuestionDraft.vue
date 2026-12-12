@@ -150,7 +150,7 @@ async function save(): Promise<void> {
         testid="question-draft-input"
         width-class="min-w-0 flex-1"
       />
-      <AppButton type="submit" size="sm" :disabled="drafting || question.trim().length === 0" data-testid="question-draft-ask">
+      <AppButton type="submit" size="sm" :disabled="question.trim().length === 0" :busy="drafting" data-testid="question-draft-ask">
         {{ drafting ? 'Asking…' : 'Ask' }}
       </AppButton>
     </form>
@@ -228,7 +228,8 @@ async function save(): Promise<void> {
         type="button"
         size="sm"
         class="self-start"
-        :disabled="!canSave || saving"
+        :disabled="!canSave"
+        :busy="saving"
         data-testid="question-draft-save"
         @click="save"
       >

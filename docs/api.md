@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
+**Last verified:** 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py, src/library/api/stats.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -177,7 +177,7 @@ database access). Unauthenticated requests get `401` with the generic body
 | POST   | `/api/admin/senders` | Create a sender (dedupes case-insensitively) (member) |
 | PATCH  | `/api/admin/senders/{id}` | Rename or merge a sender (household admin) |
 | DELETE | `/api/admin/senders/{id}` | Delete a sender, reassigning its documents (household admin) |
-| PATCH  | `/api/admin/kinds/{slug}` | Rename a kind's display name; slug is immutable (household admin) |
+| PATCH  | `/api/admin/kinds/{slug}` | Change a kind's display name or its hint for extraction; slug is immutable (household admin) |
 | DELETE | `/api/admin/kinds/{slug}` | Delete a kind, reassigning its documents (household admin) |
 | GET    | `/api/admin/currencies` | Distinct currency codes with counts (household admin) |
 | POST   | `/api/admin/currencies/normalize` | Rename a currency code across the household's documents (household admin) |
@@ -660,8 +660,11 @@ Plain JSON arrays for filter options and edit forms; the same data the
 MCP `list_*` tools return (one shared service, `library.taxonomy`).
 Counts exclude soft-deleted documents; zero-count entries are included.
 
-- `GET /api/kinds` → `[{slug, name, document_count}, …]`, ordered by
-  slug. The household's seeded set plus any kinds created via `POST /api/kinds`.
+- `GET /api/kinds` → `[{slug, name, document_count, hint}, …]`, ordered by
+  slug. The household's seeded set, less any it deleted, plus any kinds created
+  via `POST /api/kinds`. `hint` is the household's note on what belongs under
+  the kind, or `null`; extraction reads it ([ingestion.md](ingestion.md), "A
+  household's own kinds").
 - `GET /api/senders` → `[{id, name, document_count, colour}, …]`, ordered by
   name. `colour` is a stored six-digit `#rrggbb` override for this sender as a
   chart split value, or `null` if the client should derive a palette slot from
@@ -689,6 +692,11 @@ the household (not a viewer), mirroring how senders/recipients/tags are
 created inline through a document edit.
 
 - **Body.** `{"name": "Quote"}` — the human display name (1–255 chars).
+  Optional `"hint"` (300 characters at most): what belongs under the kind and
+  what does not, for extraction to read. It is stored as one line, and a blank
+  hint is stored as none. An unknown field is refused with `422`.
+- **Returns** `{slug, name, hint}`. A kind that already exists keeps the hint
+  it has.
 - **Slug.** Derived from the name (`slugify`: lowercased, non-alphanumeric
   runs → hyphens), so `"Bank statement"` → slug `bank-statement`.
 - **Casing.** The stored display name is standardised to sentence case
@@ -702,7 +710,7 @@ created inline through a document edit.
   the flat body carries `detail`, `existing_slug`, and `existing_name` so
   the client can point the user at the existing kind.
 - **Success.** A genuinely new kind is created and returned as
-  `{slug, name}` with **`201`**.
+  `{slug, name, hint}` with **`201`**.
 
 ## 1.8.5 Live job events (SSE) — `GET /api/events`
 
@@ -2085,8 +2093,11 @@ NULL`, so documents are never deleted — only their pointer nulled):
 Kinds are keyed by their **stable, unique `slug`**. (Create already exists at the
 public `POST /api/kinds`, §1.8.4.1.)
 
-- **`PATCH /api/admin/kinds/{slug}`** `{name}` → rename the **display name only**;
-  the slug never changes (anything keyed on it keeps working). The name is
+- **`PATCH /api/admin/kinds/{slug}`** `{name?, hint?}` → change the **display
+  name, the hint, or both**, returning `{slug, name, hint}`. A field left out is
+  left as it is; `hint: null` or `""` clears the hint. A body with neither, with
+  an unknown field, with `name: null` or with a hint over 300 characters is
+  refused with `422`. The slug never changes (anything keyed on it keeps working). The name is
   standardised to sentence case (matching `create_kind`). There is **no merge**:
   a case-insensitive name collision with another kind is refused with `409`
   `{detail, target_slug, target_name}`. `400` blank name, `404` unknown slug.

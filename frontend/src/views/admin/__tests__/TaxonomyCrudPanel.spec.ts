@@ -22,6 +22,25 @@ interface KindRow extends TaxonomyRow {
   slug: string
 }
 
+/** Kind rows with hints: one hinted, two not. */
+const HINTED_KIND_ROWS: KindRow[] = [
+  { slug: 'invoice', name: 'Invoice', document_count: 0, hint: null },
+  { slug: 'payslip', name: 'Payslip', document_count: 6, hint: 'Monthly salary statements.' },
+  { slug: 'letter', name: 'Letter', document_count: 2 },
+]
+
+/** The kinds descriptor as the Metadata panel builds it: rows carry a hint. */
+function makeHintedKindDescriptor() {
+  const made = makeKindDescriptor()
+  made.list.mockResolvedValue(structuredClone(HINTED_KIND_ROWS))
+  made.descriptor.hint = {
+    label: 'Hint for the AI (optional)',
+    caption: 'The AI reads this when it picks a kind for a new document.',
+    maxLength: 300,
+  }
+  return made
+}
+
 const SENDER_ROWS: SenderRow[] = [
   { id: 20, name: 'Acme', document_count: 0 },
   { id: 21, name: 'Globex', document_count: 4 },
@@ -286,5 +305,115 @@ describe('TaxonomyCrudPanel', () => {
     // parseReassign passes the slug through untouched (raw string).
     expect(remove).toHaveBeenCalledWith('receipt', 'letter')
     expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
+  })
+
+  // --- A hint for the AI (kinds only; mockup 261212-kind-hint, option A) ----
+
+  it('shows a kind\'s hint under its name, and nothing for a kind without one', async () => {
+    const { descriptor } = makeHintedKindDescriptor()
+    const wrapper = await openPanel(descriptor)
+
+    expect(wrapper.find('[data-testid="kind-hint-payslip"]').text()).toBe('Monthly salary statements.')
+    expect(wrapper.find('[data-testid="kind-hint-invoice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="kind-hint-letter"]').exists()).toBe(false)
+  })
+
+  it('adds a kind with its hint, and with no hint when the field is left empty', async () => {
+    const { descriptor, create } = makeHintedKindDescriptor()
+    create.mockResolvedValue({ slug: 'deed', name: 'Deed', hint: 'Notarial deeds.' })
+    const wrapper = await openPanel(descriptor)
+
+    const hint = wrapper.find('#kind-create-hint')
+    expect(hint.attributes('maxlength')).toBe('300')
+    expect(wrapper.text()).toContain('The AI reads this when it picks a kind for a new document.')
+    await wrapper.find('#kind-create-input').setValue('Deed')
+    await hint.setValue('  Notarial deeds. ')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenLastCalledWith('Deed', 'Notarial deeds.')
+    // Both fields are empty again, ready for the next kind.
+    expect((wrapper.find('#kind-create-hint').element as HTMLTextAreaElement).value).toBe('')
+
+    await wrapper.find('#kind-create-input').setValue('Leaflet')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenLastCalledWith('Leaflet', undefined)
+  })
+
+  it('says so, and keeps what was typed, when the name exists and the hint was not saved', async () => {
+    const { descriptor, create } = makeHintedKindDescriptor()
+    // The API answers with the row there is, which keeps the hint it had (none).
+    create.mockResolvedValue({ slug: 'invoice', name: 'Invoice', hint: null })
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('#kind-create-input').setValue('invoice')
+    await wrapper.find('#kind-create-hint').setValue('Bills from suppliers.')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="kind-create-error"]').text()).toBe(
+      'A kind named “Invoice” already exists, so the hint was not saved. ' +
+        'Use Edit on its row to change the hint.',
+    )
+    expect((wrapper.find('#kind-create-hint').element as HTMLTextAreaElement).value).toBe(
+      'Bills from suppliers.',
+    )
+    expect((wrapper.find('#kind-create-input').element as HTMLInputElement).value).toBe('invoice')
+  })
+
+  it('adds an existing name without a hint as before: no message, the field is cleared', async () => {
+    const { descriptor, create } = makeHintedKindDescriptor()
+    create.mockResolvedValue({ slug: 'invoice', name: 'Invoice', hint: null })
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('#kind-create-input').setValue('invoice')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="kind-create-error"]').exists()).toBe(false)
+    expect((wrapper.find('#kind-create-input').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('edits a kind\'s name and hint together, starting from what the kind has', async () => {
+    const { descriptor, rename } = makeHintedKindDescriptor()
+    rename.mockResolvedValue({ slug: 'payslip', name: 'Payslip', hint: 'Salary slips only.' })
+    const wrapper = await openPanel(descriptor)
+
+    const row = wrapper.find('[data-testid="kind-row-payslip"]')
+    const edit = row.find('[data-testid="kind-rename"]')
+    expect(edit.text()).toBe('Edit')
+    await edit.trigger('click')
+    const hint = wrapper.find('#kind-rename-hint-payslip')
+    expect((hint.element as HTMLTextAreaElement).value).toBe('Monthly salary statements.')
+    expect((wrapper.find('#kind-rename-input-payslip').element as HTMLInputElement).value).toBe('Payslip')
+
+    await hint.setValue('Salary slips only.')
+    await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
+    await flushPromises()
+    expect(rename).toHaveBeenCalledWith('payslip', 'Payslip', false, 'Salary slips only.')
+  })
+
+  it('clears a hint when the field is emptied', async () => {
+    const { descriptor, rename } = makeHintedKindDescriptor()
+    rename.mockResolvedValue({ slug: 'payslip', name: 'Payslip', hint: null })
+    const wrapper = await openPanel(descriptor)
+
+    await wrapper.find('[data-testid="kind-row-payslip"] [data-testid="kind-rename"]').trigger('click')
+    await wrapper.find('#kind-rename-hint-payslip').setValue('   ')
+    await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
+    await flushPromises()
+    expect(rename).toHaveBeenCalledWith('payslip', 'Payslip', false, null)
+  })
+
+  it('leaves a card without hints as it was: no hint field, and the button says Rename', async () => {
+    const { descriptor, create } = makeSenderDescriptor()
+    create.mockResolvedValue({ id: 23, name: 'Umbrella', document_count: 0 })
+    const wrapper = await openPanel(descriptor)
+
+    expect(wrapper.find('#sender-create-hint').exists()).toBe(false)
+    const row = wrapper.find('[data-testid="sender-row-20"]')
+    expect(row.find('[data-testid="sender-rename"]').text()).toBe('Rename')
+    await row.find('[data-testid="sender-rename"]').trigger('click')
+    expect(wrapper.find('#sender-rename-hint-20').exists()).toBe(false)
   })
 })

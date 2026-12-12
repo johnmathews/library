@@ -914,8 +914,50 @@ def test_rename_kind_name_only_slug_immutable(admin_client: TestClient) -> None:
     assert resp.status_code == 200, resp.text
     # Slug is unchanged; only the display name updated. Names are standardised to
     # sentence case (matching create_kind and the seeded convention).
-    assert resp.json() == {"slug": slug, "name": "W4 kind renamed"}
+    assert resp.json() == {"slug": slug, "name": "W4 kind renamed", "hint": None}
     assert _kinds(admin_client)[slug]["name"] == "W4 kind renamed"
+
+
+def test_update_kind_hint_alone_then_name_alone_then_clear(admin_client: TestClient) -> None:
+    """The hint and the name change independently: a body with one leaves the
+    other as it was, and an empty hint clears it (#307)."""
+    slug = _make_kind(admin_client, "W2 Hint Echo")
+    hinted = admin_client.patch(
+        f"/api/admin/kinds/{slug}", json={"hint": " Annual statements\tonly. "}
+    )
+    assert hinted.status_code == 200, hinted.text
+    assert hinted.json() == {
+        "slug": slug,
+        "name": "W2 hint echo",
+        "hint": "Annual statements only.",
+    }
+
+    renamed = admin_client.patch(f"/api/admin/kinds/{slug}", json={"name": "W2 Hint Foxtrot"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json() == {
+        "slug": slug,
+        "name": "W2 hint foxtrot",
+        "hint": "Annual statements only.",
+    }
+    assert _kinds(admin_client)[slug]["hint"] == "Annual statements only."
+
+    cleared = admin_client.patch(f"/api/admin/kinds/{slug}", json={"hint": ""})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["hint"] is None
+    assert _kinds(admin_client)[slug]["hint"] is None
+    assert _kinds(admin_client)[slug]["name"] == "W2 hint foxtrot"
+
+
+def test_update_kind_refuses_an_unknown_field_an_empty_body_and_a_long_hint(
+    admin_client: TestClient,
+) -> None:
+    slug = _make_kind(admin_client, "W2 Hint Golf")
+    path = f"/api/admin/kinds/{slug}"
+    assert admin_client.patch(path, json={"name": "W2 Hint Golf", "hints": "x"}).status_code == 422
+    assert admin_client.patch(path, json={}).status_code == 422
+    assert admin_client.patch(path, json={"hint": "x" * 301}).status_code == 422
+    assert admin_client.patch(path, json={"name": None}).status_code == 422
+    assert _kinds(admin_client)[slug]["hint"] is None
 
 
 def test_rename_kind_name_collision_409(admin_client: TestClient) -> None:

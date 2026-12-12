@@ -595,7 +595,7 @@ def test_system_prompt_forbids_generic_category_sender_names() -> None:
     assert "PRINTED" in SYSTEM_PROMPT
     assert '"Restaurant"' in SYSTEM_PROMPT
     assert "category word" in SYSTEM_PROMPT
-    assert PROMPT_VERSION == "2026-12-11.1"
+    assert PROMPT_VERSION == "2026-12-12.1"
 
 
 def test_a_receipt_reference_is_the_invoice_it_settles() -> None:

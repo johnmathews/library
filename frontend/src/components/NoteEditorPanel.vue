@@ -208,6 +208,7 @@ async function restoreVersion(versionNo: number): Promise<void> {
         <AppButton
           type="button"
           :disabled="!canSaveNote"
+          :busy="noteSaving"
           data-testid="note-edit-save"
           @click="saveNote"
         >

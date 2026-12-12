@@ -31,6 +31,8 @@ const llmSaved = ref(false)
 // Which surface is mid-save, so only its own controls disable. A single
 // boolean would freeze every row while one is saving.
 const llmSaving = ref<string | null>(null)
+// The surface whose reset is running, so its Reset button shows as working.
+const llmResetting = ref<string | null>(null)
 
 async function loadLLMBackends(): Promise<void> {
   llmLoading.value = true
@@ -71,6 +73,7 @@ async function onLLMBackendChange(surface: string, backend: LLMBackend): Promise
 
 async function onLLMBackendReset(surface: string): Promise<void> {
   llmSaving.value = surface
+  llmResetting.value = surface
   llmError.value = null
   llmSaved.value = false
   try {
@@ -83,6 +86,7 @@ async function onLLMBackendReset(surface: string): Promise<void> {
         : 'That change wasn\'t saved. Try again.'
   } finally {
     llmSaving.value = null
+    llmResetting.value = null
   }
 }
 
@@ -219,6 +223,8 @@ watch(
               v-if="llm.editable && surface.overridden"
               variant="secondary"
               :disabled="llmSaving === surface.surface"
+              :busy="llmResetting === surface.surface"
+              busy-label="Resetting…"
               :data-testid="`llm-reset-${surface.surface}`"
               @click="onLLMBackendReset(surface.surface)"
             >

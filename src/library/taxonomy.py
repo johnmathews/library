@@ -110,6 +110,18 @@ class KindCount:
     slug: str
     name: str
     document_count: int
+    #: What the household says belongs under the kind; extraction reads it.
+    hint: str | None = None
+
+
+def clean_kind_hint(hint: str | None) -> str | None:
+    """A kind's hint as it is stored: one line, or ``None`` when blank.
+
+    The hint goes into the extraction prompt as one line, so it is stored as
+    one: what the settings card shows is what the model reads.
+    """
+    cleaned = " ".join((hint or "").split())
+    return cleaned or None
 
 
 @dataclass(frozen=True)
@@ -145,7 +157,7 @@ async def list_kinds(session: AsyncSession) -> list[KindCount]:
     """The household's kinds ordered by slug; counts exclude soft-deleted documents."""
     household = household_of(session)
     statement = (
-        select(Kind.slug, Kind.name, func.count(Document.id))
+        select(Kind.slug, Kind.name, Kind.hint, func.count(Document.id))
         .join(
             Document,
             (Document.kind_id == Kind.id)
@@ -158,7 +170,10 @@ async def list_kinds(session: AsyncSession) -> list[KindCount]:
         .order_by(Kind.slug)
     )
     rows = (await session.execute(statement)).all()
-    return [KindCount(slug=slug, name=name, document_count=count) for slug, name, count in rows]
+    return [
+        KindCount(slug=slug, name=name, document_count=count, hint=hint)
+        for slug, name, hint, count in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -179,8 +194,13 @@ class CreateKindResult:
     existing: Kind | None = None
 
 
-async def create_kind(session: AsyncSession, name: str) -> CreateKindResult:
+async def create_kind(
+    session: AsyncSession, name: str, hint: str | None = None
+) -> CreateKindResult:
     """Create a document kind from a human name, deduping and casing it.
+
+    ``hint`` is stored on a kind this call creates (``clean_kind_hint``). A
+    kind that already exists keeps the hint it has.
 
     The name is whitespace-collapsed and slugified (mirroring
     ``projects.slugify``); the stored display name is sentence-cased to match
@@ -208,7 +228,12 @@ async def create_kind(session: AsyncSession, name: str) -> CreateKindResult:
         if _is_near_duplicate(kind.name.lower(), normalised):
             return CreateKindResult(status="near_duplicate", existing=kind)
 
-    kind = Kind(household_id=household, slug=slug, name=standardize_kind_name(cleaned))
+    kind = Kind(
+        household_id=household,
+        slug=slug,
+        name=standardize_kind_name(cleaned),
+        hint=clean_kind_hint(hint),
+    )
     session.add(kind)
     await session.commit()
     await session.refresh(kind)
@@ -609,54 +634,66 @@ async def _kind_document_count(session: AsyncSession, kind_id: int) -> int:
 
 
 @dataclass(frozen=True)
-class KindRenameResult:
-    """Outcome of :func:`rename_kind`.
+class KindUpdateResult:
+    """Outcome of :func:`update_kind`.
 
-    - ``renamed`` — display name updated in place (``kind`` is the row); slug
-      is never touched.
+    - ``updated`` — the name, the hint or both were changed in place (``kind``
+      is the row); the slug is never touched.
     - ``collision`` — another kind already uses that name (``kind`` is the
       conflicting kind); refused because duplicate display names are confusing
-      and there is no kind-merge.
+      and there is no kind-merge. Nothing was changed, the hint included.
     - ``not_found`` — no kind with the slug.
-    - ``empty_name`` — the new name was blank after trimming.
+    - ``empty_name`` — a new name was given and was blank after trimming.
     """
 
-    status: Literal["renamed", "collision", "not_found", "empty_name"]
+    status: Literal["updated", "collision", "not_found", "empty_name"]
     kind: Kind | None = None
 
 
-async def rename_kind(session: AsyncSession, slug: str, new_name: str) -> KindRenameResult:
-    """Rename a kind's display name (slug immutable); refuse a name collision.
+async def update_kind(
+    session: AsyncSession,
+    slug: str,
+    *,
+    name: str | None = None,
+    hint: str | None | _Unset = UNSET,
+) -> KindUpdateResult:
+    """Change a kind's display name, its hint, or both (slug immutable).
 
-    The slug is a stable machine identifier, so only ``name`` changes. A
-    case-insensitive name match against another kind is refused (``collision``)
-    rather than merged — kinds have no merge semantics.
+    ``name=None`` leaves the name as it is. ``hint`` is three-state: omitted
+    leaves it, ``None`` or blank clears it, text replaces it
+    (``clean_kind_hint``). The slug is a stable machine identifier and never
+    changes. A case-insensitive name match against another kind is refused
+    (``collision``) rather than merged: kinds have no merge semantics.
     """
-    cleaned = standardize_kind_name(new_name) if new_name.strip() else ""
-    if not cleaned:
-        return KindRenameResult(status="empty_name")
+    cleaned: str | None = None
+    if name is not None:
+        cleaned = standardize_kind_name(name) if name.strip() else ""
+        if not cleaned:
+            return KindUpdateResult(status="empty_name")
     household = household_of(session)
     kind = (
         await session.execute(select(Kind).where(Kind.household_id == household, Kind.slug == slug))
     ).scalar_one_or_none()
     if kind is None:
-        return KindRenameResult(status="not_found")
+        return KindUpdateResult(status="not_found")
 
-    target = (
-        await session.execute(
-            select(Kind).where(
-                Kind.household_id == household,
-                func.lower(Kind.name) == cleaned.lower(),
-                Kind.slug != slug,
+    if cleaned is not None:
+        target = (
+            await session.execute(
+                select(Kind).where(
+                    Kind.household_id == household,
+                    func.lower(Kind.name) == cleaned.lower(),
+                    Kind.slug != slug,
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if target is not None:
-        return KindRenameResult(status="collision", kind=target)
-
-    kind.name = cleaned
+        ).scalar_one_or_none()
+        if target is not None:
+            return KindUpdateResult(status="collision", kind=target)
+        kind.name = cleaned
+    if not isinstance(hint, _Unset):
+        kind.hint = clean_kind_hint(hint)
     await session.commit()
-    return KindRenameResult(status="renamed", kind=kind)
+    return KindUpdateResult(status="updated", kind=kind)
 
 
 async def reassign_and_delete_kind(

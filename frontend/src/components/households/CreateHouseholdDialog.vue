@@ -113,7 +113,7 @@ async function submit(): Promise<void> {
         </AppButton>
         <AppButton
           type="submit"
-          :aria-busy="submitting ? 'true' : undefined"
+          :busy="submitting"
           data-testid="household-create-submit"
         >
           {{ submitting ? 'Creating…' : 'Create household' }}

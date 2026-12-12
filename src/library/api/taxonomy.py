@@ -9,13 +9,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library import taxonomy
 from library.db import get_session
+from library.extraction.kinds import MAX_HINT_CHARS
 from library.models import Sender
-from library.schemas import Colour
+from library.schemas import Colour, KindDetailOut
 from library.tenancy import get_in_household
 
 router: APIRouter = APIRouter(tags=["taxonomy"])
@@ -27,21 +28,31 @@ class KindWithCount(BaseModel):
     slug: str
     name: str
     document_count: int = Field(description="Non-deleted documents of this kind.")
+    hint: str | None = Field(
+        default=None,
+        description=(
+            "What the household says belongs under this kind. Extraction reads it "
+            "when it picks a kind for a document. Null when the kind has none."
+        ),
+    )
 
 
 class KindCreate(BaseModel):
-    """Body of POST /api/kinds."""
+    """Body of POST /api/kinds. An unknown field is refused, so a misspelt
+    ``hint`` cannot be dropped while the call reports success."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: Annotated[str, StringConstraints(min_length=1, max_length=255)] = Field(
         description="Human display name for the new kind (e.g. 'Quote')."
     )
-
-
-class KindOut(BaseModel):
-    """A created (or deduped existing) kind."""
-
-    slug: str
-    name: str
+    hint: Annotated[str, StringConstraints(max_length=MAX_HINT_CHARS)] | None = Field(
+        default=None,
+        description=(
+            "Optional: what belongs under this kind and what does not. Extraction "
+            "reads it when it picks a kind for a document. Stored as one line."
+        ),
+    )
 
 
 class KindNearDuplicate(BaseModel):
@@ -83,7 +94,8 @@ class TagWithCount(BaseModel):
 async def list_kinds(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> list[KindWithCount]:
-    """All kinds (the seeded fixed set), ordered by slug, with document counts."""
+    """The household's kinds, ordered by slug, with document counts and hints:
+    the seeded set less any it deleted, plus any it added."""
     return [
         KindWithCount.model_validate(kind, from_attributes=True)
         for kind in await taxonomy.list_kinds(session)
@@ -92,7 +104,7 @@ async def list_kinds(
 
 @router.post(
     "/kinds",
-    response_model=KindOut,
+    response_model=KindDetailOut,
     status_code=status.HTTP_201_CREATED,
     summary="Create a document kind",
     responses={
@@ -106,7 +118,7 @@ async def create_kind(
     payload: KindCreate,
     response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> KindOut | JSONResponse:
+) -> KindDetailOut | JSONResponse:
     """Create a kind from a display name, deduping and standardising casing.
 
     An exact (case/whitespace-insensitive) match returns the existing kind with
@@ -114,7 +126,7 @@ async def create_kind(
     ``201``; a near-duplicate name is refused with a flat ``409`` carrying the
     existing kind so the client can point the user at it.
     """
-    result = await taxonomy.create_kind(session, payload.name)
+    result = await taxonomy.create_kind(session, payload.name, payload.hint)
     if result.status == "empty_name":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -136,7 +148,7 @@ async def create_kind(
     assert result.kind is not None
     if result.status == "exists":
         response.status_code = status.HTTP_200_OK
-    return KindOut(slug=result.kind.slug, name=result.kind.name)
+    return KindDetailOut(slug=result.kind.slug, name=result.kind.name, hint=result.kind.hint)
 
 
 @router.get("/senders", response_model=list[SenderWithCount], summary="List senders")

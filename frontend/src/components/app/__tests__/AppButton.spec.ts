@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, it, expect } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import AppButton from '../AppButton.vue'
 
 // vitest.config.ts pins the root to frontend/.
@@ -32,6 +33,36 @@ describe('AppButton', () => {
       global: { stubs: { RouterLink: { template: '<a><slot/></a>' } } },
     })
     expect(wrapper.find('a').exists()).toBe(true)
+  })
+  it.each([
+    ['unavailable', { disabled: true }],
+    ['working', { busy: true }],
+  ])('an %s router-link button does not navigate when clicked', async (_state, state) => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/upload', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    const wrapper = mount(AppButton, {
+      props: { to: '/upload', ...state },
+      slots: { default: 'Go' },
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+    ;(wrapper.get('a').element as HTMLAnchorElement).click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(wrapper.emitted('click')).toBeFalsy()
+
+    // The same link, available again, navigates.
+    await wrapper.setProps({ disabled: false, busy: false })
+    ;(wrapper.get('a').element as HTMLAnchorElement).click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/upload')
+    wrapper.unmount()
   })
   it('renders an <a> when "href" is provided', () => {
     const wrapper = mount(AppButton, { props: { href: 'https://x' }, slots: { default: 'Go' } })
@@ -122,9 +153,92 @@ describe('AppButton', () => {
       expect(dark, `tokens.css declares --${role} in dark`).toMatch(new RegExp(`--${role}: #[0-9a-f]{6};`))
     }
   })
-  it('forwards disabled to the button', () => {
-    const wrapper = mount(AppButton, { props: { disabled: true }, slots: { default: 'X' } })
-    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  // --- Unavailable and working (Button card, States; mockup 261212-unavailable-button, A)
+
+  it('an unavailable button is aria-disabled at 40%, stays in the Tab order, and ignores a click', async () => {
+    const wrapper = mount(AppButton, { props: { disabled: true }, slots: { default: 'Save' } })
+    const btn = wrapper.get('button')
+    expect(btn.attributes('aria-disabled')).toBe('true')
+    // Never the `disabled` attribute: it drops the button from the Tab order.
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(btn.classes()).toContain('opacity-40')
+    expect(btn.classes()).toContain('cursor-not-allowed')
+    expect(btn.classes()).not.toContain('pointer-events-none')
+    expect(btn.attributes('aria-busy')).toBeUndefined()
+
+    await btn.trigger('click')
+    expect(wrapper.emitted('click')).toBeFalsy()
+  })
+
+  it('an unavailable button has no hover change, and an available one keeps it', () => {
+    const off = mount(AppButton, { props: { disabled: true }, slots: { default: 'Save' } })
+    expect(off.get('button').classes().filter((c) => c.startsWith('hover:'))).toEqual([])
+    const on = mount(AppButton, { slots: { default: 'Save' } })
+    expect(on.get('button').classes()).toContain('hover:brightness-110')
+    expect(on.get('button').attributes('aria-disabled')).toBeUndefined()
+  })
+
+  it('a working button keeps full colour, is aria-busy, and ignores a click', async () => {
+    const wrapper = mount(AppButton, { props: { busy: true }, slots: { default: 'Saving…' } })
+    const btn = wrapper.get('button')
+    expect(btn.attributes('aria-busy')).toBe('true')
+    expect(btn.attributes('disabled')).toBeUndefined()
+    // Never faded: the label is what people read while they wait.
+    expect(btn.classes().filter((c) => c.startsWith('opacity-'))).toEqual([])
+    expect(btn.attributes('aria-disabled')).toBeUndefined()
+
+    await btn.trigger('click')
+    expect(wrapper.emitted('click')).toBeFalsy()
+  })
+
+  it('working wins over unavailable: a button that is both is not faded', () => {
+    const wrapper = mount(AppButton, {
+      props: { busy: true, disabled: true },
+      slots: { default: 'Saving…' },
+    })
+    const btn = wrapper.get('button')
+    expect(btn.classes()).not.toContain('opacity-40')
+    expect(btn.attributes('aria-busy')).toBe('true')
+  })
+
+  it('shows busyLabel in place of its label while working', async () => {
+    const wrapper = mount(AppButton, {
+      props: { busyLabel: 'Signing in…' },
+      slots: { default: 'Sign in' },
+    })
+    expect(wrapper.get('button').text()).toBe('Sign in')
+    await wrapper.setProps({ busy: true })
+    expect(wrapper.get('button').text()).toBe('Signing in…')
+  })
+
+  it.each([
+    ['unavailable', { disabled: true }],
+    ['working', { busy: true }],
+  ])('an %s submit button does not submit its form', async (_state, props) => {
+    const submitted: Event[] = []
+    const Form = {
+      components: { AppButton },
+      setup: () => ({ props, onSubmit: (e: Event) => submitted.push(e) }),
+      template: '<form @submit.prevent="onSubmit"><AppButton v-bind="props">Save</AppButton></form>',
+    }
+    const wrapper = mount(Form, { attachTo: document.body })
+    // A real click, so the browser's own "submit the form" step runs.
+    ;(wrapper.get('button').element as HTMLButtonElement).click()
+    expect(submitted).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('an available submit button still submits its form', () => {
+    const submitted: Event[] = []
+    const Form = {
+      components: { AppButton },
+      setup: () => ({ onSubmit: (e: Event) => submitted.push(e) }),
+      template: '<form @submit.prevent="onSubmit"><AppButton>Save</AppButton></form>',
+    }
+    const wrapper = mount(Form, { attachTo: document.body })
+    ;(wrapper.get('button').element as HTMLButtonElement).click()
+    expect(submitted).toHaveLength(1)
+    wrapper.unmount()
   })
   it('preventDoubleClick swallows a second click within 1000ms', async () => {
     const wrapper = mount(AppButton, {
@@ -136,15 +250,17 @@ describe('AppButton', () => {
     await btn.trigger('click')
     expect(wrapper.emitted('click')).toHaveLength(1)
   })
-  it('honors disabled on the <a> branch (aria-disabled + inert styling)', async () => {
+  it('honors disabled on the <a> branch: aria-disabled at 40%, and the link is not followed', async () => {
     const wrapper = mount(AppButton, {
       props: { href: 'https://x', disabled: true },
       slots: { default: 'Go' },
     })
     const a = wrapper.get('a')
     expect(a.attributes('aria-disabled')).toBe('true')
-    expect(a.classes().join(' ')).toContain('pointer-events-none')
-    await a.trigger('click')
+    expect(a.classes()).toContain('opacity-40')
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    a.element.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
     expect(wrapper.emitted('click')).toBeFalsy()
   })
 })

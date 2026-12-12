@@ -100,7 +100,7 @@ async function submit(): Promise<void> {
         <AppButton type="button" variant="secondary" data-testid="household-rename-cancel" @click="close">
           Cancel
         </AppButton>
-        <AppButton type="submit" :aria-busy="submitting ? 'true' : undefined" data-testid="household-rename-submit">
+        <AppButton type="submit" :busy="submitting" data-testid="household-rename-submit">
           {{ submitting ? 'Saving…' : 'Save name' }}
         </AppButton>
       </div>

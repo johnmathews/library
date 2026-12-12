@@ -1583,7 +1583,7 @@ describe('DocumentDetailView', () => {
     expect(w.find('[data-testid="review-queue-bar"]').exists()).toBe(true)
     expect(w.find('[data-testid="review-queue-position"]').text()).toContain('1 of 2')
     // First document: Prev disabled; Verify & Next available (not yet verified).
-    expect(w.find('[data-testid="queue-prev"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-testid="queue-prev"]').attributes('aria-disabled')).toBe('true')
     expect(w.find('[data-testid="queue-verify-next"]').exists()).toBe(true)
     expect(w.find('[data-testid="queue-next"]').exists()).toBe(true)
   })
@@ -2066,7 +2066,7 @@ describe('DocumentDetailView', () => {
       expect(rerun.attributes('aria-busy')).toBe('true')
       // Working is not unavailable: no fade, and it keeps its focus.
       expect(rerun.attributes('disabled')).toBeUndefined()
-      expect(rerun.classes()).not.toContain('opacity-60')
+      expect(rerun.classes().filter((c) => c.startsWith('opacity-'))).toEqual([])
 
       // A second press while it runs queues nothing more.
       await rerun.trigger('click')

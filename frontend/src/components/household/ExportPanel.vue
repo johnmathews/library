@@ -218,7 +218,9 @@ async function onErase(): Promise<void> {
         <AppButton
           type="button"
           data-testid="export-start"
-          :disabled="starting || loading"
+          :disabled="loading"
+          :busy="starting"
+          busy-label="Starting the export…"
           @click="onStart"
         >
           <svg

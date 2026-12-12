@@ -169,7 +169,7 @@ describe('PdfPasswordsPanel', () => {
 
     for (let i = 1; i < 50; i += 1) await add.trigger('click')
     expect(inputs(w)).toHaveLength(50)
-    expect(add.attributes('disabled')).toBeDefined()
+    expect(add.attributes('aria-disabled')).toBe('true')
 
     await add.trigger('click')
     expect(inputs(w)).toHaveLength(50)

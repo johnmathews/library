@@ -125,7 +125,7 @@ onMounted(() => {
       <p v-if="state === 'confirming'" class="text-ink-secondary" role="status">Confirming…</p>
       <template v-else-if="state === 'retry'">
         <AppErrorSummary :errors="summary" :title="summaryTitle" />
-        <AppButton type="button" class="w-full" :disabled="sending" data-testid="verify-retry" @click="confirm()">
+        <AppButton type="button" class="w-full" :busy="sending" busy-label="Confirming…" data-testid="verify-retry" @click="confirm()">
           Try again
         </AppButton>
       </template>
@@ -144,7 +144,7 @@ onMounted(() => {
             revealable
             :error-message="passwordError || undefined"
           />
-          <AppButton type="submit" class="w-full" :disabled="sending">Confirm address</AppButton>
+          <AppButton type="submit" class="w-full" :busy="sending" busy-label="Confirming…">Confirm address</AppButton>
         </form>
       </template>
     </template>

@@ -2962,3 +2962,44 @@ def test_0096_seeds_a_tax_kind_into_every_household_once(admin_database_url: str
     # Upgrading again adds one for household 1 only; the others are not doubled.
     command.upgrade(config, "head")
     assert _tax_kinds(url) == {1: ["Tax"], 2: ["Tax"], 3: ["Belasting"]}
+
+
+_0097_HINT_COLUMN: str = (
+    "SELECT data_type, is_nullable FROM information_schema.columns "
+    "WHERE table_name = 'kinds' AND column_name = 'hint'"
+)
+
+
+def test_0097_adds_a_nullable_kind_hint_and_the_downgrade_keeps_the_kinds(
+    admin_database_url: str,
+) -> None:
+    """Every kind that exists gets no hint, a hint can be stored, and the
+    downgrade drops only the column: the kinds, the hinted one included, stay."""
+    url = create_database(admin_database_url, "library_0097")
+    config = alembic_config(url)
+    command.upgrade(config, "0096")
+    assert fetch_all(url, _0097_HINT_COLUMN) == []
+    kinds_before = fetch_all(url, "SELECT count(*) FROM kinds")
+
+    command.upgrade(config, "0097")
+
+    assert fetch_all(url, _0097_HINT_COLUMN) == [("text", "YES")]
+    assert fetch_all(url, "SELECT count(*) FROM kinds WHERE hint IS NOT NULL") == [(0,)]
+    asyncio.run(
+        _execute(
+            url,
+            [
+                "INSERT INTO kinds (household_id, slug, name, hint) "
+                "VALUES (1, 'payslip', 'Payslip', 'Monthly salary statements.')",
+            ],
+        )
+    )
+
+    command.downgrade(config, "0096")
+    assert fetch_all(url, _0097_HINT_COLUMN) == []
+    assert fetch_all(url, "SELECT name FROM kinds WHERE slug = 'payslip'") == [("Payslip",)]
+    assert fetch_all(url, "SELECT count(*) FROM kinds") == [(kinds_before[0][0] + 1,)]
+
+    # The hint is gone with the column: upgrading again starts every kind without one.
+    command.upgrade(config, "0097")
+    assert fetch_all(url, "SELECT hint FROM kinds WHERE slug = 'payslip'") == [(None,)]

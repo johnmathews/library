@@ -46,6 +46,18 @@ class KindOut(BaseModel):
     name: str
 
 
+class KindDetailOut(KindOut):
+    """A kind as its own routes return it: with the household's hint."""
+
+    hint: str | None = Field(
+        default=None,
+        description=(
+            "What the household says belongs under this kind. Extraction reads it "
+            "when it picks a kind for a document. Null when the kind has none."
+        ),
+    )
+
+
 class SenderOut(BaseModel):
     """A sender, expanded inline."""
 

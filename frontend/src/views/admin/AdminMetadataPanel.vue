@@ -23,10 +23,10 @@ import {
   listFxRates,
   listRecipients,
   normalizeCurrency,
-  renameKind,
   renameRecipient,
   renameSender,
   seedFxRate,
+  updateKind,
   type CurrencyInUse,
   type CurrencyNormalizeResult,
   type FxRateStatus,
@@ -109,10 +109,18 @@ const kindDescriptor: TaxonomyDescriptor<KindOption> = {
   clearText: 'None (clear kind)',
   noun: 'kind',
   hasMerge: false,
+  // Mockup 261212-kind-hint, option A: the hint shows under each kind's name.
+  hint: {
+    label: 'Hint for the AI (optional)',
+    caption:
+      'The AI reads this when it picks a kind for a new document. Say what belongs here and what does not.',
+    maxLength: 300,
+  },
   keyOf: (row) => row.slug,
   list: listKinds,
   create: createKind,
-  rename: (key, name) => renameKind(key as string, name),
+  rename: (key, name, _merge, hint) =>
+    updateKind(key as string, hint === undefined ? { name } : { name, hint }),
   remove: (key, reassignTo) =>
     reassignTo === undefined
       ? deleteKind(key as string)
@@ -360,7 +368,7 @@ watch(
             <AppButton
               type="button"
               data-testid="currency-normalize-confirm"
-              :disabled="normalizePending"
+              :busy="normalizePending"
               @click="confirmNormalize()"
             >
               {{ normalizePending ? 'Normalising…' : 'Confirm' }}
@@ -541,7 +549,7 @@ watch(
                 <AppButton
                   type="submit"
                   :data-testid="`fx-seed-submit-${fx.code}`"
-                  :disabled="fxBusyCode === fx.code"
+                  :busy="fxBusyCode === fx.code"
                 >
                   {{ fxBusyCode === fx.code ? 'Saving…' : 'Save rate' }}
                 </AppButton>

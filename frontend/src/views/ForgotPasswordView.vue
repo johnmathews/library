@@ -75,7 +75,7 @@ async function onSubmit(): Promise<void> {
           :spellcheck="false"
           :error-message="emailError || undefined"
         />
-        <AppButton type="submit" class="w-full" :disabled="sending">Send the link</AppButton>
+        <AppButton type="submit" class="w-full" :busy="sending" busy-label="Sending…">Send the link</AppButton>
       </form>
     </template>
     <p class="mt-5 text-center text-sm">

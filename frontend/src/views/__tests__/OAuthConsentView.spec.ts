@@ -120,8 +120,8 @@ describe('OAuthConsentView', () => {
     expect(access).toMatch(/add new documents/i)
     expect(access).toMatch(/change document details and add comments/i)
     expect(access).toMatch(/everything it adds or changes is recorded as anna de vries/i)
-    expect(approveBtn(w).attributes('disabled')).toBeUndefined()
-    expect(denyBtn(w).attributes('disabled')).toBeUndefined()
+    expect(approveBtn(w).attributes('aria-disabled')).toBeUndefined()
+    expect(denyBtn(w).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('names the app by its redirect host when it registered no name', async () => {
@@ -146,8 +146,8 @@ describe('OAuthConsentView', () => {
     expect((init.headers as Headers).get('X-CSRF-Token')).toBe('csrf-1')
     expect(assign).toHaveBeenCalledExactlyOnceWith(APPROVED)
     // The page is navigating away: the buttons stay off rather than invite a second answer.
-    expect(approveBtn(w).attributes('disabled')).toBeDefined()
-    expect(denyBtn(w).attributes('disabled')).toBeDefined()
+    expect(approveBtn(w).attributes('aria-busy')).toBe('true')
+    expect(denyBtn(w).attributes('aria-disabled')).toBe('true')
   })
 
   it('deny calls the API and sends the browser to the access_denied redirect', async () => {
@@ -180,8 +180,8 @@ describe('OAuthConsentView', () => {
     await approveBtn(w).trigger('click')
     await denyBtn(w).trigger('click')
 
-    expect(approveBtn(w).attributes('disabled')).toBeDefined()
-    expect(denyBtn(w).attributes('disabled')).toBeDefined()
+    expect(approveBtn(w).attributes('aria-busy')).toBe('true')
+    expect(denyBtn(w).attributes('aria-disabled')).toBe('true')
     expect(calls('POST /api/oauth/requests/req-1/approve')).toBe(1)
     expect(calls('POST /api/oauth/requests/req-1/deny')).toBe(0)
 
@@ -271,8 +271,8 @@ describe('OAuthConsentView', () => {
 
     expect(w.find('[data-testid="consent-submit-error"]').exists()).toBe(true)
     expect(assign).not.toHaveBeenCalled()
-    expect(approveBtn(w).attributes('disabled')).toBeUndefined()
-    expect(denyBtn(w).attributes('disabled')).toBeUndefined()
+    expect(approveBtn(w).attributes('aria-disabled')).toBeUndefined()
+    expect(denyBtn(w).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('a failed load shows an error state with a retry', async () => {
@@ -400,7 +400,7 @@ describe('OAuthConsentView', () => {
       await flushPromises()
 
       expect(w.find('[data-testid="consent-submit-error"]').text()).toContain(refusal)
-      expect(approveBtn(w).attributes('disabled')).toBeUndefined()
+      expect(approveBtn(w).attributes('aria-disabled')).toBeUndefined()
       expect(assign).not.toHaveBeenCalled()
     })
 

@@ -150,7 +150,7 @@ describe('QuestionDraft', () => {
     expect(wrapper.get('[data-testid="question-draft-split"]').text()).toContain('category')
     expect(previewChart(wrapper).exists()).toBe(true)
     expect(wrapper.find('[data-testid="question-draft-approximate"]').exists()).toBe(false)
-    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+    expect(saveButton(wrapper).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('labels a partial draft an approximation and still allows saving', async () => {
@@ -163,7 +163,7 @@ describe('QuestionDraft', () => {
     expect(wrapper.text()).toContain('approximation')
     expect(wrapper.text()).toContain('vibes')
     expect(previewChart(wrapper).exists()).toBe(true)
-    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
+    expect(saveButton(wrapper).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('explains WHY a term was dropped on a partial draft, not just which', async () => {
@@ -208,7 +208,7 @@ describe('QuestionDraft', () => {
       message: 'not in the vocabulary: vibes',
     })
     expect(previewChart(wrapper).exists()).toBe(false)
-    expect(saveButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(saveButton(wrapper).attributes('aria-disabled')).toBe('true')
     expect(wrapper.text()).toContain('not in the vocabulary')
   })
 
@@ -349,15 +349,19 @@ describe('QuestionDraft', () => {
     await flushPromises()
   })
 
-  it('the Ask button is disabled while drafting is in flight and once the input is empty', async () => {
+  it('the Ask button is unavailable with nothing typed, and working while a draft is in flight', async () => {
     let resolveDraft!: (value: Draft) => void
     draftQuestion.mockReturnValueOnce(new Promise<Draft>((resolve) => { resolveDraft = resolve }))
     const wrapper = mount(QuestionDraft, { props: { currency: 'USD' } })
-    expect(askButton(wrapper).attributes('disabled')).toBeDefined()
+    // Nothing typed: unavailable.
+    expect(askButton(wrapper).attributes('aria-disabled')).toBe('true')
     await askInput(wrapper).setValue('a question')
-    expect(askButton(wrapper).attributes('disabled')).toBeUndefined()
+    expect(askButton(wrapper).attributes('aria-disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit')
-    expect(askButton(wrapper).attributes('disabled')).toBeDefined()
+    // Drafting: working, with its label, and never faded.
+    expect(askButton(wrapper).attributes('aria-busy')).toBe('true')
+    expect(askButton(wrapper).attributes('aria-disabled')).toBeUndefined()
+    expect(askButton(wrapper).text()).toBe('Asking…')
     resolveDraft(draftOf())
     await flushPromises()
   })

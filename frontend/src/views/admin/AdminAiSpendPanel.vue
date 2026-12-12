@@ -63,6 +63,8 @@ function householdName(row: HouseholdSpend): string {
 const editingId = ref<number | null>(null)
 const draft = ref('')
 const savingId = ref<number | null>(null)
+// The save running is "Use the default", so that button shows as working.
+const savingDefault = ref(false)
 const rowError = ref<Record<number, string>>({})
 
 function clearError(id: number): void {
@@ -103,6 +105,7 @@ async function save(row: HouseholdSpend, cap: number | null): Promise<void> {
     }
   } finally {
     savingId.value = null
+    savingDefault.value = false
   }
 }
 
@@ -118,6 +121,7 @@ function onSave(row: HouseholdSpend): void {
 }
 
 function onUseDefault(row: HouseholdSpend): void {
+  savingDefault.value = true
   void save(row, null)
 }
 
@@ -197,6 +201,8 @@ const rowButton =
                     size="sm"
                     :data-testid="`ai-cap-save-${row.household_id}`"
                     :disabled="savingId === row.household_id"
+                    :busy="savingId === row.household_id && !savingDefault"
+                    busy-label="Saving…"
                   >
                     Save
                   </AppButton>
@@ -206,6 +212,8 @@ const rowButton =
                     variant="secondary"
                     :data-testid="`ai-cap-default-${row.household_id}`"
                     :disabled="savingId === row.household_id"
+                    :busy="savingId === row.household_id && savingDefault"
+                    busy-label="Saving…"
                     @click="onUseDefault(row)"
                   >
                     Use the default

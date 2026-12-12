@@ -11,12 +11,22 @@ a failure means for the document.
 
 import base64
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 from anthropic.types import ContentBlockParam
 
 from library.config import Settings
+from library.extraction.kinds import (
+    MAX_HINT_CHARS,
+    MAX_NAME_CHARS,
+    OfferedKind,
+    is_default_offer,
+    metadata_model_for,
+    order_offered,
+    prompt_safe,
+)
 from library.extraction.pricing import estimate_cost_usd
 from library.extraction.schema import KIND_SLUGS, ExtractedMetadata
 from library.llm.metering import HouseholdBudgetExhausted, MeteredClient
@@ -27,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 # Bump whenever the system prompt or schema changes meaningfully; stored per
 # run so old-prompt documents can be found and re-extracted later.
-PROMPT_VERSION: str = "2026-12-11.1"
+PROMPT_VERSION: str = "2026-12-12.1"
 
 # Short OCR text (<= this many characters) is sent whole: metadata lives on
 # the first pages, and this caps per-document spend for transactional docs.
@@ -46,7 +56,11 @@ MAX_FILE_BYTES: int = 5 * 1024 * 1024
 
 MAX_OUTPUT_TOKENS: int = 2_048
 
-SYSTEM_PROMPT: str = f"""\
+
+def _render_system_prompt(kind_list: str, household_kinds: str) -> str:
+    """The system prompt for one list of offered kinds. ``household_kinds`` is
+    the block :func:`_household_kinds_block` builds, empty for the built-in set."""
+    return f"""\
 You extract metadata for "Library", a self-hosted family document archive.
 The archive is a mixed collection in Dutch, English, or a mix, spanning two
 broad groups: (1) transactional paperwork — invoices, receipts, certificates,
@@ -61,7 +75,7 @@ Rules:
 - Write ALL free-text output fields (title, summary, reasoning_note) in
   English, even when the document itself is in Dutch or another language.
   Translate as needed; keep proper nouns (names, brands) as-is.
-- kind_slug: one of {", ".join(KIND_SLUGS)}. Disambiguate the common pairs:
+- kind_slug: one of {kind_list}. Disambiguate the common pairs:
   invoice = a request for payment now due (amount owed, usually a due date) vs
   quote = a priced offer or estimate for work not yet done and not yet owed
   (Dutch "offerte", "vrijblijvende aanbieding"); a quote carries a total but
@@ -78,7 +92,7 @@ Rules:
   agreement both parties are bound by; certificate = attests a fact/
   qualification vs warranty = a guarantee tied to a purchase. Use "other" only
   when nothing else fits.
-- title: short and descriptive, in English.
+{household_kinds}- title: short and descriptive, in English.
 - summary: in English, and adaptive to the document. For transactional
   paperwork keep it to at most two sentences. For general reference material
   (manuals, reference docs, research papers, notes) write 3-6 sentences
@@ -133,6 +147,54 @@ Rules:
   "high" only when the document is clear.
 - reasoning_note: one short line when something needed judgement; else null.
 """
+
+
+def _household_kinds_block(kinds: Sequence[OfferedKind]) -> str:
+    """What the kind rule adds for a household whose kinds are not the plain
+    built-in set: which slugs are valid, its own kinds with their names and
+    hints, and its hints on built-in kinds. Every name and hint is flattened
+    to one bounded line (``prompt_safe``) before it enters the prompt."""
+    if not kinds:
+        return "  This household has no document kinds: kind_slug is always null.\n"
+    lines = [
+        "  Only the slugs listed at the start of this rule are valid. Ignore what",
+        "  this rule says about a kind that is not listed.",
+    ]
+    own = [kind for kind in kinds if not kind.builtin]
+    if own:
+        lines += [
+            "  This household has kinds of its own. Choose one when the document fits",
+            "  it better than every other kind:",
+        ]
+        for kind in own:
+            entry = f"    {kind.slug} ({prompt_safe(kind.name, MAX_NAME_CHARS)})"
+            hint = prompt_safe(kind.hint, MAX_HINT_CHARS)
+            lines.append(f"{entry}: {hint}" if hint else entry)
+    noted = [
+        (kind.slug, hint)
+        for kind in kinds
+        if kind.builtin and (hint := prompt_safe(kind.hint, MAX_HINT_CHARS))
+    ]
+    if noted:
+        lines.append("  The household's notes on the kinds above, which add to their rules:")
+        lines += [f"    {slug}: {hint}" for slug, hint in noted]
+    return "\n".join(lines) + "\n"
+
+
+#: The prompt for the built-in kinds with no hints: what every household gets
+#: until it adds a kind, deletes one or writes a hint.
+SYSTEM_PROMPT: str = _render_system_prompt(", ".join(KIND_SLUGS), "")
+
+
+def system_prompt_for(kinds: Sequence[OfferedKind] | None) -> str:
+    """The system prompt offering exactly ``kinds``. ``None`` and the plain
+    built-in set give :data:`SYSTEM_PROMPT` unchanged."""
+    if kinds is None or is_default_offer(kinds):
+        return SYSTEM_PROMPT
+    offered = order_offered(kinds)
+    kind_list = ", ".join(kind.slug for kind in offered) or "(none)"
+    return _render_system_prompt(kind_list, _household_kinds_block(offered))
+
 
 # Claude-accepted image media types we can send as-is.
 _IMAGE_MEDIA_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png"})
@@ -324,16 +386,21 @@ def _thin_scan_prefers_vision(document: Document, text: str, min_chars_per_page:
 
 
 async def _attempt(
-    client: MeteredClient, model: str, content: list[dict[str, Any]]
+    client: MeteredClient,
+    model: str,
+    content: list[dict[str, Any]],
+    *,
+    system: str,
+    output_model: type[ExtractedMetadata],
 ) -> tuple[ExtractedMetadata, CallUsage]:
     """One ``messages.parse`` call; raises on parse/validation failure."""
     response = await client.messages.parse(
         model=model,
         max_tokens=MAX_OUTPUT_TOKENS,
-        system=SYSTEM_PROMPT,
+        system=system,
         # Hand-built blocks crossing into the SDK's TypedDict union; see judge.py.
         messages=[{"role": "user", "content": cast("list[ContentBlockParam]", content)}],
-        output_format=ExtractedMetadata,
+        output_format=output_model,
     )
     usage = CallUsage(
         model=model,
@@ -356,6 +423,7 @@ async def extract(
     client: MeteredClient,
     settings: Settings,
     recipient_hint: str | None = None,
+    kinds: Sequence[OfferedKind] | None = None,
 ) -> ExtractionOutcome:
     """Extract metadata for one document, escalating once when warranted.
 
@@ -364,7 +432,12 @@ async def extract(
     (``ValidationError``/JSON errors are ``ValueError`` subclasses). API
     errors propagate to the caller. ``recipient_hint`` is an optional resolved
     display name (email-attachment envelope) appended to the prompt as context.
+    ``kinds`` is the household's kinds (``kinds.load_offered_kinds``): the
+    prompt and the output schema offer exactly those, on the first call and on
+    the escalation. ``None`` offers the built-in set.
     """
+    system = system_prompt_for(kinds)
+    output_model = ExtractedMetadata if kinds is None else metadata_model_for(kinds)
     # Density-based vision trigger: a thin scan (OCR ran, few chars per page)
     # sends the original file on the PRIMARY call. When the file cannot be
     # sent (unusable mime / missing artifact / oversized), fall back to the
@@ -390,7 +463,13 @@ async def extract(
 
     metadata: ExtractedMetadata | None = None
     try:
-        metadata, usage = await _attempt(client, settings.extraction_model, content)
+        metadata, usage = await _attempt(
+            client,
+            settings.extraction_model,
+            content,
+            system=system,
+            output_model=output_model,
+        )
         calls.append(usage)
     except (ExtractionParseError, ValueError) as exc:
         logger.warning(
@@ -427,7 +506,11 @@ async def extract(
 
     try:
         escalated, usage = await _attempt(
-            client, settings.extraction_escalation_model, escalation_content
+            client,
+            settings.extraction_escalation_model,
+            escalation_content,
+            system=system,
+            output_model=output_model,
         )
     except HouseholdBudgetExhausted as refused:
         if metadata is None:

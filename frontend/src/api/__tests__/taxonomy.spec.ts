@@ -52,6 +52,17 @@ describe('taxonomy API', () => {
     expect(kind).toEqual({ slug: 'quote', name: 'Quote' })
   })
 
+  it('sends a hint with the name when one is given, and leaves the field out otherwise', async () => {
+    respondWith({ slug: 'deed', name: 'Deed', hint: 'Notarial deeds.' })
+    const kind = await createKind('Deed', 'Notarial deeds.')
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      name: 'Deed',
+      hint: 'Notarial deeds.',
+    })
+    expect(kind.hint).toBe('Notarial deeds.')
+  })
+
   it('throws an ApiError carrying the conflict body on a near-duplicate (409)', async () => {
     fetchMock.mockResolvedValue(
       new Response(

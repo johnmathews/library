@@ -52,7 +52,7 @@ from library.ocr import router as ocr_router  # noqa: E402
 from library.storage import original_path  # noqa: E402
 from tests.golden_cassette import (  # noqa: E402
     apply_metadata_for_validation,
-    content_key,
+    recording,
 )
 from tests.golden_corpus import (  # noqa: E402
     cassette_path,
@@ -152,20 +152,7 @@ async def record_one(
     # the escalation call, keyed exactly as the replay will look it up.
     real_attempt = extraction_extractor._attempt
 
-    async def recording_attempt(
-        inner_client: Any, model: str, content: list[dict[str, Any]]
-    ) -> Any:
-        metadata, usage = await real_attempt(inner_client, model, content)
-        cassettes[content_key(model, content)] = {
-            "metadata": json.loads(metadata.model_dump_json()),
-            "model": usage.model,
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cost_usd": usage.cost_usd,
-        }
-        return metadata, usage
-
-    extraction_extractor._attempt = recording_attempt  # type: ignore[assignment]
+    extraction_extractor._attempt = recording(cassettes, real_attempt)
     try:
         outcome = await extraction_extractor.extract(
             document, ocr.text or "", client=client, settings=settings

@@ -17,7 +17,7 @@ vi.mock('@/api/admin', () => ({
   createSender: vi.fn(),
   renameSender: vi.fn(),
   deleteSender: vi.fn(),
-  renameKind: vi.fn(),
+  updateKind: vi.fn(),
   deleteKind: vi.fn(),
   listCurrencies: vi.fn(),
   normalizeCurrency: vi.fn(),
@@ -50,7 +50,7 @@ import {
   listUsers,
   normalizeCurrency,
   seedFxRate,
-  renameKind,
+  updateKind,
   renameRecipient,
   renameSender,
 } from '@/api/admin'
@@ -165,9 +165,9 @@ const senderList = [
 ]
 
 const kindList = [
-  { slug: 'invoice', name: 'Invoice', document_count: 0 },
-  { slug: 'receipt', name: 'Receipt', document_count: 5 },
-  { slug: 'letter', name: 'Letter', document_count: 2 },
+  { slug: 'invoice', name: 'Invoice', document_count: 0, hint: null },
+  { slug: 'receipt', name: 'Receipt', document_count: 5, hint: 'Proof that something was paid.' },
+  { slug: 'letter', name: 'Letter', document_count: 2, hint: null },
 ]
 
 const currencyList = [
@@ -482,8 +482,8 @@ describe('AdminMetadataPanel (Household, Taxonomy tab)', () => {
     expect(row.text()).toContain('5 docs')
   })
 
-  it('renames a kind (name-only) and refreshes the list and taxonomy cache', async () => {
-    vi.mocked(renameKind).mockResolvedValue({ slug: 'invoice', name: 'Tax invoice' })
+  it('renames a kind and refreshes the list and taxonomy cache', async () => {
+    vi.mocked(updateKind).mockResolvedValue({ slug: 'invoice', name: 'Tax invoice', hint: null })
     const wrapper = await openMetadataTab()
 
     const row = wrapper.find('[data-testid="kind-row-invoice"]')
@@ -492,13 +492,36 @@ describe('AdminMetadataPanel (Household, Taxonomy tab)', () => {
     await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
     await flushPromises()
 
-    expect(renameKind).toHaveBeenCalledWith('invoice', 'Tax invoice')
+    // The kind had no hint and the field was left empty: it stays without one.
+    expect(updateKind).toHaveBeenCalledWith('invoice', { name: 'Tax invoice', hint: null })
     expect(listKinds).toHaveBeenCalledTimes(2)
     expect(refreshTaxonomyOptions).toHaveBeenCalledTimes(1)
   })
 
+  it('shows a kind\'s hint, and saves a new hint and a new kind with one (#307)', async () => {
+    vi.mocked(updateKind).mockResolvedValue({ slug: 'receipt', name: 'Receipt', hint: 'Till slips.' })
+    vi.mocked(createKind).mockResolvedValue({ slug: 'deed', name: 'Deed', hint: 'Notarial deeds.' })
+    const wrapper = await openMetadataTab()
+
+    expect(wrapper.find('[data-testid="kind-hint-receipt"]').text()).toBe(
+      'Proof that something was paid.',
+    )
+    const row = wrapper.find('[data-testid="kind-row-receipt"]')
+    await row.find('[data-testid="kind-rename"]').trigger('click')
+    await wrapper.find('#kind-rename-hint-receipt').setValue('Till slips.')
+    await wrapper.find('[data-testid="kind-rename-save"]').trigger('click')
+    await flushPromises()
+    expect(updateKind).toHaveBeenCalledWith('receipt', { name: 'Receipt', hint: 'Till slips.' })
+
+    await wrapper.find('#kind-create-input').setValue('Deed')
+    await wrapper.find('#kind-create-hint').setValue('Notarial deeds.')
+    await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
+    await flushPromises()
+    expect(createKind).toHaveBeenCalledWith('Deed', 'Notarial deeds.')
+  })
+
   it('surfaces a kind rename 409 as a row error (no merge prompt)', async () => {
-    vi.mocked(renameKind).mockRejectedValue(
+    vi.mocked(updateKind).mockRejectedValue(
       new ApiError(409, 'a kind named Receipt already exists', {
         detail: 'a kind named Receipt already exists',
         target_slug: 'receipt',
@@ -564,7 +587,7 @@ describe('AdminMetadataPanel (Household, Taxonomy tab)', () => {
     await wrapper.find('[data-testid="kind-create-button"]').trigger('click')
     await flushPromises()
 
-    expect(createKind).toHaveBeenCalledWith('Reciept')
+    expect(createKind).toHaveBeenCalledWith('Reciept', undefined)
     const err = wrapper.find('[data-testid="kind-create-error"]')
     expect(err.exists()).toBe(true)
     expect(err.text()).toContain('similar to an existing kind')

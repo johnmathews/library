@@ -59,7 +59,7 @@ describe('LeaveHouseholdCard', () => {
     const w = mountCard({ household: household('owner'), onlyOwner: true })
 
     const button = w.get('[data-testid="leave-household"]')
-    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.attributes('aria-disabled')).toBe('true')
     expect(w.text()).toContain('A household always keeps an owner. Make someone else an owner before you leave.')
     await button.trigger('click')
     expect(w.get('[data-testid="leave-dialog"]').attributes('open')).toBeUndefined()
@@ -88,7 +88,7 @@ describe('LeaveHouseholdCard', () => {
   it('an owner who is not the only one may leave', () => {
     const w = mountCard({ household: household('owner'), onlyOwner: false })
 
-    expect(w.get('[data-testid="leave-household"]').attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="leave-household"]').attributes('aria-disabled')).toBeUndefined()
   })
 
   it('Cancel leaves nothing', async () => {
@@ -115,7 +115,7 @@ describe('LeaveHouseholdCard', () => {
     expect(error.text()).toBe(detail)
     expect(error.attributes('role')).toBe('alert')
     expect(hardNavigateMock).not.toHaveBeenCalled()
-    expect(w.get('[data-testid="leave-household"]').attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="leave-household"]').attributes('aria-disabled')).toBeUndefined()
   })
 
   it('says leaving did not work when the service fails', async () => {

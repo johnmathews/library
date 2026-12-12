@@ -54,6 +54,8 @@ const request = ref<OAuthRequest | null>(null)
 /** The API's explanation for a 404, shown on the start-again state. */
 const notFoundDetail = ref('')
 const submitting = ref(false)
+// Which answer is being sent: only that button shows as working.
+const working = ref<'approve' | 'deny' | null>(null)
 const submitError = ref<string | null>(null)
 
 const START_AGAIN = 'Start connecting again from the app that sent you here.'
@@ -139,15 +141,20 @@ async function load(): Promise<void> {
  * Send the answer and follow the redirect. Buttons stay disabled after a
  * success: the browser is leaving, and the request is already consumed.
  */
-async function answer(send: (id: string) => Promise<OAuthRedirect>): Promise<void> {
+async function answer(
+  as: 'approve' | 'deny',
+  send: (id: string) => Promise<OAuthRedirect>,
+): Promise<void> {
   if (submitting.value) return
   submitting.value = true
+  working.value = as
   submitError.value = null
   try {
     const { redirect_to } = await send(requestId.value)
     window.location.assign(redirect_to)
   } catch (error: unknown) {
     submitting.value = false
+    working.value = null
     if (error instanceof ApiError && error.status === 410) state.value = 'expired'
     else if (error instanceof ApiError && error.status === 404) showNotFound(error.detail)
     // No household to connect to: the API says why, and the request stays pending.
@@ -160,16 +167,16 @@ async function answer(send: (id: string) => Promise<OAuthRedirect>): Promise<voi
 const CHOOSE_A_HOUSEHOLD = 'Choose the household to connect it to.'
 
 function approve(): Promise<void> {
-  if (!choosing.value) return answer((id) => approveAuthorizationRequest(id))
+  if (!choosing.value) return answer('approve', (id) => approveAuthorizationRequest(id))
   if (!chosenHousehold.value) {
     choiceError.value = CHOOSE_A_HOUSEHOLD
     return Promise.resolve()
   }
   choiceError.value = ''
   const householdId = Number(chosenHousehold.value)
-  return answer((id) => approveAuthorizationRequest(id, householdId))
+  return answer('approve', (id) => approveAuthorizationRequest(id, householdId))
 }
-const deny = (): Promise<void> => answer(denyAuthorizationRequest)
+const deny = (): Promise<void> => answer('deny', denyAuthorizationRequest)
 
 /** Sign out and come back here as someone else; the request stays pending. */
 async function switchAccount(): Promise<void> {
@@ -240,6 +247,8 @@ const headingClass = 'text-2xl font-[650] text-ink'
             variant="secondary"
             class="w-full sm:w-auto"
             :disabled="submitting"
+            :busy="working === 'deny'"
+            busy-label="Returning…"
             data-testid="consent-expired-return"
             @click="deny"
           >
@@ -354,6 +363,8 @@ const headingClass = 'text-2xl font-[650] text-ink'
             type="button"
             variant="secondary"
             :disabled="submitting"
+            :busy="working === 'deny'"
+            busy-label="Denying…"
             data-testid="consent-deny"
             @click="deny"
           >
@@ -363,6 +374,8 @@ const headingClass = 'text-2xl font-[650] text-ink'
             v-if="households.length"
             type="button"
             :disabled="submitting"
+            :busy="working === 'approve'"
+            busy-label="Approving…"
             data-testid="consent-approve"
             @click="approve"
           >

@@ -41,6 +41,8 @@ function errorText(error: unknown): string {
 
 // A single busy id disables that row's controls while a request is in flight.
 const busyId = ref<number | null>(null)
+// Which action is running on that row: only its button shows as working.
+const busyAction = ref<'save' | 'pin' | 'delete' | 'move' | null>(null)
 const rowError = ref<{ id: number; message: string } | null>(null)
 
 // --- Inline rename -----------------------------------------------------------
@@ -61,6 +63,7 @@ function cancelEdit(): void {
 async function saveEdit(id: number): Promise<void> {
   if (!editName.value.trim() || busyId.value) return
   busyId.value = id
+  busyAction.value = 'save'
   rowError.value = null
   try {
     await store.update(id, { name: editName.value.trim() })
@@ -69,6 +72,7 @@ async function saveEdit(id: number): Promise<void> {
     rowError.value = { id, message: errorText(error) }
   } finally {
     busyId.value = null
+    busyAction.value = null
   }
 }
 
@@ -77,6 +81,7 @@ async function saveEdit(id: number): Promise<void> {
 async function togglePin(view: SavedView): Promise<void> {
   if (busyId.value) return
   busyId.value = view.id
+  busyAction.value = 'pin'
   rowError.value = null
   try {
     await store.update(view.id, { pinned: !view.pinned })
@@ -84,6 +89,7 @@ async function togglePin(view: SavedView): Promise<void> {
     rowError.value = { id: view.id, message: errorText(error) }
   } finally {
     busyId.value = null
+    busyAction.value = null
   }
 }
 
@@ -103,6 +109,7 @@ function cancelDelete(): void {
 async function confirmDelete(id: number): Promise<void> {
   if (busyId.value) return
   busyId.value = id
+  busyAction.value = 'delete'
   rowError.value = null
   try {
     await store.remove(id)
@@ -111,6 +118,7 @@ async function confirmDelete(id: number): Promise<void> {
     rowError.value = { id, message: errorText(error) }
   } finally {
     busyId.value = null
+    busyAction.value = null
   }
 }
 
@@ -126,6 +134,7 @@ async function move(index: number, delta: number): Promise<void> {
   ids.splice(index, 1)
   ids.splice(target, 0, moved)
   busyId.value = moved
+  busyAction.value = 'move'
   rowError.value = null
   try {
     await store.reorder(ids)
@@ -133,6 +142,7 @@ async function move(index: number, delta: number): Promise<void> {
     rowError.value = { id: moved, message: errorText(error) }
   } finally {
     busyId.value = null
+    busyAction.value = null
   }
 }
 </script>
@@ -182,6 +192,8 @@ async function move(index: number, delta: number): Promise<void> {
               type="button"
               :data-testid="`rename-save-${view.id}`"
               :disabled="!editName.trim() || busyId === view.id"
+              :busy="busyId === view.id && busyAction === 'save'"
+              busy-label="Saving…"
               @click="saveEdit(view.id)"
             >
               Save
@@ -246,6 +258,8 @@ async function move(index: number, delta: number): Promise<void> {
               type="button"
               :data-testid="`toggle-pin-${view.id}`"
               :disabled="busyId === view.id"
+              :busy="busyId === view.id && busyAction === 'pin'"
+              :busy-label="view.pinned ? 'Unpinning…' : 'Pinning…'"
               @click="togglePin(view)"
             >
               {{ view.pinned ? 'Unpin' : 'Pin to sidebar' }}
@@ -266,6 +280,8 @@ async function move(index: number, delta: number): Promise<void> {
                 type="button"
                 :data-testid="`delete-confirm-${view.id}`"
                 :disabled="busyId === view.id"
+                :busy="busyId === view.id && busyAction === 'delete'"
+                busy-label="Deleting…"
                 @click="confirmDelete(view.id)"
               >
                 Confirm delete

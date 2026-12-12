@@ -189,7 +189,7 @@ async function confirmPermanentDelete(): Promise<void> {
               type="button"
               variant="secondary"
               size="sm"
-              :disabled="restoringIds.has(item.id)"
+              :busy="restoringIds.has(item.id)"
               :data-testid="`restore-${item.id}`"
               @click="restore(item)"
             >

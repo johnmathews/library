@@ -235,8 +235,7 @@ async function clear(): Promise<void> {
 
           <AppButton
             type="submit"
-            :disabled="saving"
-            :aria-busy="saving ? 'true' : undefined"
+            :busy="saving"
             data-testid="pdf-passwords-save"
           >
             {{ saving ? 'Saving…' : count > 0 ? 'Replace passwords' : 'Save passwords' }}
