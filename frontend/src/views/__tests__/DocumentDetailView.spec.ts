@@ -1891,15 +1891,8 @@ describe('DocumentDetailView', () => {
       review_status: 'needs_review',
       validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
     })
-    fetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
-      const url = String(input)
-      const method = init?.method ?? 'GET'
-      if (url.split('?')[0] === '/api/documents/12' && method === 'GET')
-        return Promise.resolve(jsonResponse(detail))
-      if (url === '/api/documents/12/findings/resolve')
-        return Promise.resolve(jsonResponse({ detail: 'finding not open' }, 404))
-      return Promise.resolve(jsonResponse([]))
-    })
+    // No resolve answer: the server refuses it with a 404.
+    mockReview({})
     const w = await mountView()
     await w.findAll('[data-testid="resolve-reason"]')[0]!.trigger('click')
     await flushPromises()
