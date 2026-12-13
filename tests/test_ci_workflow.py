@@ -233,3 +233,64 @@ def test_the_allowlist_is_exactly_the_documented_holds() -> None:
             f"{package} is no longer on {version}, the version its allowlisted advisories "
             "were judged for: remove them from the dependency-audit job"
         )
+
+
+# ------------------------------------------------------- the backend suite's shards
+
+
+def _step(job: str, name: str) -> dict[str, Any]:
+    steps = [step for step in _jobs()[job]["steps"] if step.get("name") == name]
+    assert len(steps) == 1, f"expected one '{name}' step in {job}, found {len(steps)}"
+    step: dict[str, Any] = steps[0]
+    return step
+
+
+def test_every_shard_says_the_same_shard_count() -> None:
+    """The matrix is the count; the env and the job name agree with it (docs/testing.md §1.7)."""
+    job = _jobs()["backend-shard"]
+    shards = job["strategy"]["matrix"]["shard"]
+    count = len(shards)
+    env = _step("backend-shard", "Test this shard with coverage")["env"]
+
+    assert shards == list(range(1, count + 1))
+    assert env["LIBRARY_TEST_SHARD"] == f"${{{{ matrix.shard }}}}/{count}"
+    assert job["name"] == f"backend tests (${{{{ matrix.shard }}}}/{count})"
+    assert job["strategy"]["fail-fast"] is False
+
+
+def test_the_shards_run_when_the_backend_suite_would() -> None:
+    """Same trigger as `backend`, so a path skip skips both and a backend change runs both."""
+    shard_if = _squash(str(_jobs()["backend-shard"]["if"]))
+    backend_if = _squash(str(_jobs()["backend"]["if"]))
+
+    assert shard_if in backend_if
+
+
+def test_backend_gathers_the_shards_even_when_one_failed() -> None:
+    """A red shard turns `backend` red, not skipped: a skipped `backend` reads as a path skip."""
+    job = _jobs()["backend"]
+    condition = _squash(str(job["if"]))
+    first = job["steps"][0]
+
+    assert "backend-shard" in job["needs"]
+    assert condition.startswith("!cancelled()")
+    assert first["if"] == "needs.backend-shard.result != 'success'"
+    assert "exit 1" in first["run"]
+
+
+def test_each_shard_uploads_its_coverage_data_file() -> None:
+    """`.coverage.shard-N` starts with a dot, which upload-artifact drops by default."""
+    upload = _step("backend-shard", "Upload this shard's results")["with"]
+    env = _step("backend-shard", "Test this shard with coverage")["env"]
+
+    assert upload["include-hidden-files"] is True
+    assert env["COVERAGE_FILE"] in upload["path"]
+    assert env["LIBRARY_TEST_SHARD_SUMMARY"] in upload["path"]
+
+
+def test_backend_checks_the_split_before_trusting_the_coverage() -> None:
+    names = [step.get("name") for step in _jobs()["backend"]["steps"]]
+
+    assert names.index("Check the shards ran every test exactly once") < names.index(
+        "Merge coverage and apply the gate"
+    )

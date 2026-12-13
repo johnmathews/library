@@ -25,8 +25,12 @@ tests are renamed or moved, and it catches a new test that borrows the same
 guard. `--engine` is repeatable; the default pair is what the backend job
 installs.
 
+Several reports are judged together (the backend suite's CI shards each write
+one, docs/testing.md §1.7).
+
 Usage:
     python scripts/check_engine_skips.py pytest-report.xml
+    python scripts/check_engine_skips.py pytest-report-1.xml pytest-report-2.xml
     python scripts/check_engine_skips.py pytest-report.xml --engine rapidocr
 """
 
@@ -92,7 +96,7 @@ def find_offending_skips(report: Path, engines: tuple[str, ...]) -> list[tuple[s
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("report", type=Path, help="pytest JUnit XML report")
+    parser.add_argument("reports", type=Path, nargs="+", help="pytest JUnit XML reports")
     parser.add_argument(
         "--engine",
         action="append",
@@ -107,7 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     engines = tuple(args.engines) if args.engines else DEFAULT_REQUIRED_ENGINES
 
     try:
-        offenders = find_offending_skips(args.report, engines)
+        offenders = [
+            offender
+            for report in args.reports
+            for offender in find_offending_skips(report, engines)
+        ]
     except ReportError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
