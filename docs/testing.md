@@ -1,8 +1,8 @@
 # Testing
 
-**Status:** active. **Last updated:** 2026-12-13 (§1.3: `POST /api/documents/{id}/findings/resolve` and `/findings/reopen`, `HOUSEHOLD` 93, 186 keys, 174 `/api` pairs; the new probes in `recipes_documents.py`). Before that, 2026-12-07 (§1.3: `GET /api/stats/documents-over-time`, `HOUSEHOLD` 91, 184 keys, 172 `/api` pairs; the bypass-pass list: the MCP `documents_over_time` tool and that route, 18 MCP tools). Before that, 2026-12-05 (§1.3: the two demo-login routes, `PUBLIC` 20; the counts the storage-quota routes had already moved, `HOUSEHOLD` 90 and `OPERATOR` 18; 183 keys, 171 `/api` pairs). Before that, 2026-12-04 (§1.6: the `dependency-audit` job; §1.1 and §1.2: no `STRICT` switch; §1.3 and §1.4: the mail-in routes and the empty ledger). Earlier entries are in this file's history.
-**Last verified:** 2026-12-13 — method: partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` (20, 23, 93, 32, 18; 174 pairs plus the 12 non-`/api` keys) with the classification test and the isolation suite passing. Before that, 2026-12-07 — method: partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` (20, 23, 91, 32, 18; 172 pairs plus the 12 non-`/api` keys) with the classification test passing, and the new probes in `recipes_documents.py` and `recipes_mcp.py` seen red in the `bypass` pass with the household condition taken out of the series query. Before that, 2026-12-05, partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` in `tests/isolation/test_route_classification.py` (20, 23, 90, 32, 18; 171 pairs plus the 12 non-`/api` keys) and the storage routes added to `auth/route_policy.py` by #262, with the classification test passing. Before that, 2026-12-04, partial, §1.6 read against the `dependency-audit` job in `ci.yml` and `tests/test_ci_workflow.py`, §1.1 and §1.2 against `tests/conftest.py`, `tests/isolation/conftest.py` and migration 0082, and §1.4's ledger paragraph against `tests/isolation/ledger.py`. The rest carries its earlier verifications forward (in this file's history).
-**Covers:** tests/conftest.py, tests/isolation/
+**Status:** active. **Last updated:** 2026-12-13 (§1.7, new: the backend suite runs as three CI shards, split by `tests/sharding.py` and checked by `scripts/check_shards.py`; §1.5: the bypass pass runs in the shard holding `tests/isolation`; earlier the same day, §1.3: `POST /api/documents/{id}/findings/resolve` and `/findings/reopen`, `HOUSEHOLD` 93, 186 keys, 174 `/api` pairs; the new probes in `recipes_documents.py`). Before that, 2026-12-07 (§1.3: `GET /api/stats/documents-over-time`, `HOUSEHOLD` 91, 184 keys, 172 `/api` pairs; the bypass-pass list: the MCP `documents_over_time` tool and that route, 18 MCP tools). Before that, 2026-12-05 (§1.3: the two demo-login routes, `PUBLIC` 20; the counts the storage-quota routes had already moved, `HOUSEHOLD` 90 and `OPERATOR` 18; 183 keys, 171 `/api` pairs). Before that, 2026-12-04 (§1.6: the `dependency-audit` job; §1.1 and §1.2: no `STRICT` switch; §1.3 and §1.4: the mail-in routes and the empty ledger). Earlier entries are in this file's history.
+**Last verified:** 2026-12-13 — method: partial, §1.7 read against `tests/sharding.py`, the hook in `tests/conftest.py`, `scripts/check_shards.py` and the `backend-shard` and `backend` jobs in `ci.yml`, with `tests/test_sharding.py` and `tests/test_ci_workflow.py` passing and three shards run in parallel locally, checked by `check_shards.py` and their coverage combined. Earlier the same day, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` (20, 23, 93, 32, 18; 174 pairs plus the 12 non-`/api` keys) with the classification test and the isolation suite passing. Before that, 2026-12-07 — method: partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` (20, 23, 91, 32, 18; 172 pairs plus the 12 non-`/api` keys) with the classification test passing, and the new probes in `recipes_documents.py` and `recipes_mcp.py` seen red in the `bypass` pass with the household condition taken out of the series query. Before that, 2026-12-05, partial, §1.3's table and key count checked against `CLASS_COUNTS` and `API_ROUTE_PAIRS` in `tests/isolation/test_route_classification.py` (20, 23, 90, 32, 18; 171 pairs plus the 12 non-`/api` keys) and the storage routes added to `auth/route_policy.py` by #262, with the classification test passing. Before that, 2026-12-04, partial, §1.6 read against the `dependency-audit` job in `ci.yml` and `tests/test_ci_workflow.py`, §1.1 and §1.2 against `tests/conftest.py`, `tests/isolation/conftest.py` and migration 0082, and §1.4's ledger paragraph against `tests/isolation/ledger.py`. The rest carries its earlier verifications forward (in this file's history).
+**Covers:** tests/conftest.py, tests/isolation/, tests/sharding.py, scripts/check_shards.py, scripts/test_durations.py
 
 > Purpose
 >
@@ -479,8 +479,9 @@ uv run pytest tests/isolation                                  # rls pass; also 
 LIBRARY_ISOLATION_PASS=bypass uv run pytest tests/isolation    # bypass pass
 ```
 
-CI's backend job runs the `rls` pass inside the full suite and the `bypass`
-pass as a second, isolation-only step.
+In CI the `rls` pass runs inside the backend shard that holds
+`tests/isolation` (§1.7), and that shard runs the `bypass` pass after it as an
+isolation-only step. The `backend` job checks one shard did.
 
 ## 1.6 The dependency audit
 
@@ -516,3 +517,35 @@ changed.
   repo root; set `RUNNER_TEMP` to a scratch folder and `PIP_AUDIT_IGNORE` to
   the job's list. Both tools ask a public service, so an outage of OSV or the
   npm registry fails the job; rerun it (`gh run rerun <id> --failed`).
+
+## 1.7 The backend suite in CI: shards
+
+Run serially, the suite took about 17 minutes in CI, the longest job in every
+run. So CI runs it as three parallel `backend-shard` jobs, and the `backend`
+job gathers them into one verdict.
+
+- **The split.** Each shard sets `LIBRARY_TEST_SHARD=k/3`, and the
+  collection hook in `tests/conftest.py` keeps only the test files
+  `tests/sharding.py` assigns to shard `k`. A file is the unit, so a module's
+  fixtures are set up in one job; `tests/isolation/` is one unit, because its
+  ledger test judges the probes the rest of the harness ran in the same
+  session. Unset, nothing is split: a local `uv run pytest` is the whole
+  suite.
+- **The balance.** Files are placed longest first into the lightest shard,
+  by the seconds in `tests/test_durations.json`. A file missing from it
+  counts as the median, so a new test file needs nothing. When the shards'
+  times drift apart, download the `backend-test-reports` artifact of a run
+  and write the file again:
+  `uv run python scripts/test_durations.py pytest-report-*.xml`.
+- **What `backend` checks.** It runs even when a shard failed, and fails
+  then, so a red shard never reads as a path skip. Then, in order: lint;
+  `scripts/check_shards.py`, which fails unless the shards agree on the
+  collected suite, their kept tests add up to it, no file is in two shards
+  and each JUnit report holds what its shard kept; `coverage combine` over the
+  shards' data files and the 93% gate; the engine-skip and golden-corpus
+  floors over every shard's report; and that the isolation suite ran.
+- **Changing the count.** The matrix in `ci.yml` is the count. The shard's
+  `LIBRARY_TEST_SHARD` and job name repeat it, and
+  `tests/test_ci_workflow.py` fails if they disagree.
+- **Running a shard locally.** The same variables work outside CI:
+  `LIBRARY_TEST_SHARD=2/3 LIBRARY_TEST_SHARD_SUMMARY=shard-2.json uv run pytest`.

@@ -177,3 +177,24 @@ class TestExitCodes:
         assert check_engine_skips.main([str(report), "--engine", "rapidocr"]) == 0
         assert check_engine_skips.main([str(report)]) == 1
         assert "tesseract binary not installed" in capsys.readouterr().err
+
+
+class TestSeveralReports:
+    """The backend suite's CI shards each write a report; one skip in any fails."""
+
+    def test_an_offending_skip_in_the_second_report_exits_one(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        clean = _report(tmp_path / "pytest-report-1.xml", "")
+        offending = _report(
+            tmp_path / "pytest-report-2.xml",
+            _skip_case("tests.test_ocr_real", "test_tesseract", "tesseract not installed"),
+        )
+
+        assert check_engine_skips.main([str(clean), str(offending)]) == 1
+        assert "tests.test_ocr_real::test_tesseract" in capsys.readouterr().err
+
+    def test_a_missing_second_report_exits_two(self, tmp_path: Path) -> None:
+        clean = _report(tmp_path / "pytest-report-1.xml", "")
+
+        assert check_engine_skips.main([str(clean), str(tmp_path / "pytest-report-2.xml")]) == 2

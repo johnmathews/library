@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from library.models import (
     Sender,
     User,
 )
+from tests import sharding
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
@@ -232,12 +234,50 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     design until every household route is isolated; the ratchet tests that
     run every time already pin the ledger's exact size.
     """
-    if config.getoption(LEDGER_GATE_OPTION):
+    if not config.getoption(LEDGER_GATE_OPTION):
+        gated = [item for item in items if item.get_closest_marker("ledger_gate")]
+        if gated:
+            config.hook.pytest_deselected(items=gated)
+            items[:] = [item for item in items if not item.get_closest_marker("ledger_gate")]
+    _keep_this_shard(config, items)
+
+
+def _keep_this_shard(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Under ``LIBRARY_TEST_SHARD=k/n``, keep only shard k's test files.
+
+    The split is ``tests/sharding.py``'s; after the ledger gate, so every shard
+    splits the same list. With ``LIBRARY_TEST_SHARD_SUMMARY`` set, writes the
+    shard's counts there for scripts/check_shards.py. Both variables leave the
+    environment here, before any test runs, so a pytest a test starts runs
+    whole (``sharding.take_from_env``).
+    """
+    shard, summary_path = sharding.take_from_env()
+    if shard is None:
         return
-    gated = [item for item in items if item.get_closest_marker("ledger_gate")]
-    if gated:
-        config.hook.pytest_deselected(items=gated)
-        items[:] = [item for item in items if not item.get_closest_marker("ledger_gate")]
+    unit_by_item = {
+        item.nodeid: sharding.unit_of(item.path.relative_to(config.rootpath).as_posix())
+        for item in items
+    }
+    placed = sharding.assign(unit_by_item.values(), sharding.load_durations(), shard.count)
+    total = len(items)
+    others = [item for item in items if placed[unit_by_item[item.nodeid]] != shard.index]
+    if others:
+        config.hook.pytest_deselected(items=others)
+        items[:] = [item for item in items if placed[unit_by_item[item.nodeid]] == shard.index]
+    if summary_path:
+        units = sorted({unit for unit, index in placed.items() if index == shard.index})
+        Path(summary_path).write_text(
+            json.dumps(
+                {
+                    "shard": shard.index,
+                    "count": shard.count,
+                    "collected": total,
+                    "selected": len(items),
+                    "units": units,
+                },
+                indent=2,
+            )
+        )
 
 
 #: The household test-side code works in, unless a test names another: the one
