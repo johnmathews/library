@@ -1,7 +1,7 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-12 (`PROMPT_VERSION` `2026-12-12.1`: extraction offers a household's own kinds and their hints, #307; `missing_amount` leaves a tax filing letter alone, #311). Before that, 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-12 — method: partial, the "A household's own kinds" paragraph read against `extraction/kinds.py`, `extractor.py` and `apply.py`, with `tests/test_extraction_kinds.py` and `tests/test_extraction_household_kinds.py` passing; the `missing_amount` row against `validation.py` with `tests/test_extraction_validation.py` passing. Before that, 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
+**Status:** active. **Last updated:** 2026-12-13 (a person's resolutions in `extra["validation"]["resolved"]`; the `amount_grounding` message names the amount). Before that, 2026-12-12 (`PROMPT_VERSION` `2026-12-12.1`: extraction offers a household's own kinds and their hints, #307; `missing_amount` leaves a tax filing letter alone, #311). Before that, 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-13 — method: partial, the `review_status` lifecycle and `extra["validation"]` shape read against `extraction/apply.py` (`revalidate_document`) and `extraction/validation.py` (`apply_resolutions`, the `amount_grounding` message), with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, the "A household's own kinds" paragraph read against `extraction/kinds.py`, `extractor.py` and `apply.py`, with `tests/test_extraction_kinds.py` and `tests/test_extraction_household_kinds.py` passing; the `missing_amount` row against `validation.py` with `tests/test_extraction_validation.py` passing. Before that, 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
@@ -1062,26 +1062,37 @@ rule.
 `documents.review_status` is a Postgres enum (`verified` / `needs_review` /
 `unreviewed`), added in **migration 0006** (default `unreviewed`, indexed).
 
-- Any finding ⇒ `needs_review`; no findings ⇒ `unreviewed`.
-- User action via `POST /api/documents/{id}/verify` ⇒ `verified`.
+- Any open finding ⇒ `needs_review`; none ⇒ `unreviewed`.
+- `POST /api/documents/{id}/verify` ⇒ `verified`, resolving every open finding;
+  `POST …/findings/resolve` resolves one, and the last one sets `verified`;
+  `POST …/findings/reopen` clears every resolution ([api.md](api.md) §1.8.3).
 - Re-extraction (or backfill) re-derives the status from fresh findings.
+- A resolution carries forward through every revalidation while its finding
+  fires on the value it was resolved at; a change to that field drops it
+  (`validation.apply_resolutions`).
 
 ### `extra["validation"]` shape
 
-Written by `_apply_validation` in `apply.py` as part of the extraction commit:
+Written by `revalidate_document` in `apply.py`, which extraction, edits,
+repair and `library backfill-validation` all run:
 
 ```json
 {
   "prompt_version": "2026-12-07.1",
   "findings": [
     {"rule": "amount_grounding", "field": "amount_total", "severity": "warn",
-     "message": "amount_total does not appear in the document text"}
+     "message": "214.60 does not appear anywhere in the document's text"}
+  ],
+  "resolved": [
+    {"rule": "missing_recipient", "field": "recipient_id", "value": null,
+     "resolved_at": "2026-06-21T10:05:00Z", "resolved_by": 3}
   ],
   "validated_at": "2026-06-21T10:00:00Z"
 }
 ```
 
-`findings` is an empty list when no rules fired. The `validation` key on the
+`findings` holds the open findings, an empty list when none fire; `resolved`
+holds the findings a person accepted, each with its field's value then. The `validation` key on the
 detail API response (`GET /api/documents/{id}`) exposes this blob directly.
 
 ### `extra["corrections"]` shape

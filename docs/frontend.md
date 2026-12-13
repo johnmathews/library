@@ -1,7 +1,7 @@
 # Frontend
 
-**Status:** active. **Last updated:** 2026-12-12 (`AppButton` has two states, unavailable (`disabled`) and working (`busy`), and every call site moved to them, #309; the Kinds card takes a hint for the AI, #307). Before that, 2026-12-11 (the document page edits in place: `InlineTitle` makes the `<h1>` the title's field, each value in `DocumentMetadataEditor` is a button that opens its own editor, and Edit mode became **Arrange**, which only rearranges; the Action dock lost its Edit button. The hero is a title-and-summary column beside a property list, with when the document was added and edited on one stamp line, `DocumentStampLine`, instead of two property rows; Documents, Previous, Next and Arrange share one top row; the Actions card, `DocumentActionsCard`, puts Re-run extraction on `AppButton`'s new `caution` button and Delete document on its new `danger` button, each with a caption). Earlier, 2026-12-07 (`AppChipPicker`, a closed-list multi-pick that shows every chosen value as a chip and picks them in a dialog with search, replaces `ChartRuleEditor`'s values pill, and the clause row gives the values its spare width, #300). Earlier the same day (the board's currency converts every card through `useChartsCurrency`, which the workspace shares; `SpendingCard`'s menu gains Edit, `?edit=1`; `ChartRuleEditor`'s values pill names its values). Earlier the same day (`FacetsPanel` and `ValueMergeView` say Name, Internal ID and Synonyms; the Create a facet card explains the labeller and fills the internal ID in from the name. Earlier the same day, `ChartRuleEditor` gains a Name field and a **Sender** split option, and the workspace trigger reads **Edit chart**). Earlier the same day (`SpendingCard`'s bar click opens the chart with the drill panel on that bar, and `DrillCellBody`'s Count once, #296). Earlier the same day (the bar charts' tooltip is HTML over the page, `utils/chartTooltip.ts` and `ChartTooltip.vue`, so a short card chart no longer clips it, #294; earlier the same day, the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
-**Last verified:** 2026-12-12 — method: partial, the `AppButton` row read against `AppButton.vue` with `AppButton.spec.ts` and `AppButtonUsage.spec.ts` passing; the `TaxonomyCrudPanel` paragraph read against the component and `taxonomyCrud.ts` with `TaxonomyCrudPanel.spec.ts` passing; both seen in a browser on the local stack. Before that, 2026-12-11 — method: partial, the "The hero, the top row and the Actions card" section, the `DocumentMetadataEditor` variants, the timestamp paragraph, the `DocumentDetailView` and `DocumentDeleteView` rows, the role-utility list and the `AppButton` row read against `DocumentDetailView.vue`, `DocumentMetadataEditor.vue`, `DocumentStampLine.vue`, `DocumentActionsCard.vue`, `DocumentDeleteView.vue`, `useDocumentLayout.ts`, `AppButton.vue` and `main.css` with their vitest specs passing (each new behaviour test red against the old code); the new e2e layout and axe tests type-check but were not run here. Earlier the same day, the "Editing in place, and Arrange" section, the de-duplication rule, the Roles bullet and the `DocumentDetailView` row's hero, dock and panel sentences read against `InlineTitle.vue`, `DocumentMetadataEditor.vue`, `DocumentDetailView.vue`, `ActionDock.vue` and `useMetadataEditMode.ts` with their vitest specs passing (each new test red against the old code); the e2e specs were updated but not run here. Before that, 2026-12-07: the `AppChipPicker` row and the `ChartRuleEditor` bullet read against `AppChipPicker.vue` and `ChartRuleEditor.vue` with their vitest specs passing (each new test red against the old code). Before that, the `SpendingBoardView` row and the `SpendingCard` and `ChartRuleEditor` bullets read against those files and `useChartsCurrency.ts` with their vitest specs passing; the `VocabularyView` row's wording sentence read against `FacetsPanel.vue` and `ValueMergeView.vue` with their vitest specs passing; the `ChartRuleEditor`, `SpendingCard` and `SpendingWorkspaceView` sentences read against those files with their vitest specs passing. Earlier the same day, the `SpendingCard` and drill-panel bullets read against `SpendingCard.vue`, `drillQuery.ts`, `SpendingWorkspaceView.vue` and `DrillCellBody.vue` with their vitest specs, and `e2e/chart-drill.spec.ts` run on all three projects. Earlier the same day, the `chartTooltip` bullet read against `chartTooltip.ts`, `ChartTooltip.vue`, `SpendingChart.vue` and `DocumentsAddedChart.vue` with their vitest specs, and `e2e/chart-tooltip.spec.ts` run on chromium, mobile-webkit and tablet-webkit against the local stack. Earlier the same day, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-13 (the review strip: each reason opens its field, Resolve per reason and on the flagged row, Resolve all, the Verified line with Undo; Mark verified left the Actions card; every value edits in place at its own size: `InlineCombobox`, `InlineDateField`, the one-field amount, the growing summary; mockup `261213-review-in-place`). Before that, 2026-12-12 (`AppButton` has two states, unavailable (`disabled`) and working (`busy`), and every call site moved to them, #309; the Kinds card takes a hint for the AI, #307). Before that, 2026-12-11 (the document page edits in place: `InlineTitle` makes the `<h1>` the title's field, each value in `DocumentMetadataEditor` is a button that opens its own editor, and Edit mode became **Arrange**, which only rearranges; the Action dock lost its Edit button. The hero is a title-and-summary column beside a property list, with when the document was added and edited on one stamp line, `DocumentStampLine`, instead of two property rows; Documents, Previous, Next and Arrange share one top row; the Actions card, `DocumentActionsCard`, puts Re-run extraction on `AppButton`'s new `caution` button and Delete document on its new `danger` button, each with a caption). Earlier, 2026-12-07 (`AppChipPicker`, a closed-list multi-pick that shows every chosen value as a chip and picks them in a dialog with search, replaces `ChartRuleEditor`'s values pill, and the clause row gives the values its spare width, #300). Earlier the same day (the board's currency converts every card through `useChartsCurrency`, which the workspace shares; `SpendingCard`'s menu gains Edit, `?edit=1`; `ChartRuleEditor`'s values pill names its values). Earlier the same day (`FacetsPanel` and `ValueMergeView` say Name, Internal ID and Synonyms; the Create a facet card explains the labeller and fills the internal ID in from the name. Earlier the same day, `ChartRuleEditor` gains a Name field and a **Sender** split option, and the workspace trigger reads **Edit chart**). Earlier the same day (`SpendingCard`'s bar click opens the chart with the drill panel on that bar, and `DrillCellBody`'s Count once, #296). Earlier the same day (the bar charts' tooltip is HTML over the page, `utils/chartTooltip.ts` and `ChartTooltip.vue`, so a short card chart no longer clips it, #294; earlier the same day, the "Documents added" card at the top of `/charts`: `DocumentsAddedChart` and `api/stats.ts`, monthly counts of documents added over 12 months, stacked by source in fixed colour slots, with a hidden table of the same numbers; the bar geometry, chart fonts and empty-month stub moved to `utils/chartStyle.ts`, shared with `SpendingChart`). Earlier entries are in this file's history.
+**Last verified:** 2026-12-13 — method: partial, the review-strip paragraph and the in-place editor bullets read against `DocumentDetailView.vue`, `DocumentMetadataEditor.vue`, `InlineCombobox.vue` and `InlineDateField.vue`, with `DocumentDetailView.spec.ts`, `DocumentMetadataEditor.spec.ts` and `inplaceParse.spec.ts` passing; seen in a browser on the local stack. Before that, 2026-12-12 — method: partial, the `AppButton` row read against `AppButton.vue` with `AppButton.spec.ts` and `AppButtonUsage.spec.ts` passing; the `TaxonomyCrudPanel` paragraph read against the component and `taxonomyCrud.ts` with `TaxonomyCrudPanel.spec.ts` passing; both seen in a browser on the local stack. Before that, 2026-12-11 — method: partial, the "The hero, the top row and the Actions card" section, the `DocumentMetadataEditor` variants, the timestamp paragraph, the `DocumentDetailView` and `DocumentDeleteView` rows, the role-utility list and the `AppButton` row read against `DocumentDetailView.vue`, `DocumentMetadataEditor.vue`, `DocumentStampLine.vue`, `DocumentActionsCard.vue`, `DocumentDeleteView.vue`, `useDocumentLayout.ts`, `AppButton.vue` and `main.css` with their vitest specs passing (each new behaviour test red against the old code); the new e2e layout and axe tests type-check but were not run here. Earlier the same day, the "Editing in place, and Arrange" section, the de-duplication rule, the Roles bullet and the `DocumentDetailView` row's hero, dock and panel sentences read against `InlineTitle.vue`, `DocumentMetadataEditor.vue`, `DocumentDetailView.vue`, `ActionDock.vue` and `useMetadataEditMode.ts` with their vitest specs passing (each new test red against the old code); the e2e specs were updated but not run here. Before that, 2026-12-07: the `AppChipPicker` row and the `ChartRuleEditor` bullet read against `AppChipPicker.vue` and `ChartRuleEditor.vue` with their vitest specs passing (each new test red against the old code). Before that, the `SpendingBoardView` row and the `SpendingCard` and `ChartRuleEditor` bullets read against those files and `useChartsCurrency.ts` with their vitest specs passing; the `VocabularyView` row's wording sentence read against `FacetsPanel.vue` and `ValueMergeView.vue` with their vitest specs passing; the `ChartRuleEditor`, `SpendingCard` and `SpendingWorkspaceView` sentences read against those files with their vitest specs passing. Earlier the same day, the `SpendingCard` and drill-panel bullets read against `SpendingCard.vue`, `drillQuery.ts`, `SpendingWorkspaceView.vue` and `DrillCellBody.vue` with their vitest specs, and `e2e/chart-drill.spec.ts` run on all three projects. Earlier the same day, the `chartTooltip` bullet read against `chartTooltip.ts`, `ChartTooltip.vue`, `SpendingChart.vue` and `DocumentsAddedChart.vue` with their vitest specs, and `e2e/chart-tooltip.spec.ts` run on chromium, mobile-webkit and tablet-webkit against the local stack. Earlier the same day, the `SpendingBoardView` row and the "Documents added" bullets read against `DocumentsAddedChart.vue`, `api/stats.ts`, `utils/chartStyle.ts`, `SpendingChart.vue` and `SpendingBoardView.vue`, with their vitest specs run; `e2e/documents-added.spec.ts` run against the local compose stack on chromium, mobile-webkit and tablet-webkit, green after the hidden table's `sr-only` moved to a wrapper. The rest carries its earlier verification forward (in this file's history).
 **Covers:** frontend/src/views/, frontend/src/router/index.ts, frontend/src/components/, frontend/src/spending/, frontend/src/composables/, frontend/src/utils/contentDisposition.ts, frontend/src/utils/documentFields.ts, frontend/src/assets/, frontend/src/utils/splitPalette.ts, frontend/public/manifest.webmanifest, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/index.html, frontend/e2e/a11y.spec.ts, frontend/src/utils/hardNavigate.ts, frontend/src/api/households.ts, frontend/src/api/householdEmail.ts, frontend/e2e/household-switch.spec.ts, frontend/src/utils/aiSpend.ts, frontend/e2e/household-settings.spec.ts, frontend/e2e/invite.spec.ts, frontend/e2e/fixtures/households.ts, frontend/src/utils/inviteToken.ts, frontend/src/api/account.ts, frontend/e2e/fixtures/auth.ts, frontend/e2e/auth-flows.spec.ts, frontend/e2e/csp.spec.ts, frontend/e2e/household-stale-tab.spec.ts, frontend/e2e/fixtures/mail.ts, frontend/e2e/compose.e2e.yml, frontend/src/layouts/DefaultLayout.vue, frontend/src/stores/auth.ts, frontend/e2e/demo.spec.ts, frontend/src/api/stats.ts, frontend/src/utils/chartStyle.ts, frontend/e2e/documents-added.spec.ts, frontend/src/utils/chartTooltip.ts, frontend/e2e/chart-tooltip.spec.ts
 
 The Library web UI: a Vue 3 single-page app on Library's design system, Quiet,
@@ -495,7 +495,8 @@ is not a household role. The UI hides by role in these places only:
   `meta.writerOnly`, so the `authGuard` sends a viewer who opens one to `/`
 - the document page (#267): the title field, every value's in-place editor
   (tag and inline-add editors included), Arrange, the facet selects, note edit
-  and restore, comment add, edit and delete, Mark verified and Verify & next,
+  and restore, comment add, edit and delete, Resolve, Resolve all, Undo and
+  Verify & next,
   Re-run extraction, the delete link, Restore in the trash banner and the
   payment split (`canWrite`); "Delete permanently" on the page and on
   Recently deleted (`isHouseholdAdmin`), where Restore is `canWrite`. A viewer
@@ -924,9 +925,9 @@ by its `variant` prop:
   facet editor, then a read-only **System** provenance block. One card, one drag
   handle, one place a field lives.
 - **`hero`** is the hero's property list, drawn by the *same* component so the
-  intricate per-field bodies — kind's inline add, the recipient adder, the
-  three-part date group, the amount+currency pair, the per-field validation ⚠
-  badges — exist once rather than twice.
+  intricate per-field bodies — the list menus with their *Add …* row, the
+  typed date with its calendar, the one-field amount, the per-field
+  validation ⚠ badges and Resolve ticks — exist once rather than twice.
 - **`summary`** is the hero's lead: the summary alone, under the title, in
   `type-lead` and `ink-secondary`, edited in place like every other value. Its
   label is `sr-only` unless a finding flags the summary, when the label shows
@@ -1033,9 +1034,9 @@ roles and type.
   the stamp line) and the `hero` property list on the right, 300px wide with a
   `line` rule on its left. Each row is a 120px label (`type-label`,
   `ink-secondary`) beside its value (`type-body`, `ink`), at least 32px tall,
-  with no hairlines; an open editor spans both columns, because a date's
-  day/month/year or the amount beside its currency needs more than the value
-  column. Below a **40rem container** (`@min-[40rem]:` on a wrapper inside the
+  with no hairlines; an open editor stays in its row's value column, the size
+  of the text, and a menu or the calendar floats over the page instead of
+  widening the row. Below a **40rem container** (`@min-[40rem]:` on a wrapper inside the
   card, not a viewport query) the list drops under the left column and loses
   its rule. With every field hidden the left column takes the whole card.
 - **The stamp line** (`document-stamp`, `DocumentStampLine.vue`) reads "Added
@@ -1046,8 +1047,9 @@ roles and type.
   only when it differs. Edited is left out when it reads the same as Added.
 - **The Actions card** (`DocumentActionsCard.vue`, a container): the downloads
   (**Download original**, **Download searchable PDF** when there is one) as
-  outline buttons with the download icon, **Mark verified** before them while
-  the document needs review, and **View job history** as a link. Then, under a
+  outline buttons with the download icon, and **View job history** as a link.
+  Resolving a review finding is not here: it is on the review strip and beside
+  the flagged field (below). Then, under a
   `line` rule and for a writer only (a viewer gets the read-only note instead),
   two rows: **Re-run extraction** (`AppButton variant="caution"`, refresh
   icon) and **Delete document** (`variant="danger"`, bin icon, → the
@@ -1063,9 +1065,10 @@ roles and type.
   `currentColor`, 16px, `aria-hidden` (the `ICON` attribute object in the view
   and the card).
 
-Every field **autosaves independently** on commit — native `change` on blur for
-text inputs and on selection for selects, a fieldset-level `focusout` for the
-three-part dates. There is **no global Save/Cancel**. Because every save
+Every field **autosaves independently** on commit — native `change` on blur
+for the summary, Sender and the amount (its currency suffix too), a choice in
+a menu, Enter, a day picked on the calendar, or focus leaving the row. There
+is **no global Save/Cancel**. Because every save
 **replaces** the parent-owned `doc` wholesale, both
 editors are wired **`v-model:doc`** so the parent's other regions re-render (a
 one-way prop would freeze them on the pre-save snapshot). `NoteEditorPanel`
@@ -1080,18 +1083,51 @@ The panel's rows, the hero's two columns and the Actions card's rows are
 each sits in a column that is viewport-minus-sidebar, so a viewport query
 breaks at the wrong width ([frontend-view-principles.md](frontend-view-principles.md) §5.1).
 
-The detail page also leads with a prominent **"Why this needs review"** panel
-(`[data-testid="validation-findings"]`, shown while `review_status` is
-`needs_review`) that lists **every** finding in plain language — including
-field-mapped ones like an implausible date, which previously showed only as a
-small per-field ⚠ badge. Each finding leads with a friendly **field-label chip**
-(`[data-testid="reason-field"]`, e.g. "Date on document", "Amount" — mapped from
-the finding's storage field in `utils/validationReason.ts`) naming the flagged
-attribute, so it is clear *what* to check. The per-field ⚠ badges remain as a
-secondary signal. The **"Mark verified"** button (`[data-testid="mark-verified"]`,
-and the review queue's **"Verify & next"**) is shown **only while `needs_review`**
-— an `unreviewed` document has nothing flagged, so there is nothing to verify and
-no button; verifying is thus strictly the resolution of a flagged document.
+The detail page leads with the **review strip** (`[data-testid="validation-findings"]`,
+an `attention-tint` region named "Why this needs review", shown while
+`review_status` is `needs_review`; mockup `261213-review-in-place`). It lists
+**every** finding in plain language, field-mapped ones included:
+
+- **Each reason is a button** (`reason-go`): the field-label chip
+  (`reason-field`, "Amount", mapped from the finding's storage field in
+  `utils/validationReason.ts`), the title and the detail, and, from a 32.5rem
+  strip, "Edit Amount" in `brand`. A click brings the field's row into view
+  and highlights it (`.row-highlight`, an `attention-tint` fill with an
+  `attention` outline, `data-highlighted`), with focus on its value, unfolding
+  a folded panel section first (`DocumentMetadataEditor`'s exposed
+  `showFromOutside`). It does not open the editor: the value stays on screen
+  to be checked, and Enter opens it. The highlight goes when focus leaves the
+  value or the field opens. A reason with no field brings the hero into view.
+- **Resolve** (`resolve-reason`, `AppButton variant="confirm"`, named "Resolve
+  Amount") says the value is right: `POST /findings/resolve` with the
+  finding's rule and field. It counts only once the server takes it: a
+  refusal leaves the reason open, reloads the document and says why. A
+  finding the stored run lists but that no longer fires resolves too. **Resolve
+  all** (`resolve-all`, `variant="confirm-outline"`) appears with two or more
+  open reasons.
+- **The flagged row** carries the same green Resolve button at the end of its
+  value (`resolve-field-<field>`, named "Resolve Amount"), so the person
+  finishes where they checked the value. Below 640px its word hides
+  (`max-sm:hidden`) and the tick stands alone, keeping the value's width,
+  and once resolved its ⚠ becomes a green tick (`resolved-badge`, `confirm`
+  on `confirm-tint`).
+- **Only Resolve resolves.** Saving an edit to a flagged field never
+  resolves its finding or verifies the document: a finding still firing stays
+  open with its Resolve, and one the edit cleared leaves the document as the
+  server's revalidation sets it (`unreviewed` once none fire).
+- A reason that leaves the open findings **stays** on the strip
+  (`reason-done`): struck through, with a green tick, and "Resolved" after a
+  Resolve; in plain `ink-secondary` text, "No longer flagged", when it stopped
+  firing without one (an edit changed the value, or an earlier run stored a
+  finding validation no longer finds). Only a Resolve turns a row's ⚠ green.
+  The server drops a resolved finding from `validation.findings`, so the
+  strip keeps its own list for the document on screen.
+- When a Resolve takes the last reason the document is **verified** and the strip becomes
+  the **Verified line** (`review-verified`, `confirm-tint`, "It has left the
+  review queue.") with **Undo** (`review-undo`, `POST /findings/reopen`).
+
+The queue's **Verify & next** still verifies in one press. An `unreviewed`
+document has nothing flagged, so it shows no strip and no Resolve.
 
 #### Editing in place, and Arrange
 
@@ -1117,22 +1153,44 @@ of it; a viewer gets plain text.
   Example B.V." or "Change Due date, not set"). At rest it reads as plain text;
   hover gives a `tile` fill (`rounded-sm`, a negative inline margin matching
   its padding so the text does not shift). A click, or Enter on the focused
-  button, opens **that field's** editor — the same controls and ids as before
-  (`#edit-sender`, the date fieldset, kind's and recipient's inline adders) —
-  focused. One field is open per component instance (`activeField`).
+  button, opens **that field's** editor in place, focused, with its text
+  selected. One field is open per component instance (`activeField`).
+- **The editors keep the value's size, font and place** (`.inplace-field`: a
+  `focus` ring on a `panel` fill; `.inplace-input`: a borderless control in the
+  value's type, 16px on a phone). By kind of value:
+  - **Kind, Recipient, Language**: `InlineCombobox.vue` in `pick` mode. The
+    value stays put and a menu opens under it with a search box (`#edit-kind`
+    and so on), the list with the current item ticked, and for Kind and
+    Recipient an *Add "…" as a kind* row (`combo-add`) for text that matches
+    nothing. Arrow keys move, Enter picks. A new kind is `POST /api/kinds`
+    first; a near-duplicate keeps the menu open with the server's reason.
+  - **Sender**: `InlineCombobox` in `suggest` mode. The value becomes the text
+    field (`#edit-sender`) and known senders are suggested as you type.
+    Nothing is highlighted until an arrow key moves into the list, so Enter
+    saves what was typed.
+  - **Dates**: `InlineDateField.vue` (`#edit-document-date` and so on). Typed
+    text is read by `utils/inplaceParse.ts` `parseTypedDate`: day before
+    month, Dutch or English month names, and a year left out means the
+    nearest such date. A line under the field says "Saves as 5 December 2026";
+    text it cannot read keeps the field open with what to write. A Monday-first
+    calendar under the field follows the typing; a day clicked there saves.
+  - **Amount**: one field, the number (`#edit-amount`, read by `parseAmount`:
+    "187,17", "1.250,00" and "€ 99" all work) with the currency as a quiet
+    suffix select (`#edit-currency`).
+  - **Summary**: a textarea in the summary's own type that grows as it fills.
+    Enter is a new line; Cmd/Ctrl+Enter or leaving it saves.
 - **Chip fields** (tags, projects, matters) keep their badges as links to the
   filtered dashboard and open from a small Edit button beside them ("Edit
   tags"); an empty one shows the *Not set* button. Their editor stays open
   across chip adds and removes.
-- **Closing.** A one-line input closes on Enter, a select on choosing, and any
+- **Closing.** A one-line input closes on Enter, a menu on choosing, and any
   editor when focus leaves its row (`focusout` whose `relatedTarget` is outside
   the row) or a pointer goes down outside it. Focus moving within the row —
-  kind's and recipient's *Add…* input and buttons, a chip's ×, the date's
-  day/month/year — keeps it open; a null `relatedTarget` (WebKit gives a
+  a menu's search box, the amount's currency, a chip's × — keeps it open; a null `relatedTarget` (WebKit gives a
   clicked button no focus) is left to the pointer check. Leaving saves the
   draft first; a failed save keeps the editor open with its error ("Couldn't
   save the sender: …"). Escape puts the stored value back and closes it with no
-  PATCH. Enter, Escape and a select's choice return focus to the value.
+  PATCH. Enter, Escape and a menu's choice return focus to the value.
 - **Another document.** The view is reused by prev/next and the review queue
   (unkeyed `RouterView`), so each editor closes and forgets its errors when
   `doc.id` changes, and a save that lands after the document changed (or the

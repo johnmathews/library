@@ -44,6 +44,10 @@
   --color-attention-tint: var(--attention-tint);
   --color-caution: var(--caution);
   --color-caution-tint: var(--caution-tint);
+  --color-confirm: var(--confirm);
+  --color-confirm-tint: var(--confirm-tint);
+  --color-confirm-fill: var(--confirm-fill);
+  --color-on-confirm: var(--on-confirm);
   --color-chart-income: var(--chart-income);
   --color-chart-spending: var(--chart-spending);
   --color-chart-grid: var(--chart-grid);

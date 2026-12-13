@@ -11,8 +11,10 @@
  * danger (red) button, because it removes the document from the library. A
  * viewer gets neither, and a line saying who can change the document instead.
  *
- * Presentational: the page owns the document, the extraction poll and the
- * verify call, and this card only says what was pressed.
+ * Presentational: the page owns the document and the extraction poll, and
+ * this card only says what was pressed. Resolving a review finding is not
+ * here: it lives on the review strip and beside the flagged field (mockup
+ * 261213-review-in-place).
  */
 import { computed } from 'vue'
 import { AppButton } from '@/components/app'
@@ -26,13 +28,10 @@ const props = defineProps<{
   isDeleted: boolean
   /** A re-extraction is queued or running: Re-run says so and is busy. */
   extracting: boolean
-  /** Mark verified is saving. */
-  verifying: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'rerun'): void
-  (e: 'verify'): void
 }>()
 
 // Writes are a member's and up (#267); a viewer reads and downloads.
@@ -67,16 +66,6 @@ const ZONE_ROW = 'grid items-center gap-x-3.5 gap-y-1.5 @sm:grid-cols-[12rem_min
     <h2 class="mb-3 text-base font-[650] text-ink">Actions</h2>
 
     <div class="flex flex-wrap items-center gap-2">
-      <AppButton
-        v-if="canWrite && props.doc.review_status === 'needs_review'"
-        type="button"
-        variant="secondary"
-        :busy="props.verifying"
-        data-testid="mark-verified"
-        @click="emit('verify')"
-      >
-        {{ props.verifying ? 'Saving…' : 'Mark verified' }}
-      </AppButton>
       <DownloadLink
         :class="OUTLINE"
         :href="originalUrl(props.doc.id, { includeDeleted: props.isDeleted })"

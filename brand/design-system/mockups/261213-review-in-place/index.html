@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reviewing a document: jump to the field, edit it in place, resolve it there</title>
+<meta name="claude:search" content="A design mockup of a document archive's review flow, in light and dark. Clicking a reason in the Why this needs review strip opens that field for editing; the amount is edited in place as one control; a green Resolve button sits on the strip and beside the flagged field. Live prototypes plus still states, lettered options, contrast measures.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="tokens.css">
+<!--
+  A mockup (design-system skill, references/mockups.md).
+  Each stage is a <template> cloned into a light and a dark pane, so the themes cannot drift.
+  The stages are live: click a reason, a value, or a confirm button. The option a stage belongs
+  to sets its behaviour through data-edit (suffix | text) and data-confirm (text | icon | mixed).
+  Document data is invented: no real sender, amount, name or address.
+-->
+<style>
+  body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); }
+  .mockup-page {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: var(--space-8, 32px) var(--space-16, 64px);
+    max-width: 1200px; margin: 0 auto; display: grid; gap: var(--space-12, 48px);
+  }
+  .mockup-head { display: grid; gap: var(--space-2, 8px); max-width: 72ch; }
+  .mockup-head h1, .option h2, .q h2 { margin: 0; text-wrap: balance; }
+  .mockup-head p, .option p, .q > p { margin: 0; max-width: 78ch; }
+  .mockup-meta { color: var(--ink-secondary); }
+  .q { display: grid; gap: var(--space-8, 32px); }
+  .option { display: grid; gap: var(--space-4, 16px); }
+  .option-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2, 8px) var(--space-3, 12px); }
+  .option-tag { color: var(--ink-secondary); }
+  .option[data-recommended] .option-tag::after { content: " · Recommended"; color: var(--ink); }
+  .panes { display: grid; grid-template-columns: 1fr; gap: var(--space-4, 16px); }
+  .pane { min-width: 0; background: var(--canvas); color: var(--ink); border: 1px solid var(--line);
+          border-radius: var(--radius-lg, 10px); padding: var(--space-4, 16px); overflow-x: auto; }
+  .pane-label { color: var(--ink-secondary); margin: 0 0 var(--space-3, 12px); }
+  .measures { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+  .measures li { border: 1px solid var(--line); border-radius: var(--radius-sm, 4px); padding: 2px var(--space-2, 8px); font-variant-numeric: tabular-nums; }
+  .measures li[data-pass="no"] { border-color: currentColor; }
+  .try { color: var(--ink-secondary); }
+  .try b { color: var(--ink); font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  /* ---- The one new colour: green for "this is right". No green role exists outside the
+     money views (`income` is reserved for money in), so it is proposed as a new pair. ---- */
+  .mockup-page, .mockup-page [data-theme] { --candidate-confirm: #166534; --candidate-confirm-tint: #dcfce7; --candidate-confirm-fill: #15803d; --candidate-confirm-fill-hover: #166534; --candidate-on-confirm: #ffffff; }
+  /* In dark, #15803d is 2.9:1 on the dark yellow strip, so the fill steps brighter and the label
+     turns dark (as on-ink does), which keeps both the label and the fill's edge legible. */
+  .mockup-page [data-theme="dark"] { --candidate-confirm: #5ee08f; --candidate-confirm-tint: #1d3326; --candidate-confirm-fill: #3fbf6f; --candidate-confirm-fill-hover: #5ccf86; --candidate-on-confirm: #0b1a10; }
+
+  /* ---- The product's own pieces (Button, Card, TextLink cards). ---- */
+  .i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .i.sm { width: 14px; height: 14px; stroke-width: 2.4; }
+  .btn { font: 600 13.5px/1 var(--font-sans); display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--panel); color: var(--ink); white-space: nowrap; box-sizing: border-box; cursor: pointer; }
+  .btn:hover { background: var(--tile); }
+  .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--on-brand); }
+  .btn.icon { width: 34px; padding: 0; }
+  .link { color: var(--brand); font-weight: 600; text-decoration: none; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; cursor: pointer; font-family: inherit; }
+  .card { background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 24px; display: grid; gap: 16px; }
+  .cap { color: var(--ink-secondary); font-size: 13px; line-height: 18px; margin: 0; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  .stage { container-type: inline-size; display: grid; gap: 20px; }
+  .toprow { display: flex; align-items: center; gap: 8px; }
+  .toprow .spacer { flex: 1; }
+  .toprow .count { color: var(--ink-secondary); font-size: 13px; margin-right: 4px; }
+
+  /* ---- The review strip (today: a yellow box with a bulleted list). ---- */
+  .stage p { max-width: none; }
+  .review { background: var(--attention-tint); border-radius: var(--radius-md); padding: 10px 14px; display: grid; gap: 6px; font-size: 14px; }
+  .review-h { display: flex; align-items: center; gap: 12px; min-height: 26px; margin: 0; }
+  .review-h b { color: var(--attention); font-weight: 650; flex: 1; }
+  .reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .reason { display: flex; align-items: center; gap: 12px; }
+  /* The reason itself is a button: it opens the field it names. */
+  .reason-go { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; text-align: left; font: inherit; color: var(--ink); background: none; border: 0; border-radius: var(--radius-sm); padding: 5px 6px; margin-inline: -6px; cursor: pointer; }
+  .reason-go:hover, .reason-go.is-hover { background: color-mix(in srgb, var(--attention) 12%, transparent); }
+  .reason-go:hover .go, .reason-go.is-hover .go { text-decoration: underline; }
+  .rchip { display: inline-block; border-radius: var(--radius-full); background: var(--panel); padding: 1px 8px; font-size: 12px; font-weight: 600; line-height: 20px; }
+  .rtitle { font-weight: 550; }
+  .rdetail { color: var(--ink-secondary); }
+  .go { color: var(--brand); font-weight: 600; font-size: 13px; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; }
+  .reason.is-done .reason-go { opacity: 1; }
+  .reason.is-done .rtitle, .reason.is-done .rdetail { text-decoration: line-through; text-decoration-color: var(--ink-secondary); }
+  .reason .done-note { display: none; color: var(--candidate-confirm); font-weight: 600; font-size: 13px; align-items: center; gap: 4px; white-space: nowrap; }
+  .reason.is-done .done-note { display: inline-flex; }
+  .reason.is-done .confirm, .reason.is-done .go { display: none; }
+  .verified { display: none; align-items: center; gap: 10px; background: var(--candidate-confirm-tint); color: var(--candidate-confirm); border-radius: var(--radius-md); padding: 10px 14px; font-size: 14px; font-weight: 600; }
+  .verified .cap { font-weight: 400; color: var(--ink); }
+  .verified .link { margin-left: auto; }
+  .stage.is-verified .review { display: none; }
+  .stage.is-verified .verified { display: flex; }
+
+  /* ---- The confirm button: a solid green button (an action), the same on the strip and beside
+     the field. The pale green tint is kept for the result (Confirmed, the field's tick), so the
+     button never looks like a status badge. ---- */
+  .confirm { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--candidate-confirm-fill); border-radius: var(--radius-sm); background: var(--candidate-confirm-fill); color: var(--candidate-on-confirm); font: 600 13.5px/1 var(--font-sans); cursor: pointer; white-space: nowrap; box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+  .confirm:hover, .confirm.is-hover { background: var(--candidate-confirm-fill-hover); border-color: var(--candidate-confirm-fill-hover); }
+  .confirm:active { transform: translateY(1px); box-shadow: none; }
+  .confirm.ic { width: 30px; padding: 0; }
+  .confirm.ic .t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  /* Confirm all: the outline version, one step quieter than the per-reason buttons. */
+  .review .confirm.all { background: var(--panel); color: var(--candidate-confirm); border-color: var(--candidate-confirm); box-shadow: none; margin-left: auto; }
+  .review .confirm.all:hover { background: var(--candidate-confirm-tint); }
+
+  /* ---- The hero (option E of 2026-12-11): summary left, property list right. ---- */
+  .hero { grid-template-columns: minmax(0, 1fr) 360px; gap: 24px 32px; align-items: start; }
+  .hero .main { display: grid; gap: 10px; min-width: 0; }
+  .title { margin: 0; font-size: 26px; line-height: 32px; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
+  .summary { margin: 0; font-size: 15px; line-height: 22px; color: var(--ink-secondary); max-width: 72ch; }
+  .stamp { color: var(--ink-secondary); font-size: 12.5px; line-height: 16px; margin: 0; }
+  .props { margin: 0; display: grid; gap: 2px; padding-left: 24px; border-left: 1px solid var(--line); }
+  .prop { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 34px; border-radius: var(--radius-sm); margin-inline: -6px; padding-inline: 6px; transition: background-color .6s; }
+  .prop dt { color: var(--ink-secondary); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .prop dd { margin: 0; font-size: 14px; line-height: 28px; font-weight: 500; min-width: 0; }
+  .prop .slot { display: flex; }
+  .prop.is-flash { background: var(--attention-tint); transition: none; }
+  .flag { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; border-radius: var(--radius-full); background: var(--attention-tint); color: var(--attention); }
+  .flag.ok { background: var(--candidate-confirm-tint); color: var(--candidate-confirm); }
+  .num { font-variant-numeric: tabular-nums; }
+  @container (max-width: 700px) { .hero { grid-template-columns: 1fr; } .props { padding-left: 0; border-left: 0; padding-top: 12px; border-top: 1px solid var(--line); } }
+  @container (max-width: 520px) { .rdetail, .go, .toprow .count { display: none; } .rchip { display: table; } .prop { grid-template-columns: 112px minmax(0, 1fr) auto; } }
+
+  /* ---- Editing in place: no edge or fill at rest, a tile fill on hover, the focus ring while
+     editing. The value keeps its size, font and place: only the ring says it is a field. ---- */
+  .editable { display: block; border-radius: var(--radius-sm); margin-inline: -6px; padding-inline: 6px; cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title.editable { white-space: normal; }
+  .editable:hover, .editable.is-hover { background: var(--tile); }
+  .editable.is-editing { background: var(--panel); outline: 2px solid var(--focus); outline-offset: 0; overflow: visible; cursor: auto; }
+  .editable input, .editable select { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; margin: 0; outline: none; height: 28px; min-width: 0; }
+  .editable input { width: 100%; }
+  .amt { display: flex; align-items: center; gap: 6px; }
+  .amt input { flex: 1; font-variant-numeric: tabular-nums; }
+  /* Option A: the currency is a quiet suffix inside the same field. */
+  .amt select { appearance: none; -webkit-appearance: none; flex: none; color: var(--ink-secondary); font-weight: 600; font-size: 13px; padding: 0 16px 0 8px; border-left: 1px solid var(--line); cursor: pointer;
+    background: no-repeat right 2px center / 10px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237b8494' stroke-width='1.6'/%3E%3C/svg%3E"); }
+  .amt select option { color: #1f2937; }
+  .edit-hint { font-size: 12px; line-height: 16px; color: var(--ink-secondary); margin: 4px 0 0; white-space: normal; }
+  .edit-hint.err { color: var(--error-ink); }
+  .caret { display: inline-block; width: 1.5px; height: 1.05em; background: var(--ink); vertical-align: -0.15em; margin-left: 1px; }
+  .sel { background: color-mix(in srgb, var(--brand) 28%, transparent); }
+
+  /* Today's amount editor, for the before/after strip. */
+  .today-boxes { display: grid; gap: 8px; max-width: 200px; }
+  .today-boxes span { display: block; border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 7px 10px; font-size: 14px; background: var(--panel); }
+
+  .states { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px 24px; }
+  .states > div { display: grid; gap: 8px; align-content: start; }
+  .state-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; align-items: center; gap: 8px; background: var(--panel); border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: 12px 14px; }
+  .state-row dt { color: var(--ink-secondary); font-size: 13px; }
+  .state-row dd { margin: 0; font-size: 14px; line-height: 28px; font-weight: 500; }
+
+  /* ---- Round 5: every field in place. Menus and the calendar float over the page under the
+     value (they never push the rows down), on a panel with the card shadow. ---- */
+  .pane { overflow: visible; }
+  .editable { position: relative; }
+  .editable.is-open { background: var(--tile); overflow: visible; }
+  .pop { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 240px; background: var(--panel); color: var(--ink);
+         border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: 0 8px 24px rgb(0 0 0 / .14), var(--shadow-card);
+         padding: 6px; font-size: 14px; font-weight: 400; white-space: normal; text-align: left; }
+  .edit-hint + .pop { top: calc(100% + 6px); }
+  .pop .menu-search { display: block; width: 100%; box-sizing: border-box; height: 32px; padding: 0 8px; margin-bottom: 4px; font: inherit; color: var(--ink);
+                 background: var(--canvas); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+  .pop .menu-search:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+  .menu-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+  .menu-list li { padding: 6px 8px 6px 28px; border-radius: var(--radius-sm); cursor: pointer; position: relative; line-height: 20px; }
+  .menu-list li.is-active { background: var(--tile); }
+  .menu-list li.is-current::before { content: ""; position: absolute; left: 9px; top: 11px; width: 10px; height: 6px; border-left: 2px solid var(--ink); border-bottom: 2px solid var(--ink); transform: rotate(-45deg); }
+  .menu-list li.menu-add { color: var(--brand); font-weight: 600; }
+  .cal { width: 252px; padding: 10px; }
+  .cal-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 6px; }
+  .cal-nav { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--ink); border-radius: var(--radius-sm); cursor: pointer; }
+  .cal-nav:hover { background: var(--tile); }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+  .cal-dow { font-size: 11.5px; color: var(--ink-secondary); line-height: 24px; }
+  .cal-day { height: 30px; border: 0; background: none; color: var(--ink); font: 400 13px/1 var(--font-sans); border-radius: var(--radius-sm); cursor: pointer; font-variant-numeric: tabular-nums; }
+  .cal-day:hover { background: var(--tile); }
+  .cal-day.is-sel { background: var(--brand-fill); color: var(--on-brand); font-weight: 600; }
+  .editable textarea { display: block; width: 100%; font: inherit; color: inherit; background: transparent; border: 0; padding: 0; margin: 0; outline: none; resize: none; overflow: hidden; line-height: inherit; }
+  .summary.editable { white-space: normal; overflow: visible; }
+  .summary.editable.is-editing { background: var(--panel); }
+  .editable select.native { appearance: none; -webkit-appearance: none; width: 100%; padding-right: 18px; cursor: pointer;
+    background: no-repeat right 4px center / 10px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237b8494' stroke-width='1.6'/%3E%3C/svg%3E"); }
+  .editable input[type="date"] { width: 100%; color-scheme: light dark; }
+  .still { position: relative; min-height: 330px; }
+  .still .state-row { max-width: 400px; }
+  .stage .editable { margin-inline: -6px; }
+  .still.short { min-height: 0; }
+  .still .pop { position: absolute; }
+  .state-row.one { display: block; }
+  @container (max-width: 520px) { .props .pop { left: auto; right: 0; } }
+  .today-date { grid-template-columns: 56px 56px 80px; max-width: none; }
+</style>
+
+<main class="mockup-page">
+  <header class="mockup-head">
+    <p class="caption mockup-meta">Mockup · 2026-12-13 · Library · round 5 · every question decided</p>
+    <h1 class="title-1">Reviewing a document: jump to the field, edit it in place, resolve it there</h1>
+    <p class="body">A document that needs review is fixed where its problem is shown. A reason in the yellow strip opens the field it names. Every value in the property list, and the summary, is edited where it sits. A green Resolve button sits on the strip and beside the flagged field. Every stage is live: click a reason, any value, or a green button. Enter saves, Escape puts the old value back, clicking away saves.</p>
+  </header>
+
+  <!-- ================= The whole flow ================= -->
+  <section class="q" aria-labelledby="q0">
+    <h2 class="title-2" id="q0">The whole flow, live</h2>
+    <p class="body">Everything as decided: A for the amount, Resolve placed as C, F for dates, H for lists. Click <b>Amount not found in the text</b>: the page brings the Amount row into view, flashes it, and opens it with the number selected. Fix it and press Enter, or leave it and press <b>Resolve</b>. Then try the other values: Kind, Sender and Recipient open a small menu, the dates a calendar, the summary grows as you type.</p>
+    <div class="panes" data-stage="review" data-date="popover" data-list="menu"></div>
+  </section>
+
+  <!-- ================= Q3: dates ================= -->
+  <section class="q" aria-labelledby="q3">
+    <h2 class="title-2" id="q3">3. How a date is edited (decided: F)</h2>
+    <p class="body">Today a date opens as three boxes (day, month, year) on a line of their own under the label. Both options keep it in its row, the size of the text.</p>
+    <div class="states" style="max-width: 760px">
+      <div><p class="cap">Today, editing</p><div class="today-boxes today-date"><span>5</span><span>12</span><span>2026</span></div></div>
+    </div>
+
+    <section class="option" id="f" data-recommended aria-labelledby="f-h">
+      <div class="option-head"><h2 class="title-3" id="f-h">F. Type it, or pick it from a calendar</h2><span class="label option-tag">Option F</span></div>
+      <p class="body">The date turns into a field with the text selected, and a small calendar opens under it, over the page. Type "5 dec", "5-12-2026" or "2026-12-05", in Dutch or English, and the calendar follows (without a year, the nearest one: in December "5 jan" is next January); a line under the field says how it read it. Or click a day. Day before month, always, so "5-12" is 5 December. Recommended: fast from the keyboard, and the calendar answers "what day of the week was that".</p>
+      <div class="states" data-stage-static="f"></div>
+      <div class="panes" data-stage="review" data-date="popover" data-list="menu" data-two></div>
+    </section>
+
+  </section>
+
+  <!-- ================= Q4: lists ================= -->
+  <section class="q" aria-labelledby="q4">
+    <h2 class="title-2" id="q4">4. How a value is picked from a list (decided: H)</h2>
+    <p class="body">Kind and Recipient come from a list, with "Add…" for a new one. Sender is typed, with the senders you already have suggested. Today Kind and Recipient open full-size dropdowns, and Sender a box with a hint line under it.</p>
+
+    <section class="option" id="h" data-recommended aria-labelledby="h-h">
+      <div class="option-head"><h2 class="title-3" id="h-h">H. A small menu with a search box</h2><span class="label option-tag">Option H</span></div>
+      <p class="body">Like Linear. The value stays where it is and a menu opens under it, over the page: a search box, the list with the current one ticked, and "Add …" when what you typed isn't there. Arrow keys and Enter work. Sender uses the same menu for its suggestions as you type. Recommended: one way to pick for all three, searchable, and adding a new kind no longer swaps the row for a form.</p>
+      <div class="states" data-stage-static="h"></div>
+      <div class="panes" data-stage="review" data-date="popover" data-list="menu"></div>
+    </section>
+
+  </section>
+
+  <!-- ================= Fields with one treatment ================= -->
+  <section class="q" aria-labelledby="q5">
+    <h2 class="title-2" id="q5">The other fields (the same in every option)</h2>
+    <p class="body">The title and Sender become a field the size of their text, as the title already does. The summary becomes a text area in its own type size that grows as you type, with no box around it: Enter starts a new line, clicking away or Cmd+Enter saves. The hint lines under the fields go; the menu or the "Saves as" line says what a hint used to say.</p>
+    <div class="states" data-stage-static="other"></div>
+  </section>
+
+  <!-- ================= Decided ================= -->
+  <section class="q" aria-labelledby="q1">
+    <h2 class="title-2" id="q1">1. How the amount is edited (decided: A)</h2>
+    <p class="body">One field the size of the text: the number, selected, with the currency as a grey suffix you pick from a list. It takes "187,17" as well as "187.17". Picked on 2026-12-13: "this is good. lets do option A".</p>
+    <div class="states" data-stage-static="a"></div>
+  </section>
+
+  <section class="q" aria-labelledby="q2">
+    <h2 class="title-2" id="q2">2. The green Resolve button (decided: C)</h2>
+    <p class="body">"Resolve" with a tick on the strip; a tick button alone at the end of the flagged field's row, which says "Resolve Amount" on hover and to a screen reader. With two or more reasons the strip also gets <b>Resolve all</b>, in outline. A reason you edited shows "Changed"; one you resolved shows "Resolved". The stages in question 3 have two reasons, to show that case. Label picked on 2026-12-13 ("follow the pattern of established products. we use Resolve"), placement the same day ("do option C").</p>
+    <ul class="measures caption">
+      <li data-fg="var(--candidate-on-confirm)" data-bg="var(--candidate-confirm-fill)" data-min="4.5">Label on the green button</li>
+      <li data-fg="var(--candidate-confirm-fill)" data-bg="var(--panel)" data-min="3">Green button on the card</li>
+      <li data-fg="var(--candidate-confirm-fill)" data-bg="var(--attention-tint)" data-min="3">Green button on the yellow strip</li>
+      <li data-fg="var(--candidate-confirm)" data-bg="var(--candidate-confirm-tint)" data-min="4.5">Resolved tick on its tint</li>
+      <li data-fg="var(--candidate-confirm)" data-bg="var(--panel)" data-min="4.5">Green text on the card</li>
+      <li data-fg="var(--candidate-confirm)" data-bg="var(--attention-tint)" data-min="4.5">Resolved note on the yellow strip</li>
+    </ul>
+  </section>
+
+  <section class="q" aria-labelledby="q6">
+    <h2 class="title-2" id="q6">Smaller changes shown on every stage</h2>
+    <p class="body">The bullets go; each reason is a row you can click, with "Edit Amount" in violet on the right so it reads as an action. The reason's detail names the value ("214.60 does not appear anywhere in the document's text") instead of the storage column ("amount_total does not appear in the document text"). The flagged row's yellow ⚠ turns into a green tick once it is resolved. Mark verified leaves the Actions card: it lives on the strip now.</p>
+  </section>
+</main>
+
+<!-- ======================= Stages ======================= -->
+
+<template id="tpl-review">
+  <div class="stage">
+    <div class="toprow">
+      <a class="link" href="#"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Documents</a>
+      <span class="spacer"></span>
+      <span class="count">8 of 8</span>
+      <button class="btn icon" aria-label="Previous document"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button class="btn icon" aria-label="Next document" disabled style="opacity:.45"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+      <button class="btn">Arrange</button>
+    </div>
+
+    <div class="review" role="region" aria-label="Why this needs review">
+      <p class="review-h"><b>Why this needs review</b>
+        <button class="confirm all" data-confirm-all hidden><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>Resolve all</button></p>
+      <ul class="reasons">
+        <li class="reason" data-reason="amount">
+          <button class="reason-go" data-jump="amount">
+            <span class="rchip">Amount</span><span class="rtitle">Amount not found in the text</span><span class="rdetail">214.60 does not appear anywhere in the document's text</span>
+          </button>
+          <span class="go" aria-hidden="true">Edit Amount<svg class="i sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></span>
+          <span class="done-note"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="how">Resolved</span></span>
+          <button class="confirm" data-confirm="amount" data-where="strip"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="t">Resolve</span></button>
+        </li>
+        <li class="reason" data-reason="date" data-two-only>
+          <button class="reason-go" data-jump="date">
+            <span class="rchip">Date on document</span><span class="rtitle">Unlikely date</span><span class="rdetail">5 December 2026 is after the email that delivered it</span>
+          </button>
+          <span class="go" aria-hidden="true">Edit Date<svg class="i sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></span>
+          <span class="done-note"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="how">Resolved</span></span>
+          <button class="confirm" data-confirm="date" data-where="strip"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="t">Resolve</span></button>
+        </li>
+      </ul>
+    </div>
+    <div class="verified" role="status">
+      <svg class="i" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>Verified
+      <span class="cap">It has left the review queue.</span>
+      <button class="link" data-undo>Undo</button>
+    </div>
+
+    <article class="card hero">
+      <div class="main">
+        <h1 class="title editable" data-field="title">Energy use overview for November 2026</h1>
+        <p class="summary editable" data-field="summary" data-type="summary">Monthly energy statement for November 2026: electricity 610 kWh (€131.40) and gas 52 m³ (€83.20) for the customer at Voorbeeldstraat 12, Example Town. An estimate; the annual invoice takes precedence.</p>
+        <div><button class="btn primary"><svg class="i" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Ask about this document</button></div>
+        <p class="stamp">Added 5 Dec 2026, 22:00</p>
+      </div>
+      <dl class="props">
+        <div class="prop" data-row="kind"><dt>Kind</dt><dd class="editable" data-field="kind" data-type="list">Utility bill</dd><span class="slot"></span></div>
+        <div class="prop" data-row="sender"><dt>Sender</dt><dd class="editable" data-field="sender" data-type="suggest">Example Energy</dd><span class="slot"></span></div>
+        <div class="prop" data-row="recipient"><dt>Recipient</dt><dd class="editable" data-field="recipient" data-type="list">A. Example</dd><span class="slot"></span></div>
+        <div class="prop" data-row="date"><dt>Date on document<span class="flag" data-flag="date" data-two-only title="Needs review"><svg class="i sm" viewBox="0 0 24 24"><path d="M12 4l9 16H3z M12 10v4 M12 17v.5"/></svg></span></dt><dd class="editable" data-field="date" data-type="date" data-iso="2026-12-05">5 December 2026</dd><span class="slot"><button class="confirm" data-confirm="date" data-where="row" data-two-only title="Resolve Date on document"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="t">Resolve</span></button></span></div>
+        <div class="prop" data-row="due"><dt>Due date</dt><dd class="editable" data-field="due" data-type="date" data-iso="2026-12-28">28 December 2026</dd><span class="slot"></span></div>
+        <div class="prop" data-row="amount"><dt>Amount<span class="flag" data-flag="amount" title="Needs review"><svg class="i sm" viewBox="0 0 24 24"><path d="M12 4l9 16H3z M12 10v4 M12 17v.5"/></svg></span></dt><dd class="editable num" data-field="amount" data-type="amount" data-value="214.60" data-cur="EUR">214.60 EUR</dd><span class="slot"><button class="confirm" data-confirm="amount" data-where="row" title="Resolve Amount"><svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span class="t">Resolve</span></button></span></div>
+      </dl>
+    </article>
+  </div>
+</template>
+
+<!-- Still states, so a screenshot shows the open editors too. -->
+<template id="tpl-static-a">
+  <div><p class="cap">At rest</p><dl class="state-row"><dt>Amount</dt><dd class="editable num">214.60 EUR</dd></dl></div>
+  <div><p class="cap">Hover</p><dl class="state-row"><dt>Amount</dt><dd class="editable num is-hover">214.60 EUR</dd></dl></div>
+  <div><p class="cap">Editing: number selected</p><dl class="state-row"><dt>Amount</dt><dd class="editable num is-editing"><span class="amt"><span style="flex:1"><span class="sel">214.60</span><span class="caret"></span></span><select tabindex="-1"><option>EUR</option></select></span></dd></dl></div>
+</template>
+<template id="tpl-static-f">
+  <div><p class="cap">Editing: text selected, calendar open</p><div class="still"><dl class="state-row"><dt>Date</dt><dd class="editable is-editing"><span class="sel">5 December 2026</span><span class="caret"></span>
+    <div class="pop cal" data-still-cal="2026-12-05"></div></dd></dl></div></div>
+  <div><p class="cap">Editing: typed "28-12"</p><div class="still"><dl class="state-row"><dt>Date</dt><dd class="editable is-editing">28-12<span class="caret"></span><p class="edit-hint">Saves as 28 December 2026</p>
+    <div class="pop cal" data-still-cal="2026-12-28"></div></dd></dl></div></div>
+</template>
+<template id="tpl-static-h">
+  <div><p class="cap">Kind: menu open, typed "in"</p><div class="still"><dl class="state-row"><dt>Kind</dt><dd class="editable is-open">Utility bill
+    <div class="pop menu"><input class="menu-search" value="in" tabindex="-1" aria-label="Search kinds"><ul class="menu-list"><li class="is-active">Invoice</li><li>Insurance</li><li class="menu-add">Add "in" as a kind</li></ul></div></dd></dl></div></div>
+  <div><p class="cap">Sender: suggestions as you type</p><div class="still"><dl class="state-row"><dt>Sender</dt><dd class="editable is-editing">Example W<span class="caret"></span>
+    <div class="pop menu"><ul class="menu-list"><li class="is-active">Example Water</li></ul></div></dd></dl></div></div>
+</template>
+<template id="tpl-static-other">
+  <div><p class="cap">Title, editing</p><div class="still short"><div class="state-row one"><span class="title editable is-editing" style="font-size:20px;line-height:26px">Energy use overview for <span class="sel">November</span><span class="caret"></span> 2026</span></div></div></div>
+  <div><p class="cap">Sender, editing</p><div class="still short"><dl class="state-row"><dt>Sender</dt><dd class="editable is-editing">Example Energy<span class="caret"></span></dd></dl></div></div>
+  <div><p class="cap">Summary, editing (grows as you type)</p><div class="still short"><div class="state-row one"><span class="summary editable is-editing" style="white-space:normal">Monthly energy statement for November 2026: electricity 610 kWh and gas 52 m³. An estimate<span class="caret"></span></span></div></div></div>
+</template>
+
+<script>
+  // Clone each stage into a light and a dark pane, before the measures and the wiring run.
+  for (const slot of document.querySelectorAll('[data-stage]')) {
+    const tpl = document.getElementById('tpl-' + slot.dataset.stage)
+    for (const theme of ['light', 'dark']) {
+      const pane = document.createElement('div')
+      pane.className = 'pane'
+      pane.dataset.theme = theme
+      const label = document.createElement('p')
+      label.className = 'label pane-label'
+      label.textContent = theme === 'light' ? 'Light' : 'Dark'
+      pane.append(label, tpl.content.cloneNode(true))
+      slot.append(pane)
+    }
+  }
+  for (const slot of document.querySelectorAll('[data-stage-static]')) {
+    slot.append(document.getElementById('tpl-static-' + slot.dataset.stageStatic).content.cloneNode(true))
+  }
+</script>
+<script>
+{
+  // ---------- Data and parsing ----------
+  const LISTS = {
+    kind: ['Utility bill', 'Invoice', 'Receipt', 'Letter', 'Contract', 'Tax', 'Insurance', 'Bank statement', 'Payslip'],
+    recipient: ['A. Example', 'B. Example', 'Example Household'],
+    sender: ['Example Energy', 'Example Water', 'Example Bank', 'Example Insurance', 'Example Telecom', 'Example Municipality'],
+  }
+  const NOUN = { kind: 'kind', recipient: 'recipient', sender: 'sender' }
+  const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF']
+  const SYMBOLS = { '€': 'EUR', '$': 'USD', '£': 'GBP' }
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  const MON = { jan: 0, feb: 1, mar: 2, mrt: 2, apr: 3, may: 4, mei: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, okt: 9, nov: 10, dec: 11 }
+
+  function parseAmount(text, fallbackCur) {
+    const m = text.trim().match(/^([€$£])?\s*([\d.,\s]+?)\s*([A-Za-z]{3})?$/)
+    if (!m) return null
+    let n = m[2].replace(/\s/g, '')
+    const lastSep = Math.max(n.lastIndexOf(','), n.lastIndexOf('.'))
+    if (lastSep >= 0 && n.length - lastSep - 1 <= 2) n = n.slice(0, lastSep).replace(/[.,]/g, '') + '.' + n.slice(lastSep + 1)
+    else n = n.replace(/[.,]/g, '')
+    const v = Number(n)
+    if (!isFinite(v) || n === '') return null
+    return { value: v.toFixed(2), cur: (m[3] || SYMBOLS[m[1]] || fallbackCur).toUpperCase() }
+  }
+  // A date typed without a year means the nearest one: on 13 December, "5 jan" is next January.
+  const TODAY = new Date(2026, 11, 13)
+  const mk = (y, mo, d) => {
+    if (y === null) {
+      const c = [TODAY.getFullYear() - 1, TODAY.getFullYear(), TODAY.getFullYear() + 1].map((n) => mk(n, mo, d)).filter(Boolean)
+      return c.sort((p, q) => Math.abs(p - TODAY) - Math.abs(q - TODAY))[0] || null
+    }
+    const x = new Date(y, mo, d); return x.getMonth() === mo && x.getDate() === d ? x : null
+  }
+  const yr = (y) => (!y ? null : y.length === 2 ? 2000 + Number(y) : Number(y))
+  // Day before month, always: "5-12" is 5 December. Dutch and English month names.
+  function parseDate(text) {
+    const t = text.trim().toLowerCase()
+    let m
+    if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) return mk(+m[1], +m[2] - 1, +m[3])
+    if ((m = t.match(/^(\d{1,2})[-/. ](\d{1,2})(?:[-/. ](\d{2}|\d{4}))?$/))) return mk(yr(m[3]), +m[2] - 1, +m[1])
+    if ((m = t.match(/^(\d{1,2})\s*([a-z]{3,})\.?(?:\s+(\d{2}|\d{4}))?$/))) {
+      const k = MON[m[2].slice(0, 3)]
+      return k === undefined ? null : mk(yr(m[3]), k, +m[1])
+    }
+    return null
+  }
+  const fmtDate = (d) => `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`
+  const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const fromIso = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d) }
+
+  // ---------- A calendar, drawn into a .pop.cal ----------
+  function drawCalendar(pop, selected, month, onPick) {
+    pop.innerHTML = ''
+    const head = document.createElement('div')
+    head.className = 'cal-head'
+    const prev = Object.assign(document.createElement('button'), { type: 'button', className: 'cal-nav', innerHTML: '<svg class="i sm" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>' })
+    prev.setAttribute('aria-label', 'Previous month')
+    const next = Object.assign(document.createElement('button'), { type: 'button', className: 'cal-nav', innerHTML: '<svg class="i sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>' })
+    next.setAttribute('aria-label', 'Next month')
+    const label = Object.assign(document.createElement('span'), { textContent: `${MONTHS[month.getMonth()]} ${month.getFullYear()}` })
+    head.append(prev, label, next)
+    const grid = document.createElement('div')
+    grid.className = 'cal-grid'
+    for (const d of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) grid.append(Object.assign(document.createElement('span'), { className: 'cal-dow', textContent: d }))
+    const first = new Date(month.getFullYear(), month.getMonth(), 1)
+    const lead = (first.getDay() + 6) % 7
+    for (let i = 0; i < lead; i++) grid.append(document.createElement('span'))
+    const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
+    for (let d = 1; d <= days; d++) {
+      const date = new Date(month.getFullYear(), month.getMonth(), d)
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'cal-day', textContent: d })
+      if (selected && isoOf(date) === isoOf(selected)) b.classList.add('is-sel')
+      b.addEventListener('click', (e) => { e.stopPropagation(); onPick && onPick(date) })
+      grid.append(b)
+    }
+    prev.addEventListener('click', (e) => { e.stopPropagation(); drawCalendar(pop, selected, new Date(month.getFullYear(), month.getMonth() - 1, 1), onPick) })
+    next.addEventListener('click', (e) => { e.stopPropagation(); drawCalendar(pop, selected, new Date(month.getFullYear(), month.getMonth() + 1, 1), onPick) })
+    pop.append(head, grid)
+  }
+  // Stills: draw their calendars once.
+  document.querySelectorAll('[data-still-cal]').forEach((pop) => { const d = fromIso(pop.dataset.stillCal); drawCalendar(pop, d, d, null) })
+
+  // ---------- A menu, drawn into a .pop.menu ----------
+  // items: strings; onPick(value). Returns { filter(text), move(delta), pickActive() }.
+  function makeMenu(pop, items, current, noun, onPick, { search = true } = {}) {
+    pop.innerHTML = ''
+    let input = null
+    if (search) {
+      input = Object.assign(document.createElement('input'), { className: 'menu-search', placeholder: `Search ${noun}s` })
+      input.setAttribute('aria-label', `Search ${noun}s`)
+      pop.append(input)
+    }
+    const list = Object.assign(document.createElement('ul'), { className: 'menu-list' })
+    list.setAttribute('role', 'listbox')
+    pop.append(list)
+    let shown = []
+    let active = 0
+    const render = (text) => {
+      const q = text.trim().toLowerCase()
+      shown = items.filter((x) => x.toLowerCase().includes(q))
+      const exact = items.some((x) => x.toLowerCase() === q)
+      list.innerHTML = ''
+      shown.forEach((x, i) => {
+        const li = Object.assign(document.createElement('li'), { textContent: x })
+        li.setAttribute('role', 'option')
+        if (x === current) li.classList.add('is-current')
+        li.addEventListener('click', (e) => { e.stopPropagation(); onPick(x) })
+        list.append(li)
+      })
+      if (q && !exact && noun !== 'sender') {
+        const add = Object.assign(document.createElement('li'), { className: 'menu-add', textContent: `Add "${text.trim()}" as a ${noun}` })
+        add.addEventListener('click', (e) => { e.stopPropagation(); onPick(text.trim()) })
+        list.append(add)
+        shown.push(text.trim())
+      }
+      pop.hidden = shown.length === 0
+      active = Math.max(0, shown.indexOf(current))
+      if (q) active = 0
+      paint()
+    }
+    const paint = () => [...list.children].forEach((li, i) => li.classList.toggle('is-active', i === active))
+    render('')
+    if (input) input.addEventListener('input', () => render(input.value))
+    return {
+      input,
+      filter: render,
+      move: (d) => { if (shown.length) { active = (active + d + shown.length) % shown.length; paint() } },
+      pickActive: () => { if (shown[active] !== undefined) { onPick(shown[active]); return true } return false },
+    }
+  }
+
+  // ---------- One pane ----------
+  function wire(pane, cfg) {
+    const stage = pane.querySelector('.stage')
+    if (!cfg.two) pane.querySelectorAll('[data-two-only]').forEach((el) => el.remove())
+    // Option C: words on the strip, a tick alone in the row.
+    pane.querySelectorAll('.confirm[data-confirm]').forEach((b) => {
+      const iconOnly = b.dataset.where === 'row'
+      b.classList.toggle('ic', iconOnly)
+      if (iconOnly) b.setAttribute('aria-label', b.title)
+    })
+
+    const allBtn = pane.querySelector('[data-confirm-all]')
+    const open = () => [...pane.querySelectorAll('.reason:not(.is-done)')]
+    const refresh = () => { allBtn.hidden = open().length < 2; stage.classList.toggle('is-verified', open().length === 0) }
+    refresh()
+
+    function resolve(field, how) {
+      const li = pane.querySelector(`.reason[data-reason="${field}"]`)
+      if (!li || li.classList.contains('is-done')) return
+      li.classList.add('is-done')
+      li.querySelector('.how').textContent = how
+      const flag = pane.querySelector(`[data-flag="${field}"]`)
+      if (flag) { flag.classList.add('ok'); flag.title = how; flag.innerHTML = '<svg class="i sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>' }
+      pane.querySelectorAll(`.confirm[data-confirm="${field}"][data-where="row"]`).forEach((b) => { b.hidden = true })
+      refresh()
+    }
+
+    pane.addEventListener('click', (e) => {
+      const confirm = e.target.closest('.confirm[data-confirm]')
+      if (confirm) { resolve(confirm.dataset.confirm, 'Resolved'); return }
+      if (e.target.closest('[data-confirm-all]')) { open().forEach((li) => resolve(li.dataset.reason, 'Resolved')); return }
+      if (e.target.closest('[data-undo]')) { reset(); return }
+      const jump = e.target.closest('[data-jump]')
+      if (jump) { goTo(jump.dataset.jump); return }
+      const go = e.target.closest('.go')
+      if (go) { goTo(go.closest('.reason').dataset.reason); return }
+      if (e.target.closest('.pop')) return
+      const ed = e.target.closest('.editable[data-field]')
+      if (ed && !ed.classList.contains('is-editing') && !ed.classList.contains('is-open')) startEdit(ed)
+    })
+
+    function goTo(field) {
+      const row = pane.querySelector(`[data-row="${field}"]`)
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      row.classList.add('is-flash')
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => row.classList.remove('is-flash'), 350)))
+      startEdit(row.querySelector('.editable'))
+    }
+
+    function startEdit(ed) {
+      if (ed.classList.contains('is-editing') || ed.classList.contains('is-open')) return
+      const field = ed.dataset.field
+      const type = ed.dataset.type || 'text'
+      const before = { html: ed.innerHTML, text: ed.textContent.trim(), value: ed.dataset.value, cur: ed.dataset.cur, iso: ed.dataset.iso }
+      let done = false
+      let input = null
+      let commit = () => true          // returns false to keep editing (invalid input)
+      let onKey = () => false          // returns true when it handled the key
+
+      const finish = (save) => {
+        if (done) return
+        if (save && commit() === false) { input && input.focus(); return }
+        done = true
+        ed.classList.remove('is-editing', 'is-open')
+        if (!save) ed.innerHTML = before.html
+        ed.querySelector('.pop')?.remove()
+        if (save && ed.textContent.trim() !== before.text) resolve(field, 'Changed')
+      }
+      const setText = (t) => { ed.textContent = t }
+      const pop = (cls) => { const p = document.createElement('div'); p.className = 'pop ' + cls; p.addEventListener('mousedown', (e) => { if (e.target.tagName !== 'INPUT') e.preventDefault() }); ed.append(p); return p }
+
+      if (type === 'amount') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = '<span class="amt"><input inputmode="decimal" aria-label="Amount"><select aria-label="Currency"></select></span>'
+        input = ed.querySelector('input')
+        const select = ed.querySelector('select')
+        input.value = before.value
+        CURRENCIES.forEach((c) => select.add(new Option(c, c, false, c === before.cur)))
+        commit = () => {
+          const p = parseAmount(input.value, select.value)
+          if (!p) return false
+          ed.dataset.value = p.value; ed.dataset.cur = select.value
+          setText(`${p.value} ${select.value}`)
+        }
+      } else if (type === 'summary') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = '<textarea aria-label="Summary" rows="1"></textarea>'
+        input = ed.querySelector('textarea')
+        input.value = before.text
+        const grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px' }
+        input.addEventListener('input', grow)
+        requestAnimationFrame(grow)
+        commit = () => { setText(input.value.trim() || before.text) }
+        onKey = (e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); finish(true); return true }
+          return e.key === 'Enter'   // plain Enter: a new line, handled by the textarea
+        }
+      } else if (type === 'date' && cfg.date === 'native') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = `<input type="date" aria-label="${field === 'due' ? 'Due date' : 'Date on document'}">`
+        input = ed.querySelector('input')
+        input.value = before.iso
+        commit = () => {
+          if (!input.value) return false
+          const d = fromIso(input.value)
+          ed.dataset.iso = input.value
+          setText(fmtDate(d))
+        }
+      } else if (type === 'date') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = `<input aria-label="${field === 'due' ? 'Due date' : 'Date on document'}"><p class="edit-hint" aria-live="polite"></p>`
+        input = ed.querySelector('input')
+        const hint = ed.querySelector('.edit-hint')
+        input.value = before.text
+        const cal = pop('cal')
+        let chosen = fromIso(before.iso)
+        const pick = (d) => { chosen = d; input.value = fmtDate(d); finish(true) }
+        drawCalendar(cal, chosen, chosen, pick)
+        const typed = () => {
+          const d = parseDate(input.value)
+          hint.hidden = input.value.trim() === before.text
+          hint.classList.toggle('err', !d)
+          hint.textContent = d ? `Saves as ${fmtDate(d)}` : 'Write a date, like 5 dec, 5-12-2026 or 2026-12-05'
+          if (d) { chosen = d; drawCalendar(cal, d, d, pick) }
+        }
+        hint.hidden = true
+        input.addEventListener('input', typed)
+        commit = () => {
+          const d = input.value.trim() === before.text ? fromIso(before.iso) : parseDate(input.value)
+          if (!d) return false
+          ed.dataset.iso = isoOf(d)
+          setText(fmtDate(d))
+        }
+      } else if (type === 'list' && cfg.list === 'native') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = `<select class="native" aria-label="${field}"></select>`
+        input = ed.querySelector('select')
+        const items = LISTS[field].includes(before.text) ? LISTS[field] : [before.text, ...LISTS[field]]
+        items.forEach((x) => input.add(new Option(x, x, false, x === before.text)))
+        input.add(new Option(`Add ${NOUN[field]}…`, '__add'))
+        input.addEventListener('change', () => { if (input.value !== '__add') finish(true) })
+        commit = () => { if (input.value === '__add') return false; setText(input.value) }
+      } else if (type === 'list') {
+        // The value stays put; a menu with a search box opens under it.
+        ed.classList.add('is-open')
+        const p = pop('menu')
+        const menu = makeMenu(p, LISTS[field], before.text, NOUN[field], (v) => {
+          if (!LISTS[field].includes(v)) LISTS[field].push(v)
+          commit = () => { setText(v) }
+          finish(true)
+        })
+        input = menu.input
+        commit = () => true            // clicking away without a pick changes nothing
+        onKey = (e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); menu.move(1); return true }
+          if (e.key === 'ArrowUp') { e.preventDefault(); menu.move(-1); return true }
+          if (e.key === 'Enter') { e.preventDefault(); menu.pickActive(); return true }
+          return false
+        }
+      } else if (type === 'suggest') {
+        ed.classList.add('is-editing')
+        ed.innerHTML = '<input aria-label="Sender">'
+        input = ed.querySelector('input')
+        input.value = before.text
+        if (cfg.list === 'native') {
+          const id = 'dl-' + Math.random().toString(36).slice(2)
+          const dl = Object.assign(document.createElement('datalist'), { id })
+          LISTS.sender.forEach((x) => dl.append(new Option(x)))
+          ed.append(dl)
+          input.setAttribute('list', id)
+          commit = () => { setText(input.value.trim() || before.text) }
+        } else {
+          const p = pop('menu')
+          const menu = makeMenu(p, LISTS.sender, before.text, 'sender', (v) => { input.value = v; finish(true) }, { search: false })
+          p.hidden = true
+          let typedYet = false
+          input.addEventListener('input', () => { typedYet = true; menu.filter(input.value) })
+          commit = () => { setText(input.value.trim() || before.text) }
+          onKey = (e) => {
+            if (p.hidden || !typedYet) return false
+            if (e.key === 'ArrowDown') { e.preventDefault(); menu.move(1); return true }
+            if (e.key === 'ArrowUp') { e.preventDefault(); menu.move(-1); return true }
+            if (e.key === 'Enter') { e.preventDefault(); menu.pickActive(); return true }
+            return false
+          }
+        }
+      } else {
+        ed.classList.add('is-editing')
+        ed.innerHTML = '<input>'
+        input = ed.querySelector('input')
+        input.value = before.text
+        input.setAttribute('aria-label', field === 'title' ? 'Title' : field)
+        commit = () => { setText(input.value.trim() || before.text) }
+      }
+
+      if (input) {
+        input.focus()
+        if (input.select && input.tagName !== 'SELECT' && input.type !== 'date') input.select()
+      }
+      ed.addEventListener('keydown', (e) => {
+        if (done) return
+        if (e.key === 'Escape') { e.preventDefault(); finish(false); return }
+        if (onKey(e)) return
+        if (e.key === 'Enter') { e.preventDefault(); finish(true) }
+      })
+      ed.addEventListener('focusout', (e) => {
+        if (done || ed.contains(e.relatedTarget)) return
+        setTimeout(() => { if (!done && !ed.contains(document.activeElement)) finish(true) }, 0)
+      })
+    }
+
+    const flagHtml = {}
+    pane.querySelectorAll('[data-flag]').forEach((f) => { flagHtml[f.dataset.flag] = f.innerHTML })
+    function reset() {
+      pane.querySelectorAll('.reason').forEach((li) => li.classList.remove('is-done'))
+      pane.querySelectorAll('[data-flag]').forEach((f) => { f.classList.remove('ok'); f.title = 'Needs review'; f.innerHTML = flagHtml[f.dataset.flag] })
+      pane.querySelectorAll('.confirm[data-where="row"]').forEach((b) => { b.hidden = false })
+      refresh()
+    }
+  }
+
+  for (const slot of document.querySelectorAll('[data-stage="review"]')) {
+    const cfg = { date: slot.dataset.date || 'popover', list: slot.dataset.list || 'menu', two: slot.hasAttribute('data-two') }
+    slot.querySelectorAll('.pane').forEach((pane) => wire(pane, cfg))
+  }
+}
+</script>
+<script>
+  // Measures: WCAG contrast of each pair in each theme, written after the label.
+  (() => {
+    const rgb = (value, scope, theme) => {
+      const probe = document.createElement('span')
+      probe.dataset.theme = theme
+      probe.style.color = value
+      scope.append(probe)
+      const parts = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number)
+      probe.remove()
+      return parts.slice(0, 3)
+    }
+    const lum = ([r, g, b]) => [r, g, b]
+      .map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05) }
+    for (const li of document.querySelectorAll('.measures li[data-fg]')) {
+      const scope = li.closest('.q') || document.body
+      const min = Number(li.dataset.min || 0)
+      const results = ['light', 'dark'].map((theme) => {
+        const r = ratio(rgb(li.dataset.fg, scope, theme), rgb(li.dataset.bg, scope, theme))
+        return { theme, r, ok: !min || r >= min }
+      })
+      li.dataset.pass = results.every((x) => x.ok) ? 'yes' : 'no'
+      li.append(`: ${results.map((x) => `${x.theme} ${x.r.toFixed(1)}:1${x.ok ? '' : ' (below ' + min + ':1)'}`).join(', ')}`)
+    }
+  })()
+</script>

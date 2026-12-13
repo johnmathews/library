@@ -647,34 +647,28 @@ describe('DocumentDetailView', () => {
     })
   })
 
-  it('aligns the Amount and Currency inputs (both labels hidden, no inline hint)', async () => {
-    // Regression guard for the financial-panel misalignment: Currency used to
-    // render a visible <label> + a hint above its input, pushing it ~2 lines
-    // below Amount. Both editors must defer their label to the outer <dt> via
-    // hide-label (rendered as sr-only) and carry no header hint, so their inputs
-    // share a baseline. JSDOM has no layout, so we assert the DOM that causes the
-    // offset rather than pixel positions.
+  it('edits the amount in one field: the number, with the currency as its suffix', async () => {
+    // Mockup 261213-review-in-place, option A: no two boxes and no labels over
+    // them. The number and the currency sit in one in-place field, named for
+    // screen readers by aria-label, with no hint lines.
     const w = await mountView()
     await openField(w, 'amount')
 
-    const amountLabel = w.find('label[for="edit-amount"]')
-    const currencyLabel = w.find('label[for="edit-currency"]')
-    expect(amountLabel.exists()).toBe(true)
-    expect(currencyLabel.exists()).toBe(true)
-    // Both labels are visually hidden -> zero header height above each input.
-    expect(amountLabel.classes()).toContain('sr-only')
-    expect(currencyLabel.classes()).toContain('sr-only')
-    // No hint paragraph pushes the Currency input down.
+    const field = w.find('[data-testid="row-amount"] .inplace-field')
+    expect(field.find('#edit-amount').attributes('aria-label')).toBe('Amount')
+    expect(field.find('#edit-currency').attributes('aria-label')).toBe('Currency')
+    expect(w.find('label[for="edit-amount"]').exists()).toBe(false)
     expect(w.find('#edit-currency-hint').exists()).toBe(false)
     expect(w.find('#edit-amount-hint').exists()).toBe(false)
   })
 
-  it('does not duplicate the field label in an open editor (its label is sr-only)', async () => {
+  it('does not duplicate the field label in an open editor', async () => {
     const w = await mountView()
     await openField(w, 'kind')
-    // The <dt> label remains the single visible label; the editor's own
-    // <label> is present for a11y but visually hidden.
-    expect(w.find('label[for="edit-kind"]').classes()).toContain('sr-only')
+    // The <dt> label stays the one visible label; the menu's search box is
+    // named by aria-label.
+    expect(w.find('label[for="edit-kind"]').exists()).toBe(false)
+    expect(w.find('#edit-kind').attributes('aria-label')).toBe('Search kind')
   })
 
   it('autosaves a text field on change, PATCHing only that field', async () => {
@@ -701,40 +695,48 @@ describe('DocumentDetailView', () => {
     expect(patchCalls()).toHaveLength(0)
   })
 
-  it('kind editor offers the fetched kind options and autosaves kind_slug', async () => {
+  it('kind editor offers the fetched kinds in a menu, the current one ticked, and autosaves kind_slug', async () => {
     const w = await mountView()
     patchResponse = () =>
       jsonResponse(makeDetail({ kind: { slug: 'receipt', name: 'Receipt' } }))
 
     await openField(w, 'kind')
-    const options = w.find('#edit-kind').findAll('option')
-    expect(options.map((option) => option.text())).toEqual([
-      'Not set',
-      'Invoice',
-      'Receipt',
-      'Add kind…',
-    ])
+    const options = w.findAll('[data-testid="combo-option"]')
+    expect(options.map((option) => option.text())).toEqual(['Not set', 'Invoice', 'Receipt'])
+    expect(options[1]!.attributes('aria-selected')).toBe('true')
 
-    await w.find('#edit-kind').setValue('receipt') // <select> setValue emits change
+    await options[2]!.trigger('click')
     await flushPromises()
 
     expect(patchCalls()[0]!.body).toEqual({ kind_slug: 'receipt' })
   })
 
-  it('adds a new kind inline (no blocking prompt), POSTs it, then PATCHes the slug', async () => {
+  it('the kind menu narrows as you type, and Enter picks the first match', async () => {
+    const w = await mountView()
+    patchResponse = () =>
+      jsonResponse(makeDetail({ kind: { slug: 'receipt', name: 'Receipt' } }))
+
+    await openField(w, 'kind')
+    await w.find('#edit-kind').setValue('rec')
+    expect(w.findAll('[data-testid="combo-option"]').map((option) => option.text())).toEqual([
+      'Receipt',
+    ])
+    await w.find('#edit-kind').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(patchCalls()[0]!.body).toEqual({ kind_slug: 'receipt' })
+    expect(w.find('#edit-kind').exists()).toBe(false)
+  })
+
+  it('adds a new kind from the menu, POSTs it, then PATCHes the slug', async () => {
     const w = await mountView()
     patchResponse = () => jsonResponse(makeDetail({ kind: { slug: 'quote', name: 'Quote' } }))
 
     await openField(w, 'kind')
-
-    // Picking the "Add kind…" sentinel reveals an inline input + confirm.
-    await w.find('#edit-kind').setValue('__add_kind__')
-    await flushPromises()
-    expect(w.find('#kind-add-input').exists()).toBe(true)
-    expect(w.find('#edit-kind').exists()).toBe(false)
-
-    await w.find('#kind-add-input').setValue('Quote')
-    await w.find('[data-testid="kind-add-confirm"]').trigger('click')
+    await w.find('#edit-kind').setValue('Quote')
+    const add = w.find('[data-testid="combo-add"]')
+    expect(add.text()).toBe('Add "Quote" as a kind')
+    await add.trigger('click')
     await flushPromises()
 
     // The new kind was created on the backend, then the slug was autosaved.
@@ -746,12 +748,11 @@ describe('DocumentDetailView', () => {
     expect(patchCalls()[0]!.body).toEqual({ kind_slug: 'quote' })
 
     // The editor closes on the saved kind, and the row shows it.
-    expect(w.find('#kind-add-input').exists()).toBe(false)
     expect(w.find('#edit-kind').exists()).toBe(false)
     expect(rowValue(w, 'kind')).toBe('Quote')
   })
 
-  it('keeps the add-kind input open and shows the conflict on a near-duplicate (409)', async () => {
+  it('keeps the kind menu open and shows the conflict on a near-duplicate (409)', async () => {
     const w = await mountView()
     createKindResponse = () =>
       jsonResponse(
@@ -764,24 +765,25 @@ describe('DocumentDetailView', () => {
       )
 
     await openField(w, 'kind')
-    await w.find('#edit-kind').setValue('__add_kind__')
-    await flushPromises()
-    await w.find('#kind-add-input').setValue('Quotes')
-    await w.find('[data-testid="kind-add-confirm"]').trigger('click')
+    await w.find('#edit-kind').setValue('Quotes')
+    await w.find('[data-testid="combo-add"]').trigger('click')
     await flushPromises()
 
-    // No PATCH ran, the input stays open, and the conflict message is shown.
+    // No PATCH ran, the menu stays open, and the conflict message is shown.
     expect(patchCalls()).toHaveLength(0)
-    expect(w.find('#kind-add-input').exists()).toBe(true)
-    expect(w.find('#kind-add-input-error').text()).toContain('Quote')
+    expect(w.find('#edit-kind').exists()).toBe(true)
+    expect(w.find('#edit-kind-error').text()).toContain('Quote')
   })
 
-  it('sender editor has a datalist fed by /api/senders', async () => {
+  it('sender editor suggests the senders fed by /api/senders', async () => {
     const w = await mountView()
     await openField(w, 'sender')
-    expect(w.find('#edit-sender').attributes('list')).toBe('sender-options')
-    const options = w.find('datalist#sender-options').findAll('option')
-    expect(options.map((option) => option.attributes('value'))).toEqual(['Eneco'])
+    const input = w.find('#edit-sender')
+    ;(input.element as HTMLInputElement).value = 'en'
+    await input.trigger('input')
+    expect(w.findAll('[data-testid="combo-option"]').map((option) => option.text())).toEqual([
+      'Eneco',
+    ])
   })
 
   it('shows the recipient value in read mode', async () => {
@@ -795,15 +797,10 @@ describe('DocumentDetailView', () => {
     patchResponse = () => jsonResponse(makeDetail({ recipient: { id: 6, name: 'Wife' } }))
 
     await openField(w, 'recipient')
-    const options = w.find('#edit-recipient').findAll('option')
-    expect(options.map((option) => option.text())).toEqual([
-      'Not set',
-      'John',
-      'Wife',
-      'Add recipient…',
-    ])
+    const options = w.findAll('[data-testid="combo-option"]')
+    expect(options.map((option) => option.text())).toEqual(['Not set', 'John', 'Wife'])
 
-    await w.find('#edit-recipient').setValue('Wife') // <select> setValue emits change
+    await options[2]!.trigger('click')
     await flushPromises()
 
     expect(patchCalls()[0]!.body).toEqual({ recipient: 'Wife' })
@@ -813,25 +810,20 @@ describe('DocumentDetailView', () => {
     expect(w.find('[data-testid="saved-recipient"]').exists()).toBe(true)
   })
 
-  it('adds a new recipient inline (no blocking prompt) and PATCHes the typed name', async () => {
+  it('adds a new recipient from the menu and PATCHes the typed name', async () => {
     const w = await mountView()
     patchResponse = () => jsonResponse(makeDetail({ recipient: { id: 7, name: 'Landlord' } }))
 
     await openField(w, 'recipient')
-
-    // Picking the "Add recipient…" sentinel reveals an inline input + confirm.
-    await w.find('#edit-recipient').setValue('__add_recipient__')
-    await flushPromises()
-    expect(w.find('#recipient-add-input').exists()).toBe(true)
-    expect(w.find('#edit-recipient').exists()).toBe(false)
-
-    await w.find('#recipient-add-input').setValue('Landlord')
-    await w.find('[data-testid="recipient-add-confirm"]').trigger('click')
+    await w.find('#edit-recipient').setValue('Landlord')
+    const add = w.find('[data-testid="combo-add"]')
+    expect(add.text()).toBe('Add "Landlord" as a recipient')
+    await add.trigger('click')
     await flushPromises()
 
     expect(patchCalls()[0]!.body).toEqual({ recipient: 'Landlord' })
     // The editor closes on the saved name, and the row shows it.
-    expect(w.find('#recipient-add-input').exists()).toBe(false)
+    expect(w.find('#edit-recipient').exists()).toBe(false)
     expect(rowValue(w, 'recipient')).toBe('Landlord')
   })
 
@@ -959,7 +951,10 @@ describe('DocumentDetailView', () => {
     patchResponse = () => jsonResponse({ detail: "unknown kind slug: 'bogus'" }, 422)
 
     await openField(w, 'kind')
-    await w.find('#edit-kind').setValue('receipt')
+    const receipt = w
+      .findAll('[data-testid="combo-option"]')
+      .find((option) => option.text() === 'Receipt')
+    await receipt!.trigger('click')
     await flushPromises()
 
     expect(w.find('#edit-kind-error').text()).toBe("Couldn't save the kind: unknown kind slug: 'bogus'")
@@ -971,29 +966,76 @@ describe('DocumentDetailView', () => {
     const w = await mountView()
     await openField(w, 'amount')
     await w.find('#edit-amount').setValue('not-a-number')
-    await w.find('#edit-amount').trigger('change')
     await flushPromises()
     expect(patchCalls()).toHaveLength(0)
     expect(w.find('#edit-amount-error').text()).toContain('number')
+    expect(w.find('#edit-amount').exists()).toBe(true) // still editing
   })
 
-  it('autosaves a date once, when focus leaves the day/month/year group', async () => {
+  it('reads a Dutch amount and saves it with the chosen currency', async () => {
+    const w = await mountView()
+    patchResponse = () => jsonResponse(makeDetail({ amount_total: '1250.00', currency: 'EUR' }))
+    await openField(w, 'amount')
+    await w.find('#edit-amount').setValue('1.250,00')
+    await flushPromises()
+    expect(patchCalls()[0]!.body).toEqual({ amount_total: '1250.00', currency: 'EUR' })
+
+    patchResponse = () => jsonResponse(makeDetail({ amount_total: '1250.00', currency: 'USD' }))
+
+    await w.find('#edit-currency').setValue('USD')
+    await flushPromises()
+    expect(patchCalls()[1]!.body).toEqual({ amount_total: '1250.00', currency: 'USD' })
+  })
+
+  it('reads a typed date day before month, says how it read it, and saves on Enter', async () => {
+    const w = await mountView()
+    patchResponse = () => jsonResponse(makeDetail({ document_date: '2026-05-06' }))
+    await openField(w, 'document_date')
+
+    const input = w.find('#edit-document-date')
+    ;(input.element as HTMLInputElement).value = '6-5-2026'
+    await input.trigger('input')
+    expect(w.find('[data-testid="date-reading"]').text()).toBe('Saves as 6 May 2026')
+    expect(patchCalls()).toHaveLength(0) // typing saves nothing yet
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(patchCalls()).toHaveLength(1)
+    expect(patchCalls()[0]!.body).toEqual({ document_date: '2026-05-06' })
+    expect(w.find('#edit-document-date').exists()).toBe(false)
+  })
+
+  it('keeps an unreadable date open with what to write, and saves nothing', async () => {
     const w = await mountView()
     await openField(w, 'document_date')
 
-    // Edit a sub-field; the per-sub-field change must NOT fire a save yet.
-    await w.find('#edit-document-date-day').setValue('16')
-    await w.find('#edit-document-date-day').trigger('change')
+    const input = w.find('#edit-document-date')
+    ;(input.element as HTMLInputElement).value = 'next tuesday'
+    await input.trigger('input')
+    await input.trigger('keydown', { key: 'Enter' })
+    await w.find('[data-testid="row-document_date"]').trigger('focusout', {
+      relatedTarget: document.body,
+    })
     await flushPromises()
+
     expect(patchCalls()).toHaveLength(0)
+    expect(w.find('#edit-document-date').exists()).toBe(true)
+    expect(w.find('[data-testid="date-reading"]').text()).toContain('Write a date')
+  })
 
-    // Focus leaving the whole fieldset (relatedTarget outside) saves once.
-    await w.find('[data-testid="row-document_date"] fieldset').trigger('focusout')
+  it('a day picked on the calendar is saved at once', async () => {
+    const w = await mountView()
+    patchResponse = () => jsonResponse(makeDetail({ document_date: '2026-05-20' }))
+    await openField(w, 'document_date')
+
+    // The calendar opens on the stored date's month.
+    expect(w.find('[data-testid="date-calendar-month"]').text()).toBe('May 2026')
+    const day20 = w.findAll('[data-testid="date-calendar-day"]').find((day) => day.text() === '20')
+    await day20!.trigger('click')
     await flushPromises()
 
-    const calls = patchCalls()
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.body).toEqual({ document_date: '2026-05-16' })
+    expect(patchCalls()[0]!.body).toEqual({ document_date: '2026-05-20' })
+    expect(w.find('#edit-document-date').exists()).toBe(false)
   })
 
   it('renders the pdf.js preview component for a PDF document', async () => {
@@ -1034,7 +1076,7 @@ describe('DocumentDetailView', () => {
   })
 
   it('hero header shows the key stats and the title falls back to a placeholder', async () => {
-    detail = makeDetail({ title: null, amount_total: null })
+    detail = makeDetail({ title: null, amount_total: null, currency: null })
     signInAs('viewer')
     const w = await mountView()
     expect(w.find('h1').text()).toBe('Untitled document')
@@ -1772,42 +1814,313 @@ describe('DocumentDetailView', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
   })
 
-  it('marks the document verified', async () => {
-    // Only a flagged (needs_review) document offers "Mark verified" — there is
-    // nothing to verify on an unreviewed doc (see the hidden-when-unreviewed
-    // test below).
-    detail = makeDetail({ review_status: 'needs_review' })
-    const verifiedDetail = makeDetail({ review_status: 'verified' })
-    // Stub verifyDocument via fetch: POST /api/documents/12/verify
+  // --- The review strip (mockup 261213-review-in-place) ----------------------
+
+  const AMOUNT_FINDING = {
+    rule: 'amount_grounding',
+    field: 'amount_total',
+    message: '123.45 does not appear anywhere in the document\'s text',
+    severity: 'warn' as const,
+  }
+  const DATE_FINDING = {
+    rule: 'date_plausibility',
+    field: 'document_date',
+    message: 'The date is after the document arrived',
+    severity: 'warn' as const,
+  }
+
+  /** The detail fetch, plus resolve and reopen answered from `answers`. */
+  function mockReview(answers: {
+    resolve?: (body: { rule: string; field: string | null }) => DocumentDetail
+    reopen?: () => DocumentDetail
+    patch?: () => DocumentDetail
+  }): void {
     fetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
       const url = String(input)
+      const path = url.split('?')[0]
       const method = init?.method ?? 'GET'
       if (url === '/api/kinds') return Promise.resolve(jsonResponse(KINDS))
       if (url === '/api/senders') return Promise.resolve(jsonResponse(SENDERS))
-      if (url.split('?')[0] === '/api/documents/12' && method === 'GET')
-        return Promise.resolve(jsonResponse(detail))
+      if (url === '/api/recipients') return Promise.resolve(jsonResponse(RECIPIENTS))
+      if (path === '/api/documents/12' && method === 'GET') return Promise.resolve(jsonResponse(detail))
+      if (path === '/api/documents/12' && method === 'PATCH' && answers.patch)
+        return Promise.resolve(jsonResponse(answers.patch()))
+      if (url === '/api/documents/12/findings/resolve' && method === 'POST' && answers.resolve)
+        return Promise.resolve(jsonResponse(answers.resolve(JSON.parse(String(init?.body)))))
+      if (url === '/api/documents/12/findings/reopen' && method === 'POST' && answers.reopen)
+        return Promise.resolve(jsonResponse(answers.reopen()))
       if (url === '/api/documents/12/verify' && method === 'POST')
-        return Promise.resolve(jsonResponse(verifiedDetail))
-      return Promise.resolve(jsonResponse({ detail: `unexpected ${method} ${url}` }, 500))
+        return Promise.resolve(jsonResponse({ ...detail, review_status: 'verified' }))
+      return Promise.resolve(jsonResponse({ detail: `unexpected ${method} ${url}` }, 404))
     })
-    const w = await mountView()
-    // "Mark verified" button is visible while the document needs review.
-    const btn = w.find('[data-testid="mark-verified"]')
-    expect(btn.exists()).toBe(true)
-    await btn.trigger('click')
+  }
+
+  const callsTo = (suffix: string) =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith(suffix) && (init as RequestInit | undefined)?.method === 'POST',
+    )
+
+  it('a reason shows its field as it is: highlighted, focused, not opened', async () => {
+    detail = makeDetail({ review_status: 'needs_review', validation: { findings: [AMOUNT_FINDING] } })
+    mockReview({})
+    const w = await mountView('/documents/12', {}, true)
+
+    const reason = w.get('[data-testid="reason-go"]')
+    expect(reason.element.tagName).toBe('BUTTON')
+    expect(reason.text()).toContain('Amount')
+    await reason.trigger('click')
     await flushPromises()
-    // Button should disappear once status is verified
-    expect(w.find('[data-testid="mark-verified"]').exists()).toBe(false)
-    // Status text should reflect verified
-    expect(w.text()).toContain('verified')
+
+    // The value stays on screen to be checked: no editor opens over it.
+    expect(w.find('#edit-amount').exists()).toBe(false)
+    const row = w.get('[data-testid="row-amount"]')
+    expect(row.attributes('data-highlighted')).toBe('true')
+    expect(row.get('[data-testid="row-value"]').text()).toContain('123.45 EUR')
+    const value = w.get('[data-testid="edit-field-amount"]')
+    expect(document.activeElement).toBe(value.element)
+
+    // Enter (a click) on the focused value opens it; the highlight goes.
+    await value.trigger('click')
+    await flushPromises()
+    expect(w.find('#edit-amount').exists()).toBe(true)
+    expect(w.get('[data-testid="row-amount"]').attributes('data-highlighted')).toBeUndefined()
   })
 
-  it('hides "Mark verified" when the document is unreviewed (nothing to verify)', async () => {
-    // An unreviewed document has no validation findings, so there is nothing to
-    // confirm — the verify affordance must stay hidden (regression: it used to
-    // show for any non-verified status). See DocumentDetailView §"Mark verified".
+  it('a refused Resolve leaves the reason open and says why', async () => {
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+    })
+    // No resolve answer: the server refuses it with a 404.
+    mockReview({})
+    const w = await mountView()
+    await w.findAll('[data-testid="resolve-reason"]')[0]!.trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid="reason-done"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="resolve-reason"]')).toHaveLength(2)
+    expect(w.get('[data-testid="error-summary"]').text()).toContain("Couldn't resolve it")
+  })
+
+  it('an amount row with a currency and no amount says so instead of Not set', async () => {
+    detail = makeDetail({ amount_total: null, currency: 'EUR' })
+    const w = await mountView()
+    expect(w.get('[data-testid="row-amount"] [data-testid="row-value"]').text()).toBe('No amount, EUR')
+  })
+
+  it('Resolve on the last reason verifies the document; Undo puts it back in review', async () => {
+    detail = makeDetail({ review_status: 'needs_review', validation: { findings: [AMOUNT_FINDING] } })
+    mockReview({
+      resolve: () =>
+        makeDetail({
+          review_status: 'verified',
+          validation: {
+            findings: [],
+            resolved: [{ rule: AMOUNT_FINDING.rule, field: 'amount_total', value: '123.45', resolved_at: '2026-12-13T10:00:00Z', resolved_by: 1 }],
+          },
+        }),
+      reopen: () => makeDetail({ review_status: 'needs_review', validation: { findings: [AMOUNT_FINDING] } }),
+    })
+    const w = await mountView()
+
+    // One reason: no Resolve all.
+    expect(w.find('[data-testid="resolve-all"]').exists()).toBe(false)
+    const resolve = w.get('[data-testid="resolve-reason"]')
+    expect(resolve.attributes('aria-label')).toBe('Resolve Amount')
+    await resolve.trigger('click')
+    await flushPromises()
+
+    expect(JSON.parse(String((callsTo('/findings/resolve')[0]![1] as RequestInit).body))).toEqual({
+      rule: 'amount_grounding',
+      field: 'amount_total',
+    })
+    expect(w.find('[data-testid="validation-findings"]').exists()).toBe(false)
+    expect(w.get('[data-testid="review-verified"]').text()).toContain('Verified')
+    // The flagged row's ⚠ is now a green tick.
+    expect(w.find('[data-testid="row-amount"] [data-testid="validation-badge"]').exists()).toBe(false)
+    expect(w.find('[data-testid="row-amount"] [data-testid="resolved-badge"]').exists()).toBe(true)
+
+    await w.get('[data-testid="review-undo"]').trigger('click')
+    await flushPromises()
+    expect(callsTo('/findings/reopen')).toHaveLength(1)
+    expect(w.find('[data-testid="review-verified"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="resolve-reason"]')).toHaveLength(1)
+  })
+
+  it('with two reasons, one resolved stays on the strip marked Resolved, and Resolve all goes', async () => {
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+    })
+    mockReview({
+      resolve: () => makeDetail({ review_status: 'needs_review', validation: { findings: [DATE_FINDING] } }),
+    })
+    const w = await mountView()
+    expect(w.find('[data-testid="resolve-all"]').exists()).toBe(true)
+
+    await w.findAll('[data-testid="resolve-reason"]')[0]!.trigger('click')
+    await flushPromises()
+
+    const reasons = w.findAll('[data-testid="review-reason"]')
+    expect(reasons).toHaveLength(2)
+    expect(reasons[0]!.attributes('data-done')).toBe('true')
+    expect(reasons[0]!.get('[data-testid="reason-done"]').text()).toBe('Resolved')
+    expect(reasons[1]!.find('[data-testid="resolve-reason"]').exists()).toBe(true)
+    expect(w.find('[data-testid="resolve-all"]').exists()).toBe(false)
+  })
+
+  it('a reason with no field (the whole document) can be resolved too', async () => {
+    const DOC_FINDING = {
+      rule: 'empty_extraction',
+      field: null,
+      message: 'extraction produced no useful metadata',
+      severity: 'warn' as const,
+    }
+    detail = makeDetail({ review_status: 'needs_review', validation: { findings: [DOC_FINDING] } })
+    mockReview({ resolve: () => makeDetail({ review_status: 'verified', validation: { findings: [] } }) })
+    const w = await mountView()
+
+    const resolve = w.get('[data-testid="resolve-reason"]')
+    expect(resolve.attributes('aria-busy')).toBeUndefined()
+    await resolve.trigger('click')
+    await flushPromises()
+
+    expect(JSON.parse(String((callsTo('/findings/resolve')[0]![1] as RequestInit).body))).toEqual({
+      rule: 'empty_extraction',
+      field: null,
+    })
+    expect(w.find('[data-testid="review-verified"]').exists()).toBe(true)
+  })
+
+  it('a reason that stops firing on its own says No longer flagged, not Changed', async () => {
+    const STALE = {
+      rule: 'no_text_extracted',
+      field: null,
+      message: 'no text could be extracted from this document',
+      severity: 'warn' as const,
+    }
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, STALE, DATE_FINDING] },
+    })
+    // Resolving the amount re-runs validation, which no longer finds the stale one.
+    mockReview({
+      resolve: () => makeDetail({ review_status: 'needs_review', validation: { findings: [DATE_FINDING] } }),
+    })
+    const w = await mountView()
+    await w.findAll('[data-testid="resolve-reason"]')[0]!.trigger('click')
+    await flushPromises()
+
+    const done = w.findAll('[data-testid="reason-done"]').map((note) => note.text())
+    expect(done).toEqual(['Resolved', 'No longer flagged'])
+  })
+
+  it('Resolve all resolves every open reason', async () => {
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+    })
+    let left = [AMOUNT_FINDING, DATE_FINDING]
+    mockReview({
+      resolve: (body) => {
+        left = left.filter((f) => f.rule !== body.rule)
+        return makeDetail({
+          review_status: left.length ? 'needs_review' : 'verified',
+          validation: { findings: left },
+        })
+      },
+    })
+    const w = await mountView()
+    await w.get('[data-testid="resolve-all"]').trigger('click')
+    await flushPromises()
+
+    expect(callsTo('/findings/resolve')).toHaveLength(2)
+    expect(w.find('[data-testid="review-verified"]').exists()).toBe(true)
+  })
+
+  it('the flagged row has its own tick Resolve, named for the field', async () => {
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+    })
+    mockReview({
+      resolve: () => makeDetail({ review_status: 'needs_review', validation: { findings: [DATE_FINDING] } }),
+    })
+    const w = await mountView()
+
+    // The row's button says Resolve, like the strip's (decision 8); below
+    // 640px its word hides (max-sm:hidden) and the tick stands alone. It is
+    // named for its field either way.
+    const tick = w.get('[data-testid="resolve-field-amount"]')
+    expect(tick.attributes('aria-label')).toBe('Resolve Amount')
+    const label = tick.get('[data-testid="resolve-row-label"]')
+    expect(label.text()).toBe('Resolve')
+    expect(label.classes()).toContain('max-sm:hidden')
+    await tick.trigger('click')
+    await flushPromises()
+
+    expect(JSON.parse(String((callsTo('/findings/resolve')[0]![1] as RequestInit).body))).toEqual({
+      rule: 'amount_grounding',
+      field: 'amount_total',
+    })
+    expect(w.find('[data-testid="resolve-field-amount"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="review-reason"]')[0]!.text()).toContain('Resolved')
+  })
+
+  it('saving an edit to a flagged field does not resolve it: only Resolve does', async () => {
+    detail = makeDetail({
+      review_status: 'needs_review',
+      validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+    })
+    // The edit saves and the finding still fires on the new value.
+    mockReview({
+      patch: () =>
+        makeDetail({
+          amount_total: '99.00',
+          review_status: 'needs_review',
+          validation: { findings: [AMOUNT_FINDING, DATE_FINDING] },
+        }),
+    })
+    const w = await mountView()
+    await w.get('[data-testid="edit-field-amount"]').trigger('click')
+    await flushPromises()
+    await w.get('#edit-amount').setValue('99')
+    await flushPromises()
+
+    // Nothing is resolved behind the person's back: the reason stays open,
+    // with its Resolve button, and the row keeps its warning and its tick.
+    expect(callsTo('/findings/resolve')).toHaveLength(0)
+    expect(w.find('[data-testid="reason-done"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="resolve-reason"]')).toHaveLength(2)
+    await w.get('#edit-amount').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(w.find('#edit-amount').exists()).toBe(false)
+    expect(w.find('[data-testid="resolve-field-amount"]').exists()).toBe(true)
+    expect(w.find('[data-testid="resolved-badge"]').exists()).toBe(false)
+  })
+
+  it('an edit that clears the last finding neither verifies nor marks it resolved', async () => {
+    detail = makeDetail({ review_status: 'needs_review', validation: { findings: [AMOUNT_FINDING] } })
+    mockReview({
+      patch: () => makeDetail({ amount_total: '99.00', review_status: 'unreviewed', validation: { findings: [] } }),
+    })
+    const w = await mountView()
+    await w.get('[data-testid="edit-field-amount"]').trigger('click')
+    await flushPromises()
+    await w.get('#edit-amount').setValue('99')
+    await flushPromises()
+
+    expect(callsTo('/verify')).toHaveLength(0)
+    expect(callsTo('/findings/resolve')).toHaveLength(0)
+    expect(w.find('[data-testid="review-verified"]').exists()).toBe(false)
+    expect(w.find('[data-testid="resolved-badge"]').exists()).toBe(false)
+  })
+
+  it('a document that is not in review shows no strip and no Resolve', async () => {
     detail = makeDetail({ review_status: 'unreviewed' })
     const w = await mountView()
+    expect(w.find('[data-testid="validation-findings"]').exists()).toBe(false)
+    expect(w.find('[data-testid="resolve-reason"]').exists()).toBe(false)
     expect(w.find('[data-testid="mark-verified"]').exists()).toBe(false)
   })
 
@@ -2967,7 +3280,7 @@ describe('DocumentDetailView', () => {
       'arrange-toggle',
       'edit-field-kind',
       'edit-field-tags',
-      'mark-verified',
+      'resolve-reason',
       'rerun-extraction',
       'delete-link',
       'comment-add-body',
@@ -2981,6 +3294,9 @@ describe('DocumentDetailView', () => {
     function collapsedPaymentAndComment(): void {
       detail = makeDetail({
         review_status: 'needs_review',
+        validation: {
+          findings: [{ rule: 'amount_grounding', field: 'amount_total', message: 'Not in the text', severity: 'warn' }],
+        },
         comments: [{ id: 1, document_id: 12, author_id: 1, body: 'Paid by transfer', created_at: '2026-06-12T10:00:00Z' }],
       })
       documentLabels = { category: 'utility' }

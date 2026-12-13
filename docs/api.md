@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
-**Last verified:** 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-13 (§1.4, §1.5, §1.8.3, §1.8.3.1 and §1.8.3.2: resolve one validation finding, Undo, and verify recording a resolution for every open finding). Before that, 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
+**Last verified:** 2026-12-13 — method: partial, §1.4 `validation`, §1.5 revalidation, §1.8.3, §1.8.3.1 and §1.8.3.2 read against `api/documents.py`, `documents_service.py` and `extraction/validation.py`, with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py, src/library/api/stats.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -96,7 +96,9 @@ database access). Unauthenticated requests get `401` with the generic body
 | POST   | `/api/documents/{id}/restore` | Restore a soft-deleted document |
 | DELETE | `/api/documents/{id}/permanent` | Permanently (hard) delete a soft-deleted document (household admin) |
 | POST   | `/api/documents/{id}/extract` | Queue metadata re-extraction |
-| POST   | `/api/documents/{id}/verify` | Mark document metadata as verified |
+| POST   | `/api/documents/{id}/verify` | Mark document metadata as verified, resolving every open finding |
+| POST   | `/api/documents/{id}/findings/resolve` | Resolve one validation finding |
+| POST   | `/api/documents/{id}/findings/reopen` | Undo every resolution and validate again |
 | GET    | `/api/documents/{id}/original` | Download the original file |
 | GET    | `/api/documents/{id}/searchable.pdf` | Download the OCR searchable PDF |
 | GET    | `/api/documents/{id}/thumbnail` | First-page WebP thumbnail |
@@ -385,7 +387,13 @@ Everything in the list item (which already carries `document_date`, `due_date`,
   wholesale.
 - `validation` — the latest deterministic-validation run:
   `{prompt_version, findings: [{rule, field, severity, message}, …],
-  validated_at}`. `findings` is an empty list when no rules fired. `null`
+  resolved: [{rule, field, value, resolved_at, resolved_by}, …],
+  validated_at}`. `findings` holds the **open** findings, an empty list when
+  none fire. `resolved` holds the findings a person accepted as they are
+  (§1.8.3.1): `value` is the field's value when resolved, as a string (money
+  with two decimals, dates ISO), `null` for a document-level finding;
+  `resolved_by` is the user id. A resolved finding is left out of
+  `findings`. `resolved` is absent from a run older than resolutions. `null`
   if validation has not run yet. See [ingestion.md](ingestion.md)
   "Extraction quality" for the rule table.
 - `user_edited_fields` — fields locked by user edits (see 1.5)
@@ -476,8 +484,9 @@ Ask agent's write tool re-run the deterministic validation rules
 immediately*: fix an implausible
 `document_date` and save, and the `date_plausibility` finding is gone from the
 returned detail and the document drops off `needs_review`. Findings you can't fix
-by editing (e.g. `ocr_confidence_gate`) remain until the document is explicitly
-verified (§1.8.3). Status policy: any remaining finding → `needs_review`; no
+by editing (e.g. `ocr_confidence_gate`) remain until resolved or the document is
+verified (§1.8.3). A resolution survives an edit to another field; an edit to
+the resolved field's value drops it, and the finding opens again. Status policy: any remaining finding → `needs_review`; no
 findings → the document stays `verified` if a human already verified it (an edit
 never silently un-verifies), otherwise `unreviewed`.
 
@@ -644,15 +653,46 @@ not an error.
 
 ## 1.8.3 Mark verified — `POST /api/documents/{id}/verify`
 
-Sets `review_status = verified` and records a `review_verified` ingestion
-event. Returns the updated document detail (`200`). `404` for unknown or
-deleted documents. Auth + CSRF apply.
+Sets `review_status = verified`, records a resolution (§1.8.3.1) for every
+open finding, and records a `review_verified` ingestion event. Returns the
+updated document detail (`200`). `404` for unknown or deleted documents.
+Auth + CSRF apply. The resolutions keep a later edit to another field from
+flagging the same findings again.
 
 Use this after reviewing a document's metadata in the detail view and
 confirming it is correct. The `review_status` can return to `needs_review`
 if extraction is re-run and new findings are produced, or if a later **edit**
 introduces a finding (a save that produces no findings keeps `verified` — see
 the revalidation-on-save note in §1.5).
+
+### 1.8.3.1 Resolve one finding — `POST /api/documents/{id}/findings/resolve`
+
+Body `{"rule": "amount_grounding", "field": "amount_total"}`: the pair as
+`validation.findings` lists it, `field` `null` for a document-level finding.
+Both keys are required and any other key is a `422`.
+
+Records a resolution in `validation.resolved` and a `finding_resolved` event
+(`{rule, field}`), then sets `review_status`: `needs_review` while other
+findings stay open, `verified` once none do. Returns the document detail
+(`200`).
+
+| Status | When |
+|---|---|
+| `200` | Resolved; or the finding was already resolved, and nothing changed; or the stored `validation.findings` lists it but it no longer fires (a finding an earlier run stored), when revalidating drops it and the status follows from what is left, with no resolution to record. |
+| `404` | Unknown or deleted document (`document not found`), or the finding neither fires on the document now nor is listed (`finding not open`). |
+| `422` | Body missing `rule` or `field`, or carrying another key. |
+
+A resolution holds while its finding fires on the value it was resolved at.
+Every revalidation (an edit, re-extraction, repair, `library
+backfill-validation`) drops a resolution whose field changed, and the finding
+opens again; changing the value back does not restore it.
+
+### 1.8.3.2 Undo — `POST /api/documents/{id}/findings/reopen`
+
+Clears `validation.resolved`, validates again, and records a
+`review_reopened` event (`{}`). `review_status` becomes `needs_review` when
+any finding fires, else `unreviewed`. Returns the document detail (`200`);
+`404` for unknown or deleted documents.
 
 ## 1.8.4 Taxonomy — `GET /api/kinds`, `/api/senders`, `/api/recipients`, `/api/tags`
 

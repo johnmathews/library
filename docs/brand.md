@@ -1,7 +1,7 @@
 # Brand and design system
 
-**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-12 (§4: the kind-hint and unavailable-button mockups and their decisions, #307 and #309; the Button card names `AppButton`'s `disabled`, `busy` and `busy-label` props; the `focus` token's usage text says ink, #308). Before that, 2026-12-11 (§4: the document-detail mockup and its decision; §6.2: red also marks an action that destroys something, and the new `caution` roles; §6.4: the a11y row lists the screens the spec audits today). Before that, 2026-12-07 (§2: the ChipPicker card, 25 components; §4: the chart-values-field mockup and its decision, #300). Earlier the same day (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
-**Last verified:** 2026-12-12 — method: partial, §4's two new rows read against `mockups/261212-kind-hint/README.md` and `mockups/261212-unavailable-button/README.md`; the Button card's States read against `AppButton.vue` with `AppButton.spec.ts` passing; `tokens.json` `focus` usage read against §6.3; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, 2026-12-11 — method: partial, §4's new row read against `mockups/261211-document-detail/README.md`; §6.2 against `tokens.json`, the Button card and `AppButton.vue`; §6.4's a11y row against `frontend/e2e/a11y.spec.ts`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0, and fails on a `caution-tint` broken in either theme. Before that, 2026-12-07 — method: partial, the ChipPicker card read against `AppChipPicker.vue`, its preview rendered at 375px in both themes, and §4's new row against `mockups/261207-chart-values-field/README.md`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
+**Status:** active. **Supersedes:** none. **Last updated:** 2026-12-13 (§4: the review-in-place mockup and its decisions; §6.2: green also marks a resolved finding, the new `confirm`, `confirm-tint`, `confirm-fill` and `on-confirm` roles; the Button card's Resolve button; the SummaryList card's in-place editing rules). Before that, 2026-12-12 (§4: the kind-hint and unavailable-button mockups and their decisions, #307 and #309; the Button card names `AppButton`'s `disabled`, `busy` and `busy-label` props; the `focus` token's usage text says ink, #308). Before that, 2026-12-11 (§4: the document-detail mockup and its decision; §6.2: red also marks an action that destroys something, and the new `caution` roles; §6.4: the a11y row lists the screens the spec audits today). Before that, 2026-12-07 (§2: the ChipPicker card, 25 components; §4: the chart-values-field mockup and its decision, #300). Earlier the same day (the ChartStyle card and the README's chart rules: the tooltip is a popover over the page, #294). Before that, 2026-12-05 (§4: the demo-banner mockup and its decision; the Banner card names `DemoBanner.vue` among its uses; earlier the same day, §6.4: a shadow-token guard; the raw-colour guard catches named colours). Earlier entries are in this file's history.
+**Last verified:** 2026-12-13 — method: partial, §4's new row and §6.2 read against `mockups/261213-review-in-place/README.md` and `tokens.json`; the Button and SummaryList cards read against the README's decisions; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0 with the six `confirm` pairs in both themes, and the generated `tokens.css` matches `tokens.json`. Before that, 2026-12-12 — method: partial, §4's two new rows read against `mockups/261212-kind-hint/README.md` and `mockups/261212-unavailable-button/README.md`; the Button card's States read against `AppButton.vue` with `AppButton.spec.ts` passing; `tokens.json` `focus` usage read against §6.3; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, 2026-12-11 — method: partial, §4's new row read against `mockups/261211-document-detail/README.md`; §6.2 against `tokens.json`, the Button card and `AppButton.vue`; §6.4's a11y row against `frontend/e2e/a11y.spec.ts`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0, and fails on a `caution-tint` broken in either theme. Before that, 2026-12-07 — method: partial, the ChipPicker card read against `AppChipPicker.vue`, its preview rendered at 375px in both themes, and §4's new row against `mockups/261207-chart-values-field/README.md`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Before that, the ChartStyle card's tooltip sentence read against `ChartTooltip.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` run. Before that, 2026-12-05 — method: partial, §4's new row read against `mockups/261205-demo-banner/README.md`, and the Banner card's "You provide" line against `frontend/src/components/layout/DemoBanner.vue`; `python3 scripts/check_design_system.py brand/design-system --complete` exits 0. Earlier the same day, §6.4's two changed rows run, each guard red on its defect and green after. The rest carries earlier verifications forward (in this file's history).
 **Covers:** brand/design-system, scripts/check_design_system.py, scripts/design_preview.py, frontend/src/assets/tokens.css, frontend/public/favicon.svg, frontend/public/app-icon.svg, frontend/scripts/build-app-icons.sh, frontend/src/components/layout/AppLogo.vue, frontend/index.html
 
 > Purpose
@@ -107,6 +107,7 @@ committed. The design-system skill's `references/mockups.md` has the loop and it
 | `261207-chart-values-field/` | How a chart filter's row shows the values it matches, in place of a pill reading "Values : Software +1" | A, a box of removable chips; no typing into the field, and a lost value stays as an amber chip. Round 2 moved the checklist into a dialog with a search field |
 | `261211-document-detail/` | How the top of a document's page orders what matters once every field is edited in place, and how Re-run extraction and Delete look once they get a colour | E, a property list beside the summary; B, tinted red Delete and tinted orange Re-run extraction |
 | `261212-kind-hint/` | Where a kind's hint for the AI goes in the Kinds card of Household settings (#307) | A, the hint under the kind's name, two lines at most; the add form asks for a name and an optional hint; Rename becomes Edit and opens both fields |
+| `261213-review-in-place/` | How a document that needs review is fixed from the review strip: each reason opens its field, every value edits in place, and a green button resolves a finding ([mockup](https://claude.ai/artifact/NE6afJNAcXncfaLKPkvJk5), 2026-12-13) | Amount A, one field with the currency as a suffix select; Resolve C, words on the strip and a tick beside the field; dates F, typed or from a calendar; lists H, a small menu with search. No hint lines under fields |
 | `261212-unavailable-button/` | How a button looks and behaves when it is unavailable, and while it is working (#309) | A, the two states the Button card already describes: unavailable is `aria-disabled` at 40% and stays in the Tab order; working keeps full colour with `aria-busy` and a label that says what is happening |
 
 ## 5. The icon
@@ -152,12 +153,15 @@ As of 2026-11-21 every screen is on the system. [frontend.md](frontend.md) §1.2
 
 A meaningful colour means one thing ([spec](superpowers/specs/2026-11-21-brand-design.md) §3.2).
 Red is the one exception: since 2026-12-11 it also marks an action that destroys something.
+Green marks a resolved finding since 2026-12-13, and still never money: `income` stays in the spending
+views and never marks a resolved finding.
 
 | Colour | Means | Where |
 | --- | --- | --- |
 | `attention` on `attention-tint` (yellow) | The owner has something to do | Needs review, held emails, the review queue bar |
 | `error-ink` on `deficit-tint` (red) | Something failed, or an action destroys something | Failed jobs, error banners, the error summary; the `danger` button (Delete document) |
 | `caution` on `caution-tint` (orange) | An action redoes work and can change the document's details | The `caution` button (Re-run extraction) only |
+| `confirm` on `confirm-tint` (green) | A finding is resolved (never money) | The Resolved note, a field's tick and the Verified line; `confirm-fill` with `on-confirm` is the Resolve button (an action) |
 | `income` / `deficit` figures | Money in, a negative net | The spending and payments views only |
 | `category-1` to `category-5`, `category-other` | A series in a chart, or a document type's default colour | Charts, the row's left band, the tile's top band |
 | `brand` (violet) | Something that can be acted on | Links, the active sidebar item, the primary button |
@@ -165,7 +169,7 @@ Red is the one exception: since 2026-12-11 it also marks an action that destroys
 Everything else is `ink` on `tile`. That covers tags, projects, matters and topics, which are
 neutral chips, and finished states, which `AppBadge` draws neutral with a check icon.
 
-Two buttons take a colour, both tinted (Button card). `AppButton`'s `danger` variant, `error-ink`
+Three buttons take a colour (Button card): two tinted, one solid. `AppButton`'s `danger` variant, `error-ink`
 on `deficit-tint`, is for an action that destroys something, always with its verb and an icon, one
 per screen and never the main action. `caution`, `caution` on `caution-tint`, is for an action
 that redoes work and may overwrite details. Orange is kept apart from the yellow `attention`, which
@@ -173,6 +177,19 @@ still means only that the owner has something to do. The step that carries a des
 out is still the primary of its confirming `ConfirmDialog`. The older `warning` variant renders as
 the outline button so its call sites keep working; a new destructive action uses `danger`. The
 decision is the `261211-document-detail/` mockup (§4).
+
+The Resolve button is solid: `confirm-fill` with `on-confirm`, so it reads as an action, while the
+pale `confirm` on `confirm-tint` marks the result and is never pressed. On hover it darkens to
+`confirm`, with no separate hover token: brightening 10% as the primary does would leave white at
+4.3:1 in light, while `confirm` keeps it at 7.1:1. In dark `confirm-fill` steps brighter,
+because `#15803d` reaches only 2.9:1 on the dark `attention-tint` strip. The label is "Resolve",
+after GitHub, Figma and Sentry. The decision is the `261213-review-in-place/` mockup (§4).
+
+Values on the document page edit in place (SummaryList card). At rest a value is plain text, on
+hover it takes a `tile` fill, and while editing it takes the focus ring and keeps its size and
+place. Dates are typed, day before month, with a calendar menu. Kind and Recipient open a small
+menu with search, the current value ticked and "Add …"; Sender's suggestions use the same menu.
+The summary is a textarea that grows. No hint lines sit under a field.
 
 ### 6.3 The focus ring
 

@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-263 entries.
+264 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -13,6 +13,7 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-13** — [Reviewing a document in place](261213-review-in-place.md)
 - **2026-12-12** — [A household's own kinds, two button states, and filing letters](261212-household-kinds-and-button-states.md)
 - **2026-12-12** — [The document page edits in place](261212-document-page-edit-in-place.md)
 - **2026-12-11** — [A built-in Tax kind](261211-tax-kind.md)

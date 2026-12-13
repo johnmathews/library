@@ -77,6 +77,34 @@ export function fieldLabel(field: string): string {
   return FIELD_LABELS.get(field) ?? field
 }
 
+/**
+ * Storage field name → the metadata editor's row that edits it, or null when no
+ * row does. Findings name the column (`amount_total`, `kind_id`, and either
+ * `sender_id` or `sender`); the editor's rows are named for what a person edits
+ * (`amount` holds the total and its currency). The review strip uses it to open
+ * the right row, and the editor to put a finding's ⚠ on it. A `Map` for the same
+ * reason as {@link FIELD_LABELS}.
+ */
+const UI_FIELDS = new Map<string, string>(Object.entries({
+  amount_total: 'amount',
+  currency: 'amount',
+  document_date: 'document_date',
+  due_date: 'due_date',
+  expiry_date: 'expiry_date',
+  summary: 'summary',
+  kind_id: 'kind',
+  sender: 'sender',
+  sender_id: 'sender',
+  recipient: 'recipient',
+  recipient_id: 'recipient',
+}))
+
+/** The editor row a finding's field is edited in, or null (a document-level
+ * finding, or a field with no row such as the title). */
+export function uiFieldOf(field: string | null): string | null {
+  return field === null ? null : (UI_FIELDS.get(field) ?? null)
+}
+
 /** Short title per validation rule code. Unknown rules get a safe generic. */
 const RULE_TITLES: Record<string, string> = {
   date_plausibility: 'Unlikely date',

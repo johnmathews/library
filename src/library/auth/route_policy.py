@@ -196,6 +196,8 @@ _POLICY: dict[tuple[str, str], Access] = {
     ("DELETE", "/api/documents/{document_id}/permanent"): HA,
     ("POST", "/api/documents/{document_id}/extract"): M,
     ("POST", "/api/documents/{document_id}/verify"): M,
+    ("POST", "/api/documents/{document_id}/findings/resolve"): M,
+    ("POST", "/api/documents/{document_id}/findings/reopen"): M,
     ("GET", "/api/documents/{document_id}/original"): V,
     ("GET", "/api/documents/{document_id}/searchable.pdf"): V,
     ("GET", "/api/documents/{document_id}/thumbnail"): V,

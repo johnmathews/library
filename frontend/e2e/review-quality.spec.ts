@@ -6,13 +6,12 @@
  * freshly-uploaded documents always land in `review_status = "unreviewed"`
  * with no validation findings).
  *
- * 1. Mark-verified flow: the "Mark verified" button appears ONLY when a
- *    document is `needs_review` (it has something to verify) — never on an
- *    `unreviewed` doc, where there is nothing flagged. So we assert the button
- *    is hidden on a fresh (unreviewed) doc, then seed a flagged one (currency
- *    without an amount trips `amount_currency_coupling` on save — no Claude
- *    extraction needed), open it → the button is visible → click it → the
- *    success banner appears and the button is gone.
+ * 1. The review strip (mockup 261213-review-in-place): a fresh (unreviewed)
+ *    document has no strip and no Resolve. A flagged one (currency without an
+ *    amount trips `amount_currency_coupling` on save — no Claude extraction
+ *    needed) shows the strip; its reason highlights the Amount row; the
+ *    reason's Resolve verifies the document and the strip becomes the Verified
+ *    line; Undo puts it back in review.
  *
  * 2. Needs-review filter navigation: navigate to the dashboard with the
  *    `?review=needs_review` query (or via the "Needs review" preset pill) →
@@ -71,37 +70,59 @@ async function seedFlaggedDocument(page: Page, marker: string): Promise<number> 
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Mark-verified flow
+// Test 1: The review strip — jump to the field, Resolve, Undo
 // ---------------------------------------------------------------------------
 
-test('mark-verified: hidden on unreviewed, visible on needs_review, click marks verified', async ({
+test('review strip: a reason opens its field, Resolve verifies, Undo puts it back', async ({
   page,
 }, testInfo) => {
   await signIn(page)
   const suffix = `${testInfo.project.name}-${Date.now()}`
 
-  // A fresh document is `unreviewed` — nothing is flagged, so the "Mark
-  // verified" button must NOT be shown (regression: it used to show for any
-  // non-verified doc, which confused users on clean documents).
+  // A fresh document is `unreviewed`: nothing is flagged, so no strip and no
+  // Resolve.
   const cleanId = await seedDocument(page, `t13-clean-${suffix}`)
   await page.goto(`/documents/${cleanId}`)
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  await expect(page.getByTestId('mark-verified')).toHaveCount(0)
+  await expect(page.getByTestId('validation-findings')).toHaveCount(0)
+  await expect(page.getByTestId('resolve-reason')).toHaveCount(0)
 
-  // A flagged (`needs_review`) document DOES have something to verify.
   const flaggedId = await seedFlaggedDocument(page, `t13-flagged-${suffix}`)
   await page.goto(`/documents/${flaggedId}`)
+  const strip = page.getByTestId('validation-findings')
+  await expect(strip).toBeVisible()
 
-  const markVerifiedBtn = page.getByTestId('mark-verified')
-  await expect(markVerifiedBtn).toBeVisible()
-  await expect(markVerifiedBtn).toHaveText('Mark verified')
+  // The reason brings the Amount row into view, highlighted, with focus on its
+  // value; the value stays on screen to be checked, so no editor opens.
+  await strip.getByTestId('reason-go').first().click()
+  await expect(page.getByTestId('edit-field-amount')).toBeFocused()
+  await expect(page.getByTestId('row-amount')).toHaveAttribute('data-highlighted', 'true')
+  await expect(page.locator('#edit-amount')).toHaveCount(0)
 
-  // Click it and wait for the success banner.
-  await markVerifiedBtn.click()
-  await expect(page.getByTestId('detail-banner')).toContainText('Document marked as verified.')
+  // Resolve marks its reason Resolved; the reason stays on the strip.
+  await strip.getByTestId('resolve-reason').first().click()
+  await expect(strip.getByTestId('review-reason').first().getByTestId('reason-done')).toHaveText(
+    'Resolved',
+  )
 
-  // The button must now be gone (review_status has changed to 'verified').
-  await expect(markVerifiedBtn).toBeHidden()
+  // The fixture raises other reasons too (little information found, say):
+  // resolve each still open, one at a time, until none is left. Then the
+  // document is verified and the strip becomes the Verified line.
+  const open = strip.getByTestId('resolve-reason')
+  const busy = page.locator('[data-testid="resolve-reason"][aria-busy="true"]')
+  for (let left = await open.count(); left > 0; left = await open.count()) {
+    await open.first().click()
+    await expect(busy).toHaveCount(0)
+    await expect(open).not.toHaveCount(left)
+  }
+  const verified = page.getByTestId('review-verified')
+  await expect(verified).toContainText('Verified')
+  await expect(strip).toHaveCount(0)
+
+  // Undo: back in review, with the reason on the strip again.
+  await verified.getByTestId('review-undo').click()
+  await expect(page.getByTestId('validation-findings')).toBeVisible()
+  await expect(page.getByTestId('resolve-reason').first()).toBeVisible()
 })
 
 // ---------------------------------------------------------------------------

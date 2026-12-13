@@ -10,7 +10,7 @@ missing a recipient, sender, or date.
 
 import re
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -236,7 +236,9 @@ def validate(
                 rule="amount_grounding",
                 field="amount_total",
                 severity="warn",
-                message="amount_total does not appear in the document text",
+                message=(
+                    f"{document.amount_total:.2f} does not appear anywhere in the document's text"
+                ),
             )
         )
 
@@ -331,7 +333,7 @@ def validate(
                 "amount_currency_coupling",
                 "currency",
                 "warn",
-                "amount_total and currency must be set together",
+                "the amount and its currency must be set together",
             )
         )
 
@@ -557,3 +559,85 @@ def derive_review_status(findings: list[Finding]) -> ReviewStatus:
 def findings_to_payload(findings: list[Finding]) -> list[dict[str, Any]]:
     """Serialise findings for storage in ``extra["validation"]``."""
     return [asdict(f) for f in findings]
+
+
+# --------------------------------------------------------------------------
+# Resolutions: a person saying "this finding is fine as it is"
+# --------------------------------------------------------------------------
+
+#: A finding's ``field`` names the column a resolution snapshots, except where
+#: a rule names the relation rather than its column (``generic_sender`` says
+#: ``sender``, ``missing_sender`` says ``sender_id``: both are the sender).
+_SNAPSHOT_COLUMN: dict[str, str] = {"sender": "sender_id", "recipient": "recipient_id"}
+
+
+def field_snapshot(document: Document, field: str | None) -> str | None:
+    """The string a resolution records for ``field``'s current value, or None.
+
+    None for a document-level finding (``field`` is None) and for an empty
+    field. Money is written with its two decimals, so an in-memory
+    ``Decimal("214.6")`` and the stored ``214.60`` are one value.
+    """
+    if field is None:
+        return None
+    value = getattr(document, _SNAPSHOT_COLUMN.get(field, field), None)
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return f"{value:.2f}"
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
+def stored_resolutions(document: Document) -> list[dict[str, Any]]:
+    """The resolutions persisted in ``extra["validation"]["resolved"]``; [] when none."""
+    validation = document.extra.get("validation") if isinstance(document.extra, dict) else None
+    resolved = validation.get("resolved") if isinstance(validation, dict) else None
+    if not isinstance(resolved, list):
+        return []
+    return [entry for entry in resolved if isinstance(entry, dict)]
+
+
+def resolution_record(
+    document: Document, finding: Finding, *, user_id: int | None
+) -> dict[str, Any]:
+    """A resolution of ``finding`` as of the document's current values."""
+    return {
+        "rule": finding.rule,
+        "field": finding.field,
+        "value": field_snapshot(document, finding.field),
+        "resolved_at": datetime.now(UTC).isoformat(),
+        "resolved_by": user_id,
+    }
+
+
+def apply_resolutions(
+    document: Document, findings: list[Finding], resolved: list[dict[str, Any]]
+) -> tuple[list[Finding], list[dict[str, Any]]]:
+    """Split fresh ``findings`` into the open ones, and the resolutions still in force.
+
+    A resolution is keyed by its finding's ``(rule, field)`` and stays in force
+    only while (1) that finding still fires and (2) the field still holds the
+    value the resolution snapshotted. Otherwise it is dropped for good, not
+    hidden: a value changed and changed back re-flags, because the person
+    resolved the value they saw, not the one it returned to. A finding covered
+    by a kept resolution is left out of the open findings, which is what every
+    status policy and list surface then reads.
+
+    Returns ``(open_findings, kept_resolutions)``, keeping the first
+    resolution per key when an older payload holds two.
+    """
+    firing = {(finding.rule, finding.field) for finding in findings}
+    kept: list[dict[str, Any]] = []
+    covered: set[tuple[object, object]] = set()
+    for entry in resolved:
+        key = (entry.get("rule"), entry.get("field"))
+        if key in covered or key not in firing:
+            continue
+        if entry.get("value") != field_snapshot(document, entry.get("field")):
+            continue
+        kept.append(entry)
+        covered.add(key)
+    open_findings = [f for f in findings if (f.rule, f.field) not in covered]
+    return open_findings, kept

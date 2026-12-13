@@ -658,8 +658,13 @@ def test_backfill_embeddings_include_existing(cli_database_url: str) -> None:
     assert already in enqueued
 
 
-def _seed_validation_document(database_url: str, *, document_date: datetime.date | None) -> int:
-    """Insert a document with the given document_date and return its id."""
+def _seed_validation_document(
+    database_url: str,
+    *,
+    document_date: datetime.date | None,
+    extra: dict[str, object] | None = None,
+) -> int:
+    """Insert a document with the given document_date (and extra) and return its id."""
 
     async def _insert() -> int:
         engine = create_async_engine(database_url, poolclass=NullPool)
@@ -672,6 +677,7 @@ def _seed_validation_document(database_url: str, *, document_date: datetime.date
                     ocr_text="some text",
                     status=DocumentStatus.INDEXED,
                     document_date=document_date,
+                    extra=extra or {},
                 )
                 session.add(document)
                 await session.commit()
@@ -690,6 +696,41 @@ def _fetch_review_status(database_url: str, document_id: int) -> tuple[str, obje
         id=document_id,
     )
     return review_status, extra
+
+
+def test_backfill_validation_carries_a_resolution_forward(cli_database_url: str) -> None:
+    """A finding a person resolved stays resolved; one resolved at another value flags."""
+    future_date = datetime.date.today() + datetime.timedelta(days=30)
+
+    def resolved_at(value: str) -> dict[str, object]:
+        resolution = {
+            "rule": "date_plausibility",
+            "field": "document_date",
+            "value": value,
+            "resolved_at": "2026-12-13T10:00:00+00:00",
+            "resolved_by": None,
+        }
+        return {"validation": {"findings": [], "resolved": [resolution]}}
+
+    kept = _seed_validation_document(
+        cli_database_url, document_date=future_date, extra=resolved_at(future_date.isoformat())
+    )
+    stale = _seed_validation_document(
+        cli_database_url, document_date=future_date, extra=resolved_at("2020-01-01")
+    )
+
+    result = runner.invoke(app, ["backfill-validation"])
+
+    assert result.exit_code == 0, result.output
+    kept_status, kept_extra = _fetch_review_status(cli_database_url, kept)
+    assert kept_status == ReviewStatus.UNREVIEWED
+    assert isinstance(kept_extra, dict)
+    assert kept_extra["validation"]["findings"] == []
+    assert len(kept_extra["validation"]["resolved"]) == 1
+    stale_status, stale_extra = _fetch_review_status(cli_database_url, stale)
+    assert stale_status == ReviewStatus.NEEDS_REVIEW
+    assert isinstance(stale_extra, dict)
+    assert stale_extra["validation"]["resolved"] == []
 
 
 def test_backfill_validation_sets_review_status(cli_database_url: str) -> None:

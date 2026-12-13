@@ -231,7 +231,7 @@ const DOCUMENT_WRITES = {
   arrange: '[data-testid="arrange-toggle"]',
   'title textbox': '#edit-title',
   'field value buttons': '[data-testid^="edit-field-"]',
-  'mark verified': '[data-testid="mark-verified"]',
+  resolve: '[data-testid="resolve-reason"], [data-testid^="resolve-field-"]',
   're-run extraction': '[data-testid="rerun-extraction"]',
   'delete link': '[data-testid="delete-link"]',
   'add comment': '[data-testid="comment-add-body"]',

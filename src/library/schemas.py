@@ -104,6 +104,22 @@ class ValidationFindingSummary(BaseModel):
     message: str
 
 
+class FindingRef(BaseModel):
+    """Body of ``POST /api/documents/{id}/findings/resolve``: which finding.
+
+    The pair names a finding as ``validation.findings`` lists it. Unknown keys
+    are refused (422), so a misnamed field cannot pass as a document-level
+    finding by defaulting to null.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rule: str = Field(min_length=1, description="The finding's rule, e.g. `amount_grounding`.")
+    field: str | None = Field(
+        description="The finding's field, e.g. `amount_total`; null for a document-level finding."
+    )
+
+
 class IngestionEventOut(BaseModel):
     """One entry of a document's append-only audit trail."""
 
@@ -324,7 +340,11 @@ class DocumentDetail(DocumentListItem):
         description="Fields locked by user edits; re-extraction never overwrites them."
     )
     validation: dict[str, Any] | None = Field(
-        default=None, description="Latest validation run: findings + provenance."
+        default=None,
+        description=(
+            "Latest validation run: the open `findings`, the `resolved` findings a "
+            "person accepted, and provenance."
+        ),
     )
     events: list[IngestionEventOut] = Field(description="Audit trail, oldest first.")
     comments: list[CommentOut] = Field(description="User comments, newest first.")

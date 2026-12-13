@@ -33,6 +33,8 @@ import {
   restoreDocument,
   searchablePdfUrl,
   thumbnailUrl,
+  reopenReview,
+  resolveFinding,
   updateDocument,
   verifyDocument,
   type DocumentDetail,
@@ -44,7 +46,7 @@ import { useJobsStore } from '@/stores/jobs'
 import { useAuthStore } from '@/stores/auth'
 import { useFlashStore } from '@/stores/flash'
 import { useReviewQueueStore } from '@/stores/reviewQueue'
-import { resolveReviewReasons, type ReviewReason } from '@/utils/validationReason'
+import { resolveReviewReasons, uiFieldOf, type ReviewReason } from '@/utils/validationReason'
 import { formatDate, markdownPageHtml } from '@/utils/documentFormat'
 import DocumentPdfPreview from '@/components/DocumentPdfPreview.vue'
 import DownloadLink from '@/components/DownloadLink.vue'
@@ -558,19 +560,228 @@ watch(
 
 // --- Validation findings ------------------------------------------------------
 
-/**
- * Every reason this document needs review, in plain language — the source for
- * the prominent top-of-page "Why this needs review" panel. Unlike the old
- * document-level-only banner, this includes field-mapped findings (e.g. an
- * implausible `document_date`) so the reason is never hidden behind a small
- * per-field ⚠ badge. Shown only while the document actually needs review.
- */
-const reviewReasons = computed<ReviewReason[]>(() => {
+// --- The review strip (mockup 261213-review-in-place) ------------------------
+//
+// Every reason this document needs review, in plain language, at the top of
+// the page. Each reason opens its field; each has a Resolve (the value is
+// right), and two or more get Resolve all. Only Resolve resolves: editing a
+// flagged field never does (the owner's call, 2026-12-13). A reason stays on the strip
+// once it leaves the open findings: "Resolved" when it was resolved, and "No
+// longer flagged", in plain text, when it stopped firing without a Resolve (an
+// edit changed the value, or an earlier run stored a finding validation no
+// longer finds). When the last one is dealt with the
+// document is verified and the strip becomes a green Verified line with Undo.
+//
+// The server drops a resolved finding from `validation.findings`, so the strip
+// keeps its own list for the document on screen: it starts from the open
+// findings and remembers the ones dealt with until another document opens.
+
+/** The key a finding goes by on the strip: its rule and field together. */
+function reasonKey(reason: { rule: string; field: string | null }): string {
+  return `${reason.rule}:${reason.field ?? 'doc'}`
+}
+
+interface StripItem {
+  key: string
+  reason: ReviewReason
+  /** How it was dealt with; null while it is still open. */
+  done: 'Resolved' | 'No longer flagged' | null
+}
+
+const strip = ref<StripItem[]>([])
+/** Keys resolved by a press of Resolve, so the strip says "Resolved" rather
+ * than "Changed" when their findings leave `validation.findings`. */
+const pressed = new Set<string>()
+/** The document was verified from the strip this visit: show the Verified line. */
+const verifiedHere = ref(false)
+/** What is being resolved: a reason's key, `all`, or `field:<row>`. */
+const resolving = ref<string | null>(null)
+
+/** The open findings, as reasons; empty unless the document needs review. */
+const openReasons = computed<ReviewReason[]>(() => {
   if (doc.value?.review_status !== 'needs_review') return []
-  const findings = doc.value?.validation?.findings
-  if (!findings?.length) return []
-  return resolveReviewReasons(findings)
+  return resolveReviewReasons(doc.value.validation?.findings ?? [])
 })
+
+/** The reasons still open, as the strip lists them. Kept as `reviewReasons`
+ * for the queue and the tests that read it. */
+const reviewReasons = computed<ReviewReason[]>(() =>
+  strip.value.filter((item) => item.done === null).map((item) => item.reason),
+)
+
+// Keep the strip in step with the document: another document starts it again;
+// a new open finding joins it; one that left the open findings is marked done;
+// one that came back (after Undo) is open again.
+watch(
+  [() => doc.value?.id, openReasons],
+  ([id], [previousId]) => {
+    if (id !== previousId) {
+      pressed.clear()
+      verifiedHere.value = false
+      strip.value = openReasons.value.map((reason) => ({ key: reasonKey(reason), reason, done: null }))
+      return
+    }
+    const open = new Map(openReasons.value.map((reason) => [reasonKey(reason), reason]))
+    const next = strip.value.map((item) => {
+      const reason = open.get(item.key)
+      if (reason) return { ...item, reason, done: null }
+      if (item.done) return item
+      return { ...item, done: howItLeft(item) }
+    })
+    for (const [key, reason] of open) {
+      if (!next.some((item) => item.key === key)) next.push({ key, reason, done: null })
+    }
+    strip.value = next
+  },
+  { immediate: true },
+)
+
+/** Why a reason left the open findings: a press of Resolve, or not. */
+function howItLeft(item: StripItem): NonNullable<StripItem['done']> {
+  return pressed.has(item.key) ? 'Resolved' : 'No longer flagged'
+}
+
+/** The strip shows while the document needs review; the Verified line once
+ * the strip verified it. */
+const showStrip = computed(
+  () => doc.value?.review_status === 'needs_review' && strip.value.some((item) => item.done === null),
+)
+const showVerified = computed(() => verifiedHere.value && doc.value?.review_status === 'verified')
+
+/** Editor rows whose findings were resolved: their ⚠ becomes a green tick.
+ * The server's resolutions, plus this visit's Resolves, minus rows still
+ * flagged. A finding that merely stopped firing gets no tick. */
+const resolvedFields = computed<string[]>(() => {
+  const fields = new Set<string>()
+  for (const resolution of doc.value?.validation?.resolved ?? []) {
+    const field = uiFieldOf(resolution.field)
+    if (field) fields.add(field)
+  }
+  for (const item of strip.value) {
+    const field = uiFieldOf(item.reason.field)
+    if (item.done === 'Resolved' && field) fields.add(field)
+  }
+  for (const reason of openReasons.value) {
+    const field = uiFieldOf(reason.field)
+    if (field) fields.delete(field)
+  }
+  return [...fields]
+})
+
+/** The row whose tick button is saving, for its busy state. */
+const resolvingField = computed(() =>
+  resolving.value?.startsWith('field:') ? resolving.value.slice('field:'.length) : null,
+)
+
+/** Resolve findings one after another, keeping the last answer. A document
+ * that leaves review on the way is verified, so the strip says so. */
+async function resolveReasons(reasons: ReviewReason[], busy: string): Promise<void> {
+  const current = doc.value
+  if (!current || resolving.value || !reasons.length) return
+  const id = current.id
+  resolving.value = busy
+  actionError.value = null
+  try {
+    let latest = current
+    for (const reason of reasons) {
+      latest = await resolveFinding(id, { rule: reason.rule, field: reason.field })
+      // Counted only once the server took it: a refused Resolve stays open.
+      pressed.add(reasonKey(reason))
+    }
+    if (doc.value?.id !== id) return
+    doc.value = latest
+    if (latest.review_status === 'verified') verifiedHere.value = true
+  } catch (error: unknown) {
+    if (doc.value?.id !== id) return
+    // Some of a batch may have gone through: show the document as it is now.
+    void reloadDocument()
+    actionError.value =
+      error instanceof ApiError && error.status !== 0
+        ? `Couldn't resolve it: ${error.detail}`
+        : "Couldn't resolve it: the server could not be reached. Check your connection and try again."
+  } finally {
+    resolving.value = null
+  }
+}
+
+/** A reason's Resolve is busy while it, Resolve all, or its row's tick is
+ * saving. A reason with no field never matches a row. */
+function reasonBusy(item: StripItem): boolean {
+  if (resolving.value === item.key || resolving.value === 'all') return true
+  const field = uiFieldOf(item.reason.field)
+  return field !== null && resolvingField.value === field
+}
+
+function resolveOne(item: StripItem): void {
+  void resolveReasons([item.reason], item.key)
+}
+
+function resolveAll(): void {
+  void resolveReasons(reviewReasons.value, 'all')
+}
+
+/** The open reasons on one editor row. */
+function reasonsOnRow(field: string): ReviewReason[] {
+  return reviewReasons.value.filter((reason) => uiFieldOf(reason.field) === field)
+}
+
+/** A flagged row's tick button: resolve every finding on that row. */
+function resolveRow(field: string): void {
+  void resolveReasons(reasonsOnRow(field), `field:${field}`)
+}
+
+/** Undo the Verified line: forget the resolutions and put the document back
+ * in review with the findings that still fire. */
+const reopening = ref(false)
+async function undoVerified(): Promise<void> {
+  const current = doc.value
+  if (!current || reopening.value) return
+  reopening.value = true
+  actionError.value = null
+  try {
+    const reopened = await reopenReview(current.id)
+    if (doc.value?.id !== current.id) return
+    pressed.clear()
+    verifiedHere.value = false
+    doc.value = reopened
+    strip.value = openReasons.value.map((reason) => ({ key: reasonKey(reason), reason, done: null }))
+  } catch (error: unknown) {
+    actionError.value =
+      error instanceof ApiError && error.status !== 0
+        ? `Couldn't undo it: ${error.detail}`
+        : "Couldn't undo it: the server could not be reached. Check your connection and try again."
+  } finally {
+    reopening.value = false
+  }
+}
+
+// The editors, so a reason can open its field in whichever one draws it.
+type EditorHandle = { showFromOutside: (field: string) => Promise<boolean> }
+const summaryEditor = ref<EditorHandle | null>(null)
+const heroEditor = ref<EditorHandle | null>(null)
+const panelEditor = ref<EditorHandle | null>(null)
+function setPanelEditor(el: unknown): void {
+  panelEditor.value = (el as EditorHandle | null) ?? null
+}
+
+/** A reason was clicked: bring its field into view and highlight it, with
+ * focus on its value, leaving the value as it is to be read. A reason with no
+ * field (the scan's quality, say) brings the document into view. */
+async function jumpTo(reason: ReviewReason): Promise<void> {
+  const field = uiFieldOf(reason.field)
+  if (field) {
+    for (const editor of [summaryEditor.value, heroEditor.value, panelEditor.value]) {
+      if (editor && (await editor.showFromOutside(field))) return
+    }
+  }
+  document.getElementById('document-hero')?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+}
+
+/** "Edit Amount": the field's own name, for the strip's call to action. */
+function editLabel(reason: ReviewReason): string | null {
+  if (!uiFieldOf(reason.field) || !canWrite.value) return null
+  return `Edit ${reason.fieldLabel ?? 'field'}`
+}
 
 // --- Mark verified ------------------------------------------------------------
 
@@ -1162,23 +1373,118 @@ watch(
       {{ notice.text }}
     </AppBanner>
     <AppErrorSummary v-if="errorItems.length" :errors="errorItems" data-testid="error-summary" />
-    <div
-      v-if="reviewReasons.length"
+    <!-- The review strip (mockup 261213-review-in-place): each reason opens
+         its field; Resolve says the value is right; Resolve all with two or
+         more. A reason dealt with stays, marked, until the document is
+         verified, when the strip becomes the Verified line with Undo. -->
+    <section
+      v-if="showStrip"
       data-testid="validation-findings"
-      class="mb-6 rounded-md bg-attention-tint px-3.5 py-2.5 text-sm text-ink"
+      aria-label="Why this needs review"
+      class="@container mb-6 grid gap-1.5 rounded-md bg-attention-tint px-3.5 py-2.5 text-sm text-ink"
     >
-      <p class="font-[650] text-attention">Why this needs review</p>
-      <ul class="mt-1 list-disc list-inside space-y-1">
-        <li v-for="reason in reviewReasons" :key="`${reason.rule}:${reason.field ?? 'doc'}`">
+      <div class="flex min-h-[26px] items-center gap-3">
+        <h2 class="flex-1 text-sm font-[650] text-attention">Why this needs review</h2>
+        <AppButton
+          v-if="canWrite && reviewReasons.length >= 2"
+          type="button"
+          variant="confirm-outline"
+          size="sm"
+          class="gap-1.5"
+          :busy="resolving === 'all'"
+          busy-label="Resolving…"
+          data-testid="resolve-all"
+          @click="resolveAll"
+        >
+          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+          Resolve all
+        </AppButton>
+      </div>
+      <ul class="grid gap-0.5">
+        <li
+          v-for="item in strip"
+          :key="item.key"
+          class="flex items-center gap-3"
+          data-testid="review-reason"
+          :data-done="item.done ? 'true' : undefined"
+        >
+          <button
+            type="button"
+            class="group -mx-1.5 flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-sm px-1.5 py-1.5 text-left hover:bg-attention/10"
+            data-testid="reason-go"
+            @click="jumpTo(item.reason)"
+          >
+            <span
+              v-if="item.reason.fieldLabel"
+              class="inline-block rounded-full bg-panel px-2 text-xs font-semibold leading-5 text-ink"
+              data-testid="reason-field"
+            >{{ item.reason.fieldLabel }}</span>
+            <span
+              class="font-[550]"
+              :class="item.done === 'Resolved' ? 'line-through decoration-ink-secondary' : ''"
+              data-testid="reason-title"
+            >{{ item.reason.title }}</span>
+            <span
+              v-if="item.reason.detail"
+              class="text-ink-secondary"
+              :class="item.done === 'Resolved' ? 'line-through decoration-ink-secondary' : ''"
+            >{{ item.reason.detail }}</span>
+            <span
+              v-if="!item.done && editLabel(item.reason)"
+              class="hidden items-center gap-0.5 whitespace-nowrap text-[13px] font-semibold text-brand group-hover:underline @[32.5rem]:inline-flex"
+              aria-hidden="true"
+            >
+              {{ editLabel(item.reason) }}
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6" /></svg>
+            </span>
+          </button>
+          <!-- Green with a tick only for a Resolve; a reason that stopped firing
+               without one is noted in plain secondary text. -->
           <span
-            v-if="reason.fieldLabel"
-            class="mr-1.5 inline-block rounded-full bg-panel px-2 py-0.5 text-xs font-semibold text-ink"
-            data-testid="reason-field"
-            >{{ reason.fieldLabel }}</span
-          ><span class="font-medium">{{ reason.title }}</span
-          ><template v-if="reason.detail"> — {{ reason.detail }}</template>
+            v-if="item.done"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[13px] font-semibold"
+            :class="item.done === 'Resolved' ? 'text-confirm' : 'text-ink-secondary'"
+            data-testid="reason-done"
+          >
+            <svg v-if="item.done === 'Resolved'" class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+            {{ item.done }}
+          </span>
+          <AppButton
+            v-else-if="canWrite"
+            type="button"
+            variant="confirm"
+            size="sm"
+            class="shrink-0 gap-1.5"
+            :busy="reasonBusy(item)"
+            busy-label="Resolving…"
+            :aria-label="`Resolve ${item.reason.fieldLabel ?? item.reason.title}`"
+            data-testid="resolve-reason"
+            @click="resolveOne(item)"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+            Resolve
+          </AppButton>
         </li>
       </ul>
+    </section>
+    <div
+      v-else-if="showVerified"
+      role="status"
+      data-testid="review-verified"
+      class="mb-6 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md bg-confirm-tint px-3.5 py-2.5 text-sm font-semibold text-confirm"
+    >
+      <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+      Verified
+      <span class="font-normal text-ink">It has left the review queue.</span>
+      <button
+        type="button"
+        class="ml-auto font-semibold text-brand hover:underline disabled:opacity-40"
+        :disabled="reopening"
+        data-testid="review-undo"
+        @click="undoVerified"
+      >
+        {{ reopening ? 'Undoing…' : 'Undo' }}
+      </button>
     </div>
 
     <!-- The hero: option E of the 2026-12-11 mockup. On the left the title,
@@ -1234,7 +1540,14 @@ watch(
             <!-- The summary, the document in a sentence or two: `type-lead` in
                  `ink-secondary`, and edited in place like every other value
                  (the same editor component, `variant="summary"`). -->
-            <DocumentMetadataEditor variant="summary" v-model:doc="doc" />
+            <DocumentMetadataEditor
+              ref="summaryEditor"
+              variant="summary"
+              v-model:doc="doc"
+              :resolved-fields="resolvedFields"
+              :resolving-field="resolvingField"
+              @resolve="resolveRow"
+            />
 
             <div class="pt-1">
               <AppButton
@@ -1271,9 +1584,13 @@ watch(
           <DocumentMetadataEditor
             v-if="heroOwnedFields.length"
             class="min-w-0 @min-[40rem]:border-l @min-[40rem]:border-line @min-[40rem]:pl-6"
+            ref="heroEditor"
             variant="hero"
             :fields="[...heroOwnedFields]"
             v-model:doc="doc"
+            :resolved-fields="resolvedFields"
+            :resolving-field="resolvingField"
+            @resolve="resolveRow"
           />
         </div>
       </div>
@@ -1548,11 +1865,15 @@ watch(
              see `collapseMetadataCards` for how a saved layout is migrated. -->
         <DocumentMetadataEditor
           v-else-if="cardId === METADATA_CARD_ID"
+          :ref="setPanelEditor"
           v-model:doc="doc"
           :facets="facets"
           :facet-labels="facetLabels"
           :exclude-fields="[...panelExcludedFields]"
+          :resolved-fields="resolvedFields"
+          :resolving-field="resolvingField"
           @facets-saved="facetLabels = $event"
+          @resolve="resolveRow"
         />
 
         <DocumentComments
@@ -1569,9 +1890,7 @@ watch(
           :doc="doc"
           :is-deleted="isDeleted"
           :extracting="extracting"
-          :verifying="verifying"
           @rerun="rerunExtraction"
-          @verify="markVerified"
         />
 
         <DocumentHistoryTimeline

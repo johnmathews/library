@@ -37,6 +37,7 @@ from library.extraction.apply import (
     upsert_recipient,
     upsert_sender,
 )
+from library.extraction.validation import resolution_record, stored_resolutions
 from library.jobs import defer_for_document, embed_document
 from library.matters import get_or_create_matter
 from library.models import Document, IngestionEvent, Kind, ReviewStatus
@@ -316,6 +317,105 @@ async def revalidate_after_edit(
         document.review_status = ReviewStatus.NEEDS_REVIEW
     elif document.review_status != ReviewStatus.VERIFIED:
         document.review_status = ReviewStatus.UNREVIEWED
+
+
+class FindingNotOpenError(LookupError):
+    """The finding named for resolving does not fire on the document, open or resolved."""
+
+
+def _set_resolutions(document: Document, resolved: list[dict[str, Any]]) -> None:
+    """Replace ``extra["validation"]["resolved"]``, reassigning ``extra`` (a JSON column)."""
+    validation = document.extra.get("validation") if isinstance(document.extra, dict) else None
+    current = validation if isinstance(validation, dict) else {}
+    document.extra = {**document.extra, "validation": {**current, "resolved": resolved}}
+
+
+def _stored_findings(document: Document) -> list[dict[str, object]]:
+    """The findings the document's last validation run stored, as payload dicts."""
+    validation = document.extra.get("validation") if isinstance(document.extra, dict) else None
+    findings = validation.get("findings") if isinstance(validation, dict) else None
+    return [f for f in findings if isinstance(f, dict)] if isinstance(findings, list) else []
+
+
+async def resolve_finding(
+    session: AsyncSession,
+    document: Document,
+    settings: Settings,
+    *,
+    rule: str,
+    field: str | None,
+    user_id: int | None,
+) -> bool:
+    """Record a person's resolution of one open finding; set the status it leaves.
+
+    Revalidates first, so "open" means firing now on the document's current
+    values. Afterwards the document is ``needs_review`` while other findings
+    stay open, else ``verified`` (what verifying it would have done).
+
+    A finding the stored run lists but that no longer fires (the OCR stage's
+    ``no_text_extracted`` on a document that has text since, say) is stale:
+    the person is told the document needs review for it, so resolving it
+    succeeds. Revalidating has already dropped it, so there is nothing to
+    record, and the status follows from what is left.
+
+    Returns False, with the document as it was, when that finding is already
+    resolved. Raises ``FindingNotOpenError``, with the document as it was,
+    when it neither fires nor is listed. Does NOT commit.
+    """
+    before = document.extra
+    key = (rule, field)
+    listed = any((f.get("rule"), f.get("field")) == key for f in _stored_findings(document))
+    open_findings = await revalidate_document(session, document, settings)
+    matching = [f for f in open_findings if (f.rule, f.field) == key]
+    if not matching:
+        already = any((r.get("rule"), r.get("field")) == key for r in stored_resolutions(document))
+        if listed and not already:
+            document.review_status = (
+                ReviewStatus.NEEDS_REVIEW if open_findings else ReviewStatus.VERIFIED
+            )
+            return True
+        document.extra = before
+        if already:
+            return False
+        raise FindingNotOpenError(f"{rule} on {field} is not an open finding")
+    _set_resolutions(
+        document,
+        [*stored_resolutions(document), resolution_record(document, matching[0], user_id=user_id)],
+    )
+    remaining = await revalidate_document(session, document, settings)
+    document.review_status = ReviewStatus.NEEDS_REVIEW if remaining else ReviewStatus.VERIFIED
+    return True
+
+
+async def verify_review(
+    session: AsyncSession, document: Document, settings: Settings, *, user_id: int | None
+) -> None:
+    """Mark the document ``verified``, recording a resolution for every open finding.
+
+    The resolutions are what keep a later unrelated edit from re-flagging the
+    findings the person just accepted. Does NOT commit.
+    """
+    open_findings = await revalidate_document(session, document, settings)
+    if open_findings:
+        _set_resolutions(
+            document,
+            [
+                *stored_resolutions(document),
+                *(resolution_record(document, f, user_id=user_id) for f in open_findings),
+            ],
+        )
+        await revalidate_document(session, document, settings)
+    document.review_status = ReviewStatus.VERIFIED
+
+
+async def reopen_review(session: AsyncSession, document: Document, settings: Settings) -> None:
+    """Undo every resolution: revalidate from scratch and flag what fires.
+
+    ``needs_review`` when any finding fires, else ``unreviewed``. Does NOT commit.
+    """
+    _set_resolutions(document, [])
+    findings = await revalidate_document(session, document, settings)
+    document.review_status = ReviewStatus.NEEDS_REVIEW if findings else ReviewStatus.UNREVIEWED
 
 
 async def edit_document(

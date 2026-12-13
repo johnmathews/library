@@ -22,7 +22,14 @@ from library.auth.usage_limits import UsageAction, limit_per_user_and_household
 from library.config import get_settings
 from library.db import get_session
 from library.document_reads import list_item_fields, load_comments, load_pages
-from library.documents_service import DocumentEditError, edit_document
+from library.documents_service import (
+    DocumentEditError,
+    FindingNotOpenError,
+    edit_document,
+    reopen_review,
+    resolve_finding,
+    verify_review,
+)
 from library.ingest import DeletedDuplicateError, UnsupportedMimeTypeError, ingest_file
 from library.jobs import defer_for_document, extract_document
 from library.models import (
@@ -45,6 +52,7 @@ from library.schemas import (
     DocumentUpdate,
     DocumentUploadResponse,
     ExtractionQueuedResponse,
+    FindingRef,
     IngestionEventOut,
     MarkdownPage,
     MarkdownResponse,
@@ -559,11 +567,84 @@ async def queue_extraction(
 async def verify_document(
     document_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
 ) -> DocumentDetail:
-    """Set review_status=verified and record an audit event."""
+    """Set review_status=verified, resolve every open finding, and record an audit event.
+
+    The resolutions (``validation.resolved``) keep a later unrelated edit from
+    flagging the same findings again; a change to a flagged field drops its
+    resolution (``documents_service.verify_review``).
+    """
     document = await _get_document_or_404(session, document_id)
-    document.review_status = ReviewStatus.VERIFIED
+    await verify_review(session, document, get_settings(), user_id=user.id)
     session.add(IngestionEvent(document_id=document.id, event="review_verified", detail={}))
+    await session.commit()
+    await _refresh_for_detail(session, document)
+    return await _detail(session, document)
+
+
+@router.post(
+    "/documents/{document_id}/findings/resolve",
+    response_model=DocumentDetail,
+    summary="Resolve one validation finding",
+    responses={404: {"description": "Unknown or deleted document, or the finding is not open"}},
+)
+async def resolve_document_finding(
+    document_id: int,
+    payload: FindingRef,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
+) -> DocumentDetail:
+    """Accept one open finding as it is; the document is ``verified`` once none stay open.
+
+    Records a resolution in ``validation.resolved`` and a ``finding_resolved``
+    event. A finding already resolved answers 200 and changes nothing.
+    """
+    document = await _get_document_or_404(session, document_id)
+    try:
+        recorded = await resolve_finding(
+            session,
+            document,
+            get_settings(),
+            rule=payload.rule,
+            field=payload.field,
+            user_id=user.id,
+        )
+    except FindingNotOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="finding not open"
+        ) from exc
+    if not recorded:
+        return await _detail(session, document)
+    session.add(
+        IngestionEvent(
+            document_id=document.id,
+            event="finding_resolved",
+            detail={"rule": payload.rule, "field": payload.field},
+        )
+    )
+    await session.commit()
+    await _refresh_for_detail(session, document)
+    return await _detail(session, document)
+
+
+@router.post(
+    "/documents/{document_id}/findings/reopen",
+    response_model=DocumentDetail,
+    summary="Undo every resolution and validate again",
+    responses={404: {"description": "Unknown or deleted document"}},
+)
+async def reopen_document_findings(
+    document_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> DocumentDetail:
+    """Clear ``validation.resolved``, revalidate, and record a ``review_reopened`` event.
+
+    The document is ``needs_review`` when any finding fires, else ``unreviewed``.
+    """
+    document = await _get_document_or_404(session, document_id)
+    await reopen_review(session, document, get_settings())
+    session.add(IngestionEvent(document_id=document.id, event="review_reopened", detail={}))
     await session.commit()
     await _refresh_for_detail(session, document)
     return await _detail(session, document)
