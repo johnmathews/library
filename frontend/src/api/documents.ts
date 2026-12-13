@@ -149,9 +149,25 @@ export interface ValidationFinding extends ValidationFindingSummary {
   severity: 'warn' | 'error'
 }
 
+/** A finding a person resolved: accepted as right while the field keeps the
+ * value it had then. It is no longer in `findings`. */
+export interface FindingResolution {
+  rule: string
+  field: string | null
+  /** The field's value when it was resolved; null for a document-level finding. */
+  value: string | null
+  resolved_at: string
+  /** The user who resolved it. */
+  resolved_by: number | null
+}
+
 /** Structured output from the validation step attached to a document. */
 export interface ValidationResult {
+  /** The open findings: what still needs review. */
   findings: ValidationFinding[]
+  /** The findings a person resolved (absent on documents validated before
+   * resolutions existed). */
+  resolved?: FindingResolution[]
 }
 
 /** One comment on a document (backend `CommentOut`). */
@@ -394,6 +410,24 @@ export function requestExtraction(id: number): Promise<ExtractionQueued> {
 /** POST /api/documents/{id}/verify — mark document as verified; returns updated detail. */
 export function verifyDocument(id: number): Promise<DocumentDetail> {
   return apiFetch<DocumentDetail>(`/api/documents/${id}/verify`, { method: 'POST' })
+}
+
+/** POST /api/documents/{id}/findings/resolve — mark one open finding resolved
+ * (the value is right). The document is verified once none are left open. */
+export function resolveFinding(
+  id: number,
+  finding: { rule: string; field: string | null },
+): Promise<DocumentDetail> {
+  return apiFetch<DocumentDetail>(`/api/documents/${id}/findings/resolve`, {
+    method: 'POST',
+    body: { rule: finding.rule, field: finding.field },
+  })
+}
+
+/** POST /api/documents/{id}/findings/reopen — undo: forget every resolution and
+ * put the document back in review if its findings still fire. */
+export function reopenReview(id: number): Promise<DocumentDetail> {
+  return apiFetch<DocumentDetail>(`/api/documents/${id}/findings/reopen`, { method: 'POST' })
 }
 
 /** GET /api/documents/{id}/comments — a document's comments. */

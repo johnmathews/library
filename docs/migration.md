@@ -1,7 +1,7 @@
 # Migrating from paperless-ngx
 
 **Status:** active. **Last updated:** 2026-12-07 (§1.3.1 field table: Paperless `added` becomes the document's `created_at`, ADR 0004; migration 0095 corrected earlier imports). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial. The `added` row read against `importer/runner.py` (`_paperless_added`, `_apply_metadata`), with `tests/test_importer.py::test_import_maps_metadata_reuses_content_and_remaps_links` and `test_import_without_a_readable_added_date_keeps_the_import_day` passing. The rest carries its earlier verifications forward (in this file's history).
+**Last verified:** 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the importer commands it does describe are unchanged. Before that, 2026-12-07 — method: partial. The `added` row read against `importer/runner.py` (`_paperless_added`, `_apply_metadata`), with `tests/test_importer.py::test_import_maps_metadata_reuses_content_and_remaps_links` and `test_import_without_a_readable_added_date_keeps_the_import_day` passing. The rest carries its earlier verifications forward (in this file's history).
 **Covers:** src/library/importer/, src/library/cli.py, src/library/money/statistics.py
 
 `library import paperless` copies every document out of a running

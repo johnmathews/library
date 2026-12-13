@@ -152,8 +152,13 @@ def _document_writes(
     deleted: bool = False,
     source: DocumentSource = DocumentSource.UPLOAD,
     body: dict[str, Any] | None = None,
+    text_suffix: str = "",
 ) -> Observation:
-    """A and M write ``/api/documents/{id}{suffix}`` (notes: ``/api/notes``) on throwaway rows."""
+    """A and M write ``/api/documents/{id}{suffix}`` (notes: ``/api/notes``) on throwaway rows.
+
+    ``text_suffix`` is appended to every row's text, for a write that needs the
+    text to say something (a salutation that fires a validation finding).
+    """
     world = ctx.world
     corpus = world.corpus
     base = "/api/notes" if source is DocumentSource.NOTE else "/api/documents"
@@ -161,6 +166,7 @@ def _document_writes(
 
         def make(household_id: int, label: str) -> int:
             document = throwaway_document(household_id, label, deleted=deleted, source=source)
+            document.ocr_text = f"{document.ocr_text}{text_suffix}"
             document_id = scratch.one(document)
             if source is DocumentSource.NOTE:
                 scratch.one(
@@ -427,6 +433,23 @@ def document_extract(ctx: ProbeContext) -> Observation:
 @recipe("POST /api/documents/{document_id}/verify", CROSS)
 def document_verify(ctx: ProbeContext) -> Observation:
     return _document_writes(ctx, "POST", "/verify")
+
+
+@recipe("POST /api/documents/{document_id}/findings/resolve", CROSS)
+def document_resolve_finding(ctx: ProbeContext) -> Observation:
+    """Every row opens with a salutation and names no recipient: the finding is open on each."""
+    return _document_writes(
+        ctx,
+        "POST",
+        "/findings/resolve",
+        body={"rule": "missing_recipient", "field": "recipient_id"},
+        text_suffix="\nDear reader",
+    )
+
+
+@recipe("POST /api/documents/{document_id}/findings/reopen", CROSS)
+def document_reopen_findings(ctx: ProbeContext) -> Observation:
+    return _document_writes(ctx, "POST", "/findings/reopen")
 
 
 def _upload(

@@ -21,6 +21,8 @@
     ["error-ink", "deficit-tint", 4.5], ["ink", "deficit-tint", 4.5],
     ["attention", "attention-tint", 4.5], ["ink", "attention-tint", 4.5], ["ink-secondary", "attention-tint", 4.5],
     ["caution", "caution-tint", 4.5],
+    ["on-confirm", "confirm-fill", 4.5], ["confirm-fill", "panel", 3.0], ["confirm-fill", "attention-tint", 3.0],
+    ["confirm", "confirm-tint", 4.5], ["confirm", "panel", 4.5], ["confirm", "attention-tint", 4.5],
     ["on-ink", "ink", 4.5],
     ["brand-solid", "tile", 3.0],
     ["chart-income", "panel", 3.0], ["chart-spending", "panel", 3.0],

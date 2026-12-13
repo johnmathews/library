@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
 **Status:** active. **Last updated:** 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
-**Last verified:** 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
+**Last verified:** 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the Ask CLI commands it does describe are unchanged. Before that, 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose

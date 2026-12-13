@@ -4,7 +4,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 
 const props = withDefaults(
   defineProps<{
-    variant?: 'primary' | 'secondary' | 'danger' | 'caution' | 'warning' | 'inverse'
+    variant?: 'primary' | 'secondary' | 'danger' | 'caution' | 'warning' | 'inverse' | 'confirm' | 'confirm-outline'
     /** Base sizing class: default `.btn`, `sm` → `.btn-sm`, `lg` → `.btn-lg`. */
     size?: 'sm' | 'lg'
     type?: 'submit' | 'button' | 'reset'
@@ -51,6 +51,13 @@ const variantClasses: Record<Variant, string> = {
   // working. A new destructive action uses `danger`.
   warning: 'bg-panel border-control-border text-ink',
   inverse: 'bg-panel text-brand',
+  // Confirm: mark a review finding resolved ("Resolve"). Solid green, so it
+  // reads as an action; the pale green on its tint is the result, never a
+  // button. Hover darkens to `confirm`, which keeps the label's contrast
+  // (brightening would drop white text below 4.5:1 in light).
+  confirm: 'bg-confirm-fill border-confirm-fill text-on-confirm',
+  // "Resolve all": the outline version, one step quieter than Resolve.
+  'confirm-outline': 'bg-panel border-confirm text-confirm',
 }
 
 const hoverClasses: Record<Variant, string> = {
@@ -60,6 +67,8 @@ const hoverClasses: Record<Variant, string> = {
   caution: 'hover:border-caution',
   warning: 'hover:bg-tile',
   inverse: 'hover:bg-tile',
+  confirm: 'hover:bg-confirm hover:border-confirm',
+  'confirm-outline': 'hover:bg-confirm-tint',
 }
 
 const sizeClass = computed(() =>

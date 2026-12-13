@@ -1,4 +1,4 @@
-<!-- @dsCard group="Actions" height=360 subtitle="Primary, outline, ghost, icon, danger and caution, every state" -->
+<!-- @dsCard group="Actions" height=420 subtitle="Primary, outline, ghost, icon, danger, caution and resolve, every state" -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -30,6 +30,11 @@ body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var
 .lb-btn.caution { background: var(--caution-tint); border-color: var(--caution-tint); color: var(--caution); }
 .lb-btn.danger:hover, .lb-btn.danger.is-hover { background: var(--deficit-tint); border-color: var(--error-ink); }
 .lb-btn.caution:hover, .lb-btn.caution.is-hover { background: var(--caution-tint); border-color: var(--caution); }
+.lb-btn.confirm { height: 30px; background: var(--confirm-fill); border-color: var(--confirm-fill); color: var(--on-confirm); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+.lb-btn.confirm:hover, .lb-btn.confirm.is-hover { background: var(--confirm); border-color: var(--confirm); }
+.lb-btn.confirm.all { background: var(--panel); border-color: var(--confirm); color: var(--confirm); box-shadow: none; }
+.lb-btn.confirm.all:hover, .lb-btn.confirm.all.is-hover { background: var(--confirm-tint); filter: none; }
+.lb-btn.confirm.icon { width: 30px; }
 .lb-btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
 </style>
 </head>
@@ -40,6 +45,7 @@ body { margin: 0; background: var(--canvas); color: var(--ink); font-family: var
   <div class="lb-row"><span class="lb-state">Ghost, icon</span><button class="lb-btn ghost">Clear</button><button class="lb-btn icon" aria-label="Previous document"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><button class="lb-btn icon" aria-label="Next document"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><button class="lb-btn icon" aria-label="Copy answer"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button><button class="lb-btn icon round" aria-label="Dark mode"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg></button></div>
   <div class="lb-row"><span class="lb-state">Danger</span><button class="lb-btn danger"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg> Delete document</button><button class="lb-btn danger is-hover">Hover</button><button class="lb-btn danger is-focus">Focus</button><button class="lb-btn danger" aria-busy="true">Deleting…</button><button class="lb-btn danger" aria-disabled="true">Delete document</button></div>
   <div class="lb-row"><span class="lb-state">Caution</span><button class="lb-btn caution"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg> Re-run extraction</button><button class="lb-btn caution is-hover">Hover</button><button class="lb-btn caution is-focus">Focus</button><button class="lb-btn caution" aria-busy="true">Extraction running…</button><button class="lb-btn caution" aria-disabled="true">Re-run extraction</button></div>
+  <div class="lb-row"><span class="lb-state">Resolve</span><button class="lb-btn confirm"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg> Resolve</button><button class="lb-btn confirm is-hover">Hover</button><button class="lb-btn confirm is-focus">Focus</button><button class="lb-btn confirm all">Resolve all</button><button class="lb-btn confirm icon" aria-label="Resolve Amount"><svg class="lb-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button><button class="lb-btn confirm" aria-busy="true">Resolving…</button><button class="lb-btn confirm" aria-disabled="true">Resolve</button></div>
 </div>
 </body>
 </html>

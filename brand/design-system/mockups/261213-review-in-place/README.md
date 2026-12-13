@@ -8,7 +8,7 @@
 
 ## Options
 
-Shown in every option: each reason on the strip is a button that scrolls to its field, flashes the row and opens it with the value selected; "Edit Amount" in `brand` at the row's end; the detail names the value, not the storage column; saving a changed value counts as checking it; once nothing is left the strip turns green ("Verified", with Undo) and Mark verified leaves the Actions card.
+Shown in every option: each reason on the strip is a button that scrolls to its field and highlights the row, with focus on its value (the build first opened the editor; see decision 7); "Edit Amount" in `brand` at the row's end; the detail names the value, not the storage column; only Resolve resolves a finding (the build first counted a saved edit as checking it; see decision 7); once nothing is left the strip turns green ("Verified", with Undo) and Mark verified leaves the Actions card.
 
 1. How the amount is edited
    - **A.** One field the size of the text: the number, selected, with the currency as a grey suffix select behind a hairline. Accepts a Dutch comma. (Recommended: the currency can't be mistyped.)
@@ -43,3 +43,5 @@ A button per field needs the server to record which findings were checked: today
 - **4, 2026-12-13:** owner asked whether "Fixed?" was better and what the established pattern is. Answer: Resolve, as on GitHub and Figma review comments and Sentry issues; it covers both outcomes, while an edit already resolves its reason ("Changed"). Owner: "follow the pattern of established products. we use Resolve". Labels: Resolve, Resolve all, Resolved.
 - **5, 2026-12-13:** owner asked whether the other fields edit in place too. They didn't (only the title did), and the owner chose to mock them all up and ship once. Added questions 3 (dates) and 4 (lists) and the treatment for the title, Sender and summary; question 2 marked decided (C), options D and E taken off the page. Before publishing: the search box lost its border to a broader input rule, and the summary sat 6px off inside option sections.
 - **6, 2026-12-13:** questions 3 (F) and 4 (H) decided; options G and I taken off the page. Every question is decided.
+- **7, 2026-12-13:** owner tried the build on the local stack. A reason must bring its field into view and highlight it without opening it, so the value under review stays readable; and saving an edit must never resolve a finding: "it should only be resolved when the user clicks the resolve button". A finding that stops firing without a Resolve reads "No longer flagged" in plain text.
+- **8, 2026-12-13:** owner found the row's tick-only button easy to miss. The row now carries the same green Resolve button as the strip, word and tick, so the task finishes without scrolling back up; below 640px it reverts to the tick alone. This replaces option C's tick-only row.

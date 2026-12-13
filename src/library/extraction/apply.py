@@ -26,8 +26,10 @@ from library.extraction.extractor import (
 from library.extraction.kinds import load_offered_kinds
 from library.extraction.validation import (
     Finding,
+    apply_resolutions,
     derive_review_status,
     findings_to_payload,
+    stored_resolutions,
     validate,
 )
 from library.facets.apply import label_and_apply
@@ -592,12 +594,17 @@ async def revalidate_document(
     session: AsyncSession, document: Document, settings: Settings
 ) -> list[Finding]:
     """Run deterministic validation and persist ``extra["validation"]``; return
-    the findings. Does NOT touch ``review_status`` — the caller applies its own
-    status policy (extraction auto-flags via ``derive_review_status``; the edit
-    path preserves a user's ``verified`` status — see
+    the open findings. Does NOT touch ``review_status`` — the caller applies its
+    own status policy (extraction auto-flags via ``derive_review_status``; the
+    edit path preserves a user's ``verified`` status — see
     ``documents_service.revalidate_after_edit``).
 
     Reads whatever the document's current values are, regardless of provenance.
+    A person's resolutions (``extra["validation"]["resolved"]``) carry forward
+    while their finding fires on an unchanged value, and the findings they
+    cover are left out of both the return and the persisted ``findings``
+    (``validation.apply_resolutions``), so no caller's status policy has to
+    know about them.
     """
     # The document's own kind and sender, so in the document's household: a
     # query naming it rather than session.get, which has no household filter.
@@ -619,18 +626,20 @@ async def revalidate_document(
             )
         )
 
-    findings = validate(
+    fired = validate(
         document,
         kind_slug=kind_slug,
         sender_name=sender_name,
         ocr_floor=settings.extraction_validation_ocr_floor,
         today=datetime.now(UTC).date(),
     )
+    findings, resolved = apply_resolutions(document, fired, stored_resolutions(document))
     document.extra = {
         **document.extra,
         "validation": {
             "prompt_version": PROMPT_VERSION,
             "findings": findings_to_payload(findings),
+            "resolved": resolved,
             "validated_at": datetime.now(UTC).isoformat(),
         },
     }

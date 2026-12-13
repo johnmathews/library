@@ -19,16 +19,11 @@
  * closes the editor and discards any save still in flight for the old one.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import {
-  AppBadge,
-  AppDateInput,
-  AppDetails,
-  AppInput,
-  AppMultiSelect,
-  AppSelect,
-  AppTextarea,
-} from '@/components/app'
-import type { SelectItem } from '@/components/app'
+import { AppBadge, AppButton, AppDetails, AppMultiSelect } from '@/components/app'
+import InlineCombobox, { type ComboOption } from '@/components/InlineCombobox.vue'
+import InlineDateField from '@/components/InlineDateField.vue'
+import { parseAmount } from '@/utils/inplaceParse'
+import { uiFieldOf } from '@/utils/validationReason'
 import {
   DOCUMENT_LANGUAGES,
   updateDocument,
@@ -100,13 +95,26 @@ const props = withDefaults(
    * them. This is the de-duplication rule — a field renders in exactly one
    * surface — and it is why the panel must be told, rather than deciding. */
   excludeFields?: EditableField[]
+  /** Fields whose review findings were resolved: their ⚠ shows as a green
+   * tick instead (mockup 261213-review-in-place). UI field names. */
+  resolvedFields?: string[]
+  /** A Resolve for this field is being saved, so its tick button is busy. */
+  resolvingField?: string | null
   }>(),
   // `panel` must be the DEFAULT, not merely the documented intent: the detail
   // view mounts the panel without naming a variant, so a bare optional prop
   // would leave it `undefined` and every `variant === 'panel'` gate — the
   // facet editor, the System block, the card chrome — would silently render
   // nothing.
-  { variant: 'panel', facets: () => [], facetLabels: () => ({}), fields: () => [], excludeFields: () => [] },
+  {
+    variant: 'panel',
+    facets: () => [],
+    facetLabels: () => ({}),
+    fields: () => [],
+    excludeFields: () => [],
+    resolvedFields: () => [],
+    resolvingField: null,
+  },
 )
 
 const emit = defineEmits<{
@@ -116,6 +124,8 @@ const emit = defineEmits<{
    * rather than handled here: the parent owns the label state, because it also
    * feeds it from its own route-level fetch. */
   (e: 'facets-saved', labels: Record<string, string>): void
+  /** The flagged field's tick button: mark its findings resolved. */
+  (e: 'resolve', field: EditableField): void
 }>()
 
 // --- Taxonomy options (kind select, sender autocomplete) ----------------------
@@ -171,7 +181,7 @@ async function loadRecipients(): Promise<void> {
   try {
     recipients.value = await listRecipients()
   } catch {
-    // Keep the current list; the new recipient still shows via recipientItems.
+    // Keep the current list; the new recipient still shows via recipientOptions.
   }
 }
 
@@ -181,17 +191,14 @@ async function loadKinds(): Promise<void> {
   try {
     kinds.value = await listKinds()
   } catch {
-    // Keep the current list; the new kind still shows via kindItems.
+    // Keep the current list; the new kind still shows via kindOptions.
   }
 }
 
-/** Sentinel select value that reveals the inline "add a new kind" input. Kind is
- * a controlled list (a dropdown over the seeded set), but new kinds can be added
- * inline — picking this option swaps the select for a text input + confirm. */
-const KIND_ADD = '__add_kind__'
-
-const kindItems = computed<SelectItem[]>(() => {
-  const items: SelectItem[] = [
+/** Kind's menu: "Not set", every known kind, and the current kind if the list
+ * does not have it yet. "Add …" is the menu's own row for unmatched text. */
+const kindOptions = computed<ComboOption[]>(() => {
+  const items: ComboOption[] = [
     { value: '', text: 'Not set' },
     ...kinds.value.map((kind) => ({ value: kind.slug, text: kind.name })),
   ]
@@ -199,25 +206,18 @@ const kindItems = computed<SelectItem[]>(() => {
   if (current && !kinds.value.some((kind) => kind.slug === current.slug)) {
     items.push({ value: current.slug, text: current.name })
   }
-  items.push({ value: KIND_ADD, text: 'Add kind…' })
   return items
 })
 
-const languageItems: SelectItem[] = DOCUMENT_LANGUAGES.map((language) => ({
+const languageItems: ComboOption[] = DOCUMENT_LANGUAGES.map((language) => ({
   value: language.value,
   text: language.text,
 }))
 
-/** Sentinel select value that reveals the inline "add a new recipient" input.
- * Recipient is a controlled list (a dropdown), but new names can be added
- * inline — picking this option swaps the select for a text input + confirm. */
-const RECIPIENT_ADD = '__add_recipient__'
-
-/** Recipient dropdown options: "Not set", every known recipient (by name, the
- * value the PATCH upserts), the current value if it isn't in the list yet, and
- * the inline "Add recipient…" affordance. Mirrors {@link kindItems}. */
-const recipientItems = computed<SelectItem[]>(() => {
-  const items: SelectItem[] = [
+/** Recipient's menu, by name (the value the PATCH upserts). Mirrors
+ * {@link kindOptions}. */
+const recipientOptions = computed<ComboOption[]>(() => {
+  const items: ComboOption[] = [
     { value: '', text: 'Not set' },
     ...recipients.value.map((recipient) => ({ value: recipient.name, text: recipient.name })),
   ]
@@ -225,8 +225,23 @@ const recipientItems = computed<SelectItem[]>(() => {
   if (current && !recipients.value.some((recipient) => recipient.name === current.name)) {
     items.push({ value: current.name, text: current.name })
   }
-  items.push({ value: RECIPIENT_ADD, text: 'Add recipient…' })
   return items
+})
+
+/** Sender's suggestions: the senders already known, by name. */
+const senderOptions = computed<ComboOption[]>(() =>
+  senders.value.map((sender) => ({ value: sender.name, text: sender.name })),
+)
+
+/** The currencies the amount's suffix offers, plus the document's own when it
+ * is another one, and "—" when it has none. */
+const COMMON_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF']
+const currencyChoices = computed<string[]>(() => {
+  const current = currencyDraft.value
+  const choices = [...COMMON_CURRENCIES]
+  if (current && !choices.includes(current)) choices.push(current)
+  if (!current) choices.unshift('')
+  return choices
 })
 
 // --- Summary rows -------------------------------------------------------------
@@ -283,8 +298,14 @@ const rowConfigs: RowConfig[] = [
   {
     field: 'amount',
     label: 'Amount',
+    // A currency with no amount is said, not hidden: it is what the
+    // amount_currency_coupling finding asks a person to look at.
     display: (d) =>
-      d.amount_total === null ? null : [d.amount_total, d.currency].filter(Boolean).join(' '),
+      d.amount_total === null
+        ? d.currency
+          ? `No amount, ${d.currency}`
+          : null
+        : [d.amount_total, d.currency].filter(Boolean).join(' '),
   },
   { field: 'due_date', label: 'Due date', display: (d) => formatDate(d.due_date) },
   { field: 'expiry_date', label: 'Expiry date', display: (d) => formatDate(d.expiry_date) },
@@ -438,11 +459,40 @@ function rowElement(field: EditableField): HTMLElement | null {
   return rootEl.value?.querySelector<HTMLElement>(`[data-testid="row-${field}"]`) ?? null
 }
 
+/** The row the review strip pointed at: highlighted until focus leaves its
+ * value or the field opens. */
+const highlightedField = ref<string | null>(null)
+
+/** Show a field from outside (the review strip's reasons): unfold its section
+ * if the panel has it folded, bring the row into view, highlight it and put
+ * focus on its value, so the value can be read as it is and Enter opens it.
+ * It does not open the editor. Returns false when this instance does not
+ * draw the field. */
+async function showFromOutside(field: string): Promise<boolean> {
+  const group = activeGroups.value.find((g) => (g.fields as string[]).includes(field))
+  if (!group) return false
+  if (collapsed(group.key)) toggleSection(group.key)
+  await nextTick()
+  const row = rowElement(field as EditableField)
+  if (!row) return false
+  row.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  highlightedField.value = field
+  rootEl.value
+    ?.querySelector<HTMLElement>(`[data-testid="edit-field-${field}"]`)
+    ?.focus({ preventScroll: true })
+  return true
+}
+
+defineExpose({ showFromOutside })
+
 /** Focus the open editor's first control (an input, select or textarea). */
 function focusEditor(): void {
-  rootEl.value
-    ?.querySelector<HTMLElement>('[data-editing] input, [data-editing] select, [data-editing] textarea')
-    ?.focus()
+  const control = rootEl.value?.querySelector<HTMLElement>(
+    '[data-editing] input, [data-editing] select, [data-editing] textarea',
+  )
+  control?.focus()
+  // The value is selected, so typing replaces it (mockup 261213-review-in-place).
+  if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) control.select()
 }
 
 /** Put focus back on a field's value button (after Enter, Escape or a select). */
@@ -459,6 +509,8 @@ async function openField(field: EditableField): Promise<void> {
   if (previous && previous !== field) void leaveField(previous)
   hydrateField(field, props.doc)
   fieldError[field] = null
+  highlightedField.value = null
+  if (isDateField(field)) dateInvalid[field] = false
   activeField.value = field
   await nextTick()
   focusEditor()
@@ -468,7 +520,6 @@ async function openField(field: EditableField): Promise<void> {
 function closeEditor(refocus: boolean): void {
   const field = activeField.value
   activeField.value = null
-  resetAddFlows()
   if (refocus && field) void nextTick(() => focusValue(field))
 }
 
@@ -494,9 +545,8 @@ function onRowKeydown(field: EditableField, event: KeyboardEvent): void {
   cancelField(field)
 }
 
-/** Focus leaving the row leaves the field. Focus moving WITHIN the row (kind's
- * and recipient's "Add…" input and buttons, the chip × buttons, the date's
- * day/month/year) does not. A null `relatedTarget` (a click on something that
+/** Focus leaving the row leaves the field. Focus moving WITHIN the row (a
+ * menu's search box, the amount's currency, the chip × buttons) does not. A null `relatedTarget` (a click on something that
  * takes no focus — WebKit gives a clicked button none — or the window losing
  * focus) is left to the pointer listener below. */
 function onRowFocusOut(field: EditableField, event: FocusEvent): void {
@@ -570,16 +620,16 @@ const SURFACE: Record<
   panel: {
     row: DETAIL_ROW,
     value: 'mt-2 min-w-0 break-words leading-snug text-base text-ink',
-    editor: 'mt-2 min-w-0',
+    editor: 'mt-2 min-w-0 leading-snug text-base text-ink',
     after: '@md:col-start-2',
   },
-  // Values in `type-body` (14px). An open editor spans both columns: a date's
-  // day/month/year, or the amount beside its currency, needs more room than
-  // the value column has.
+  // Values in `type-body` (14px). An open editor stays in the value column, the
+  // size of the text (mockup 261213-review-in-place): menus and the calendar
+  // float over the page instead of widening the row.
   hero: {
     row: HERO_ROW,
     value: 'min-w-0 break-words text-sm text-ink',
-    editor: 'col-span-2 mt-1 min-w-0',
+    editor: 'min-w-0 text-sm text-ink',
     after: 'col-start-2',
   },
   // The summary under the title, in `type-lead` and `ink-secondary` (design
@@ -587,7 +637,7 @@ const SURFACE: Record<
   summary: {
     row: '',
     value: 'min-w-0 break-words type-lead text-ink-secondary',
-    editor: 'min-w-0',
+    editor: 'min-w-0 type-lead text-ink',
     after: '',
   },
 }
@@ -661,7 +711,24 @@ const dateDrafts = reactive<{
   due_date: string | null
   expiry_date: string | null
 }>({ document_date: null, due_date: null, expiry_date: null })
-/** Draft currency for the amount field (its own input). */
+/** Whether a date field's typed text cannot be read as a date (the field stays
+ * open with an error rather than saving its last good reading). */
+const dateInvalid = reactive<Record<DateField, boolean>>({
+  document_date: false,
+  due_date: false,
+  expiry_date: false,
+})
+type DateField = 'document_date' | 'due_date' | 'expiry_date'
+function isDateField(field: EditableField): field is DateField {
+  return field === 'document_date' || field === 'due_date' || field === 'expiry_date'
+}
+/** Each date editor's input id (e2e and focus rely on them). */
+const DATE_INPUT_IDS: Record<DateField, string> = {
+  document_date: 'edit-document-date',
+  due_date: 'edit-due-date',
+  expiry_date: 'edit-expiry-date',
+}
+/** Draft currency for the amount field (its suffix select). */
 const currencyDraft = ref('')
 /** Per-field in-flight guard, validation/save error, and transient "Saved" flag. */
 const savingField = reactive<Record<string, boolean>>({})
@@ -698,14 +765,6 @@ function hydrateField(field: EditableField, d: DocumentDetail): void {
   }
 }
 
-/** Close kind's and recipient's inline "Add…" flows. */
-function resetAddFlows(): void {
-  recipientAdding.value = false
-  recipientNewName.value = ''
-  kindAdding.value = false
-  kindNewName.value = ''
-}
-
 // Another document (prev/next and the review queue reuse the page, so only the
 // prop changes): close the editor, forget the old document's errors and
 // "Saved" flashes, and stop waiting on its saves (`saveField` discards their
@@ -714,7 +773,6 @@ watch(
   () => props.doc.id,
   () => {
     activeField.value = null
-    resetAddFlows()
     for (const key of Object.keys(fieldError)) fieldError[key] = null
     for (const key of Object.keys(savedField)) savedField[key] = false
     for (const key of Object.keys(savingField)) savingField[key] = false
@@ -756,11 +814,14 @@ function fieldDirty(field: EditableField): boolean {
       const current = d.matters.map((m) => m.name).sort()
       return next.length !== current.length || next.some((name, i) => name !== current[i])
     }
-    case 'document_date': return (dateDrafts.document_date ?? null) !== (d.document_date ?? null)
-    case 'due_date': return (dateDrafts.due_date ?? null) !== (d.due_date ?? null)
-    case 'expiry_date': return (dateDrafts.expiry_date ?? null) !== (d.expiry_date ?? null)
+    // Unreadable text counts as a change, so leaving the field reports it
+    // instead of quietly keeping the old date.
+    case 'document_date': return dateInvalid.document_date || (dateDrafts.document_date ?? null) !== (d.document_date ?? null)
+    case 'due_date': return dateInvalid.due_date || (dateDrafts.due_date ?? null) !== (d.due_date ?? null)
+    case 'expiry_date': return dateInvalid.expiry_date || (dateDrafts.expiry_date ?? null) !== (d.expiry_date ?? null)
     case 'amount': {
-      const amount = drafts.amount.trim().replace(',', '.') || null
+      const typed = drafts.amount.trim()
+      const amount = typed ? (parseAmount(typed) ?? typed) : null
       const currency = currencyDraft.value.trim() || null
       return amount !== (d.amount_total ?? null) || currency !== (d.currency ?? null)
     }
@@ -789,21 +850,20 @@ function buildPatch(field: EditableField): DocumentUpdate | null {
     case 'matters':
       return { matters: [...mattersDraft.value] }
     case 'document_date':
-      return { document_date: dateDrafts.document_date }
     case 'due_date':
-      return { due_date: dateDrafts.due_date }
     case 'expiry_date':
-      return { expiry_date: dateDrafts.expiry_date }
-    case 'amount': {
-      const amount = drafts.amount.trim().replace(',', '.')
-      const currency = currencyDraft.value.trim()
-      if (!amount) return { amount_total: null, currency: null }
-      if (!/^\d+(\.\d+)?$/.test(amount)) {
-        fieldError.amount = 'Enter the amount as a number, like 123.45'
+      if (dateInvalid[field]) {
+        fieldError[field] = 'Write a date, like 5 dec, 5-12-2026 or 2026-12-05'
         return null
       }
-      if (currency && !/^[A-Za-z]{3}$/.test(currency)) {
-        fieldError.amount = 'Enter a 3-letter currency code, like EUR'
+      return { [field]: dateDrafts[field] }
+    case 'amount': {
+      const typed = drafts.amount.trim()
+      const currency = currencyDraft.value.trim()
+      if (!typed) return { amount_total: null, currency: currency || null }
+      const amount = parseAmount(typed)
+      if (amount === null) {
+        fieldError.amount = 'Write the amount as a number, like 187,17 or 187.17'
         return null
       }
       return { amount_total: amount, currency: currency || null }
@@ -870,145 +930,65 @@ async function runSave(field: EditableField): Promise<void> {
   }
 }
 
-/** Save a date field once, when focus leaves the whole day/month/year group —
- * not on each sub-field's `change`, which would persist intermediate dates. */
-function onDateFocusOut(field: EditableField, event: FocusEvent): void {
-  const group = event.currentTarget as HTMLElement | null
-  const next = event.relatedTarget as Node | null
-  // Focus moved between the day/month/year inputs — still inside the group.
-  if (group && next && group.contains(next)) return
-  void saveField(field)
+
+// --- Picking from a menu, and adding a new name -------------------------------
+
+/** A choice from Kind's, Recipient's or Language's menu: save it and close. */
+function pickOption(field: 'kind' | 'recipient' | 'language', value: string): void {
+  drafts[field] = value
+  void leaveField(field, true)
 }
 
-// --- Recipient inline add -----------------------------------------------------
-//
-// Recipient is a controlled list shown as a dropdown, but a brand-new recipient
-// can be created without leaving the page: picking "Add recipient…" reveals an
-// inline text input + confirm (no blocking window.prompt). Confirming sets the
-// draft to the typed name and runs the normal per-field autosave, which PATCHes
-// `{ recipient: <name> }` — the backend upserts case-insensitively by name.
-
-const recipientAdding = ref(false)
-const recipientNewName = ref('')
-
-/** Select-change handler for the recipient dropdown. The "Add recipient…"
- * sentinel reveals the inline input (and reverts the select to the current
- * value); any real option autosaves as usual. */
-function onRecipientChange(): void {
-  if (drafts.recipient === RECIPIENT_ADD) {
-    drafts.recipient = props.doc.recipient?.name ?? ''
-    recipientNewName.value = ''
-    recipientAdding.value = true
-    void nextTick(focusEditor)
-    return
-  }
-  recipientAdding.value = false
-  void leaveField('recipient', true)
-}
-
-/** Confirm an inline-added recipient: set the draft to the typed name, autosave
- * (the backend upserts), then refresh the dropdown so it lists the new name. */
-async function confirmAddRecipient(): Promise<void> {
-  const name = recipientNewName.value.trim()
-  if (!name) return
-  drafts.recipient = name
-  recipientAdding.value = false
-  recipientNewName.value = ''
-  await saveField('recipient')
-  if (activeField.value === 'recipient' && !fieldError.recipient) closeEditor(true)
+/** "Add … as a recipient": save the typed name (the backend upserts it by name,
+ * case-insensitively), then refresh the lists so it is offered next time. */
+async function addRecipient(name: string): Promise<void> {
+  const trimmed = name.trim()
+  if (!trimmed) return
+  drafts.recipient = trimmed
+  await leaveField('recipient', true)
   await loadRecipients()
-  // Refresh the shared taxonomy cache so the list view's filter bar lists the
-  // newly created recipient without a full page reload.
   await refreshTaxonomyOptions()
 }
 
-function cancelAddRecipient(): void {
-  recipientAdding.value = false
-  recipientNewName.value = ''
-  void nextTick(focusEditor)
-}
-
-// Kind is a controlled list shown as a dropdown, but a brand-new kind can be
-// created without leaving the page: picking "Add kind…" reveals an inline text
-// input + confirm. Confirming POSTs /api/kinds (which slugifies, sentence-cases,
-// dedupes, and rejects near-duplicates), then selects the returned slug and runs
-// the normal per-field autosave (PATCH `{ kind_slug }`).
-
-const kindAdding = ref(false)
-const kindNewName = ref('')
-
-/** Select-change handler for the kind dropdown. The "Add kind…" sentinel reveals
- * the inline input (and reverts the select to the current value); any real
- * option autosaves as usual. */
-function onKindChange(): void {
-  if (drafts.kind === KIND_ADD) {
-    drafts.kind = props.doc.kind?.slug ?? ''
-    kindNewName.value = ''
-    fieldError.kind = null
-    kindAdding.value = true
-    void nextTick(focusEditor)
-    return
-  }
-  kindAdding.value = false
-  void leaveField('kind', true)
-}
-
-/** Confirm an inline-added kind: create it on the backend, add it to the local
- * options, select its slug, then autosave. A near-duplicate (409) or other error
- * keeps the input open with the surfaced message. */
-async function confirmAddKind(): Promise<void> {
-  const name = kindNewName.value.trim()
-  if (!name) return
+/** "Add … as a kind": create it (POST /api/kinds slugifies, sentence-cases,
+ * dedupes and refuses a near-duplicate), select it and save. A refusal keeps the
+ * menu open with the server's reason. */
+async function addKind(name: string): Promise<void> {
+  const trimmed = name.trim()
+  if (!trimmed) return
   fieldError.kind = null
   let created
   try {
-    created = await createKind(name)
+    created = await createKind(trimmed)
   } catch (err) {
     fieldError.kind =
-      err instanceof ApiError ? err.detail : 'Could not add the kind — try again later'
+      err instanceof ApiError ? err.detail : 'Could not add the kind. Try again later.'
     return
   }
-  // Surface the new (or deduped existing) kind in the dropdown immediately, then
-  // select it and run the normal autosave.
   if (!kinds.value.some((kind) => kind.slug === created.slug)) {
     kinds.value = [...kinds.value, { ...created, document_count: 0 }]
   }
   drafts.kind = created.slug
-  kindAdding.value = false
-  kindNewName.value = ''
-  await saveField('kind')
-  if (activeField.value === 'kind' && !fieldError.kind) closeEditor(true)
+  await leaveField('kind', true)
   await loadKinds()
-  // Refresh the shared taxonomy cache so the list view's filter bar lists the
-  // newly created kind without a full page reload.
   await refreshTaxonomyOptions()
 }
 
-function cancelAddKind(): void {
-  kindAdding.value = false
-  kindNewName.value = ''
-  fieldError.kind = null
-  void nextTick(focusEditor)
+/** Grows a text area to fit what it holds, so the summary never scrolls inside
+ * a box while it is edited. */
+function growToFit(el: HTMLTextAreaElement): void {
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+const vAutogrow = {
+  mounted(el: HTMLTextAreaElement): void {
+    growToFit(el)
+    el.addEventListener('input', () => growToFit(el))
+  },
+  updated: growToFit,
 }
 
 // --- Validation findings ------------------------------------------------------
-
-/**
- * Map from storage field name to UI field name so findings can be shown beside
- * the right row. The backend uses `kind_id` and `sender_id`; the UI groups them
- * as `kind` and `sender`.
- */
-const STORAGE_TO_UI_FIELD: Record<string, string> = {
-  amount_total: 'amount',
-  currency: 'amount',
-  document_date: 'document_date',
-  due_date: 'due_date',
-  expiry_date: 'expiry_date',
-  summary: 'summary',
-  kind_id: 'kind',
-  sender_id: 'sender',
-  recipient_id: 'recipient',
-}
 
 /** Findings indexed by UI field name. */
 const findingsByField = computed<Record<string, ValidationFinding[]>>(() => {
@@ -1016,9 +996,8 @@ const findingsByField = computed<Record<string, ValidationFinding[]>>(() => {
   if (!findings?.length) return {}
   const result: Record<string, ValidationFinding[]> = {}
   for (const finding of findings) {
-    if (finding.field === null || !(finding.field in STORAGE_TO_UI_FIELD)) continue
-    const uiField = STORAGE_TO_UI_FIELD[finding.field] ?? finding.field
-    ;(result[uiField] ??= []).push(finding)
+    const uiField = uiFieldOf(finding.field)
+    if (uiField !== null) (result[uiField] ??= []).push(finding)
   }
   return result
 })
@@ -1101,7 +1080,8 @@ const latestExtractionEvent = computed(() => {
           <div
             v-if="showRow(field)"
             :data-testid="`row-${field}`"
-            :class="surface.row"
+            :class="[surface.row, highlightedField === field ? 'row-highlight' : '']"
+            :data-highlighted="highlightedField === field ? 'true' : undefined"
             @focusout="onRowFocusOut(field, $event)"
             @keydown="onRowKeydown(field, $event)"
           >
@@ -1116,6 +1096,15 @@ const latestExtractionEvent = computed(() => {
                   data-testid="validation-badge"
                 >⚠</AppBadge>
               </template>
+              <span
+                v-else-if="resolvedFields.includes(field)"
+                class="inline-flex h-5 w-[22px] items-center justify-center rounded-full bg-confirm-tint text-confirm"
+                title="Resolved"
+                data-testid="resolved-badge"
+              >
+                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+                <span class="sr-only">Resolved</span>
+              </span>
             </dt>
             <!-- The open editor: the field's own control, autosaving on its
                  commit. Each editor owns its trigger: native `change` (blur for
@@ -1125,131 +1114,84 @@ const latestExtractionEvent = computed(() => {
                  sub-field commit. `data-editing` is how `focusEditor` finds
                  the control to focus when it opens. -->
             <dd v-if="activeField === field" :class="surface.editor" data-editing>
-              <AppTextarea
-                v-if="field === 'summary'"
-                id="edit-summary"
-                v-model="drafts.summary"
-                label="Summary"
-                hide-label
-                :rows="4"
-                :error-message="fieldError.summary ?? undefined"
-                @change="saveField('summary')"
+              <!-- Summary: a text area in the summary's own type that grows as
+                   it fills, with no box. Enter is a new line; Cmd/Ctrl+Enter or
+                   leaving the field saves. -->
+              <template v-if="field === 'summary'">
+                <div class="inplace-field">
+                  <textarea
+                    id="edit-summary"
+                    v-model="drafts.summary"
+                    v-autogrow
+                    class="inplace-input"
+                    rows="1"
+                    aria-label="Summary"
+                    :aria-invalid="fieldError.summary ? 'true' : undefined"
+                    :aria-describedby="fieldError.summary ? 'edit-summary-error' : undefined"
+                    @change="saveField('summary')"
+                    @keydown.enter.meta.prevent="leaveField('summary', true)"
+                    @keydown.enter.ctrl.prevent="leaveField('summary', true)"
+                  />
+                </div>
+                <p v-if="fieldError.summary" id="edit-summary-error" class="mt-1 text-sm text-error-ink" role="alert">
+                  {{ fieldError.summary }}
+                </p>
+              </template>
+              <!-- Kind, Recipient and Language: the value stays in place and a
+                   small menu with a search box opens under it (mockup option H).
+                   Kind and Recipient offer "Add …" for a name not in the list. -->
+              <InlineCombobox
+                v-else-if="field === 'kind'"
+                id="edit-kind"
+                label="Kind"
+                :options="kindOptions"
+                :current="drafts.kind"
+                :current-text="doc.kind?.name ?? ''"
+                add-noun="kind"
+                :error-message="fieldError.kind ?? undefined"
+                @pick="(value) => pickOption('kind', value)"
+                @add="addKind"
               />
-              <template v-else-if="field === 'kind'">
-                <!-- Kind is a controlled list (dropdown). "Add kind…"
-                     reveals an inline input + confirm instead of a
-                     blocking prompt; confirming POSTs /api/kinds (which
-                     dedupes and rejects near-duplicates), then selects and
-                     autosaves the new slug. -->
-                <AppSelect
-                  v-if="!kindAdding"
-                  id="edit-kind"
-                  v-model="drafts.kind"
-                  label="Kind"
-                  hide-label
-                  :items="kindItems"
-                  :error-message="fieldError.kind ?? undefined"
-                  @change="onKindChange"
-                />
-                <div v-else>
-                  <AppInput
-                    id="kind-add-input"
-                    v-model="kindNewName"
-                    label="New kind"
-                    hint="Type a kind name, then confirm to add it"
-                    :error-message="fieldError.kind ?? undefined"
-                    @keyup.enter="confirmAddKind"
-                  />
-                  <div class="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
-                      data-testid="kind-add-confirm"
-                      @click="confirmAddKind"
-                    >
-                      Add kind
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
-                      data-testid="kind-add-cancel"
-                      @click="cancelAddKind"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </template>
-              <template v-else-if="field === 'sender'">
-                <AppInput
-                  id="edit-sender"
-                  v-model="drafts.sender"
-                  label="Sender"
-                  hide-label
-                  hint="Start typing to see known senders"
-                  list="sender-options"
-                  :error-message="fieldError.sender ?? undefined"
-                  @change="saveField('sender')"
-                  @keyup.enter="leaveField('sender', true)"
-                />
-                <datalist id="sender-options">
-                  <option v-for="sender in senders" :key="sender.id" :value="sender.name" />
-                </datalist>
-              </template>
-              <template v-else-if="field === 'recipient'">
-                <!-- Recipient is a controlled list (dropdown). "Add
-                     recipient…" reveals an inline input + confirm instead
-                     of a blocking prompt; confirming autosaves the name,
-                     which the backend upserts. -->
-                <AppSelect
-                  v-if="!recipientAdding"
-                  id="edit-recipient"
-                  v-model="drafts.recipient"
-                  label="Recipient"
-                  hide-label
-                  :items="recipientItems"
-                  :error-message="fieldError.recipient ?? undefined"
-                  @change="onRecipientChange"
-                />
-                <div v-else>
-                  <AppInput
-                    id="recipient-add-input"
-                    v-model="recipientNewName"
-                    label="New recipient"
-                    hint="Type a name, then confirm to add it"
-                    :error-message="fieldError.recipient ?? undefined"
-                    @keyup.enter="confirmAddRecipient"
-                  />
-                  <div class="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
-                      data-testid="recipient-add-confirm"
-                      @click="confirmAddRecipient"
-                    >
-                      Add recipient
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-sm border-control-border bg-panel text-ink hover:bg-tile"
-                      data-testid="recipient-add-cancel"
-                      @click="cancelAddRecipient"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </template>
-              <AppSelect
+              <InlineCombobox
+                v-else-if="field === 'recipient'"
+                id="edit-recipient"
+                label="Recipient"
+                :options="recipientOptions"
+                :current="drafts.recipient"
+                :current-text="doc.recipient?.name ?? ''"
+                add-noun="recipient"
+                :error-message="fieldError.recipient ?? undefined"
+                @pick="(value) => pickOption('recipient', value)"
+                @add="addRecipient"
+              />
+              <InlineCombobox
                 v-else-if="field === 'language'"
                 id="edit-language"
-                v-model="drafts.language"
                 label="Language"
-                hide-label
-                :items="languageItems"
+                :options="languageItems"
+                :current="drafts.language"
+                :current-text="languageName(doc.language)"
                 :error-message="fieldError.language ?? undefined"
-                @change="leaveField('language', true)"
+                @pick="(value) => pickOption('language', value)"
               />
+              <!-- Sender: typed in place, the senders already known suggested
+                   in the same menu as the person types. -->
+              <div
+                v-else-if="field === 'sender'"
+                class="inplace-field"
+                @change="saveField('sender')"
+                @keydown.enter.prevent="leaveField('sender', true)"
+              >
+                <InlineCombobox
+                  id="edit-sender"
+                  v-model:text="drafts.sender"
+                  label="Sender"
+                  mode="suggest"
+                  :options="senderOptions"
+                  :error-message="fieldError.sender ?? undefined"
+                  @pick="leaveField('sender', true)"
+                />
+              </div>
               <AppMultiSelect
                 v-else-if="field === 'tags'"
                 id="edit-tags"
@@ -1285,61 +1227,57 @@ const latestExtractionEvent = computed(() => {
                   no longer touches it.
                 </p>
               </template>
+              <!-- Amount: one field the size of the text — the number, with the
+                   currency as a quiet suffix you pick from a list (mockup
+                   question 1, option A). -->
+              <template v-else-if="field === 'amount'">
+                <div
+                  class="inplace-field flex items-center gap-1.5"
+                  @change="saveField('amount')"
+                  @keydown.enter.prevent="leaveField('amount', true)"
+                >
+                  <input
+                    id="edit-amount"
+                    v-model="drafts.amount"
+                    type="text"
+                    class="inplace-input flex-1 tabular-nums"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    aria-label="Amount"
+                    :aria-invalid="fieldError.amount ? 'true' : undefined"
+                    :aria-describedby="fieldError.amount ? 'edit-amount-error' : undefined"
+                  />
+                  <select
+                    id="edit-currency"
+                    v-model="currencyDraft"
+                    class="inplace-suffix"
+                    aria-label="Currency"
+                  >
+                    <option v-for="code in currencyChoices" :key="code" :value="code">
+                      {{ code || '—' }}
+                    </option>
+                  </select>
+                </div>
+                <p v-if="fieldError.amount" id="edit-amount-error" class="mt-1 text-sm text-error-ink" role="alert">
+                  {{ fieldError.amount }}
+                </p>
+              </template>
+              <!-- Dates: typed in place, read day before month, with a calendar
+                   under the field (mockup question 3, option F). -->
               <div
-                v-else-if="field === 'amount'"
-                class="flex flex-wrap gap-3"
-                @change="saveField('amount')"
+                v-else-if="isDateField(field)"
+                class="inplace-field"
+                @keydown.enter.prevent="leaveField(field, true)"
               >
-                <AppInput
-                  id="edit-amount"
-                  v-model="drafts.amount"
-                  label="Amount"
-                  hide-label
-                  inputmode="decimal"
-                  width-class="w-40"
-                  :error-message="fieldError.amount ?? undefined"
-                  @keyup.enter="leaveField('amount', true)"
-                />
-                <AppInput
-                  id="edit-currency"
-                  v-model="currencyDraft"
-                  label="Currency"
-                  hide-label
-                  placeholder="EUR"
-                  width-class="w-24"
-                  @keyup.enter="leaveField('amount', true)"
+                <InlineDateField
+                  :id="DATE_INPUT_IDS[field]"
+                  v-model="dateDrafts[field]"
+                  v-model:invalid="dateInvalid[field]"
+                  :label="rowByField[field].label"
+                  :error-message="fieldError[field] ?? undefined"
+                  @commit="leaveField(field, true)"
                 />
               </div>
-              <AppDateInput
-                v-else-if="field === 'document_date'"
-                id="edit-document-date"
-                v-model="dateDrafts.document_date"
-                :legend="rowByField[field].label"
-                hide-legend
-                :error-message="fieldError.document_date ?? undefined"
-                @focusout="onDateFocusOut('document_date', $event)"
-                @keyup.enter="leaveField('document_date', true)"
-              />
-              <AppDateInput
-                v-else-if="field === 'due_date'"
-                id="edit-due-date"
-                v-model="dateDrafts.due_date"
-                :legend="rowByField[field].label"
-                hide-legend
-                :error-message="fieldError.due_date ?? undefined"
-                @focusout="onDateFocusOut('due_date', $event)"
-                @keyup.enter="leaveField('due_date', true)"
-              />
-              <AppDateInput
-                v-else-if="field === 'expiry_date'"
-                id="edit-expiry-date"
-                v-model="dateDrafts.expiry_date"
-                :legend="rowByField[field].label"
-                hide-legend
-                :error-message="fieldError.expiry_date ?? undefined"
-                @focusout="onDateFocusOut('expiry_date', $event)"
-                @keyup.enter="leaveField('expiry_date', true)"
-              />
             </dd>
             <!-- Chip fields with values: the badges stay LINKS to the
                  filtered dashboard, so the editor opens from its own small
@@ -1390,7 +1328,7 @@ const latestExtractionEvent = computed(() => {
                  so it can still be clicked. -->
             <dd
               v-else-if="canWrite"
-              :class="surface.value"
+              :class="[surface.value, findingsByField[field]?.length ? 'flex flex-wrap items-center justify-between gap-x-2 gap-y-1' : '']"
               data-testid="row-value"
             >
               <button
@@ -1399,10 +1337,38 @@ const latestExtractionEvent = computed(() => {
                 :data-testid="`edit-field-${field}`"
                 :aria-label="valueButtonLabel(field)"
                 @click="openField(field)"
+                @blur="highlightedField === field && (highlightedField = null)"
               >
                 <template v-if="hasValue(field)">{{ rowByField[field].display(doc) }}</template>
                 <span v-else class="text-ink-secondary">Not set</span>
               </button>
+              <!-- The row wraps (flex-wrap above): where the value and the
+                   button do not fit side by side, as in the hero's narrow
+                   property column, the button drops below the value instead
+                   of squeezing it onto two lines. -->
+              <!-- A flagged field's Resolve, at the end of its row: the same
+                   button as the strip's, so the person can finish where they
+                   checked the value (mockup 261213-review-in-place, decision
+                   8: a tick alone was easy to miss). Below 640px it is the
+                   tick alone, so the value keeps its width on a phone. Named
+                   for the field either way. -->
+              <AppButton
+                v-if="findingsByField[field]?.length"
+                type="button"
+                variant="confirm"
+                size="sm"
+                class="shrink-0 gap-1.5 max-sm:w-[30px] max-sm:!px-0"
+                :busy="resolvingField === field"
+                :aria-label="resolvingField === field ? 'Resolving…' : 'Resolve ' + rowByField[field].label"
+                :title="`Resolve ${rowByField[field].label}`"
+                :data-testid="`resolve-field-${field}`"
+                @click="emit('resolve', field)"
+              >
+                <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7" /></svg>
+                <!-- The working label goes in the slot, not busy-label, which
+                     would replace the tick and burst the phone's square. -->
+                <span class="max-sm:hidden" data-testid="resolve-row-label">{{ resolvingField === field ? 'Resolving…' : 'Resolve' }}</span>
+              </AppButton>
             </dd>
             <!-- Read-only: a viewer's values. -->
             <dd

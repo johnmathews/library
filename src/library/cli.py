@@ -58,6 +58,7 @@ from library.demo.setup import (
     setup_demo,
 )
 from library.embedding.client import embed_query
+from library.extraction.apply import revalidate_document
 from library.extraction.eval import (
     combine,
     flywheel_accuracy,
@@ -67,7 +68,7 @@ from library.extraction.eval import (
 )
 from library.extraction.extractor import PROMPT_VERSION
 from library.extraction.judge import JudgeResult, judge
-from library.extraction.validation import derive_review_status, findings_to_payload, validate
+from library.extraction.validation import derive_review_status
 from library.households import email_in, pdf_passwords
 from library.households.erase import ErasureRefused, ResetReport, reset_household
 from library.households.service import AlreadyMemberError, add_member, create_household
@@ -1105,35 +1106,18 @@ def backfill_validation(
     Idempotent: re-running recomputes from current field values. Use after
     deploying new validation rules or to seed the queue on an existing corpus.
     """
-    floor = get_settings().extraction_validation_ocr_floor
+    settings = get_settings()
 
     async def operation(session: AsyncSession) -> int:
         statement = select(Document).where(Document.deleted_at.is_(None)).order_by(Document.id)
         if limit is not None:
             statement = statement.limit(limit)
         documents = list((await session.execute(statement)).scalars().all())
-        today = datetime.now(UTC).date()
         for document in documents:
-            kind_slug = None
-            if document.kind_id is not None:
-                kind = await session.get(Kind, document.kind_id)
-                kind_slug = kind.slug if kind is not None else None
-            sender_name = None
-            if document.sender_id is not None:
-                sender = await session.get(Sender, document.sender_id)
-                sender_name = sender.name if sender is not None else None
-            findings = validate(
-                document, kind_slug=kind_slug, sender_name=sender_name, ocr_floor=floor, today=today
-            )
+            # The same revalidation every other path runs, so a person's
+            # resolutions carry forward instead of re-flagging.
+            findings = await revalidate_document(session, document, settings)
             document.review_status = derive_review_status(findings)
-            document.extra = {
-                **document.extra,
-                "validation": {
-                    "prompt_version": "backfill",
-                    "findings": findings_to_payload(findings),
-                    "validated_at": datetime.now(UTC).isoformat(),
-                },
-            }
         await session.commit()
         return len(documents)
 

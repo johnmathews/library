@@ -503,3 +503,76 @@ input[type='search']::-webkit-search-results-decoration {
   border-top-left-radius: var(--radius-lg);
   border-top-right-radius: var(--radius-lg);
 }
+
+/* Editing in place (mockup 261213-review-in-place). An open value keeps its
+ * size, font and place: `.inplace-field` is the focus ring around it on a panel
+ * fill, with the same negative margin as the at-rest hover fill so the text does
+ * not move; `.inplace-input` is a borderless control that inherits the value's
+ * type. On a phone the control is 16px, or iOS zooms the page into it. */
+.inplace-field {
+  margin-inline: -0.375rem;
+  padding-inline: 0.375rem;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+.inplace-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  outline: none;
+  resize: none;
+  /* @tailwindcss/forms rings a focused field with a box-shadow; the field's
+   * own ring is `.inplace-field`'s outline. */
+  box-shadow: none;
+}
+
+/* The amount's currency: a quiet suffix after a rule, with no box and no
+ * browser arrow, so it reads as part of the value. */
+.inplace-suffix {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  padding: 0 0.25rem 0 0.5rem;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent none;
+  box-shadow: none;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.inplace-suffix:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 639px) {
+  .inplace-input {
+    font-size: 16px;
+  }
+}
+
+/* A row the review strip pointed at (mockup 261213-review-in-place): an
+ * attention fill with an attention edge around it, kept until focus leaves its
+ * value, so the eye lands on the value to check. The outline sits outside the
+ * row, so nothing in it moves. */
+.row-highlight {
+  border-radius: var(--radius-sm);
+  background-color: var(--attention-tint);
+  outline: 2px solid var(--attention);
+  outline-offset: 2px;
+}

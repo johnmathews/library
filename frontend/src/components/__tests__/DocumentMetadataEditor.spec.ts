@@ -224,7 +224,7 @@ describe('DocumentMetadataEditor', () => {
     // A browser fires `change` on Enter as well as the keyup: both commit, and
     // the second must not send a second PATCH.
     await wrapper.get('#edit-sender').setValue('Example B.V.')
-    await wrapper.get('#edit-sender').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledTimes(1)
@@ -259,25 +259,22 @@ describe('DocumentMetadataEditor', () => {
     const { wrapper } = mountEditor()
     await flushPromises()
 
-    // Kind's "Add kind…" moves focus from the select to an input and buttons
-    // in the same row: that must not close the editor.
+    // Kind's menu holds a search box and the list in the same row: focus
+    // moving between them must not close the editor.
     await openField(wrapper, 'kind')
-    await wrapper.get('#edit-kind').setValue('__add_kind__')
-    await flushPromises()
-    const addInput = wrapper.get('#kind-add-input')
-    expect(document.activeElement).toBe(addInput.element)
-    await addInput.trigger('focusout', {
-      relatedTarget: wrapper.get('[data-testid="kind-add-confirm"]').element,
+    const search = wrapper.get('#edit-kind')
+    expect(document.activeElement).toBe(search.element)
+    await search.trigger('focusout', {
+      relatedTarget: wrapper.get('[data-testid="combo-current"]').element,
     })
     await flushPromises()
-    expect(wrapper.find('#kind-add-input').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="combo-menu"]').exists()).toBe(true)
 
-    // Focus going to another row's value closes it.
-    await addInput.trigger('focusout', {
+    // Focus going to another row's value closes it, saving nothing.
+    await search.trigger('focusout', {
       relatedTarget: wrapper.get('[data-testid="edit-field-language"]').element,
     })
     await flushPromises()
-    expect(wrapper.find('#kind-add-input').exists()).toBe(false)
     expect(wrapper.find('#edit-kind').exists()).toBe(false)
     expect(updateDocument).not.toHaveBeenCalled()
   })
@@ -299,13 +296,16 @@ describe('DocumentMetadataEditor', () => {
     expect(wrapper.find('#edit-sender').exists()).toBe(false)
   })
 
-  it('a select saves on choosing and closes', async () => {
+  it('a menu saves on choosing and closes', async () => {
     vi.mocked(updateDocument).mockResolvedValue(makeDetail({ language: 'eng' }))
     const { wrapper, doc } = mountEditor()
     await flushPromises()
 
     await openField(wrapper, 'language')
-    await wrapper.get('#edit-language').setValue('eng')
+    const english = wrapper
+      .findAll('[data-testid="combo-option"]')
+      .find((option) => option.text() === 'English')
+    await english!.trigger('click')
     await flushPromises()
 
     expect(updateDocument).toHaveBeenCalledTimes(1)
@@ -320,7 +320,7 @@ describe('DocumentMetadataEditor', () => {
 
     await openField(wrapper, 'sender')
     await wrapper.get('#edit-sender').setValue('Example B.V.')
-    await wrapper.get('#edit-sender').trigger('keyup', { key: 'Enter' })
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     expect(wrapper.find('#edit-sender').exists()).toBe(true)
@@ -672,15 +672,40 @@ describe('DocumentMetadataEditor', () => {
     )
   })
 
-  it('renders the sender datalist adjacent to the sender input', async () => {
-    const { wrapper } = mountEditor()
+  it('suggests known senders as you type, and saves the one chosen', async () => {
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail())
+    const { wrapper, doc } = mountEditor(makeDetail({ sender: null }))
     await flushPromises()
 
     await openField(wrapper, 'sender')
+    // No menu until the person types.
+    expect(wrapper.find('[data-testid="combo-menu"]').exists()).toBe(false)
+    await typeInto(wrapper, '#edit-sender', 'ene')
+    const options = wrapper.findAll('[data-testid="combo-option"]')
+    expect(options.map((option) => option.text())).toEqual(['Eneco'])
 
-    expect(wrapper.get('#edit-sender').attributes('list')).toBe('sender-options')
-    const options = wrapper.get('datalist#sender-options').findAll('option')
-    expect(options.map((option) => option.attributes('value'))).toEqual(['Eneco'])
+    // Nothing is highlighted until an arrow key moves into the list.
+    expect(wrapper.get('#edit-sender').attributes('aria-activedescendant')).toBeUndefined()
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(updateDocument).toHaveBeenCalledTimes(1)
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { sender: 'Eneco' })
+    expect(wrapper.find('#edit-sender').exists()).toBe(false)
+  })
+
+  it('Enter in Sender saves what was typed, not a suggestion nobody chose', async () => {
+    vi.mocked(updateDocument).mockResolvedValue(makeDetail())
+    const { wrapper, doc } = mountEditor(makeDetail({ sender: null }))
+    await flushPromises()
+
+    await openField(wrapper, 'sender')
+    await typeInto(wrapper, '#edit-sender', 'Ene')
+    await wrapper.get('#edit-sender').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+
+    expect(updateDocument).toHaveBeenCalledWith(doc.id, { sender: 'Ene' })
   })
 
   it('has no title row: the page heading is the title\'s one editor', async () => {
