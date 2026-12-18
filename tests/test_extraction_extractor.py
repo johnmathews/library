@@ -595,7 +595,7 @@ def test_system_prompt_forbids_generic_category_sender_names() -> None:
     assert "PRINTED" in SYSTEM_PROMPT
     assert '"Restaurant"' in SYSTEM_PROMPT
     assert "category word" in SYSTEM_PROMPT
-    assert PROMPT_VERSION == "2026-12-12.1"
+    assert PROMPT_VERSION == "2026-12-18.1"
 
 
 def test_a_receipt_reference_is_the_invoice_it_settles() -> None:
@@ -626,6 +626,20 @@ def test_system_prompt_ties_salutation_to_recipient_and_signoff_to_sender() -> N
     assert "SIGNER is the sender" in SYSTEM_PROMPT
     assert "addressee_raw:" in SYSTEM_PROMPT
     assert "signer_raw:" in SYSTEM_PROMPT
+
+
+def test_recipient_can_be_an_organisation_named_in_the_address_block() -> None:
+    """A company letter opening "Geachte heer/mevrouw" names its recipient only in
+    the address block. Without this rule the model returned null for it."""
+    from library.extraction.schema import ExtractedMetadata
+
+    assert "person OR ORGANISATION" in SYSTEM_PROMPT
+    assert "ADDRESS BLOCK decides" in SYSTEM_PROMPT
+    assert "Geachte" in SYSTEM_PROMPT and "heer/mevrouw" in SYSTEM_PROMPT
+    assert "Retouradres" in SYSTEM_PROMPT
+    description = ExtractedMetadata.model_fields["recipient_name"].description or ""
+    assert "person or organisation" in description
+    assert "address block" in description
 
 
 async def test_email_recipient_hint_appended_to_text_content(settings: Settings) -> None:

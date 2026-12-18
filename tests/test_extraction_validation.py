@@ -79,6 +79,66 @@ def test_amount_absent_from_text_still_fires_when_ocr_text_was_the_input() -> No
     )
 
 
+# A dual-fuel monthly energy statement prints one total per fuel and never their
+# sum, so the correct amount (the sum) is absent from the text. Synthetic figures.
+_DUAL_FUEL_TEXT = """\
+Overzicht energieverbruik
+Stroom
+Verbruiksafhankelijke kosten: €131,40
+Verbruiksonafhankelijke kosten: €-2,85
+Kosten totaal: €128,55
+Gas
+Verbruiksafhankelijke kosten: €61,17
+Verbruiksonafhankelijke kosten: €19,62
+Kosten totaal: €80,79
+"""
+
+
+def test_amount_that_sums_two_printed_amounts_does_not_fire() -> None:
+    # 128.55 (electricity) + 80.79 (gas) = 209.34, printed nowhere.
+    doc = _doc(amount_total=Decimal("209.34"), currency="EUR", ocr_text=_DUAL_FUEL_TEXT)
+    assert "amount_grounding" not in _rules(
+        validate(doc, kind_slug="utility-bill", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_amount_matching_no_printed_amount_or_pair_still_fires() -> None:
+    doc = _doc(amount_total=Decimal("311.07"), currency="EUR", ocr_text=_DUAL_FUEL_TEXT)
+    assert "amount_grounding" in _rules(
+        validate(doc, kind_slug="utility-bill", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+def test_amount_that_doubles_one_printed_amount_still_fires() -> None:
+    # A pair is two DISTINCT figures. Email bodies often print every figure twice
+    # (a plain and a formatted copy), so x + x would ground any doubled figure.
+    text = "Totaal € 46,15\n\n**Totaal € 46,15**"
+    doc = _doc(amount_total=Decimal("92.30"), currency="EUR", ocr_text=text)
+    assert "amount_grounding" in _rules(
+        validate(doc, kind_slug="invoice", sender_name=None, ocr_floor=FLOOR, today=TODAY)
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Totaal €1.234,56", {Decimal("1234.56")}),
+        ("Total 1,234.56 due", {Decimal("1234.56")}),
+        ("korting €-3,20", {Decimal("-3.20")}),
+        ("korting € \u22123,20", {Decimal("-3.20")}),
+        ("Total € 12.00.", {Decimal("12.00")}),
+        ("187,17 en 102,05", {Decimal("187.17"), Decimal("102.05")}),
+        ("Datum 05.12.2026", set()),
+        ("IBAN NL00BANK0123456789", set()),
+        ("Klantnummer 12,345", set()),
+    ],
+)
+def test_printed_amounts_parses_money_figures(text: str, expected: set[Decimal]) -> None:
+    from library.extraction.validation import _printed_amounts
+
+    assert _printed_amounts(text) == expected
+
+
 def test_future_document_date_fires() -> None:
     doc = _doc(document_date=date(2027, 1, 1))
     assert "date_plausibility" in _rules(

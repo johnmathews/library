@@ -178,13 +178,17 @@ class ExtractedMetadata(BaseModel):
     )
     recipient_name: str | None = Field(
         description=(
-            "The person the document is addressed TO. The salutation is the "
-            "strongest signal: 'Dear John' / 'Beste John' / 'Geachte heer "
-            "Mathews' / 'T.a.v. John Mathews' -> John Mathews. A letter, invoice "
-            "or personally-addressed notice almost always HAS a recipient even "
-            "if only a first name; extract it. Never confuse the salutation "
-            "(recipient) with the sign-off (sender). null only for impersonal "
-            "material such as a manual or generic reference document."
+            "The person or organisation the document is addressed TO. The "
+            "salutation is the strongest signal when it names someone: 'Dear "
+            "John' / 'Beste John' / 'Geachte heer Mathews' / 'T.a.v. John "
+            "Mathews' -> John Mathews. When the salutation names no one "
+            "('Geachte heer/mevrouw', 'Dear Sir or Madam'), the name at the top "
+            "of the address block (above the street address) is the recipient, "
+            "a company included. A letter, invoice or personally-addressed "
+            "notice almost always HAS a recipient even if only a first name; "
+            "extract it. Never confuse the salutation (recipient) with the "
+            "sign-off (sender). null only for impersonal material such as a "
+            "manual or generic reference document."
         )
     )
     title: str
@@ -263,8 +267,9 @@ class ExtractedMetadata(BaseModel):
         description=(
             "The verbatim name the salutation/addressee block is directed at "
             "(e.g. the exact text after 'Dear' / 'Beste' / 'T.a.v.'), copied as "
-            "printed, before any canonicalisation. null when the document has no "
-            "salutation or addressee block."
+            "printed, before any canonicalisation. When the salutation names no "
+            "one, the first line of the address block. null when the document "
+            "has neither a named salutation nor an address block."
         ),
     )
     signer_raw: str | None = Field(

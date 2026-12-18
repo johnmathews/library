@@ -204,7 +204,8 @@ async def match_existing_recipient(session: AsyncSession, name: str) -> Recipien
     household (case-insensitive) resolves to that member's recipient in the
     household (created/adopted as needed — a member is a real, known person,
     not an invented recipient). Any other name resolves to a plain recipient
-    of the household by case-insensitive name match. Returns ``None`` when
+    of the household by case-insensitive name match, or failing that by a loose
+    match that ignores punctuation and spacing (oldest first). Returns ``None`` when
     nothing matches; unlike :func:`upsert_recipient` it never creates a new
     plain recipient. The extraction path calls this first (any confidence): a
     match to a known recipient/user is always assigned. Only an UNMATCHED name
@@ -218,7 +219,7 @@ async def match_existing_recipient(session: AsyncSession, name: str) -> Recipien
     if user is not None:
         return await _member_recipient(session, user, household)
 
-    return (
+    exact = (
         await session.execute(
             select(Recipient).where(
                 Recipient.household_id == household,
@@ -226,6 +227,41 @@ async def match_existing_recipient(session: AsyncSession, name: str) -> Recipien
             )
         )
     ).scalar_one_or_none()
+    if exact is not None:
+        return exact
+
+    # Loose match: the same letters and digits, ignoring punctuation and spacing.
+    # The model writes "Voorbeeld B.V" for a stored "Voorbeeld B.V.", or "J C
+    # Mathews" for "J.C. Mathews"; an exact miss would mint a near-duplicate row.
+    # Several stored spellings can share a key, so the oldest wins.
+    key = _loose_name_key(cleaned)
+    if not key:
+        return None
+    return (
+        (
+            await session.execute(
+                select(Recipient)
+                .where(
+                    Recipient.household_id == household,
+                    func.lower(func.regexp_replace(Recipient.name, r"[^[:alnum:]]+", "", "g"))
+                    == key,
+                )
+                .order_by(Recipient.id)
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+
+
+def _loose_name_key(name: str) -> str:
+    """``name`` lower-cased with everything but letters and digits removed.
+
+    The Python half of the loose match in :func:`match_existing_recipient`; the
+    SQL half is ``lower(regexp_replace(name, '[^[:alnum:]]+', '', 'g'))``.
+    """
+    return "".join(char for char in name.lower() if char.isalnum())
 
 
 async def upsert_recipient(session: AsyncSession, name: str) -> Recipient:

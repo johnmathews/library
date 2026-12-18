@@ -187,20 +187,49 @@ def _is_amountless_filing_letter(text: str) -> bool:
     )
 
 
+# A money figure with exactly two decimals, in Dutch ("1.234,56") or English
+# ("1,234.56") grouping, with an optional minus sign (ASCII or U+2212) right
+# before the digits. Not preceded by a digit or separator, and not followed by
+# another digit or by a separator and a digit, so a date ("05.12.2026") or a
+# grouped integer ("12,345") does not yield a figure.
+_MONEY_FIGURE = re.compile(
+    r"(?<![\d.,])([-\u2212]?)(\d{1,3}(?:[.,]\d{3})+|\d+)[.,](\d{2})(?![.,]?\d)"
+)
+
+
+def _printed_amounts(text: str) -> set[Decimal]:
+    """The distinct money figures printed in ``text``, signed."""
+    amounts: set[Decimal] = set()
+    for sign, whole, cents in _MONEY_FIGURE.findall(text):
+        value = Decimal(f"{re.sub(r'[.,]', '', whole)}.{cents}")
+        amounts.add(-value if sign else value)
+    return amounts
+
+
 def _amount_appears(amount: Decimal, text: str) -> bool:
-    """True if the amount's digits appear in the OCR text.
+    """True if the amount's digits appear in the OCR text, or it adds up two printed figures.
 
     Compares on digit sequences so "12,00", "€ 12.00" and "12.00" all match a
     stored ``Decimal("12.00")``. Falls back to the integer part to tolerate
     totals printed without decimals. Lenient by design: a false "present" is
     safer than nagging on a correct amount.
+
+    The sum case: a dual-fuel energy statement prints the electricity total
+    and the gas total but never their sum, which is the correct amount. So an
+    amount equal to two **distinct** printed figures counts as grounded.
+    Distinct, because an email prints every figure twice (a plain and a
+    formatted copy), and x + x would ground any doubled figure. Two terms
+    only: each extra term widens what a wrong amount can match by chance.
     """
     text_digits = re.sub(r"\D", "", text)
     if not text_digits:
         return False
     cents = f"{amount:.2f}".replace(".", "")
     integer = str(int(amount))
-    return cents in text_digits or integer in text_digits
+    if cents in text_digits or integer in text_digits:
+        return True
+    printed = _printed_amounts(text)
+    return any(amount - figure in printed and amount - figure != figure for figure in printed)
 
 
 def validate(

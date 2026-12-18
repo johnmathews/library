@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 # Bump whenever the system prompt or schema changes meaningfully; stored per
 # run so old-prompt documents can be found and re-extracted later.
-PROMPT_VERSION: str = "2026-12-12.1"
+PROMPT_VERSION: str = "2026-12-18.1"
 
 # Short OCR text (<= this many characters) is sent whole: metadata lives on
 # the first pages, and this caps per-document spend for transactional docs.
@@ -107,16 +107,26 @@ Rules:
   never a generic category word such as "Restaurant", "Shop", or "Winkel" —
   a category is not a name. If no name is legible anywhere, return null
   rather than a category word. null when genuinely unclear.
-- recipient_name: the person the document is addressed TO, in short canonical
-  form (e.g. "John"). The SALUTATION is the strongest signal: "Dear John" /
-  "Beste John" / "Geachte heer Mathews" / "T.a.v. John Mathews" -> the recipient
-  is that person. A letter, invoice, or personally-addressed notice almost
-  always HAS a recipient even if only a first name — extract it. Never confuse
-  the salutation (recipient) with the sign-off (sender). null only for truly
-  impersonal material such as a manual or generic reference document.
+- recipient_name: the person OR ORGANISATION the document is addressed TO, in
+  short canonical form (e.g. "John"). A company can be the recipient. The
+  SALUTATION is the strongest signal when it names someone: "Dear John" /
+  "Beste John" / "Geachte heer Mathews" / "T.a.v. John Mathews" -> the
+  recipient is that person. When the salutation names no one ("Geachte
+  heer/mevrouw", "Geachte heer, mevrouw", "Dear Sir or Madam", "Beste klant"),
+  the ADDRESS BLOCK decides: the name printed above the street address and
+  postcode (the window-envelope address) is the recipient, whether it is a
+  person or a company (e.g. "Voorbeeld Holding B.V." above "Dorpsstraat 1,
+  1234 AB Plaats" -> recipient "Voorbeeld Holding B.V."). A letter, invoice,
+  or personally-addressed notice almost always HAS a recipient even if only a
+  first name — extract it. Never confuse the salutation (recipient) with the
+  sign-off (sender), and never take the return address ("Retouradres") or the
+  sender's letterhead for the address block. null only for truly impersonal
+  material such as a manual or generic reference document, or a generic
+  greeting with no address block.
 - addressee_raw: the verbatim salutation/addressee text, copied exactly as
-  printed (e.g. "Dhr. J. de Vries" after "T.a.v."), before any shortening. null
-  when there is no salutation or addressee block.
+  printed (e.g. "Dhr. J. de Vries" after "T.a.v."), before any shortening. When
+  the salutation names no one, the first line of the address block instead.
+  null when there is neither a named salutation nor an address block.
 - signer_raw: the verbatim sign-off name, copied exactly as printed (e.g. the
   line after "Met vriendelijke groet,"). null when the document is not signed.
 - Dates are ISO YYYY-MM-DD strings; null when absent.

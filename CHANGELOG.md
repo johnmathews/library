@@ -86,6 +86,18 @@ root — set `LIBRARY_CONSUMED_DIR=/data/consumed` and
 
 ### Fixed
 
+**Frontend audit advisories** — vite 8.3.8 (GHSA-p4f5-76q4-ffq7, a
+network-exposed dev server) and semver patch releases (GHSA-rfgr-cjwv-66j6),
+which turned `dependency-audit` red on every PR from 2026-12-18.
+
+**Two recurring false review flags** — a letter addressed to a company with a
+greeting that names no one ("Geachte heer/mevrouw") now gets the company from
+the address block as its recipient (prompt `2026-12-18.1`), and recipient
+matching ignores punctuation and spacing, so "B.V" finds "B.V.". An amount
+equal to two printed figures (a dual-fuel energy statement's electricity and
+gas totals) no longer fails `amount_grounding`.
+See [`journal/261218-review-queue-false-flags.md`](journal/261218-review-queue-false-flags.md).
+
 **Email triage flags are visible without extraction** — the two email review
 reasons (`email_item_ambiguous`, `email_attachments_dropped`) used to be
 computed only by the extraction stage, so a flagged document stayed
