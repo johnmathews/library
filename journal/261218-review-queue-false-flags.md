@@ -63,3 +63,19 @@ Each equals exactly one pair of printed figures.
   by chance, and no document needed three.
 - Run over the same 346 amounts, the new rule changes the outcome for those
   five and no others.
+
+## 3. Later the same day
+
+- **Shipped.** PR #318 merged, `promote` succeeded, and `/healthz` reported the merge sha about 80 s later (confirmed). Doc 3161 was re-extracted on live with a one-off job. It got the company as recipient on prompt `2026-12-18.1` and left the review queue (confirmed: `review_status` `unreviewed`, `fields_set` includes `recipient_id`).
+- **Two npm advisories rode along.** `dependency-audit` went red on every PR that day (vite 8.3.0–8.3.6, a network-exposed dev server; a semver ReDoS). #318 took patch releases only (vite 8.3.8, rolldown 1.2.19). `npm audit fix` would have moved vite to 8.4 and rolldown to 1.5.
+- **The loose match reached too far.** `upsert_recipient` calls `match_existing_recipient`, so the loose match also changed **manual** edits: adding "J C Voorbeeld" beside a stored "J.C. Voorbeeld" silently picked the stored one. A review in `/done` caught it, and so did an independent doc audit, through three docs that still said "case-insensitively". A person's edit is exact again, and only extraction is loose.
+- **Real figures in a test.** A parser test in #318 used two amounts copied from an archived statement. A follow-up replaced them with synthetic figures. They remain in the public history as bare numbers, with no sender or name beside them.
+
+## 4. What is deliberately not done
+
+- No text scan for known recipient names (generic recipient words would match ordinary text).
+- No uploader fallback for consume-folder scans: it matters only when the prompt misses.
+- No sums of three or more printed figures.
+- No archive-wide re-extraction for the new prompt: only one document needed it.
+- No history rewrite for the two figures above.
+
