@@ -197,15 +197,19 @@ async def _match_user(
     )
 
 
-async def match_existing_recipient(session: AsyncSession, name: str) -> Recipient | None:
+async def match_existing_recipient(
+    session: AsyncSession, name: str, *, loose: bool = True
+) -> Recipient | None:
     """Resolve a name to an **existing** :class:`Recipient` of the session's household.
 
     A name matching the **username or display name** of a member of the
     household (case-insensitive) resolves to that member's recipient in the
     household (created/adopted as needed — a member is a real, known person,
     not an invented recipient). Any other name resolves to a plain recipient
-    of the household by case-insensitive name match, or failing that by a loose
-    match that ignores punctuation and spacing (oldest first). Returns ``None`` when
+    of the household by case-insensitive name match, or failing that (when
+    ``loose``) by a match that ignores punctuation and spacing, oldest first.
+    Extraction is loose, a person's manual edit is not: see
+    :func:`upsert_recipient`. Returns ``None`` when
     nothing matches; unlike :func:`upsert_recipient` it never creates a new
     plain recipient. The extraction path calls this first (any confidence): a
     match to a known recipient/user is always assigned. Only an UNMATCHED name
@@ -227,12 +231,12 @@ async def match_existing_recipient(session: AsyncSession, name: str) -> Recipien
             )
         )
     ).scalar_one_or_none()
-    if exact is not None:
+    if exact is not None or not loose:
         return exact
 
     # Loose match: the same letters and digits, ignoring punctuation and spacing.
     # The model writes "Voorbeeld B.V" for a stored "Voorbeeld B.V.", or "J C
-    # Mathews" for "J.C. Mathews"; an exact miss would mint a near-duplicate row.
+    # Voorbeeld" for "J.C. Voorbeeld"; an exact miss would mint a near-duplicate row.
     # Several stored spellings can share a key, so the oldest wins.
     key = _loose_name_key(cleaned)
     if not key:
@@ -277,8 +281,12 @@ async def upsert_recipient(session: AsyncSession, name: str) -> Recipient:
     path (``documents_service.apply_document_update``) unconditionally, and the
     extraction path uses it for a **high-confidence** document-stated name that
     matched no existing recipient (rung 1 in :func:`_apply_outcome`).
+
+    Matching here is exact apart from case, never loose: a person who adds
+    "J C Voorbeeld" beside a stored "J.C. Voorbeeld" gets the spelling they
+    typed. Extraction's loose match has already run before it gets here.
     """
-    existing = await match_existing_recipient(session, name)
+    existing = await match_existing_recipient(session, name, loose=False)
     if existing is not None:
         return existing
     recipient = Recipient(household_id=household_of(session), name=name.strip())

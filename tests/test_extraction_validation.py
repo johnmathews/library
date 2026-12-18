@@ -127,7 +127,7 @@ def test_amount_that_doubles_one_printed_amount_still_fires() -> None:
         ("korting €-3,20", {Decimal("-3.20")}),
         ("korting € \u22123,20", {Decimal("-3.20")}),
         ("Total € 12.00.", {Decimal("12.00")}),
-        ("187,17 en 102,05", {Decimal("187.17"), Decimal("102.05")}),
+        ("164,30 en 58,12", {Decimal("164.30"), Decimal("58.12")}),
         ("Datum 05.12.2026", set()),
         ("IBAN NL00BANK0123456789", set()),
         ("Klantnummer 12,345", set()),
