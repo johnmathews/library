@@ -13,7 +13,10 @@ items. See docs/ingestion.md, "Consume folder".
 
 The watcher runs as an asyncio task inside the worker process (see
 ``library.worker``); per-file errors are caught and logged so a bad file
-can never take the Procrastinate worker down with it.
+can never take the Procrastinate worker down with it. A failure of the
+watch itself (the folder's NFS mount going stale when the NAS reboots) is
+logged and retried with a growing pause, and every retry starts with a
+sweep, so files dropped while the watch was down are not left behind.
 
 Every file is ingested in one household, ``LIBRARY_CONSUME_HOUSEHOLD_ID``
 (default 1): the session that writes it is bound to that household and the
@@ -91,6 +94,14 @@ FAILED_DIR_NAME: str = "failed"
 #: junk document) — the next write event or startup sweep retries it.
 DEFAULT_STABILITY_TIMEOUT_S: float = 300.0
 
+#: Pause before the first retry after the watch fails, in seconds. Each
+#: further failure in a row doubles it, up to ``WATCH_RETRY_MAX_S``.
+WATCH_RETRY_INITIAL_S: float = 5.0
+
+#: The longest pause between retries, in seconds. A watch that ran at least
+#: this long before failing starts a fresh run of retries at the initial pause.
+WATCH_RETRY_MAX_S: float = 60.0
+
 _RELEVANT_CHANGES: frozenset[Change] = frozenset({Change.added, Change.modified})
 
 
@@ -116,8 +127,12 @@ class ConsumeWatcher:
         max_bytes: int = 100 * 1024 * 1024,
         default_owner_username: str | None = None,
         household_id: int = 1,
+        retry_initial_s: float = WATCH_RETRY_INITIAL_S,
+        retry_max_s: float = WATCH_RETRY_MAX_S,
     ) -> None:
         self._root = root
+        self._retry_initial_s = retry_initial_s
+        self._retry_max_s = retry_max_s
         self._household_id = household_id
         self._session_factory = session_factory
         self._consumed_dir = consumed_dir
@@ -162,11 +177,68 @@ class ConsumeWatcher:
 
         Raises :class:`ConsumeHouseholdError`, before touching any file, when
         the household it files into does not exist.
+
+        Any other failure of the sweep or the watch is logged and retried
+        after a pause, which doubles with each failure in a row up to
+        ``retry_max_s``. Retrying matters on a network mount: a NAS reboot
+        leaves the consume folder's NFS handle stale (``ESTALE``), the
+        mount recovers by itself, and a watcher that gave up instead would
+        leave every later scan in the folder until someone restarted the
+        worker. The first failure of a run logs its traceback; the rest log
+        one line each.
         """
         await self._require_household()
+        delay = self._retry_initial_s
+        failures = 0
+        while True:
+            started = time.monotonic()
+            try:
+                await self._sweep_and_watch(stop_event)
+                break
+            except Exception as error:
+                if time.monotonic() - started >= self._retry_max_s:
+                    failures, delay = 0, self._retry_initial_s
+                failures += 1
+                if failures == 1:
+                    logger.error(
+                        "consume: watching %s failed; retrying in %gs",
+                        self._root,
+                        delay,
+                        exc_info=error,
+                    )
+                else:
+                    logger.warning(
+                        "consume: watching %s failed again (%d in a row: %s); retrying in %gs",
+                        self._root,
+                        failures,
+                        error,
+                        delay,
+                    )
+            if await self._stopped_during(stop_event, delay):
+                break
+            delay = min(delay * 2, self._retry_max_s)
+        if self._tasks:
+            # process_path never raises, so a plain gather drains cleanly.
+            await asyncio.gather(*self._tasks)
+        logger.info("consume: watcher for %s stopped", self._root)
+
+    @staticmethod
+    async def _stopped_during(stop_event: asyncio.Event | None, seconds: float) -> bool:
+        """Wait ``seconds``; True as soon as ``stop_event`` is set."""
+        if stop_event is None:
+            await asyncio.sleep(seconds)
+            return False
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=seconds)
+        except TimeoutError:
+            return False
+        return True
+
+    async def _sweep_and_watch(self, stop_event: asyncio.Event | None) -> None:
+        """Prepare the folders, sweep, then watch until ``stop_event`` is set."""
         self._root.mkdir(parents=True, exist_ok=True)
         # Create the archive targets up front so an unwritable location
-        # fails loudly once at startup instead of per ingested file.
+        # fails here, logged and retried, instead of once per ingested file.
         self._consumed_dir.mkdir(parents=True, exist_ok=True)
         self._failed_dir.mkdir(parents=True, exist_ok=True)
         self._migrate_legacy_dirs()
@@ -187,10 +259,6 @@ class ConsumeWatcher:
                 path = Path(raw_path)
                 if change in _RELEVANT_CHANGES and self._is_candidate(path):
                     self._schedule(path)
-        if self._tasks:
-            # process_path never raises, so a plain gather drains cleanly.
-            await asyncio.gather(*self._tasks)
-        logger.info("consume: watcher for %s stopped", self._root)
 
     async def _require_household(self) -> None:
         async with self._session_factory() as session:
