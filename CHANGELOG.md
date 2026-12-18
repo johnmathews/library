@@ -99,8 +99,9 @@ which turned `dependency-audit` red on every PR from 2026-12-18.
 
 **Two recurring false review flags** — a letter addressed to a company with a
 greeting that names no one ("Geachte heer/mevrouw") now gets the company from
-the address block as its recipient (prompt `2026-12-18.1`), and recipient
-matching ignores punctuation and spacing, so "B.V" finds "B.V.". An amount
+the address block as its recipient (prompt `2026-12-18.1`), and extraction's
+recipient matching ignores punctuation and spacing, so "B.V" finds "B.V." (a
+manual edit stays exact). An amount
 equal to two printed figures (a dual-fuel energy statement's electricity and
 gas totals) no longer fails `amount_grounding`.
 See [`journal/261218-review-queue-false-flags.md`](journal/261218-review-queue-false-flags.md).

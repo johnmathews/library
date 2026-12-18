@@ -1085,6 +1085,23 @@ async def test_upsert_recipient_plain_name_unlinked(
         assert recipient.name == "Acme Logistics BV"
 
 
+async def test_upsert_recipient_keeps_a_new_spelling_a_person_typed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A manual edit is exact: "Add 'J C Voorbeeld'" creates that spelling rather than
+    silently picking the stored "J.C. Voorbeeld" the loose extraction match would."""
+    tag = uuid.uuid4().hex[:6]
+    async with session_factory() as session:
+        session.add(Recipient(name=f"J.C. Voorbeeld {tag}"))
+        await session.commit()
+
+    async with session_factory() as session:
+        recipient = await upsert_recipient(session, f"J C Voorbeeld {tag}")
+        await session.commit()
+
+        assert recipient.name == f"J C Voorbeeld {tag}"
+
+
 # -------------------------------- match_existing_recipient (inference: never invents)
 
 
