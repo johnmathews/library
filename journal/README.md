@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-266 entries.
+267 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -14,6 +14,7 @@ CI checks it is current.
 ## December 2026
 
 - **2026-12-18** — [Two review flags that kept coming back](261218-review-queue-false-flags.md)
+- **2026-12-18** — [The consume watcher retries a stale NFS handle](261218-consume-watcher-retries.md)
 - **2026-12-13** — [Reviewing a document in place](261213-review-in-place.md)
 - **2026-12-13** — [The backend suite in three CI shards](261213-backend-suite-shards.md)
 - **2026-12-12** — [A household's own kinds, two button states, and filing letters](261212-household-kinds-and-button-states.md)

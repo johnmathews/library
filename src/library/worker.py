@@ -22,7 +22,10 @@ logger = logging.getLogger(__name__)
 
 
 def _log_watcher_exit(task: asyncio.Task[None]) -> None:
-    """Surface a watcher crash immediately (the worker itself keeps running).
+    """Surface a watcher exit immediately (the worker itself keeps running).
+
+    The watcher retries its own sweep and watch failures, so it ends early
+    only when it cannot start or on an error it does not catch.
 
     A watcher that refused to start for want of its household says why in
     one line: that is configuration to fix, not a crash to debug.
@@ -39,8 +42,9 @@ def _log_watcher_exit(task: asyncio.Task[None]) -> None:
 async def run_worker_with_consume(settings: Settings) -> None:
     """Run the Procrastinate worker and the consume watcher together.
 
-    The watcher catches per-file errors internally; if it crashes
-    outright the failure is logged and the worker keeps consuming jobs.
+    The watcher catches per-file errors and retries a failed watch (a stale
+    NFS handle after a NAS reboot) by itself. If it still ends, the reason is
+    logged and the worker keeps consuming jobs.
     When the worker stops (signal/cancellation), the watcher is asked to
     stop via its stop event and awaited for a clean shutdown.
     """

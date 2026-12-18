@@ -721,6 +721,204 @@ async def test_run_sweeps_then_watches_then_stops(
     await asyncio.wait_for(run_task, timeout=10)
 
 
+def _stale_handle() -> ExceptionGroup:
+    """The error a NAS reboot raised in production (2026-12-15).
+
+    watchfiles runs its watcher in an anyio task group, so the stale NFS
+    handle arrives wrapped in an ``ExceptionGroup``.
+    """
+    return ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [OSError(errno.ESTALE, "Stale file handle", "/consume")],
+    )
+
+
+def _retrying_watcher(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    retry_initial_s: float,
+    retry_max_s: float,
+) -> ConsumeWatcher:
+    return ConsumeWatcher(
+        consume_root,
+        session_factory,
+        consumed_dir=consumed_dir,
+        failed_dir=failed_dir,
+        stability_s=0.05,
+        poll_interval_s=0.05,
+        stability_timeout_s=5.0,
+        retry_initial_s=retry_initial_s,
+        retry_max_s=retry_max_s,
+    )
+
+
+async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    job_connector: InMemoryConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A scan that arrives as the watch dies is filed by the retry, and so is the next one.
+
+    Before the retry, the watcher ended on the first failure and every later
+    scan waited in the folder until someone restarted the worker.
+    """
+    waiting = f"waiting-{uuid.uuid4().hex[:8]}.pdf"
+    real_awatch = consume.awatch
+    calls = 0
+
+    async def dies_once(*args: object, **kwargs: object) -> AsyncIterator[set[object]]:
+        # The scan lands, then the mount goes stale before any event is seen.
+        (consume_root / waiting).write_bytes(make_pdf())
+        raise _stale_handle()
+        yield set()  # pragma: no cover - makes this an async generator
+
+    def flaky_awatch(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return dies_once(*args, **kwargs)
+        return real_awatch(*args, **kwargs)
+
+    monkeypatch.setattr(consume, "awatch", flaky_awatch)
+    watcher = _retrying_watcher(
+        consume_root,
+        consumed_dir,
+        failed_dir,
+        session_factory,
+        retry_initial_s=0.1,
+        retry_max_s=1.0,
+    )
+    stop_event = asyncio.Event()
+
+    async def archived(name: str) -> bool:
+        for _ in range(200):  # up to ~10 s (awatch debounce is 1.6 s)
+            if any(path.name == name for path in archived_files(consume_root)):
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    with caplog.at_level(logging.INFO, logger="library.consume"):
+        run_task = asyncio.create_task(watcher.run(stop_event))
+        try:
+            # The retry's sweep files the scan the dead watch never saw.
+            assert await archived(waiting)
+            assert len(await documents_named(session_factory, waiting)) == 1
+
+            # And the watch is live again: a new drop is picked up by events.
+            later = f"later-{uuid.uuid4().hex[:8]}.pdf"
+            (consume_root / later).write_bytes(make_pdf())
+            assert await archived(later)
+            assert len(await documents_named(session_factory, later)) == 1
+        finally:
+            stop_event.set()
+            await asyncio.wait_for(run_task, timeout=10)
+
+    assert calls == 2
+    assert f"consume: watching {consume_root} failed; retrying in 0.1s" in caplog.text
+    assert "Stale file handle" in caplog.text
+
+
+async def test_failures_in_a_row_log_one_traceback_and_stop_ends_the_pause(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A mount that stays stale is retried quietly, and shutdown does not wait out a pause."""
+    calls = 0
+
+    async def always_stale(*args: object, **kwargs: object) -> AsyncIterator[set[object]]:
+        nonlocal calls
+        calls += 1
+        raise _stale_handle()
+        yield set()  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(consume, "awatch", always_stale)
+    watcher = _retrying_watcher(
+        consume_root,
+        consumed_dir,
+        failed_dir,
+        session_factory,
+        retry_initial_s=0.05,
+        retry_max_s=30.0,
+    )
+    stop_event = asyncio.Event()
+    with caplog.at_level(logging.INFO, logger="library.consume"):
+        run_task = asyncio.create_task(watcher.run(stop_event))
+        for _ in range(200):
+            if calls >= 4:
+                break
+            await asyncio.sleep(0.05)
+        assert calls >= 4
+        # The pauses double (0.05, 0.1, 0.2, 0.4 ... up to 30 s); stopping
+        # mid-pause must end the run at once, not after the pause.
+        stop_event.set()
+        await asyncio.wait_for(run_task, timeout=2)
+
+    failures = [r for r in caplog.records if "failed" in r.getMessage()]
+    assert [r.levelno for r in failures[:2]] == [logging.ERROR, logging.WARNING]
+    assert sum(1 for r in failures if r.exc_info) == 1
+    assert "failed again (2 in a row" in failures[1].getMessage()
+    assert f"consume: watcher for {consume_root} stopped" in caplog.text
+
+
+async def test_a_watch_that_ran_a_while_starts_a_fresh_run_of_retries(
+    consume_root: Path,
+    consumed_dir: Path,
+    failed_dir: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failure after a healthy stretch is a new incident: short pause, full traceback."""
+    calls = 0
+    stop_event = asyncio.Event()
+
+    async def fails_then_runs_a_while(
+        *args: object, **kwargs: object
+    ) -> AsyncIterator[set[object]]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await asyncio.sleep(0.3)  # longer than retry_max_s: a healthy stretch
+        if calls == 3:
+            stop_event.set()
+            return
+        raise _stale_handle()
+        yield set()  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(consume, "awatch", fails_then_runs_a_while)
+    watcher = _retrying_watcher(
+        consume_root,
+        consumed_dir,
+        failed_dir,
+        session_factory,
+        retry_initial_s=0.05,
+        retry_max_s=0.2,
+    )
+    with caplog.at_level(logging.INFO, logger="library.consume"):
+        await asyncio.wait_for(watcher.run(stop_event), timeout=5)
+
+    failures = [r for r in caplog.records if "failed" in r.getMessage()]
+    assert [(r.levelno, bool(r.exc_info)) for r in failures] == [
+        (logging.ERROR, True),
+        (logging.ERROR, True),
+    ]
+    assert all("retrying in 0.05s" in r.getMessage() for r in failures)
+
+
 async def test_delete_on_success_unlinks_instead_of_archiving(
     consume_root: Path,
     consumed_dir: Path,

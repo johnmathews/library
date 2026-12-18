@@ -86,6 +86,13 @@ root — set `LIBRARY_CONSUMED_DIR=/data/consumed` and
 
 ### Fixed
 
+**Scans no longer wait for a worker restart after a NAS reboot** — the consume
+folder watcher stopped for good when the folder's NFS mount went stale
+(`Stale file handle`), and the worker ran on without it. It now retries the
+watch every 5 to 60 seconds and sweeps the folder each time, so scans dropped
+during the outage are filed once the mount is back.
+See [`journal/261218-consume-watcher-retries.md`](journal/261218-consume-watcher-retries.md).
+
 **Frontend audit advisories** — vite 8.3.8 (GHSA-p4f5-76q4-ffq7, a
 network-exposed dev server) and semver patch releases (GHSA-rfgr-cjwv-66j6),
 which turned `dependency-audit` red on every PR from 2026-12-18.
