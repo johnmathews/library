@@ -86,6 +86,10 @@ root — set `LIBRARY_CONSUMED_DIR=/data/consumed` and
 
 ### Fixed
 
+**Frontend audit advisories** — vite 8.3.8 (GHSA-p4f5-76q4-ffq7, a
+network-exposed dev server) and semver patch releases (GHSA-rfgr-cjwv-66j6),
+which turned `dependency-audit` red on every PR from 2026-12-18.
+
 **Two recurring false review flags** — a letter addressed to a company with a
 greeting that names no one ("Geachte heer/mevrouw") now gets the company from
 the address block as its recipient (prompt `2026-12-18.1`), and recipient
