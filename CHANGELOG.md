@@ -86,6 +86,14 @@ root — set `LIBRARY_CONSUMED_DIR=/data/consumed` and
 
 ### Fixed
 
+**Two recurring false review flags** — a letter addressed to a company with a
+greeting that names no one ("Geachte heer/mevrouw") now gets the company from
+the address block as its recipient (prompt `2026-12-18.1`), and recipient
+matching ignores punctuation and spacing, so "B.V" finds "B.V.". An amount
+equal to two printed figures (a dual-fuel energy statement's electricity and
+gas totals) no longer fails `amount_grounding`.
+See [`journal/261218-review-queue-false-flags.md`](journal/261218-review-queue-false-flags.md).
+
 **Email triage flags are visible without extraction** — the two email review
 reasons (`email_item_ambiguous`, `email_attachments_dropped`) used to be
 computed only by the extraction stage, so a flagged document stayed

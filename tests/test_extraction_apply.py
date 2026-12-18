@@ -1120,6 +1120,48 @@ async def test_match_existing_recipient_matches_plain_recipient_case_insensitive
         assert matched.user_id is None
 
 
+async def test_match_existing_recipient_ignores_punctuation_and_spacing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The model drops a final period ("B.V" for "B.V."): still the same recipient."""
+    tag = uuid.uuid4().hex[:6]
+    async with session_factory() as session:
+        session.add(Recipient(name=f"Voorbeeld Holding B.V. {tag}"))
+        await session.commit()
+
+    async with session_factory() as session:
+        before = (await session.execute(select(func.count()).select_from(Recipient))).scalar_one()
+        matched = await match_existing_recipient(session, f"VOORBEELD HOLDING B.V {tag}")
+        await session.commit()
+        after = (await session.execute(select(func.count()).select_from(Recipient))).scalar_one()
+
+    assert matched is not None
+    assert matched.name == f"Voorbeeld Holding B.V. {tag}"
+    assert after == before
+
+
+async def test_match_existing_recipient_prefers_exact_then_oldest_loose_match(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Exact (case-insensitive) beats a loose match; among loose matches the oldest wins."""
+    tag = uuid.uuid4().hex[:6]
+    async with session_factory() as session:
+        oldest = Recipient(name=f"J.C. Voorbeeld {tag}")
+        session.add(oldest)
+        await session.flush()
+        newer = Recipient(name=f"JC Voorbeeld {tag}")
+        session.add(newer)
+        await session.commit()
+        oldest_id, newer_id = oldest.id, newer.id
+
+    async with session_factory() as session:
+        exact = await match_existing_recipient(session, f"jc voorbeeld {tag}")
+        loose = await match_existing_recipient(session, f"J C Voorbeeld {tag}")
+
+    assert exact is not None and exact.id == newer_id
+    assert loose is not None and loose.id == oldest_id
+
+
 async def test_match_existing_recipient_unknown_returns_none_and_creates_nothing(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
