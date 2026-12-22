@@ -35,6 +35,9 @@ PUSH_IMAGE_QUALITY: int = 80
 #: The most pixels a PDF page is drawn at. A sheet of paper stays far below
 #: it; a page a few points wide, scaled up to the target width, would not.
 MAX_RENDER_PIXELS: int = 40_000_000
+#: The longest side of a drawn page, WebP's own limit. Needed beside the pixel
+#: count: a side under one pixel is still drawn one pixel wide.
+MAX_RENDER_SIDE: int = 16_383
 
 # Types Pillow opens directly from the original file.
 PILLOW_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/tiff"})
@@ -100,7 +103,11 @@ def _render_pdf_first_page(pdf_path: Path, width: int, max_aspect: int | None) -
         kept_pt = height_pt if max_aspect is None else min(height_pt, width_pt * max_aspect)
         scale = width / width_pt if width_pt else 1.0
         if (area := width_pt * kept_pt) > 0:
-            scale = min(scale, math.sqrt(MAX_RENDER_PIXELS / area))
+            scale = min(
+                scale,
+                math.sqrt(MAX_RENDER_PIXELS / area),
+                MAX_RENDER_SIDE / max(width_pt, kept_pt),
+            )
         return page.render(scale=scale, crop=(0, height_pt - kept_pt, 0, 0)).to_pil()
     finally:
         document.close()

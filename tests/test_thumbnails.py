@@ -1,6 +1,7 @@
 """Tests for first-page thumbnail rendering and the worker task."""
 
 import hashlib
+import math
 from collections.abc import AsyncIterator, Iterator
 from io import BytesIO
 from pathlib import Path
@@ -125,28 +126,30 @@ def _narrow_pdf(path: Path, width: float, height: float) -> Path:
     return path
 
 
+@pytest.mark.parametrize("width_pt", [3, 0.001, 0.000001])
 def test_a_very_narrow_pdf_page_is_bounded_before_it_is_drawn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width_pt: float
 ) -> None:
-    """Scaling a 3 by 14,400 pt page up to the target width would allocate gigabytes."""
+    """Scaled up to the target width, a page this narrow would allocate gigabytes.
+
+    Counted in whole pixels, as pdfium allocates them: a sliver of a pixel
+    wide is still one pixel, however tall.
+    """
     drawn: list[int] = []
     real_render = pdfium.PdfPage.render
 
     def render(page: pdfium.PdfPage, scale: float = 1, crop=(0, 0, 0, 0), **kwargs: object):
         width, height = page.get_size()
-        pixels = int(width * scale * (height - crop[1]) * scale)
+        pixels = math.ceil(width * scale) * math.ceil((height - crop[1]) * scale)
         drawn.append(pixels)
         assert pixels <= MAX_RENDER_PIXELS * 1.01
         return real_render(page, scale=scale, crop=crop, **kwargs)
 
     monkeypatch.setattr(pdfium.PdfPage, "render", render)
-    pdf = _narrow_pdf(tmp_path / "strip.pdf", 3, 14_400)
+    pdf = _narrow_pdf(tmp_path / "strip.pdf", width_pt, 14_400)
 
-    image = _jpeg(render_first_page_jpeg("application/pdf", pdf, tmp_path))
-    assert image.size == (PUSH_IMAGE_WIDTH, PUSH_IMAGE_WIDTH * 2)
-    # The thumbnail keeps the whole page, which WebP cannot hold at this shape.
-    with pytest.raises(ValueError, match="WebP limit"):
-        render_thumbnail("application/pdf", pdf, tmp_path)
+    _jpeg(render_first_page_jpeg("application/pdf", pdf, tmp_path))
+    assert render_thumbnail("application/pdf", pdf, tmp_path) is not None
     assert len(drawn) == 2
 
 
