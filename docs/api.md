@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-13 (§1.4, §1.5, §1.8.3, §1.8.3.1 and §1.8.3.2: resolve one validation finding, Undo, and verify recording a resolution for every open finding). Before that, 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
-**Last verified:** 2026-12-13 — method: partial, §1.4 `validation`, §1.5 revalidation, §1.8.3, §1.8.3.1 and §1.8.3.2 read against `api/documents.py`, `documents_service.py` and `extraction/validation.py`, with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-22 (§1.10.1 and §1.10.5: `include_image` in the notification settings). Before that, 2026-12-13 (§1.4, §1.5, §1.8.3, §1.8.3.1 and §1.8.3.2: resolve one validation finding, Undo, and verify recording a resolution for every open finding). Before that, 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
+**Last verified:** 2026-12-22 — method: partial, §1.10.5's `include_image` read against `api/settings.py` and `schemas.py`, with `tests/test_settings_api.py` passing. Before that, 2026-12-13 — method: partial, §1.4 `validation`, §1.5 revalidation, §1.8.3, §1.8.3.1 and §1.8.3.2 read against `api/documents.py`, `documents_service.py` and `extraction/validation.py`, with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py, src/library/api/stats.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1410,7 +1410,7 @@ user has never saved preferences, the **default set** is returned (no
 `404` or empty body).
 
 ```json
-{"dashboard_fields": ["kind", "sender", "tags", "date", "language", "status"], "background_tone": "neutral", "tile_preview": "full_width", "dock_position": "top-right", "phone_columns": 2, "hide_summary_mobile": false, "kind_colors": {}, "notifications": {"enabled": false, "pushover_app_token_set": false, "pushover_user_key_set": false, "pushover_device": null, "events": [], "email_forward_addresses": []}, "ask_profile": ""}
+{"dashboard_fields": ["kind", "sender", "tags", "date", "language", "status"], "background_tone": "neutral", "tile_preview": "full_width", "dock_position": "top-right", "phone_columns": 2, "hide_summary_mobile": false, "kind_colors": {}, "notifications": {"enabled": false, "pushover_app_token_set": false, "pushover_user_key_set": false, "pushover_device": null, "events": [], "include_image": false, "email_forward_addresses": []}, "ask_profile": ""}
 ```
 
 ### 1.10.2 `PUT /api/settings`
@@ -1544,6 +1544,7 @@ it hears nothing more of its documents. Documents with no owner
   "pushover_user_key": "uxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   "pushover_device": "iphone",
   "events": ["document_success", "processing_error"],
+  "include_image": true,
   "email_forward_addresses": ["me@example.com"]
 }
 ```
@@ -1555,7 +1556,7 @@ with **none** selected (opt-in). Unknown keys are dropped (`200`, never `422`).
 
 **Secrets are write-only.** The read model returns booleans
 `pushover_app_token_set` / `pushover_user_key_set` and the non-secret
-`pushover_device` / `events` / `email_forward_addresses` — never the raw token
+`pushover_device` / `events` / `include_image` / `email_forward_addresses` — never the raw token
 or key. On write, an **omitted or blank** `pushover_app_token` /
 `pushover_user_key` keeps the stored value unchanged, so saving only `events`
 never wipes credentials.
@@ -1566,6 +1567,10 @@ endpoint; a typo returns `422` with the Pushover error in `detail` rather than
 silently dropping every future push. When `enabled` is `false`, no Pushover call
 is made.
 
+**`include_image`** attaches a picture of the first page to document pushes.
+Default `false`; leaving it out of a write turns it off (see
+[jobs-and-notifications.md](jobs-and-notifications.md) §1.5.3).
+
 **`email_forward_addresses`** are lowercased, de-duplicated, and trimmed.
 Email-in attributes an incoming message to the member of the household it is
 filed in whose list contains the sender's address (see
@@ -1575,7 +1580,7 @@ a sender past the household's allowlist (§1.26.8).
 The GET / login / `/api/auth/me` read model embeds a `notifications` object,
 e.g. `{"enabled": false, "pushover_app_token_set": false,
 "pushover_user_key_set": false, "pushover_device": null, "events": [],
-"email_forward_addresses": []}`.
+"include_image": false, "email_forward_addresses": []}`.
 
 ### 1.10.6 `GET /api/settings/email-triage`
 

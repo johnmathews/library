@@ -594,7 +594,7 @@ def test_duplicate_upload_notifies_owner(
     # The owner (uploader) got exactly one duplicate push — proving the
     # post-commit uploader access works on the real async session.
     assert len(sends) == 1
-    assert sends[0]["title"] == "Duplicate document"
+    assert sends[0]["title"] == "Duplicate: dn1.pdf"
 
 
 def _pdf_unlocked_flag(database_url: str, document_id: int) -> bool:

@@ -46,7 +46,8 @@ works today (see [`CHANGELOG.md`](CHANGELOG.md) for notable changes and
   document finishes — pushed live over Server-Sent Events (no polling).
   Each user can also opt into **Pushover** push notifications (their own
   credentials, owner-targeted, per-event toggles for success, errors,
-  needs-review, duplicates and held emails). See
+  needs-review, duplicates and held emails). A push names the sender, type,
+  amount and dates, and can carry a picture of the first page. See
   [`docs/jobs-and-notifications.md`](docs/jobs-and-notifications.md).
 - **Households:** each account belongs to one or more households, as
   owner, admin, member or viewer, and a household sees none of another's

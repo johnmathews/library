@@ -297,6 +297,7 @@ def test_get_settings_includes_notification_defaults(api_client: TestClient) -> 
         "pushover_user_key_set": False,
         "pushover_device": None,
         "events": [],
+        "include_image": False,
         "email_forward_addresses": [],
     }
 
@@ -452,6 +453,19 @@ def test_put_notifications_round_trips_forward_addresses(
         "john@example.com",
         "jane@x.org",
     ]
+
+
+def test_put_notifications_round_trips_the_image_setting(api_client: TestClient) -> None:
+    def put(**extra: object) -> object:
+        body = {"enabled": False, "events": [], **extra}
+        response = api_client.put("/api/settings/notifications", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["notifications"]["include_image"]
+
+    assert put(include_image=True) is True
+    assert api_client.get("/api/settings").json()["notifications"]["include_image"] is True
+    # Left out means off: page images go to Pushover only when asked for.
+    assert put() is False
 
 
 def test_notifications_requires_auth(anon_client: TestClient) -> None:

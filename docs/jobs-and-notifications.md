@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.2.5's retry list names `demo_reset`, ten tasks). Before that, 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
-**Last verified:** 2026-12-05 — method: partial, §1.2.5's retry list read against `jobs.py`'s periodic decorators and `accounts/tasks.py`; before that, 2026-12-05: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
+**Status:** active. **Last updated:** 2026-12-22 (§1.5.3, new: a document push carries the sender, type, amount, dates, addressee and summary, and an optional picture of the first page; the sections after it moved down one). Before that, 2026-12-05 (§1.2.5's retry list names `demo_reset`, ten tasks). Before that, 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
+**Last verified:** 2026-12-22 — method: partial, §1.5.3 read against `notifications.py` and `thumbnails.py`, with `tests/test_notifications.py` and `tests/test_thumbnails.py` passing. Before that, 2026-12-05 — method: partial, §1.2.5's retry list read against `jobs.py`'s periodic decorators and `accounts/tasks.py`; before that, 2026-12-05: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -365,7 +365,42 @@ owner resolved from the sender — also document-less, at-most-once per hold
 does **not** fire the attachments-dropped push: the held queue and this event
 are its surface. Normal priority because a hold is review work, not an error.
 
-### 1.5.3 Where it fires (`library.notifications`)
+### 1.5.3 What a document push says
+
+The bold line is the document's title (its filename, or its number, when it
+has none), with the problem in front of it when there is one: `Needs review:`,
+`Processing failed:` or `Duplicate:`. Below it, one line per subject:
+
+```
+Energy bill December
+From Voorbeeld B.V. · Invoice
+€131.40, due 14 Jan 2027
+Dated 5 Dec 2026 · For J. Jansen
+The energy bill for December.
+```
+
+- **Missing details are left out.** With none at all, the push says one plain
+  sentence about the event, because Pushover refuses an empty message.
+- **The amount says what it is** (`amount_kind`): `paid`, `refund`,
+  `cover limit`, `balance` or `estimate`. A sum to pay carries no word, and a
+  paid document shows no due date.
+- **The last line is the document's summary.** The title is cut at 250
+  characters and the message at 1024, Pushover's limits.
+
+**The picture.** `include_image` ("Include a picture of the first page") is off
+until the user ticks it, because the page is uploaded to Pushover. Pushover
+[says](https://pushover.net/api) it deletes an attachment once the
+device has downloaded it.
+
+- The worker renders the first page when it sends the push: a JPEG about
+  1000 px wide, and only the top of a very long page. It cannot use the stored
+  thumbnail, because that job usually runs after the push has gone.
+- A `duplicate` push reuses the stored thumbnail. It is often sent by the web
+  server, which should not run the PDF renderer.
+- Plain text and notes have no picture. If the page cannot be rendered, or
+  Pushover refuses the picture, the push goes out as text.
+
+### 1.5.4 Where it fires (`library.notifications`)
 
 `document_success` / `processing_error` / `needs_review` are dispatched from the
 **worker** at the pipeline's terminal transition (`library.jobs.advance_pipeline`).
@@ -382,7 +417,7 @@ are **best-effort**: the Pushover HTTP call (async `httpx`) runs after the
 relevant state is committed, and any failure is logged and swallowed — it can
 never fail a job, an upload, or a poll.
 
-### 1.5.4 Deep-linking pushes to the document
+### 1.5.5 Deep-linking pushes to the document
 
 Set `LIBRARY_PUBLIC_BASE_URL` to the web app's public URL (no trailing slash,
 e.g. `https://library.example.com`) to make every push carry a link straight to

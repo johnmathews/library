@@ -316,6 +316,7 @@ const notifAppToken = ref<string>('')
 const notifUserKey = ref<string>('')
 const notifDevice = ref<string>(auth.notificationSettings.pushover_device ?? '')
 const notifEvents = ref<string[]>([...auth.notificationSettings.events])
+const notifIncludeImage = ref<boolean>(auth.notificationSettings.include_image)
 const notifAddresses = ref<string>(auth.notificationSettings.email_forward_addresses.join('\n'))
 const notifAppTokenSet = ref<boolean>(auth.notificationSettings.pushover_app_token_set)
 const notifUserKeySet = ref<boolean>(auth.notificationSettings.pushover_user_key_set)
@@ -338,6 +339,7 @@ function seedNotifications(): void {
   notifEnabled.value = prefs.enabled
   notifDevice.value = prefs.pushover_device ?? ''
   notifEvents.value = [...prefs.events]
+  notifIncludeImage.value = prefs.include_image
   notifAddresses.value = prefs.email_forward_addresses.join('\n')
   notifAppTokenSet.value = prefs.pushover_app_token_set
   notifUserKeySet.value = prefs.pushover_user_key_set
@@ -359,6 +361,7 @@ async function onNotificationsSubmit(): Promise<void> {
       pushover_user_key: notifUserKey.value.trim() || undefined,
       pushover_device: notifDevice.value.trim() || null,
       events: notifEvents.value,
+      include_image: notifIncludeImage.value,
       email_forward_addresses: parseAddresses(notifAddresses.value),
     })
     auth.applyPreferences(result)
@@ -997,6 +1000,24 @@ const tabClass = (active: boolean): string =>
               v-model="notifEvents"
               small
             />
+
+            <div>
+              <label class="flex items-center gap-2 py-1">
+                <input
+                  v-model="notifIncludeImage"
+                  id="notifications-include-image"
+                  type="checkbox"
+                  class="form-checkbox"
+                  aria-describedby="notifications-include-image-hint"
+                  data-testid="notifications-include-image"
+                />
+                <span>Include a picture of the first page</span>
+              </label>
+              <p id="notifications-include-image-hint" class="text-sm text-ink-secondary">
+                The picture is uploaded to Pushover, which deletes it once your device has
+                downloaded it. It may show on your lock screen.
+              </p>
+            </div>
 
             <AppTextarea
               id="email-forward-addresses"

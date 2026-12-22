@@ -330,6 +330,7 @@ async def put_notifications(
     block: dict[str, object] = {
         "enabled": payload.enabled,
         "events": [event.value for event in payload.events],
+        "include_image": payload.include_image,
         "email_forward_addresses": payload.email_forward_addresses,
     }
     # Store only non-empty secrets (no empty-string noise in the JSONB).

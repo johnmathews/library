@@ -1,9 +1,12 @@
 """Tests for first-page thumbnail rendering and the worker task."""
 
 import hashlib
+import math
 from collections.abc import AsyncIterator, Iterator
+from io import BytesIO
 from pathlib import Path
 
+import pypdfium2 as pdfium
 import pytest
 from PIL import Image
 from sqlalchemy import select
@@ -17,7 +20,15 @@ from sqlalchemy.ext.asyncio import (
 from library.config import get_settings
 from library.jobs import generate_thumbnail, run_generate_thumbnail
 from library.models import Document, DocumentSource, IngestionEvent
-from library.thumbnails import THUMBNAIL_NAME, THUMBNAIL_WIDTH, render_thumbnail
+from library.thumbnails import (
+    MAX_RENDER_PIXELS,
+    PUSH_IMAGE_WIDTH,
+    THUMBNAIL_NAME,
+    THUMBNAIL_WIDTH,
+    render_first_page_jpeg,
+    render_thumbnail,
+    stored_thumbnail_jpeg,
+)
 from tests.ocr_fixtures import make_text_pdf, render_text_image
 
 
@@ -72,6 +83,106 @@ def test_render_thumbnail_heic_uses_derived_conversion(tmp_path: Path) -> None:
 
     assert target is not None
     assert Image.open(target).size == (THUMBNAIL_WIDTH, 360)
+
+
+def _jpeg(content: bytes | None) -> Image.Image:
+    assert content is not None
+    image = Image.open(BytesIO(content))
+    assert image.format == "JPEG"
+    return image
+
+
+def test_first_page_jpeg_of_a_pdf_writes_nothing(tmp_path: Path) -> None:
+    pdf = make_text_pdf(tmp_path / "doc.pdf", lines=["Factuur"], pages=2)
+    derived = tmp_path / "derived"
+    derived.mkdir()
+
+    image = _jpeg(render_first_page_jpeg("application/pdf", pdf, derived))
+
+    assert abs(image.width - PUSH_IMAGE_WIDTH) <= 1
+    assert image.height > image.width
+    # The stored thumbnail is the marker other code reads: leave it alone.
+    assert list(derived.iterdir()) == []
+
+
+def test_first_page_jpeg_keeps_the_top_of_a_long_receipt(tmp_path: Path) -> None:
+    source = tmp_path / "receipt.png"
+    receipt = Image.new("RGB", (500, 5000), "white")
+    receipt.paste("red", (0, 0, 500, 500))
+    receipt.save(source)
+
+    image = _jpeg(render_first_page_jpeg("image/png", source, tmp_path))
+
+    assert image.size == (500, 1000)
+    red, green, _ = image.convert("RGB").getpixel((250, 100))  # type: ignore[misc]
+    assert red > 200 and green < 60
+
+
+def _narrow_pdf(path: Path, width: float, height: float) -> Path:
+    document = pdfium.PdfDocument.new()
+    document.new_page(width, height)
+    document.save(str(path))
+    document.close()
+    return path
+
+
+@pytest.mark.parametrize("width_pt", [3, 0.001, 0.000001])
+def test_a_very_narrow_pdf_page_is_bounded_before_it_is_drawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width_pt: float
+) -> None:
+    """Scaled up to the target width, a page this narrow would allocate gigabytes.
+
+    Counted in whole pixels, as pdfium allocates them: a sliver of a pixel
+    wide is still one pixel, however tall.
+    """
+    drawn: list[int] = []
+    real_render = pdfium.PdfPage.render
+
+    def render(page: pdfium.PdfPage, scale: float = 1, crop=(0, 0, 0, 0), **kwargs: object):
+        width, height = page.get_size()
+        pixels = math.ceil(width * scale) * math.ceil((height - crop[1]) * scale)
+        drawn.append(pixels)
+        assert pixels <= MAX_RENDER_PIXELS * 1.01
+        return real_render(page, scale=scale, crop=crop, **kwargs)
+
+    monkeypatch.setattr(pdfium.PdfPage, "render", render)
+    pdf = _narrow_pdf(tmp_path / "strip.pdf", width_pt, 14_400)
+
+    _jpeg(render_first_page_jpeg("application/pdf", pdf, tmp_path))
+    assert render_thumbnail("application/pdf", pdf, tmp_path) is not None
+    assert len(drawn) == 2
+
+
+def test_first_page_jpeg_keeps_the_top_of_a_long_pdf_page(tmp_path: Path) -> None:
+    source = tmp_path / "receipt.pdf"
+    receipt = Image.new("RGB", (200, 2000), "white")
+    receipt.paste("red", (0, 0, 200, 200))
+    receipt.save(source)
+
+    image = _jpeg(render_first_page_jpeg("application/pdf", source, tmp_path))
+
+    assert image.height <= image.width * 2 + 2
+    red, green, _ = image.convert("RGB").getpixel((500, 100))  # type: ignore[misc]
+    assert red > 200 and green < 60
+
+
+def test_first_page_jpeg_puts_transparency_on_white(tmp_path: Path) -> None:
+    source = tmp_path / "clear.png"
+    Image.new("RGBA", (100, 50), (0, 0, 0, 0)).save(source)
+    image = _jpeg(render_first_page_jpeg("image/png", source, tmp_path))
+    assert min(image.convert("RGB").getpixel((50, 25))) > 250  # type: ignore[type-var, arg-type]
+
+
+def test_first_page_jpeg_is_none_for_text(tmp_path: Path) -> None:
+    assert render_first_page_jpeg("text/plain", tmp_path / "note.txt", tmp_path) is None
+
+
+def test_stored_thumbnail_jpeg(tmp_path: Path) -> None:
+    assert stored_thumbnail_jpeg(tmp_path) is None
+    source = tmp_path / "small.png"
+    Image.new("RGB", (100, 50), "white").save(source)
+    render_thumbnail("image/png", source, tmp_path)
+    assert _jpeg(stored_thumbnail_jpeg(tmp_path)).size == (100, 50)
 
 
 def test_render_thumbnail_unsupported_type_returns_none(tmp_path: Path) -> None:

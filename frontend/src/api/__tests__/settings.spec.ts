@@ -96,6 +96,7 @@ describe('settings api', () => {
         pushover_user_key_set: true,
         pushover_device: null,
         events: ['document_success'],
+      include_image: true,
         email_forward_addresses: ['me@example.com'],
       },
     }
@@ -108,6 +109,7 @@ describe('settings api', () => {
       pushover_user_key: 'user-456',
       pushover_device: null,
       events: ['document_success'],
+      include_image: true,
       email_forward_addresses: ['me@example.com'],
     })
 
@@ -121,6 +123,7 @@ describe('settings api', () => {
       pushover_user_key: 'user-456',
       pushover_device: null,
       events: ['document_success'],
+      include_image: true,
       email_forward_addresses: ['me@example.com'],
     })
   })
