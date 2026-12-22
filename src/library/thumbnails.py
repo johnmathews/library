@@ -12,6 +12,7 @@ Also the picture a push notification carries (``library.notifications``):
 the first page as JPEG bytes, larger than the thumbnail and never stored.
 """
 
+import math
 from io import BytesIO
 from pathlib import Path
 
@@ -30,6 +31,10 @@ PUSH_IMAGE_WIDTH: int = 1000
 #: A long receipt keeps its top: at most this many times its width.
 PUSH_IMAGE_MAX_ASPECT: int = 2
 PUSH_IMAGE_QUALITY: int = 80
+
+#: The most pixels a PDF page is drawn at. A sheet of paper stays far below
+#: it; a page a few points wide, scaled up to the target width, would not.
+MAX_RENDER_PIXELS: int = 40_000_000
 
 # Types Pillow opens directly from the original file.
 PILLOW_MIME_TYPES: frozenset[str] = frozenset({"image/jpeg", "image/png", "image/tiff"})
@@ -51,7 +56,9 @@ def render_first_page_jpeg(mime_type: str, original: Path, derived: Path) -> byt
     Rendered from the original and not stored: the pipeline's completion push
     goes out before the separate thumbnail job has run.
     """
-    image = _first_page(mime_type, original, derived, PUSH_IMAGE_WIDTH)
+    image = _first_page(
+        mime_type, original, derived, PUSH_IMAGE_WIDTH, max_aspect=PUSH_IMAGE_MAX_ASPECT
+    )
     return None if image is None else _jpeg_bytes(image)
 
 
@@ -63,10 +70,16 @@ def stored_thumbnail_jpeg(derived: Path) -> bytes | None:
     return _jpeg_bytes(Image.open(thumbnail))
 
 
-def _first_page(mime_type: str, original: Path, derived: Path, width: int) -> Image.Image | None:
-    """The first page as an image; a PDF is rasterized at about ``width``."""
+def _first_page(
+    mime_type: str, original: Path, derived: Path, width: int, *, max_aspect: int | None = None
+) -> Image.Image | None:
+    """The first page as an image.
+
+    A PDF is rasterized at about ``width``, and only its top when it is taller
+    than ``max_aspect`` times its width.
+    """
     if mime_type == "application/pdf":
-        return _render_pdf_first_page(original, width)
+        return _render_pdf_first_page(original, width, max_aspect)
     if mime_type in HEIC_MIME_TYPES:
         return Image.open(derived / CONVERTED_JPEG_NAME)
     if mime_type in PILLOW_MIME_TYPES:
@@ -74,14 +87,21 @@ def _first_page(mime_type: str, original: Path, derived: Path, width: int) -> Im
     return None
 
 
-def _render_pdf_first_page(pdf_path: Path, width: int) -> Image.Image:
-    """Rasterize page 1 at a scale that lands close to the target width."""
+def _render_pdf_first_page(pdf_path: Path, width: int, max_aspect: int | None) -> Image.Image:
+    """Rasterize page 1 at a scale that lands close to the target width.
+
+    Cropped and scaled before drawing, so an odd page size cannot ask for an
+    unbounded bitmap.
+    """
     document = pdfium.PdfDocument(str(pdf_path))
     try:
         page = document[0]
-        width_pt, _ = page.get_size()
+        width_pt, height_pt = page.get_size()
+        kept_pt = height_pt if max_aspect is None else min(height_pt, width_pt * max_aspect)
         scale = width / width_pt if width_pt else 1.0
-        return page.render(scale=scale).to_pil()
+        if (area := width_pt * kept_pt) > 0:
+            scale = min(scale, math.sqrt(MAX_RENDER_PIXELS / area))
+        return page.render(scale=scale, crop=(0, height_pt - kept_pt, 0, 0)).to_pil()
     finally:
         document.close()
 
@@ -110,7 +130,9 @@ def _jpeg_bytes(image: Image.Image) -> bytes:
     tallest = upright.width * PUSH_IMAGE_MAX_ASPECT
     if upright.height > tallest:
         upright = upright.crop((0, 0, upright.width, tallest))
-    page = _at_most_wide(upright.convert("RGBA"), PUSH_IMAGE_WIDTH)
+    if upright.mode not in ("RGB", "RGBA", "L"):
+        upright = upright.convert("RGBA")
+    page = _at_most_wide(upright, PUSH_IMAGE_WIDTH).convert("RGBA")
     flat = Image.new("RGB", page.size, "white")
     flat.paste(page, mask=page)
     buffer = BytesIO()

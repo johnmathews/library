@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Iterator
 from io import BytesIO
 from pathlib import Path
 
+import pypdfium2 as pdfium
 import pytest
 from PIL import Image
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from library.config import get_settings
 from library.jobs import generate_thumbnail, run_generate_thumbnail
 from library.models import Document, DocumentSource, IngestionEvent
 from library.thumbnails import (
+    MAX_RENDER_PIXELS,
     PUSH_IMAGE_WIDTH,
     THUMBNAIL_NAME,
     THUMBNAIL_WIDTH,
@@ -112,6 +114,52 @@ def test_first_page_jpeg_keeps_the_top_of_a_long_receipt(tmp_path: Path) -> None
 
     assert image.size == (500, 1000)
     red, green, _ = image.convert("RGB").getpixel((250, 100))  # type: ignore[misc]
+    assert red > 200 and green < 60
+
+
+def _narrow_pdf(path: Path, width: float, height: float) -> Path:
+    document = pdfium.PdfDocument.new()
+    document.new_page(width, height)
+    document.save(str(path))
+    document.close()
+    return path
+
+
+def test_a_very_narrow_pdf_page_is_bounded_before_it_is_drawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scaling a 3 by 14,400 pt page up to the target width would allocate gigabytes."""
+    drawn: list[int] = []
+    real_render = pdfium.PdfPage.render
+
+    def render(page: pdfium.PdfPage, scale: float = 1, crop=(0, 0, 0, 0), **kwargs: object):
+        width, height = page.get_size()
+        pixels = int(width * scale * (height - crop[1]) * scale)
+        drawn.append(pixels)
+        assert pixels <= MAX_RENDER_PIXELS * 1.01
+        return real_render(page, scale=scale, crop=crop, **kwargs)
+
+    monkeypatch.setattr(pdfium.PdfPage, "render", render)
+    pdf = _narrow_pdf(tmp_path / "strip.pdf", 3, 14_400)
+
+    image = _jpeg(render_first_page_jpeg("application/pdf", pdf, tmp_path))
+    assert image.size == (PUSH_IMAGE_WIDTH, PUSH_IMAGE_WIDTH * 2)
+    # The thumbnail keeps the whole page, which WebP cannot hold at this shape.
+    with pytest.raises(ValueError, match="WebP limit"):
+        render_thumbnail("application/pdf", pdf, tmp_path)
+    assert len(drawn) == 2
+
+
+def test_first_page_jpeg_keeps_the_top_of_a_long_pdf_page(tmp_path: Path) -> None:
+    source = tmp_path / "receipt.pdf"
+    receipt = Image.new("RGB", (200, 2000), "white")
+    receipt.paste("red", (0, 0, 200, 200))
+    receipt.save(source)
+
+    image = _jpeg(render_first_page_jpeg("application/pdf", source, tmp_path))
+
+    assert image.height <= image.width * 2 + 2
+    red, green, _ = image.convert("RGB").getpixel((500, 100))  # type: ignore[misc]
     assert red > 200 and green < 60
 
 
