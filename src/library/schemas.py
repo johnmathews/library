@@ -863,6 +863,9 @@ class NotificationSettingsIn(BaseModel):
     pushover_user_key: str | None = None
     pushover_device: str | None = None
     events: list[NotificationEvent] = Field(default_factory=list)
+    # Attach a picture of the document's first page. Off unless asked for: the
+    # page is uploaded to Pushover, a third party.
+    include_image: bool = False
     # From-addresses this user forwards mail from (email-in attribution): an
     # email whose sender matches is owned by — and notified to — this user.
     email_forward_addresses: list[str] = Field(default_factory=list)
@@ -899,6 +902,7 @@ class NotificationSettingsOut(BaseModel):
     pushover_user_key_set: bool
     pushover_device: str | None
     events: list[NotificationEvent]
+    include_image: bool
     email_forward_addresses: list[str]
 
 
@@ -914,6 +918,7 @@ class NotificationCredentials:
     user_key: str
     device: str | None
     events: frozenset[NotificationEvent]
+    include_image: bool
 
 
 def _notifications_blob(preferences: dict[str, Any] | None) -> dict[str, Any]:
@@ -936,6 +941,7 @@ def resolve_notification_settings(
         pushover_user_key_set=bool(user_key),
         pushover_device=device if isinstance(device, str) and device else None,
         events=_clean_events(blob.get("events", DEFAULT_NOTIFICATION_EVENTS)),
+        include_image=blob.get("include_image") is True,
         email_forward_addresses=_clean_addresses(blob.get("email_forward_addresses", [])),
     )
 
@@ -964,6 +970,7 @@ def get_notification_credentials(
         user_key=user_key,
         device=device if isinstance(device, str) and device else None,
         events=events,
+        include_image=blob.get("include_image") is True,
     )
 
 

@@ -27,6 +27,7 @@ const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   pushover_user_key_set: false,
   pushover_device: null,
   events: [],
+  include_image: false,
   email_forward_addresses: [],
 }
 

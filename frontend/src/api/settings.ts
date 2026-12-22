@@ -184,6 +184,8 @@ export interface NotificationPreferences {
   pushover_user_key_set: boolean
   pushover_device: string | null
   events: string[]
+  /** Attach a picture of the first page, which is uploaded to Pushover. */
+  include_image: boolean
   email_forward_addresses: string[]
 }
 
@@ -197,6 +199,8 @@ export interface NotificationUpdate {
   pushover_user_key?: string | null
   pushover_device?: string | null
   events: string[]
+  /** Attach a picture of the first page, which is uploaded to Pushover. */
+  include_image: boolean
   email_forward_addresses: string[]
 }
 

@@ -1174,7 +1174,7 @@ async def test_pipeline_pushes_success_to_owner(
     # Exactly one push, to the owner, the success message — proves session.get
     # eager-loads the uploader relationship against the real DB.
     assert len(sends) == 1
-    assert sends[0]["title"] == "Document processed"
+    assert sends[0]["title"] == "push-success.pdf"
     assert sends[0]["app_token"] == "app"
     assert sends[0]["user_key"] == "usr"
 
@@ -1206,7 +1206,7 @@ async def test_pipeline_failure_pushes_error_to_owner(
         await advance_pipeline(session_factory, document_id)
 
     assert len(sends) == 1
-    assert sends[0]["title"] == "Processing failed"
+    assert sends[0]["title"] == "Processing failed: push-error.pdf"
     assert sends[0]["priority"] == 1
 
 

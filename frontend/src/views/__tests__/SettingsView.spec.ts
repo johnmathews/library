@@ -550,6 +550,7 @@ describe('SettingsView', () => {
       pushover_user_key_set: false,
       pushover_device: null,
       events: [],
+      include_image: false,
       email_forward_addresses: [],
     }
 
@@ -598,6 +599,33 @@ describe('SettingsView', () => {
 
       expect(wrapper.find('[data-testid="notifications-saved"]').exists()).toBe(true)
       expect(auth.notificationSettings.enabled).toBe(true)
+    })
+
+    it('leaves the first-page picture off until ticked, then saves it', async () => {
+      const auth = useAuthStore()
+      auth.user = {
+        id: 1,
+        username: 'a',
+        display_name: 'A',
+        is_admin: false,
+        preferences: { dashboard_fields: ['kind'], notifications: { ...emptyNotifications } },
+      }
+      stubFetch({
+        dashboard_fields: ['kind'],
+        notifications: { ...emptyNotifications, include_image: true },
+      })
+      const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
+      await wrapper.find('[data-testid="tab-notifications-btn"]').trigger('click')
+      const checkbox = wrapper.find('[data-testid="notifications-include-image"]')
+      expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+
+      await checkbox.setValue(true)
+      await wrapper.find('#settings-card-notifications form').trigger('submit.prevent')
+      await flushPromises()
+
+      const [, init] = fetchMock.mock.calls.at(-1)!
+      expect(JSON.parse(init.body).include_image).toBe(true)
+      expect((checkbox.element as HTMLInputElement).checked).toBe(true)
     })
 
     it('surfaces the 422 detail message on save failure', async () => {

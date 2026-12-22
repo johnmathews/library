@@ -7,11 +7,16 @@ request shape and response parsing.
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
 from library import notifications
-from library.models import HouseholdMembership, User
+from library.models import AmountKind, HouseholdMembership, User
 from library.notifications import (
     PushoverResult,
     dispatch_attachments_dropped_notification,
@@ -247,14 +252,44 @@ class _FakeUser:
         self.id = user_id
 
 
-class _FakeDocument:
-    def __init__(self, uploader, *, title=None, filename=None, doc_id=7) -> None:
-        self.uploader = uploader
-        self.uploader_id = None if uploader is None else uploader.id
-        self.household_id = 1
-        self.title = title
-        self.original_filename = filename
-        self.id = doc_id
+def _FakeDocument(
+    uploader: _FakeUser | None,
+    *,
+    title: str | None = None,
+    filename: str | None = None,
+    doc_id: int = 7,
+    sender: str | None = None,
+    recipient: str | None = None,
+    kind: str | None = None,
+    **fields: object,
+) -> SimpleNamespace:
+    """A stand-in for a ``Document`` row; details are absent unless given."""
+
+    def named(name: str | None) -> SimpleNamespace | None:
+        return None if name is None else SimpleNamespace(name=name)
+
+    return SimpleNamespace(
+        **{
+            "uploader": uploader,
+            "uploader_id": None if uploader is None else uploader.id,
+            "household_id": 1,
+            "title": title,
+            "original_filename": filename,
+            "id": doc_id,
+            "sender": named(sender),
+            "recipient": named(recipient),
+            "kind": named(kind),
+            "amount_total": None,
+            "amount_kind": None,
+            "currency": None,
+            "due_date": None,
+            "document_date": None,
+            "summary": None,
+            "mime_type": "application/pdf",
+            "sha256": "a" * 64,
+            **fields,
+        }
+    )
 
 
 class _FakeResult:
@@ -327,7 +362,8 @@ async def test_completion_sends_success_when_not_needs_review(captured_sends) ->
     )
     assert sent is True
     assert len(captured_sends) == 1
-    assert captured_sends[0]["title"] == "Document processed"
+    assert captured_sends[0]["title"] == "Invoice"
+    assert captured_sends[0]["message"] == "Finished processing."
     assert captured_sends[0]["priority"] == 0
 
 
@@ -337,7 +373,7 @@ async def test_completion_sends_needs_review_when_flagged_and_opted_in(captured_
         _factory_for(doc), 7, household_id=1, needs_review=True
     )
     assert sent is True
-    assert captured_sends[0]["title"] == "Document needs review"
+    assert captured_sends[0]["title"] == "Needs review: Document 7"
 
 
 async def test_completion_falls_back_to_success_when_review_not_opted_in(captured_sends) -> None:
@@ -346,7 +382,7 @@ async def test_completion_falls_back_to_success_when_review_not_opted_in(capture
         _factory_for(doc), 7, household_id=1, needs_review=True
     )
     assert sent is True
-    assert captured_sends[0]["title"] == "Document processed"
+    assert captured_sends[0]["title"] == "Document 7"
 
 
 async def test_completion_sends_nothing_when_no_relevant_events(captured_sends) -> None:
@@ -364,7 +400,7 @@ async def test_error_dispatch_uses_high_priority(captured_sends) -> None:
         _factory_for(doc), 7, household_id=1, kind=NotificationEvent.PROCESSING_ERROR
     )
     assert sent is True
-    assert captured_sends[0]["title"] == "Processing failed"
+    assert captured_sends[0]["title"] == "Processing failed: Document 7"
     assert captured_sends[0]["priority"] == 1
 
 
@@ -425,7 +461,7 @@ async def test_loaded_document_dispatch_duplicate(captured_sends) -> None:
         _FakeSession(doc), doc, NotificationEvent.DUPLICATE
     )
     assert sent is True
-    assert captured_sends[0]["title"] == "Duplicate document"
+    assert captured_sends[0]["title"] == "Duplicate: Receipt"
 
 
 async def test_loaded_document_dispatch_no_owner(captured_sends) -> None:
@@ -586,3 +622,217 @@ async def test_dropped_and_held_pushes_send_nothing_to_a_non_member(captured_sen
     )
     assert (dropped, held) == (False, False)
     assert captured_sends == []
+
+
+# --- What a document push says ------------------------------------------------
+
+
+async def _completion(document: object, *, needs_review: bool = False) -> bool:
+    return await dispatch_document_completion(
+        _factory_for(document), 7, household_id=1, needs_review=needs_review
+    )
+
+
+def _bill(owner: _FakeUser, **fields: object) -> SimpleNamespace:
+    details: dict[str, object] = {
+        "title": "Energy bill December",
+        "sender": "Voorbeeld B.V.",
+        "kind": "Invoice",
+        "recipient": "J. Jansen",
+        "amount_total": Decimal("1131.40"),
+        "amount_kind": AmountKind.PAYMENT_DUE,
+        "currency": "EUR",
+        "due_date": date(2027, 1, 14),
+        "document_date": date(2026, 12, 5),
+        "summary": "The energy bill\nfor December.",
+        **fields,
+    }
+    return _FakeDocument(owner, **details)  # type: ignore[arg-type]
+
+
+async def test_push_carries_the_documents_details(captured_sends) -> None:
+    assert await _completion(_bill(_owner("document_success")))
+    assert captured_sends[0]["title"] == "Energy bill December"
+    assert captured_sends[0]["message"] == (
+        "From Voorbeeld B.V. · Invoice\n"
+        "€1,131.40, due 14 Jan 2027\n"
+        "Dated 5 Dec 2026 · For J. Jansen\n"
+        "The energy bill for December."
+    )
+
+
+async def test_push_leaves_out_details_the_document_lacks(captured_sends) -> None:
+    document = _FakeDocument(
+        _owner("document_success"), title="Letter", kind="Letter", document_date=date(2026, 3, 1)
+    )
+    assert await _completion(document)
+    assert captured_sends[0]["message"] == "Letter\nDated 1 Mar 2026"
+
+
+@pytest.mark.parametrize(
+    ("kind", "currency", "due", "line"),
+    [
+        (AmountKind.PAYMENT_DUE, "EUR", None, "€20.00"),
+        (AmountKind.PAYMENT_MADE, "EUR", date(2027, 1, 14), "€20.00 paid"),
+        (AmountKind.REFUND, "GBP", None, "£20.00 refund"),
+        (AmountKind.COVERAGE_LIMIT, "CHF", None, "CHF 20.00 cover limit"),
+        (AmountKind.BALANCE, "USD", None, "$20.00 balance"),
+        (AmountKind.ESTIMATE, "EUR", None, "€20.00 estimate"),
+        (None, None, None, "20.00"),
+        (None, None, date(2027, 1, 14), "20.00, due 14 Jan 2027"),
+    ],
+)
+async def test_push_says_what_the_amount_is(
+    captured_sends, kind: AmountKind | None, currency: str | None, due: date | None, line: str
+) -> None:
+    """A cover limit or a refund must not read as a sum to pay."""
+    document = _FakeDocument(
+        _owner("document_success"),
+        amount_total=Decimal("20.00"),
+        amount_kind=kind,
+        currency=currency,
+        due_date=due,
+    )
+    assert await _completion(document)
+    assert captured_sends[0]["message"] == line
+
+
+async def test_push_names_a_due_date_without_an_amount(captured_sends) -> None:
+    document = _FakeDocument(_owner("document_success"), due_date=date(2027, 1, 14))
+    assert await _completion(document)
+    assert captured_sends[0]["message"] == "Due 14 Jan 2027"
+
+
+async def test_push_marks_a_problem_in_the_title_and_keeps_the_details(captured_sends) -> None:
+    owner = _owner("needs_review", "processing_error", "duplicate")
+    bill = _bill(owner)
+    assert await _completion(bill, needs_review=True)
+    for kind in (NotificationEvent.PROCESSING_ERROR, NotificationEvent.DUPLICATE):
+        assert await dispatch_document_notification(_factory_for(bill), 7, kind, household_id=1)
+
+    assert [send["title"] for send in captured_sends] == [
+        "Needs review: Energy bill December",
+        "Processing failed: Energy bill December",
+        "Duplicate: Energy bill December",
+    ]
+    assert all("From Voorbeeld B.V." in str(send["message"]) for send in captured_sends)
+
+
+async def test_push_stays_within_pushovers_limits(captured_sends) -> None:
+    document = _bill(_owner("needs_review"), title="t" * 400, summary="s" * 3000)
+    assert await _completion(document, needs_review=True)
+    title, message = str(captured_sends[0]["title"]), str(captured_sends[0]["message"])
+    assert len(title) == 250 and title.startswith("Needs review: ttt") and title.endswith("…")
+    assert len(message) == 1024 and message.startswith("From Voorbeeld") and message.endswith("…")
+
+
+# --- The first-page image -----------------------------------------------------
+
+
+@pytest.fixture
+def rendered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Record which image source each push used, without files on disk."""
+    calls: list[str] = []
+
+    def render(mime_type: str, original: Path, derived: Path) -> bytes:
+        calls.append("render")
+        return b"page"
+
+    def stored(derived: Path) -> bytes:
+        calls.append("stored")
+        return b"thumb"
+
+    monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(notifications.thumbnails, "render_first_page_jpeg", render)
+    monkeypatch.setattr(notifications.thumbnails, "stored_thumbnail_jpeg", stored)
+    return calls
+
+
+async def test_no_image_unless_the_owner_asked_for_it(captured_sends, rendered) -> None:
+    assert await _completion(_bill(_owner("document_success")))
+    assert captured_sends[0]["image"] is None
+    assert rendered == []
+
+
+async def test_image_is_attached_when_the_owner_asked_for_it(captured_sends, rendered) -> None:
+    assert await _completion(_bill(_owner("document_success", include_image=True)))
+    assert captured_sends[0]["image"] == b"page"
+    assert rendered == ["render"]
+
+
+async def test_duplicate_push_reuses_the_stored_thumbnail(captured_sends, rendered) -> None:
+    """It is sent from the web server, which must not run the PDF renderer."""
+    document = _bill(_owner("duplicate", include_image=True))
+    assert await dispatch_document_notification(
+        _factory_for(document), 7, NotificationEvent.DUPLICATE, household_id=1
+    )
+    assert captured_sends[0]["image"] == b"thumb"
+    assert rendered == ["stored"]
+
+
+async def test_push_goes_out_without_an_image_that_fails_to_render(
+    captured_sends, rendered, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(*args: object) -> bytes:
+        raise OSError("broken file")
+
+    monkeypatch.setattr(notifications.thumbnails, "render_first_page_jpeg", explode)
+    assert await _completion(_bill(_owner("document_success", include_image=True)))
+    assert captured_sends[0]["image"] is None
+    assert captured_sends[0]["title"] == "Energy bill December"
+
+
+@pytest.mark.parametrize(
+    ("first", "requests", "sent"),
+    [
+        (httpx.Response(400, json={"status": 0, "errors": ["attachment is invalid"]}), 2, True),
+        (httpx.Response(413, text="too large"), 2, True),
+        # Text would fail the same way, or might arrive twice: one try only.
+        (httpx.Response(400, json={"status": 0, "token": "invalid", "errors": ["x"]}), 1, False),
+        (httpx.Response(429, json={"status": 0, "errors": ["limit"]}), 1, False),
+        (httpx.Response(500, text="oops"), 1, False),
+    ],
+)
+async def test_a_rejected_image_is_dropped_and_the_text_sent(
+    rendered, first: httpx.Response, requests: int, sent: bool
+) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["content-type"].split(";")[0])
+        return first if len(seen) == 1 else httpx.Response(200, json={"status": 1})
+
+    document = _bill(_owner("document_success", include_image=True))
+    async with _client(handler) as client:
+        result = await dispatch_document_completion(
+            _factory_for(document), 7, household_id=1, needs_review=False, client=client
+        )
+    assert result is sent
+    assert seen == ["multipart/form-data", "application/x-www-form-urlencoded"][:requests]
+
+
+async def test_send_posts_the_image_as_a_jpeg_attachment() -> None:
+    captured: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = request.content
+        return httpx.Response(200, json={"status": 1})
+
+    async with _client(handler) as client:
+        result = await send_pushover(
+            app_token="t", user_key="u", message="m", image=b"\xff\xd8jpeg", client=client
+        )
+    assert result.ok is True
+    body = captured["body"]
+    assert b'name="attachment"; filename="document.jpg"' in body
+    assert b"Content-Type: image/jpeg" in body
+    assert b"\xff\xd8jpeg" in body
+    assert b'name="message"' in body
+
+
+def test_image_setting_is_off_unless_stored_as_true() -> None:
+    assert resolve_notification_settings(_enabled_blob()).include_image is False
+    assert resolve_notification_settings(_enabled_blob(include_image="yes")).include_image is False
+    assert resolve_notification_settings(_enabled_blob(include_image=True)).include_image is True
+    creds = get_notification_credentials(_enabled_blob(include_image=True))
+    assert creds is not None and creds.include_image is True

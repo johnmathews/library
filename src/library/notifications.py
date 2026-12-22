@@ -28,17 +28,21 @@ which it does not bind.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import date
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from library import thumbnails
 from library.document_reads import document_web_url
-from library.models import Document, HouseholdMembership, User
+from library.models import AmountKind, Document, HouseholdMembership, User
 from library.schemas import NotificationEvent, get_notification_credentials
+from library.storage import derived_path, path_for
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,10 @@ _TIMEOUT_S = 10.0
 _PRIORITY_NORMAL = 0
 _PRIORITY_HIGH = 1
 
+# Pushover's limits, in characters (docs: https://pushover.net/api).
+_MAX_TITLE_CHARS = 250
+_MAX_MESSAGE_CHARS = 1024
+
 
 @dataclass(frozen=True, slots=True)
 class PushoverResult:
@@ -63,6 +71,8 @@ class PushoverResult:
     invalid_token: bool = False
     invalid_user: bool = False
     app_remaining: int | None = None
+    #: The HTTP status of a refusal; ``None`` on success or a transport error.
+    status_code: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +122,7 @@ def _parse_message_response(response: httpx.Response) -> PushoverResult:
         invalid_token=body.get("token") == "invalid",
         invalid_user=body.get("user") == "invalid",
         app_remaining=remaining,
+        status_code=response.status_code,
     )
 
 
@@ -125,12 +136,14 @@ async def send_pushover(
     url_title: str | None = None,
     device: str | None = None,
     priority: int = _PRIORITY_NORMAL,
+    image: bytes | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> PushoverResult:
     """Send one Pushover message; never raises on an API or transport failure.
 
     Posts ``application/x-www-form-urlencoded`` (``data=``, not ``json=``) to
-    ``messages.json``. Returns ``ok=False`` with ``errors`` populated on a bad
+    ``messages.json``, or multipart when there is an ``image`` (JPEG bytes) to
+    attach. Returns ``ok=False`` with ``errors`` populated on a bad
     token/user, a quota hit, or a transport error.
     """
     data: dict[str, str] = {
@@ -147,13 +160,16 @@ async def send_pushover(
     ):
         if value:
             data[key] = value
+    files = {"attachment": ("document.jpg", image, "image/jpeg")} if image else None
 
     owns_client = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=_TIMEOUT_S)
     try:
         try:
-            response = await client.post(f"{PUSHOVER_API_BASE}/messages.json", data=data)
+            response = await client.post(
+                f"{PUSHOVER_API_BASE}/messages.json", data=data, files=files
+            )
         except httpx.HTTPError as error:
             return PushoverResult(ok=False, errors=(f"request failed: {error}",))
         return _parse_message_response(response)
@@ -206,22 +222,44 @@ async def validate_pushover(
 
 # --- Document-event dispatch (wired into the pipeline in jobs.py / ingest.py) ---
 
-# Per-event presentation: (push title, Pushover priority). Errors go out at
-# high priority so they bypass the recipient's quiet hours; everything else
-# at normal priority.
-_EVENT_TITLES: dict[NotificationEvent, tuple[str, int]] = {
-    NotificationEvent.DOCUMENT_SUCCESS: ("Document processed", _PRIORITY_NORMAL),
-    NotificationEvent.PROCESSING_ERROR: ("Processing failed", _PRIORITY_HIGH),
-    NotificationEvent.NEEDS_REVIEW: ("Document needs review", _PRIORITY_NORMAL),
-    NotificationEvent.DUPLICATE: ("Duplicate document", _PRIORITY_NORMAL),
+# Per-event presentation: (what goes before the document's title, Pushover
+# priority). Errors go out at high priority so they bypass the recipient's
+# quiet hours; everything else at normal priority.
+_EVENT_PREFIXES: dict[NotificationEvent, tuple[str, int]] = {
+    NotificationEvent.DOCUMENT_SUCCESS: ("", _PRIORITY_NORMAL),
+    NotificationEvent.PROCESSING_ERROR: ("Processing failed: ", _PRIORITY_HIGH),
+    NotificationEvent.NEEDS_REVIEW: ("Needs review: ", _PRIORITY_NORMAL),
+    NotificationEvent.DUPLICATE: ("Duplicate: ", _PRIORITY_NORMAL),
 }
 
-_EVENT_BODIES: dict[NotificationEvent, str] = {
-    NotificationEvent.DOCUMENT_SUCCESS: "finished processing.",
-    NotificationEvent.PROCESSING_ERROR: "failed during processing.",
-    NotificationEvent.NEEDS_REVIEW: "was processed but may need a review.",
-    NotificationEvent.DUPLICATE: "was already in your library (duplicate).",
+# The message when nothing is known about the document: Pushover refuses an
+# empty one.
+_EVENT_FALLBACKS: dict[NotificationEvent, str] = {
+    NotificationEvent.DOCUMENT_SUCCESS: "Finished processing.",
+    NotificationEvent.PROCESSING_ERROR: "This document could not be processed.",
+    NotificationEvent.NEEDS_REVIEW: "Processed, but some details may need checking.",
+    NotificationEvent.DUPLICATE: "This file was already in your library.",
 }
+
+# What the amount is, where "€20.00" alone would read as a sum to pay.
+_AMOUNT_NOTES: dict[AmountKind, str] = {
+    AmountKind.PAYMENT_MADE: "paid",
+    AmountKind.REFUND: "refund",
+    AmountKind.COVERAGE_LIMIT: "cover limit",
+    AmountKind.BALANCE: "balance",
+    AmountKind.ESTIMATE: "estimate",
+}
+
+_CURRENCY_SYMBOLS: dict[str, str] = {"EUR": "€", "GBP": "£", "USD": "$"}
+
+
+@dataclass(frozen=True, slots=True)
+class _ImageSource:
+    """Where to find the picture of a document's first page."""
+
+    mime_type: str
+    sha256: str
+    household_id: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +268,8 @@ class _OwnerTarget:
 
     Carries the owner's full opted-in ``events`` set so a caller can pick which
     of several candidate kinds to send (e.g. needs-review vs success) without a
-    second database round-trip.
+    second database round-trip. ``image`` is ``None`` unless the owner asked
+    for one.
     """
 
     app_token: str
@@ -238,17 +277,66 @@ class _OwnerTarget:
     device: str | None
     events: frozenset[NotificationEvent]
     label: str
+    details: str
+    image: _ImageSource | None
     document_id: int
 
 
+def _one_line(text: str | None) -> str:
+    """``text`` with every run of whitespace, newlines included, as one space."""
+    return " ".join((text or "").split())
+
+
+def _clip(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters, ending in "…" when cut."""
+    return text if len(text) <= limit else f"{text[: limit - 1].rstrip()}…"
+
+
+def _format_date(value: date) -> str:
+    """As the web app's compact dates: 14 Jan 2027."""
+    return f"{value.day} {value:%b %Y}"
+
+
 def _document_label(document: Document) -> str:
-    """A short human label for the document in a push body."""
-    title = (document.title or "").strip() if document.title is not None else ""
-    if title:
-        return f"“{title}”"
-    if document.original_filename:
-        return document.original_filename
-    return f"Document {document.id}"
+    """A short human label for the document: the push's title."""
+    return (
+        _one_line(document.title)
+        or _one_line(document.original_filename)
+        or f"Document {document.id}"
+    )
+
+
+def _amount_line(document: Document) -> str:
+    """The amount, what it is and when it is due; a due date alone; or ""."""
+    # A paid document's due date is history.
+    paid = document.amount_kind is AmountKind.PAYMENT_MADE
+    due = "" if document.due_date is None or paid else f"due {_format_date(document.due_date)}"
+    if document.amount_total is None:
+        return f"D{due[1:]}" if due else ""
+    currency = (document.currency or "").strip()
+    unit = _CURRENCY_SYMBOLS.get(currency, f"{currency} " if currency else "")
+    amount = f"{unit}{document.amount_total:,.2f}"
+    note = "" if document.amount_kind is None else _AMOUNT_NOTES.get(document.amount_kind, "")
+    return ", ".join(part for part in (f"{amount} {note}".rstrip(), due) if part)
+
+
+def _document_details(document: Document) -> str:
+    """What the push says about the document, a line per subject; "" if nothing."""
+    who_and_what = [
+        f"From {_one_line(document.sender.name)}" if document.sender else "",
+        _one_line(document.kind.name) if document.kind else "",
+    ]
+    when_and_for = [
+        f"Dated {_format_date(document.document_date)}" if document.document_date else "",
+        f"For {_one_line(document.recipient.name)}" if document.recipient else "",
+    ]
+    lines = [
+        " · ".join(part for part in who_and_what if part),
+        _amount_line(document),
+        " · ".join(part for part in when_and_for if part),
+        _one_line(document.summary),
+    ]
+    return "\n".join(line for line in lines if line)
 
 
 async def is_member(session: AsyncSession, user_id: int, household_id: int) -> bool:
@@ -290,6 +378,10 @@ def _target_from_document(document: Document) -> _OwnerTarget | None:
         device=creds.device,
         events=creds.events,
         label=_document_label(document),
+        details=_document_details(document),
+        image=_ImageSource(document.mime_type, document.sha256, document.household_id)
+        if creds.include_image
+        else None,
         document_id=document.id,
     )
 
@@ -319,6 +411,42 @@ async def _resolve_target(
         return _target_from_document(document)
 
 
+async def _push_image(source: _ImageSource, kind: NotificationEvent) -> bytes | None:
+    """The first page as a JPEG, or ``None``: a push never fails for its picture.
+
+    A duplicate push is sent by whatever took the file in, often the web
+    server, so it reuses the stored thumbnail: pdfium is not thread-safe and
+    does not belong in a process answering requests. The other pushes come
+    from the worker, before the thumbnail job has run, and render the page.
+    """
+    derived = derived_path(source.sha256, household_id=source.household_id)
+    try:
+        if kind is NotificationEvent.DUPLICATE:
+            return await asyncio.to_thread(thumbnails.stored_thumbnail_jpeg, derived)
+        original = path_for(source.sha256, household_id=source.household_id)
+        return await asyncio.to_thread(
+            thumbnails.render_first_page_jpeg, source.mime_type, original, derived
+        )
+    except Exception:
+        logger.warning("no push image for %s; sending text only", source.sha256, exc_info=True)
+        return None
+
+
+def _image_refused(result: PushoverResult) -> bool:
+    """Whether the same push without its image could still be accepted.
+
+    Only for a request Pushover refused outright. Not for bad credentials or a
+    spent quota, which refuse the text too, and not for a server or transport
+    error, after which a second try could deliver the push twice.
+    """
+    return (
+        result.status_code is not None
+        and 400 <= result.status_code < 500
+        and result.status_code != httpx.codes.TOO_MANY_REQUESTS
+        and not (result.invalid_token or result.invalid_user)
+    )
+
+
 async def _send_for_target(
     target: _OwnerTarget,
     kind: NotificationEvent,
@@ -328,19 +456,32 @@ async def _send_for_target(
     client: httpx.AsyncClient | None,
 ) -> bool:
     """Send one push for ``kind`` to a resolved target; never raises."""
-    push_title, priority = _EVENT_TITLES[kind]
+    prefix, priority = _EVENT_PREFIXES[kind]
     url = document_web_url(document_url_base, target.document_id)
-    result = await send_pushover(
-        app_token=target.app_token,
-        user_key=target.user_key,
-        message=f"{target.label} {_EVENT_BODIES[kind]}",
-        title=push_title,
-        url=url,
-        url_title="Open in Library" if url else None,
-        device=target.device,
-        priority=priority,
-        client=client,
-    )
+    image = None if target.image is None else await _push_image(target.image, kind)
+
+    async def send(attached: bytes | None) -> PushoverResult:
+        return await send_pushover(
+            app_token=target.app_token,
+            user_key=target.user_key,
+            message=_clip(target.details or _EVENT_FALLBACKS[kind], _MAX_MESSAGE_CHARS),
+            title=_clip(f"{prefix}{target.label}", _MAX_TITLE_CHARS),
+            url=url,
+            url_title="Open in Library" if url else None,
+            device=target.device,
+            priority=priority,
+            image=attached,
+            client=client,
+        )
+
+    result = await send(image)
+    if image is not None and not result.ok and _image_refused(result):
+        logger.warning(
+            "pushover refused the image for document %s (%s); sending text only",
+            document_id,
+            ", ".join(result.errors),
+        )
+        result = await send(None)
     if not result.ok:
         logger.warning(
             "pushover %s for document %s failed: %s",
@@ -466,7 +607,7 @@ async def dispatch_attachments_dropped_notification(
             creds = get_notification_credentials(owner.preferences)
         if creds is None or NotificationEvent.PROCESSING_ERROR not in creds.events:
             return False
-        _, priority = _EVENT_TITLES[NotificationEvent.PROCESSING_ERROR]
+        _, priority = _EVENT_PREFIXES[NotificationEvent.PROCESSING_ERROR]
         url = f"{document_url_base.rstrip('/')}/documents" if document_url_base else None
         result = await send_pushover(
             app_token=creds.app_token,
