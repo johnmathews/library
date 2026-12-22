@@ -499,12 +499,18 @@ jobs:
       # server issues tokens only for itself, and three are in the client
       # side, which Library uses only in tests/test_mcp_oauth.py. The
       # Dependabot alerts for them are dismissed with the same pointer.
+      #
+      # pillow is held on 13.0.0, the newest release, until 13.1.0 ships the
+      # fix for GHSA-rr9w-vmjp-9cg9: dividing inside PIL.ImageMath can crash
+      # the process. Neither Library nor any package it installs uses
+      # ImageMath (docs/testing.md §1.6).
       PIP_AUDIT_IGNORE: >-
         GHSA-qx49-fqc8-xw99
         GHSA-5h93-6whr-6q8j
         GHSA-w4fh-qvv9-3v23
         GHSA-84m7-p3x7-pcfv
         GHSA-rwrf-2pqf-9j8j
+        GHSA-rr9w-vmjp-9cg9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0

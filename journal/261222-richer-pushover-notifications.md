@@ -28,3 +28,13 @@ amount and dates were already on the document by then, and unused.
 - **A bad picture never costs the push.** If Pushover refuses it, the text is
   sent alone. That second try happens only after an outright refusal, because
   after a timeout or a server error it could deliver the push twice.
+
+## 3. Along the way
+
+- **PDF pages are bounded before they are drawn.** A page a few points wide,
+  scaled up to the target width, asked for billions of pixels. The pixel count
+  and the longest side are now capped, for thumbnails too.
+- **Three new advisories failed the dependency audit.** Two npm ones, both
+  dev-only, were fixed in the lockfile. Pillow's (GHSA-rr9w-vmjp-9cg9) has no
+  release with the fix yet, and nothing here uses `ImageMath`, so it is held
+  until 13.1.0.

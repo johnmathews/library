@@ -169,7 +169,7 @@ def test_apt_steps_use_the_retry_script(step_name: str) -> None:
 #: Each package whose advisories the dependency audit ignores, and the version
 #: it is held on. An allowlist entry is only true of that version: once the
 #: package moves, its entries must go (docs/testing.md §1.6).
-HOLDS: dict[str, str] = {"mcp": "1.28.1"}
+HOLDS: dict[str, str] = {"mcp": "1.28.1", "pillow": "13.0.0"}
 
 #: The advisories each hold covers, as the job's allowlist names them.
 HELD_ADVISORIES: dict[str, set[str]] = {
@@ -180,6 +180,7 @@ HELD_ADVISORIES: dict[str, set[str]] = {
         "GHSA-84m7-p3x7-pcfv",
         "GHSA-rwrf-2pqf-9j8j",
     },
+    "pillow": {"GHSA-rr9w-vmjp-9cg9"},
 }
 
 
@@ -233,6 +234,13 @@ def test_the_allowlist_is_exactly_the_documented_holds() -> None:
             f"{package} is no longer on {version}, the version its allowlisted advisories "
             "were judged for: remove them from the dependency-audit job"
         )
+
+
+def test_nothing_uses_the_part_of_pillow_its_hold_covers() -> None:
+    """The pillow hold is only sound while Library never touches ``ImageMath``."""
+    users = [path for path in (_ROOT / "src").rglob("*.py") if "ImageMath" in path.read_text()]
+
+    assert not users, f"{users} use ImageMath: GHSA-rr9w-vmjp-9cg9 now reaches Library"
 
 
 # ------------------------------------------------------- the backend suite's shards
