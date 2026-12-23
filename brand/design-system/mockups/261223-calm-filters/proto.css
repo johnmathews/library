@@ -1,0 +1,55 @@
+/* The Documents page as the app draws it, from the system's cards. Sizes itself from its own box. */
+.dp { container-type: inline-size; font-family: var(--font-sans); font-size: 14px; line-height: 21px; color: var(--ink); background: var(--canvas); -webkit-font-smoothing: antialiased; }
+.dp * { box-sizing: border-box; }
+.dp-in { padding: 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
+.dp h3 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0; }
+.dp svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dp button, .dp input, .dp select { font: inherit; color: inherit; }
+.dp :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dp-bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.dp-top { display: flex; gap: 8px; align-items: center; max-width: 720px; }
+.dp-search { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.dp-search svg { position: absolute; left: 12px; color: var(--ink-secondary); }
+.dp-search input { height: 38px; width: 100%; min-width: 0; padding: 0 12px 0 36px; background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+.dp-search input::placeholder { color: var(--ink-secondary); opacity: 1; }
+.dp-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; font-weight: 600; font-size: 13.5px; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--panel); white-space: nowrap; cursor: pointer; }
+.dp-btn:hover { background: var(--tile); }
+.dp-top .dp-btn { height: 38px; }
+.dp-top .dp-btn[aria-expanded="true"] { background: var(--tile); }
+.dp-top .dp-btn .chev { transition: transform .15s; }
+.dp-top .dp-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.dp-panel[hidden] { display: none; }
+.dp-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.dp-panel.card { background: var(--panel); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); padding: 16px 20px; gap: 16px; }
+.dp-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.dp-cap { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink-secondary); margin: 0; }
+.dp-panel.plain .dp-cap.group-cap { display: none; }
+.dp-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.dp-scroll { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -2px; }
+.dp-chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--radius-full); border: 1px solid var(--control-border); background: var(--panel); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; flex: none; }
+.dp-chip:hover { background: var(--tile); }
+.dp-chip .n { font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dp-chip.on { background: var(--brand-tint); border-color: var(--brand); color: var(--brand-on-tint); }
+.dp-selects { display: flex; flex-wrap: wrap; gap: 12px; }
+.dp-selects label { display: grid; gap: 4px; font-size: 13px; line-height: 18px; font-weight: 600; min-width: 128px; }
+.dp-selects select { height: 36px; padding: 0 10px; font-weight: 400; font-size: 14px; background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+.dp-active { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dp-link { border: 0; background: none; padding: 4px; color: var(--brand) !important; font-weight: 600; font-size: 13px; cursor: pointer; }
+.dp-todo { background: var(--attention-tint); border-radius: var(--radius-md); padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.dp-todo b { color: var(--attention); }
+.dp-todo span span { color: var(--brand); font-weight: 600; }
+.dp-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; justify-content: space-between; color: var(--ink-secondary); }
+.dp-tools > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; color: var(--ink); }
+.dp-rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.dp-rows li { position: relative; background: var(--panel); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); padding: 12px 20px; border-left: 4px solid var(--line); }
+.dp-rows strong { display: block; font-size: 15px; font-weight: 600; }
+.dp-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; color: var(--ink-secondary); }
+.dp-tag { background: var(--tile); color: var(--ink); border-radius: var(--radius-full); padding: 1px 10px; font-size: 12.5px; font-weight: 600; }
+@container (max-width: 600px) {
+  .dp-in { padding: 16px; }
+  .dp-panel.card { padding: 14px; }
+  .dp-selects { display: grid; grid-template-columns: 1fr 1fr; }
+  .dp-selects label { min-width: 0; }
+  .dp-search input, .dp-selects select { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { .dp * { transition: none !important; } }

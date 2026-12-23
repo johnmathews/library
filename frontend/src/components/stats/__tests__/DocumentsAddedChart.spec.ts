@@ -58,7 +58,7 @@ const ROWS: PeriodCount[] = [
     period: '2026-12',
     period_start: '2026-12-01',
     count: 5,
-    by_source: { upload: 2, consume: 1, note: 1, mcp: 1 },
+    by_source: { upload: 2, inbox: 1, note: 1, mcp: 1 },
   },
 ]
 
@@ -198,12 +198,12 @@ describe('DocumentsAddedChart: the bars', () => {
   it('colours each source by its identity, never its rank; api and mcp fold into Other', async () => {
     const { datasets } = barProps(await mountLoaded()).data
     // Largest band on the baseline, Other on top; colours fixed per source.
-    expect(datasets.map((d) => d.label)).toEqual(['Import', 'Upload', 'Email', 'Scan folder', 'Note', 'Other'])
+    expect(datasets.map((d) => d.label)).toEqual(['Import', 'Upload', 'Email', 'Inbox', 'Note', 'Other'])
     expect(datasets.map((d) => d.backgroundColor)).toEqual([
       '#100004', // import  -> category-4
       '#100002', // upload  -> category-2
       '#100001', // email   -> category-1
-      '#100003', // consume -> category-3
+      '#100003', // inbox -> category-3
       '#100005', // note    -> category-5
       '#10000f', // api+mcp -> category-other
     ])
@@ -222,7 +222,7 @@ describe('DocumentsAddedChart: the bars', () => {
       Import: [5, 0, 0],
       Upload: [0, 0, 2],
       Email: [1, 0, 0],
-      'Scan folder': [0, 0, 1],
+      'Inbox': [0, 0, 1],
       Note: [0, 0, 1],
       Other: [1, 0, 1],
     })
@@ -333,7 +333,7 @@ describe('DocumentsAddedChart: the legend and headline', () => {
       'Import',
       'Upload',
       'Email',
-      'Scan folder',
+      'Inbox',
       'Note',
       'Other',
     ])
@@ -380,7 +380,7 @@ describe('DocumentsAddedChart: the table', () => {
       'Import',
       'Upload',
       'Email',
-      'Scan folder',
+      'Inbox',
       'Note',
       'Other',
     ])

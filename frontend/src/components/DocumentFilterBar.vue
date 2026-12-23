@@ -1,8 +1,16 @@
 <script setup lang="ts">
 /**
- * Dashboard filter bar (route `/`): a debounced search input, a row of filter
- * pills (Kind, Sender, Date, Tag multi-select, and a "More" pill for Language +
- * Status), and removable active-filter chips.
+ * Dashboard filter bar (route `/`): a debounced search input and an Options
+ * button, always in sight; the filters themselves (a row of pills, the matters
+ * row, the facet selects) in a panel under them; and removable active-filter
+ * chips.
+ *
+ * The panel starts closed, so opening the app shows the documents and not
+ * every way to narrow them. Focusing the search opens it, and Options opens or
+ * closes it. Nothing else closes it: a panel that shut on a click elsewhere
+ * would move the list under the reader's pointer. Whatever is narrowing the
+ * list has a chip, facets included, and the chips stay in sight while the
+ * panel is closed, so a short list always says why it is short.
  *
  * Controlled by the URL: the parent passes the parsed `applied` state in, and
  * this component emits the next query out — `apply(query, { replace })` for the
@@ -55,6 +63,14 @@ onMounted(async () => {
 
 function onFacetChange(next: Record<string, string>): void {
   emitWith({ facets: next })
+}
+
+// The panel holding every filter: closed until it is asked for.
+const panelOpen = ref(false)
+function togglePanel(): void {
+  panelOpen.value = !panelOpen.value
+  // A popover left open would be there again when the panel comes back.
+  if (!panelOpen.value) openPill.value = null
 }
 
 // Which pill popover is open (only one at a time); null = all closed.
@@ -312,6 +328,17 @@ const chips = computed<Chip[]>(() => {
       remove: () => emitWith({ tags: a.tags.filter((s) => s !== slug) }),
     })
   }
+  for (const [facetKey, valueKey] of Object.entries(a.facets)) {
+    const facet = facets.value.find((f) => f.key === facetKey)
+    const value = facet?.values.find((v) => v.key === valueKey)
+    const name = `${facet?.label ?? facetKey}: ${value?.label ?? valueKey}`
+    const rest = Object.fromEntries(Object.entries(a.facets).filter(([key]) => key !== facetKey))
+    out.push({
+      key: `facet-${facetKey}`,
+      label: name,
+      remove: () => emitWith({ facets: rest }),
+    })
+  }
   if (a.language)
     out.push({
       key: 'language',
@@ -341,311 +368,358 @@ const statusOptions = DOCUMENT_STATUSES
 
 <template>
   <div class="mb-5" data-testid="document-filter-bar">
-    <!-- Search -->
-    <div class="relative mb-3 max-w-xl">
-      <svg
-        class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-secondary"
-        viewBox="0 0 16 16"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <path
-          d="M7 14c-3.86 0-7-3.14-7-7s3.14-7 7-7 7 3.14 7 7-3.14 7-7 7ZM7 2C4.243 2 2 4.243 2 7s2.243 5 5 5 5-2.243 5-5-2.243-5-5-5Z"
+    <!-- Search and Options: all there is until the filters are asked for. -->
+    <div class="flex max-w-2xl items-center gap-2">
+      <div class="relative min-w-0 flex-1">
+        <svg
+          class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-secondary"
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            d="M7 14c-3.86 0-7-3.14-7-7s3.14-7 7-7 7 3.14 7 7-3.14 7-7 7ZM7 2C4.243 2 2 4.243 2 7s2.243 5 5 5 5-2.243 5-5-2.243-5-5-5Z"
+          />
+          <path
+            d="M15.707 14.293 13.314 11.9a8.019 8.019 0 0 1-1.414 1.414l2.393 2.393a.997.997 0 0 0 1.414 0 .999.999 0 0 0 0-1.414Z"
+          />
+        </svg>
+        <input
+          v-model="searchText"
+          data-testid="filter-search"
+          type="search"
+          inputmode="search"
+          :spellcheck="false"
+          placeholder="Search documents…"
+          aria-label="Search documents"
+          class="form-input w-full pl-9 pr-9"
+          @focus="panelOpen = true"
+          @input="onSearchInput"
+          @keydown.enter.prevent="onSearchEnter"
         />
-        <path
-          d="M15.707 14.293 13.314 11.9a8.019 8.019 0 0 1-1.414 1.414l2.393 2.393a.997.997 0 0 0 1.414 0 .999.999 0 0 0 0-1.414Z"
-        />
-      </svg>
-      <input
-        v-model="searchText"
-        data-testid="filter-search"
-        type="search"
-        inputmode="search"
-        :spellcheck="false"
-        placeholder="Search documents…"
-        aria-label="Search documents"
-        class="form-input w-full pl-9 pr-9"
-        @input="onSearchInput"
-        @keydown.enter.prevent="onSearchEnter"
-      />
+        <button
+          v-if="searchText"
+          type="button"
+          data-testid="filter-search-clear"
+          class="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-1 text-ink-secondary hover:text-ink"
+          aria-label="Clear search"
+          @click="clearSearch"
+        >
+          ✕
+        </button>
+      </div>
       <button
-        v-if="searchText"
         type="button"
-        data-testid="filter-search-clear"
-        class="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-1 text-ink-secondary hover:text-ink"
-        aria-label="Clear search"
-        @click="clearSearch"
+        data-testid="filter-options"
+        aria-controls="filter-panel"
+        :aria-expanded="panelOpen"
+        class="btn shrink-0 border-control-border text-ink hover:bg-tile"
+        :class="panelOpen ? 'bg-tile' : 'bg-panel'"
+        @click="togglePanel"
       >
-        ✕
+        <svg
+          class="h-4 w-4"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M4 7h9M19 7h1M4 17h1M11 17h9" />
+          <circle cx="16" cy="7" r="2.5" />
+          <circle cx="8" cy="17" r="2.5" />
+        </svg>
+        <span class="ml-1.5">Options</span>
+        <svg
+          class="ml-1.5 h-3 w-3 fill-current opacity-70 transition-transform motion-reduce:transition-none"
+          :class="{ 'rotate-180': panelOpen }"
+          viewBox="0 0 12 12"
+          aria-hidden="true"
+        >
+          <path d="M5.9 11.4L.5 6l1.4-1.4 4 4 4-4L11.3 6z" />
+        </svg>
       </button>
     </div>
 
-    <!-- Pills — always visible; wrap onto multiple rows on narrow screens -->
     <div
-      id="filter-pills"
-      data-testid="filter-pills"
-      class="flex flex-wrap items-center gap-2"
+      v-show="panelOpen"
+      id="filter-panel"
+      role="group"
+      aria-label="Filters"
+      class="card mt-3 grid grid-cols-1 gap-4 p-4 sm:px-5"
+      data-testid="filter-panel"
     >
-      <FilterPill
-        data-testid="pill-kind"
-        label="Kind"
-        :active="Boolean(applied.kind)"
-        :value-label="kindLabel"
-        :open="pillOpen('kind')"
-        @update:open="setPillOpen('kind', $event)"
-      >
-        <ul class="max-h-64 overflow-auto text-sm">
-          <li>
-            <button
-              type="button"
-              data-testid="kind-option-any"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              @click="selectKind('')"
-            >
-              All kinds
-            </button>
-          </li>
-          <li v-for="k in kinds" :key="k.slug">
-            <button
-              type="button"
-              :data-testid="`kind-option-${k.slug}`"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              :class="{ 'font-semibold text-brand': applied.kind === k.slug }"
-              @click="selectKind(k.slug)"
-            >
-              {{ k.name }}
-            </button>
-          </li>
-        </ul>
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-sender"
-        label="Sender"
-        :active="Boolean(applied.senderId)"
-        :value-label="senderLabel"
-        :open="pillOpen('sender')"
-        @update:open="setPillOpen('sender', $event)"
-      >
-        <ul class="max-h-64 overflow-auto text-sm">
-          <li>
-            <button
-              type="button"
-              data-testid="sender-option-any"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              @click="selectSender('')"
-            >
-              All senders
-            </button>
-          </li>
-          <li v-for="s in senders" :key="s.id">
-            <button
-              type="button"
-              :data-testid="`sender-option-${s.id}`"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              :class="{ 'font-semibold text-brand': applied.senderId === String(s.id) }"
-              @click="selectSender(String(s.id))"
-            >
-              {{ s.name }}
-            </button>
-          </li>
-        </ul>
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-recipient"
-        label="Recipient"
-        :active="Boolean(applied.recipientId)"
-        :value-label="recipientLabel"
-        :open="pillOpen('recipient')"
-        @update:open="setPillOpen('recipient', $event)"
-      >
-        <ul class="max-h-64 overflow-auto text-sm">
-          <li>
-            <button
-              type="button"
-              data-testid="recipient-option-any"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              @click="selectRecipient('')"
-            >
-              All recipients
-            </button>
-          </li>
-          <li v-for="r in recipients" :key="r.id">
-            <button
-              type="button"
-              :data-testid="`recipient-option-${r.id}`"
-              class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-              :class="{ 'font-semibold text-brand': applied.recipientId === String(r.id) }"
-              @click="selectRecipient(String(r.id))"
-            >
-              {{ r.name }}
-            </button>
-          </li>
-        </ul>
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-date"
-        label="Date"
-        :active="dateActive"
-        :open="pillOpen('date')"
-        @update:open="setPillOpen('date', $event)"
-      >
-        <div class="space-y-3">
-          <AppDateInput id="filter-date-from" v-model="dateFromModel" legend="Dated from" />
-          <AppDateInput id="filter-date-to" v-model="dateToModel" legend="Dated to" />
-        </div>
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-tag"
-        label="Tag"
-        :active="Boolean(applied.tags.length)"
-        :value-label="tagPillLabel"
-        :open="pillOpen('tag')"
-        @update:open="setPillOpen('tag', $event)"
-      >
-        <AppCheckboxes
-          id="filter-tags"
-          legend="Tags"
-          legend-size="s"
-          :items="tagItems"
-          v-model="tagModel"
-        />
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-project"
-        label="Project"
-        :active="Boolean(applied.projects.length)"
-        :value-label="projectPillLabel"
-        :open="pillOpen('project')"
-        @update:open="setPillOpen('project', $event)"
-      >
-        <AppCheckboxes
-          id="filter-projects"
-          legend="Projects"
-          legend-size="s"
-          :items="projectItems"
-          v-model="projectModel"
-        />
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-matter"
-        label="Matter"
-        :active="Boolean(applied.matters.length)"
-        :value-label="matterPillLabel"
-        :open="pillOpen('matter')"
-        @update:open="setPillOpen('matter', $event)"
-      >
-        <AppCheckboxes
-          id="filter-matters"
-          legend="Matters"
-          legend-size="s"
-          :items="matterItems"
-          v-model="matterModel"
-        />
-      </FilterPill>
-
-      <FilterPill
-        data-testid="pill-more"
-        label="More"
-        :active="moreActive"
-        :open="pillOpen('more')"
-        @update:open="setPillOpen('more', $event)"
-      >
-        <div class="space-y-3 text-sm">
-          <div>
-            <p class="mb-1 font-semibold">Language</p>
-            <ul>
+      <div class="min-w-0">
+        <p class="mb-1.5 text-[13px] font-semibold text-ink-secondary">Filter by</p>
+        <!-- Pills; wrap onto multiple rows on narrow screens -->
+        <div
+          id="filter-pills"
+          data-testid="filter-pills"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <FilterPill
+            data-testid="pill-kind"
+            label="Kind"
+            :active="Boolean(applied.kind)"
+            :value-label="kindLabel"
+            :open="pillOpen('kind')"
+            @update:open="setPillOpen('kind', $event)"
+          >
+            <ul class="max-h-64 overflow-auto text-sm">
               <li>
                 <button
                   type="button"
-                  data-testid="language-option-"
+                  data-testid="kind-option-any"
                   class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-                  @click="selectLanguage('')"
+                  @click="selectKind('')"
                 >
-                  Any language
+                  All kinds
                 </button>
               </li>
-              <li v-for="l in languageOptions" :key="l.value">
+              <li v-for="k in kinds" :key="k.slug">
                 <button
                   type="button"
-                  :data-testid="`language-option-${l.value}`"
+                  :data-testid="`kind-option-${k.slug}`"
                   class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-                  :class="{ 'font-semibold text-brand': applied.language === l.value }"
-                  @click="selectLanguage(l.value)"
+                  :class="{ 'font-semibold text-brand': applied.kind === k.slug }"
+                  @click="selectKind(k.slug)"
                 >
-                  {{ l.text }}
+                  {{ k.name }}
                 </button>
               </li>
             </ul>
-          </div>
-          <div>
-            <p class="mb-1 font-semibold">Status</p>
-            <ul>
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-sender"
+            label="Sender"
+            :active="Boolean(applied.senderId)"
+            :value-label="senderLabel"
+            :open="pillOpen('sender')"
+            @update:open="setPillOpen('sender', $event)"
+          >
+            <ul class="max-h-64 overflow-auto text-sm">
               <li>
                 <button
                   type="button"
-                  data-testid="status-option-"
+                  data-testid="sender-option-any"
                   class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-                  @click="selectStatus('')"
+                  @click="selectSender('')"
                 >
-                  Any status
+                  All senders
                 </button>
               </li>
-              <li v-for="s in statusOptions" :key="s.value">
+              <li v-for="s in senders" :key="s.id">
                 <button
                   type="button"
-                  :data-testid="`status-option-${s.value}`"
+                  :data-testid="`sender-option-${s.id}`"
                   class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
-                  :class="{ 'font-semibold text-brand': applied.status === s.value }"
-                  @click="selectStatus(s.value)"
+                  :class="{ 'font-semibold text-brand': applied.senderId === String(s.id) }"
+                  @click="selectSender(String(s.id))"
                 >
-                  {{ s.text }}
+                  {{ s.name }}
                 </button>
               </li>
             </ul>
-          </div>
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-recipient"
+            label="Recipient"
+            :active="Boolean(applied.recipientId)"
+            :value-label="recipientLabel"
+            :open="pillOpen('recipient')"
+            @update:open="setPillOpen('recipient', $event)"
+          >
+            <ul class="max-h-64 overflow-auto text-sm">
+              <li>
+                <button
+                  type="button"
+                  data-testid="recipient-option-any"
+                  class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                  @click="selectRecipient('')"
+                >
+                  All recipients
+                </button>
+              </li>
+              <li v-for="r in recipients" :key="r.id">
+                <button
+                  type="button"
+                  :data-testid="`recipient-option-${r.id}`"
+                  class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                  :class="{ 'font-semibold text-brand': applied.recipientId === String(r.id) }"
+                  @click="selectRecipient(String(r.id))"
+                >
+                  {{ r.name }}
+                </button>
+              </li>
+            </ul>
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-date"
+            label="Date"
+            :active="dateActive"
+            :open="pillOpen('date')"
+            @update:open="setPillOpen('date', $event)"
+          >
+            <div class="space-y-3">
+              <AppDateInput id="filter-date-from" v-model="dateFromModel" legend="Dated from" />
+              <AppDateInput id="filter-date-to" v-model="dateToModel" legend="Dated to" />
+            </div>
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-tag"
+            label="Tag"
+            :active="Boolean(applied.tags.length)"
+            :value-label="tagPillLabel"
+            :open="pillOpen('tag')"
+            @update:open="setPillOpen('tag', $event)"
+          >
+            <AppCheckboxes
+              id="filter-tags"
+              legend="Tags"
+              legend-size="s"
+              :items="tagItems"
+              v-model="tagModel"
+            />
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-project"
+            label="Project"
+            :active="Boolean(applied.projects.length)"
+            :value-label="projectPillLabel"
+            :open="pillOpen('project')"
+            @update:open="setPillOpen('project', $event)"
+          >
+            <AppCheckboxes
+              id="filter-projects"
+              legend="Projects"
+              legend-size="s"
+              :items="projectItems"
+              v-model="projectModel"
+            />
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-matter"
+            label="Matter"
+            :active="Boolean(applied.matters.length)"
+            :value-label="matterPillLabel"
+            :open="pillOpen('matter')"
+            @update:open="setPillOpen('matter', $event)"
+          >
+            <AppCheckboxes
+              id="filter-matters"
+              legend="Matters"
+              legend-size="s"
+              :items="matterItems"
+              v-model="matterModel"
+            />
+          </FilterPill>
+
+          <FilterPill
+            data-testid="pill-more"
+            label="More"
+            :active="moreActive"
+            :open="pillOpen('more')"
+            @update:open="setPillOpen('more', $event)"
+          >
+            <div class="space-y-3 text-sm">
+              <div>
+                <p class="mb-1 font-semibold">Language</p>
+                <ul>
+                  <li>
+                    <button
+                      type="button"
+                      data-testid="language-option-"
+                      class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                      @click="selectLanguage('')"
+                    >
+                      Any language
+                    </button>
+                  </li>
+                  <li v-for="l in languageOptions" :key="l.value">
+                    <button
+                      type="button"
+                      :data-testid="`language-option-${l.value}`"
+                      class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                      :class="{ 'font-semibold text-brand': applied.language === l.value }"
+                      @click="selectLanguage(l.value)"
+                    >
+                      {{ l.text }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
+              <div>
+                <p class="mb-1 font-semibold">Status</p>
+                <ul>
+                  <li>
+                    <button
+                      type="button"
+                      data-testid="status-option-"
+                      class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                      @click="selectStatus('')"
+                    >
+                      Any status
+                    </button>
+                  </li>
+                  <li v-for="s in statusOptions" :key="s.value">
+                    <button
+                      type="button"
+                      :data-testid="`status-option-${s.value}`"
+                      class="block w-full rounded-sm px-2 py-1 text-left hover:bg-tile"
+                      :class="{ 'font-semibold text-brand': applied.status === s.value }"
+                      @click="selectStatus(s.value)"
+                    >
+                      {{ s.text }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </FilterPill>
         </div>
-      </FilterPill>
-    </div>
+      </div>
 
-    <!-- Business-matter quick filters: one pill per matter that has documents,
-         ordered most-numerous first. Each toggles its matter in the multi-select
-         set — a document can be in several matters, so clicking a second pill
-         keeps the first active; clicking an active pill removes just that one. -->
-    <div
-      v-if="matterFilters.length"
-      data-testid="matter-filters"
-      class="no-scrollbar mt-2 flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1"
-    >
-      <button
-        v-for="m in matterFilters"
-        :key="m.slug"
-        type="button"
-        :data-testid="`matter-filter-${m.slug}`"
-        :aria-pressed="applied.matters.includes(m.slug)"
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-semibold transition-colors"
-        :class="
-          applied.matters.includes(m.slug)
-            ? 'border-brand bg-brand-tint text-brand-on-tint'
-            : 'border-control-border bg-panel text-ink hover:bg-tile'
-        "
-        @click="toggleMatter(m.slug)"
-      >
-        {{ m.name }}
-        <span class="text-xs font-normal tabular-nums">{{ m.document_count }}</span>
-      </button>
-    </div>
+      <!-- Business-matter quick filters: one pill per matter that has documents,
+           ordered most-numerous first. Each toggles its matter in the multi-select
+           set — a document can be in several matters, so clicking a second pill
+           keeps the first active; clicking an active pill removes just that one. -->
+      <div v-if="matterFilters.length" class="min-w-0">
+        <p class="mb-1.5 text-[13px] font-semibold text-ink-secondary">Matters</p>
+        <div
+          data-testid="matter-filters"
+          class="no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-1"
+        >
+          <button
+            v-for="m in matterFilters"
+            :key="m.slug"
+            type="button"
+            :data-testid="`matter-filter-${m.slug}`"
+            :aria-pressed="applied.matters.includes(m.slug)"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-semibold transition-colors"
+            :class="
+              applied.matters.includes(m.slug)
+                ? 'border-brand bg-brand-tint text-brand-on-tint'
+                : 'border-control-border bg-panel text-ink hover:bg-tile'
+            "
+            @click="toggleMatter(m.slug)"
+          >
+            {{ m.name }}
+            <span class="text-xs font-normal tabular-nums">{{ m.document_count }}</span>
+          </button>
+        </div>
+      </div>
 
-    <!-- Facet filters (controlled vocabulary): one select per facet that has
-         values, in the mosaic `items-end gap-3` field-row pattern (§5,
-         docs/frontend-view-principles.md). URL-driven like every other filter
-         here — see the `onFacetChange` comment above. -->
-    <div class="mt-2">
+      <!-- Facet filters (controlled vocabulary): one select per facet that has
+           values, in the mosaic `items-end gap-3` field-row pattern (§5,
+           docs/frontend-view-principles.md). URL-driven like every other filter
+           here — see the `onFacetChange` comment above. -->
       <FacetFilterBar :model-value="applied.facets" :facets="facets" @update:modelValue="onFacetChange" />
     </div>
 

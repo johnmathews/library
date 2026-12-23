@@ -302,6 +302,10 @@ class _FakeResult:
     def first(self) -> object:
         return None if self._value is None else (self._value,)
 
+    def scalars(self) -> SimpleNamespace:
+        """The "every member" query: these tests' households have no members to list."""
+        return SimpleNamespace(all=list)
+
 
 class _FakeSession:
     def __init__(self, found, *, member: bool = True) -> None:
@@ -413,7 +417,7 @@ async def test_duplicate_dispatch_respects_opt_in(captured_sends) -> None:
     assert captured_sends == []
 
 
-async def test_no_owner_sends_nothing(captured_sends) -> None:
+async def test_no_owner_and_no_members_sends_nothing(captured_sends) -> None:
     doc = _FakeDocument(uploader=None)
     sent = await dispatch_document_completion(
         _factory_for(doc), 7, household_id=1, needs_review=False
@@ -464,7 +468,7 @@ async def test_loaded_document_dispatch_duplicate(captured_sends) -> None:
     assert captured_sends[0]["title"] == "Duplicate: Receipt"
 
 
-async def test_loaded_document_dispatch_no_owner(captured_sends) -> None:
+async def test_loaded_document_dispatch_no_owner_and_no_members(captured_sends) -> None:
     doc = _FakeDocument(uploader=None)
     sent = await notifications.dispatch_loaded_document_notification(
         _FakeSession(doc), doc, NotificationEvent.DUPLICATE

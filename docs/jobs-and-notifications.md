@@ -1,7 +1,7 @@
 # Jobs view & live notifications
 
-**Status:** active. **Last updated:** 2026-12-22 (§1.5.3, new: a document push carries the sender, type, amount, dates, addressee and summary, and an optional picture of the first page; the sections after it moved down one). Before that, 2026-12-05 (§1.2.5's retry list names `demo_reset`, ten tasks). Before that, 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
-**Last verified:** 2026-12-22 — method: partial, §1.5.3 read against `notifications.py` and `thumbnails.py`, with `tests/test_notifications.py` and `tests/test_thumbnails.py` passing. Before that, 2026-12-05 — method: partial, §1.2.5's retry list read against `jobs.py`'s periodic decorators and `accounts/tasks.py`; before that, 2026-12-05: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
+**Status:** active. **Last updated:** 2026-12-23 (§1.5.2: a document with no owner is told to every member of its household, and a refused inbox file sends a push). Before that, 2026-12-22 (§1.5.3, new: a document push carries the sender, type, amount, dates, addressee and summary, and an optional picture of the first page; the sections after it moved down one). Before that, 2026-12-05 (§1.2.5's retry list names `demo_reset`, ten tasks). Before that, 2026-12-05 (§1.2.3: `demo_reset`, the tenth periodic task, ninth in `library.jobs`). Before that, 2026-12-04 (finished jobs are deleted after 30 days by `prune_finished_jobs`, the ninth periodic task; an open event stream ends within one check of sign-out, revocation, expiry or a disabled user, and the check runs on time while events flow; earlier the same day: polled mail routed by plus-address, `purge_signups`, system-task visibility in the jobs list). Earlier entries are in this file's history.
+**Last verified:** 2026-12-23 — method: partial, §1.5.2 read against `_document_recipients` and `dispatch_inbox_refused_notification` in `notifications.py` and `_tell_refused` in `inbox.py`, with `tests/test_notification_members.py`, `tests/test_notifications.py` and `tests/test_inbox.py` passing. Before that, 2026-12-22 — method: partial, §1.5.3 read against `notifications.py` and `thumbnails.py`, with `tests/test_notifications.py` and `tests/test_thumbnails.py` passing. Before that, 2026-12-05 — method: partial, §1.2.5's retry list read against `jobs.py`'s periodic decorators and `accounts/tasks.py`; before that, 2026-12-05: partial, §1.2.3's count and item 8 and §1.2.5's item 3 read against `jobs.py` (`demo_reset`) and `demo/reset.py`, with `tests/test_demo_reset.py` and `tests/test_jobs_pipeline.py` green. Before that, 2026-12-04, full read against `jobs.py` (fair priorities included), `job_retention.py`, `api/jobs.py`, `api/events.py`, `events_broker.py`, `notifications.py`, `email_ingest.py`, `accounts/tasks.py`, `config.py` and migration 0082.
 
 How Library surfaces background work to the user: a **Jobs view**, **toasts**,
 and a **navbar running-jobs indicator**, all fed by a live Server-Sent Events
@@ -329,21 +329,29 @@ a database compromise exposes them.
 Five opt-in event kinds: `document_success`, `processing_error`, `needs_review`
 (processed but extraction flagged it low-confidence), `duplicate`, and
 `email_held` (an inbound email was held for review instead of filed). A
-notification is sent to the **document's owner** (`uploader_id`) only, so each
-person hears about their own documents, and only while
-the owner is still a **member of the document's household**: someone who has
-left it, or been removed, is told nothing about its documents again. The
-document-less pushes (attachments dropped, email held) follow the same rule for
-the household the email was filed into. A document with
-no owner notifies no one — but the consume folder and the paperless importer are
-**not** examples of that: both attribute an owner from
-`LIBRARY_IMPORT_DEFAULT_OWNER` when it is set (and only leave documents ownerless
-when it is not). Email-in documents are
-attributed to a user via their forwarding addresses (see
-[ingestion.md](ingestion.md), "Email-in").
+push goes out whichever way the document came in: upload, inbox folder, email,
+API, MCP or import. Who gets it depends on whether somebody is recorded as
+adding the document (`uploader_id`):
 
-On a successful completion the dispatcher sends **one** push: the `needs_review`
-message when the document was flagged *and* the owner opted into `needs_review`,
+| The document has | The push goes to |
+| --- | --- |
+| An owner who is a member of its household | That person only |
+| An owner who has left the household | Nobody: they are told nothing about its documents again, and nobody else inherits them |
+| No owner | Every member of the household |
+
+Each of them gets it only if their own Pushover keys are set and they opted
+into that event, and one person's failed push does not stop the next.
+
+A file from the inbox folder has no owner unless
+`LIBRARY_IMPORT_DEFAULT_OWNER` names one, so by default the whole household
+hears about a scan. Email-in documents belong to a user through their
+forwarding addresses (see [ingestion.md](ingestion.md), "Email-in"). The pushes
+about an email itself (attachments dropped, email held) go to the user the
+sender resolves to, while they are a member of the household the email was
+filed into.
+
+On a successful completion each recipient gets **one** push: the `needs_review`
+message when the document was flagged *and* they opted into `needs_review`,
 otherwise the `document_success` message (if subscribed). Errors go out at
 Pushover **high priority** (bypassing the recipient's quiet hours); everything
 else at normal priority.
@@ -355,6 +363,14 @@ one is **document-less** — the content never became a document — so it resol
 the owner from the email sender directly rather than from a document row (see
 [ingestion.md](ingestion.md), "Email-in"). No new opt-in key: subscribing to
 `processing_error` covers it.
+
+**Refused inbox files** reuse it too. When the watcher moves a file from the
+inbox folder to the failed folder, every member who opted into
+`processing_error` gets "Inbox file not added" (high priority) with the file's
+name and the reason: Library can't read that kind of file (judged by its
+contents, not its name), it is too large, it was deleted from Library before,
+or the household's storage is full. Two cases send nothing: the household is gone or being erased, or the
+extension is not one Library reads, in which case the file stays where it is.
 
 **Held emails** get their own dedicated opt-in key, `email_held`: when the
 poller holds an inbound email for review instead of filing it (see

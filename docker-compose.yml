@@ -200,16 +200,16 @@ services:
       LIBRARY_DATABASE_URL: ${LIBRARY_DATABASE_URL:-postgresql+asyncpg://library_app:library_app@db:5432/library}
       LIBRARY_SYSTEM_DATABASE_URL: ${LIBRARY_SYSTEM_DATABASE_URL:-postgresql+asyncpg://library_system:library_system@db:5432/library}
       LIBRARY_DATA_DIR: /data
-      # Consume folder watcher: files dropped here are ingested automatically.
+      # Inbox watcher: files dropped here are ingested automatically.
       # Lives inside the /data volume; in production bind-mount your
       # Syncthing-synced scan folder over it (and set
-      # LIBRARY_CONSUME_FORCE_POLLING=true if that mount is NFS/SMB).
-      # Archives land in siblings of this dir (here: /data/consumed and
-      # /data/failed) — override with LIBRARY_CONSUMED_DIR / LIBRARY_FAILED_DIR
-      # (via .env) if the consume dir is its own mount root, or the defaults
+      # LIBRARY_INBOX_FORCE_POLLING=true if that mount is NFS/SMB).
+      # Archives land in siblings of this dir (here:
+      # /data/processed-documents and /data/failed) — override with LIBRARY_PROCESSED_DIR / LIBRARY_FAILED_DIR
+      # (via .env) if the inbox dir is its own mount root, or the defaults
       # resolve to ephemeral container storage.
-      # See docs/ingestion.md, "Consume folder".
-      LIBRARY_CONSUME_DIR: ${LIBRARY_CONSUME_DIR:-/data/consume}
+      # See docs/ingestion.md, "Inbox folder".
+      LIBRARY_INBOX_DIR: ${LIBRARY_INBOX_DIR:-${LIBRARY_CONSUME_DIR:-/data/inbox}}
       LIBRARY_EMBEDDING_SERVICE_URL: ${LIBRARY_EMBEDDING_SERVICE_URL:-http://embedder:80}
       LIBRARY_CLAUDE_CONFIG_DIR: /app/.claude
       # The host side of that mount, for login instructions only (#195).

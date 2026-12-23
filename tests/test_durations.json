@@ -48,7 +48,7 @@
   "tests/test_cli_storage.py": 0.06,
   "tests/test_config.py": 0.05,
   "tests/test_conftest_isolation.py": 0.63,
-  "tests/test_consume.py": 5.69,
+  "tests/test_inbox.py": 5.69,
   "tests/test_coverage_config.py": 0.0,
   "tests/test_coverage_summary.py": 0.01,
   "tests/test_currency_admin.py": 1.39,

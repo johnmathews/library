@@ -1,7 +1,7 @@
 """Ingestion service: bytes in, Document row + queued processing job out.
 
 This is the single entry point for every ingestion channel (upload now;
-consume folder, email, and MCP later — hence the ``source`` parameter).
+inbox folder, email, and MCP later — hence the ``source`` parameter).
 See docs/ingestion.md for the full flow.
 """
 
@@ -154,7 +154,7 @@ async def resolve_owner_id(
 ) -> int | None:
     """Resolve a configured default-owner username to a user id, or ``None``.
 
-    Used by the consume-folder and paperless-import paths (which have no inherent
+    Used by the inbox-folder and paperless-import paths (which have no inherent
     uploader) to attribute documents to a default owner so the owner-as-recipient
     fallback can fire. Unknown or unset usernames resolve to ``None``.
 
@@ -162,7 +162,7 @@ async def resolve_owner_id(
     (``household_id``, else the session's): a user of another household is
     never made a document's uploader. Such a user raises
     :class:`OwnerNotMemberError`, which says what to change; the import stops
-    on it, and the consume folder logs it and files the document with no
+    on it, and the inbox folder logs it and files the document with no
     uploader.
     """
     if not username:

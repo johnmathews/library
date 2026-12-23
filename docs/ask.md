@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-18 (the `amount_grounding` gloss: a sum of two printed figures counts as present). Before that, 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
-**Last verified:** 2026-12-18 — method: partial, the `amount_grounding` sentence read against `extraction/validation.py` (`_amount_appears`); nothing else re-verified. Before that, 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the Ask CLI commands it does describe are unchanged. Before that, 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
+**Status:** active. **Last updated:** 2026-12-23 (the `source` filter's value `consume` is now `inbox`). Before that, 2026-12-18 (the `amount_grounding` gloss: a sum of two printed figures counts as present). Before that, 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
+**Last verified:** 2026-12-23 — method: partial, the source values read against `structured_query.py` and `ask/engine.py`. Before that, 2026-12-18 — method: partial, the `amount_grounding` sentence read against `extraction/validation.py` (`_amount_appears`); nothing else re-verified. Before that, 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the Ask CLI commands it does describe are unchanged. Before that, 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -171,7 +171,7 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    as 0, next to `coverage` and a `timeline` block whose `partial_last_period` tells
    the model the last period is still running, so it compares complete periods or
    says so. Series rows carry no document ids, so they add nothing to the
-   citations. The `source` filter (`upload`, `consume`, `email`, `api`, `mcp`,
+   citations. The `source` filter (`upload`, `inbox`, `email`, `api`, `mcp`,
    `import`, `note`) narrows any aggregate. An unknown source, a bad `interval`
    or `date_field`, or a `group_by` that does not fit the aggregate comes back as
    `{"error": ...}` naming the valid values: an ignored source would count every

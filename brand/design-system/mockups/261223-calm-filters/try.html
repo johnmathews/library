@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try the calm filters</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="proto.css">
+<style>body{margin:0;background:var(--canvas);color:var(--ink);font-family:var(--font-sans)} nav{display:flex;gap:16px;flex-wrap:wrap;padding:10px 20px;border-bottom:1px solid var(--line);font-size:13px} label{display:flex;gap:6px;align-items:center}</style></head>
+<body><nav><label>Look <select id="look"><option value="card">A. One card</option><option value="plain">B. Plain rows</option></select></label><label>Theme <select id="theme"><option>light</option><option>dark</option></select></label></nav>
+<div class="dp" id="stage"></div><script src="proto.js"></script>
+<script>const look=document.getElementById('look'),theme=document.getElementById('theme'),stage=document.getElementById('stage');
+look.value=location.hash==='#plain'?'plain':'card';
+const go=()=>{document.documentElement.dataset.theme=theme.value;stage.dataset.look=look.value;drawDocuments(stage)};look.onchange=theme.onchange=go;go()</script></body></html>

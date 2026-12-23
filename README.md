@@ -12,7 +12,7 @@ works today (see [`CHANGELOG.md`](CHANGELOG.md) for notable changes and
 [`docs/architecture.md`](docs/architecture.md) for the design):
 
 - **Ingestion from anywhere:** web upload (camera-friendly on mobile), a
-  watched consume folder (Syncthing/scanner drops), email-in (IMAP polling
+  watched inbox folder (Syncthing/scanner drops), email-in (IMAP polling
   of attachments and message bodies, with LLM triage that holds
   not-library-worthy mail in a reviewable queue), in-app note authoring
   (markdown, edited in place with version history), REST, MCP, and a

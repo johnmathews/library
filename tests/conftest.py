@@ -298,7 +298,7 @@ def _test_side_code_in_household_1(request: pytest.FixtureRequest) -> Iterator[N
     refuses.
 
     A test of an entry point that must set its own household (the CLI, the
-    consume folder, the email poll, a job) is marked
+    inbox folder, the email poll, a job) is marked
     ``@pytest.mark.no_test_household``: it then starts with no household at
     all, so this fixture cannot stand in for the household the entry point
     forgot.

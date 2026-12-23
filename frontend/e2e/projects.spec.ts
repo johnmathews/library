@@ -7,22 +7,13 @@
  * API-seeding trick (POST /api/documents with the CSRF cookie) to create a
  * unique throwaway document per project/run.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 import { signIn } from './fixtures/auth'
+import { openFilters } from './fixtures/filters'
 
 requireStack()
-
-/** On narrow screens the filter pill row collapses behind a "Filters" toggle
- * (it is always shown from the sm breakpoint up). Reveal it when present. */
-async function openFilters(page: Page): Promise<void> {
-  const toggle = page.getByTestId('filter-toggle')
-  if (await toggle.isVisible()) {
-    await toggle.click()
-  }
-  await expect(page.getByTestId('filter-pills')).toBeVisible()
-}
 
 test('create a project, assign a document, filter the dashboard by it', async ({
   page,

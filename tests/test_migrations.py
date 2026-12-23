@@ -3003,3 +3003,31 @@ def test_0097_adds_a_nullable_kind_hint_and_the_downgrade_keeps_the_kinds(
     # The hint is gone with the column: upgrading again starts every kind without one.
     command.upgrade(config, "0097")
     assert fetch_all(url, "SELECT hint FROM kinds WHERE slug = 'payslip'") == [(None,)]
+
+
+def test_0098_renames_the_consume_source_to_inbox_and_back(admin_database_url: str) -> None:
+    """Every stored ``consume`` reads ``inbox`` after the upgrade, no other
+    source moves, the old value is refused from then on, and the downgrade
+    puts it back."""
+    url = create_database(admin_database_url, "library_0098")
+    config = alembic_config(url)
+    command.upgrade(config, "0097")
+    insert = (
+        "INSERT INTO documents (id, household_id, sha256, mime_type, status, source) "
+        "VALUES ({id}, 1, 'sha-{id}', 'application/pdf', 'indexed', '{source}')"
+    )
+    asyncio.run(
+        _execute(
+            url, [insert.format(id=981, source="consume"), insert.format(id=982, source="email")]
+        )
+    )
+    sources = "SELECT id, source FROM documents ORDER BY id"
+
+    command.upgrade(config, "0098")
+    assert fetch_all(url, sources) == [(981, "inbox"), (982, "email")]
+    with pytest.raises(IntegrityError, match="ck_documents_document_source"):
+        asyncio.run(_execute(url, [insert.format(id=983, source="consume")]))
+    asyncio.run(_execute(url, [insert.format(id=984, source="inbox")]))
+
+    command.downgrade(config, "0097")
+    assert fetch_all(url, sources) == [(981, "consume"), (982, "email"), (984, "consume")]

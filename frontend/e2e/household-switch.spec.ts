@@ -23,6 +23,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { expectInViewport, expectNoAxeViolations, signInApi as signInAt, type Api } from './fixtures/households'
 import { requireStack } from './fixtures/require-stack'
 import { E2E_ADMIN_PASSWORD as ADMIN_PASSWORD, E2E_ADMIN_USERNAME as ADMIN_USERNAME, fillSignIn } from './fixtures/auth'
+import { openFilters } from './fixtures/filters'
 
 const BASE_URL = requireStack()
 const PASSWORD = 'household-switch-password-123'
@@ -132,6 +133,7 @@ const sidebar = (page: Page) => page.locator('#sidebar')
 
 /** Open the Tag filter and return its panel. */
 async function openTagFilter(page: Page) {
+  await openFilters(page)
   await page.getByTestId('pill-tag').getByTestId('filter-pill-button').click()
   return page.getByTestId('filter-pill-panel')
 }

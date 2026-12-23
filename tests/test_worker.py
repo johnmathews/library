@@ -23,8 +23,8 @@ def _clear_settings_cache() -> Iterator[None]:
 
 
 def test_main_passes_worker_concurrency_to_run_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The synchronous (no consume-dir) path forwards ``worker_concurrency``."""
-    monkeypatch.delenv("LIBRARY_CONSUME_DIR", raising=False)
+    """The synchronous (no inbox-dir) path forwards ``worker_concurrency``."""
+    monkeypatch.delenv("LIBRARY_INBOX_DIR", raising=False)
     monkeypatch.setenv("LIBRARY_WORKER_CONCURRENCY", "3")
     captured: dict[str, object] = {}
 
@@ -55,8 +55,8 @@ def test_default_worker_concurrency_is_one(monkeypatch: pytest.MonkeyPatch) -> N
     assert get_settings().worker_concurrency == 1
 
 
-async def test_consume_path_passes_worker_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The consume-watcher path forwards ``worker_concurrency`` to the async worker."""
+async def test_inbox_path_passes_worker_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The inbox-watcher path forwards ``worker_concurrency`` to the async worker."""
     monkeypatch.setenv("LIBRARY_WORKER_CONCURRENCY", "4")
     get_settings.cache_clear()
     captured: dict[str, object] = {}
@@ -72,11 +72,11 @@ async def test_consume_path_passes_worker_concurrency(monkeypatch: pytest.Monkey
     async def fake_run_worker_async(**kwargs: object) -> None:
         captured.update(kwargs)
 
-    monkeypatch.setattr(worker, "ConsumeWatcher", FakeWatcher)
+    monkeypatch.setattr(worker, "InboxWatcher", FakeWatcher)
     monkeypatch.setattr(job_app, "open_async", lambda: _null_async_cm())
     monkeypatch.setattr(job_app, "run_worker_async", fake_run_worker_async)
 
-    await worker.run_worker_with_consume(get_settings())
+    await worker.run_worker_with_inbox(get_settings())
 
     assert captured["concurrency"] == 4
     assert captured["stalled_worker_timeout"] == 86400.0

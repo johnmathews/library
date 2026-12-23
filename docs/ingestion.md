@@ -1,13 +1,13 @@
 # Ingestion
 
-**Status:** active. **Last updated:** 2026-12-18 (the consume folder watcher retries a failed watch, such as a stale NFS handle after a NAS reboot, instead of stopping. Earlier the same day: `PROMPT_VERSION` `2026-12-18.1`: the recipient can be an organisation, taken from the address block when the salutation names no one; extraction's recipient matching ignores punctuation and spacing, a manual edit's does not; `amount_grounding` accepts the sum of two printed figures). Before that, 2026-12-13 (a person's resolutions in `extra["validation"]["resolved"]`; the `amount_grounding` message names the amount). Before that, 2026-12-12 (`PROMPT_VERSION` `2026-12-12.1`: extraction offers a household's own kinds and their hints, #307; `missing_amount` leaves a tax filing letter alone, #311). Before that, 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the consume folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
-**Last verified:** 2026-12-18 — method: partial, the manual-path paragraph (exact `upsert_recipient`, loose extraction) read against `apply.py`, with `tests/test_extraction_apply.py` passing. Earlier the same day — method: partial, the consume folder's "Watch failures are retried" paragraph read against `ConsumeWatcher.run` in `consume.py`, with the three retry tests in `tests/test_consume.py` passing and the two that a no-retry watcher fails seen red first. Earlier the same day — method: partial, the `recipient_name`/`addressee_raw` rows, the `PROMPT_VERSION` paragraph and rung 1 read against `extractor.py`, `schema.py` and `apply.py` (`match_existing_recipient`), with `tests/test_extraction_extractor.py` and `tests/test_extraction_apply.py` passing and the new prompt run on the production model against two stored company-addressed letters; the `amount_grounding` row against `validation.py` with `tests/test_extraction_validation.py` passing and the rule run over the archive's stored amounts. Before that, 2026-12-13 — method: partial, the `review_status` lifecycle and `extra["validation"]` shape read against `extraction/apply.py` (`revalidate_document`) and `extraction/validation.py` (`apply_resolutions`, the `amount_grounding` message), with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, the "A household's own kinds" paragraph read against `extraction/kinds.py`, `extractor.py` and `apply.py`, with `tests/test_extraction_kinds.py` and `tests/test_extraction_household_kinds.py` passing; the `missing_amount` row against `validation.py` with `tests/test_extraction_validation.py` passing. Before that, 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
+**Status:** active. **Last updated:** 2026-12-23 (the consume folder is now the inbox folder, its archive `processed-documents`; the old setting names still work, and a refused file sends a push). Before that, 2026-12-18 (the inbox watcher retries a failed watch, such as a stale NFS handle after a NAS reboot, instead of stopping. Earlier the same day: `PROMPT_VERSION` `2026-12-18.1`: the recipient can be an organisation, taken from the address block when the salutation names no one; extraction's recipient matching ignores punctuation and spacing, a manual edit's does not; `amount_grounding` accepts the sum of two printed figures). Before that, 2026-12-13 (a person's resolutions in `extra["validation"]["resolved"]`; the `amount_grounding` message names the amount). Before that, 2026-12-12 (`PROMPT_VERSION` `2026-12-12.1`: extraction offers a household's own kinds and their hints, #307; `missing_amount` leaves a tax filing letter alone, #311). Before that, 2026-12-11 (`PROMPT_VERSION` `2026-12-11.1`: the `tax` kind, and `utility-bill` limited to providers). Before that, 2026-12-07 (`PROMPT_VERSION` `2026-12-07.1`: a receipt's `reference` is the invoice it settles, #296). Before that, 2026-12-05 (the configuration table: the monthly cap's month is Amsterdam's, not UTC). Before that, 2026-12-04 (households audit: uploads need a member and count against the per-person and per-household limits and the storage quota; the household's PDF passwords; fair job priorities and erasing households in jobs; the inbox folder's refusals; mail routed by plus-address, deduplicated within its household, the Rejected folder made on first use; held mail per household; AI budgets read from the spend ledger, with the household cap's skips; per-household configuration rows; plan ids removed). Earlier entries are in this file's history.
+**Last verified:** 2026-12-23 — method: partial, the inbox section and its settings read against `inbox.py`, `config.py` (`RENAMED_SETTINGS`) and migration 0098, with `tests/test_inbox.py`, `tests/test_config.py` and the 0098 tests passing. Before that, 2026-12-18 — method: partial, the manual-path paragraph (exact `upsert_recipient`, loose extraction) read against `apply.py`, with `tests/test_extraction_apply.py` passing. Earlier the same day — method: partial, the inbox folder's "Watch failures are retried" paragraph read against `InboxWatcher.run` in `consume.py`, with the three retry tests in `tests/test_inbox.py` passing and the two that a no-retry watcher fails seen red first. Earlier the same day — method: partial, the `recipient_name`/`addressee_raw` rows, the `PROMPT_VERSION` paragraph and rung 1 read against `extractor.py`, `schema.py` and `apply.py` (`match_existing_recipient`), with `tests/test_extraction_extractor.py` and `tests/test_extraction_apply.py` passing and the new prompt run on the production model against two stored company-addressed letters; the `amount_grounding` row against `validation.py` with `tests/test_extraction_validation.py` passing and the rule run over the archive's stored amounts. Before that, 2026-12-13 — method: partial, the `review_status` lifecycle and `extra["validation"]` shape read against `extraction/apply.py` (`revalidate_document`) and `extraction/validation.py` (`apply_resolutions`, the `amount_grounding` message), with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, the "A household's own kinds" paragraph read against `extraction/kinds.py`, `extractor.py` and `apply.py`, with `tests/test_extraction_kinds.py` and `tests/test_extraction_household_kinds.py` passing; the `missing_amount` row against `validation.py` with `tests/test_extraction_validation.py` passing. Before that, 2026-12-11 — method: partial, the `PROMPT_VERSION` paragraph read against `extractor.py` and `schema.py`. Before that, 2026-12-07 — method: partial, the `PROMPT_VERSION` paragraph and the two `prompt_version` examples read against `extractor.py` and `schema.py`. Before that, 2026-12-05 — method: partial, the configuration table's `LIBRARY_HOUSEHOLD_MONTHLY_AI_CAP_USD` row read against `llm/metering.py` (`month_start` in `SPEND_TIME_ZONE`) and `config.py`. Before that, 2026-12-04 — method: full read against `ingest.py`, `api/documents.py`, `app.py`, `auth/usage_limits.py`, `auth/route_policy.py`, `config.py`, `storage.py`, `jobs.py`, `households/quota.py`, `households/email_in.py`, `email_routing.py`, `email_ingest.py`, `email_label.py`, `api/held_emails.py`, `models.py`, `consume.py`, `notes_service.py`, `api/notes.py`, `matter_classifier.py`, `markdown/apply.py`, `extraction/apply.py`, `extraction/repair.py`, `llm/metering.py`, `cli.py` and migrations 0060 and 0063; every cross-reference checked.
 
 How a file becomes a Document: upload → content-addressed storage →
 database row → background job → status lifecycle. This document covers
 storage layout, MIME handling, HEIC conversion, the upload API, the
 Procrastinate job queue, the OCR stage, the Claude metadata
-extraction stage, the consume folder watcher, email-in
+extraction stage, the inbox watcher, email-in
 ingestion, and in-app note authoring. Every document belongs to one
 household, and each step below works inside that household.
 
@@ -253,10 +253,10 @@ in the app. Adding the right password to the household's list and running
 `ingest_file(session, *, content, filename, mime=None, source,
 uploader_id=None, extra_event_detail=None, extra_document=None,
 defer_processing=True) -> IngestResult(document, duplicate)` is the single
-entry point used by the upload endpoint, the consume folder, email-in, the
+entry point used by the upload endpoint, the inbox folder, email-in, the
 MCP `ingest_document` tool and the paperless importer (hence `source`). It
 takes no household argument: it files into the current household
-(`tenancy.require_household()`), which the request, the consume watcher or
+(`tenancy.require_household()`), which the request, the inbox watcher or
 the email poll sets before calling it.
 
 Steps: detect/validate MIME → unlock an encrypted PDF with the household's
@@ -361,7 +361,7 @@ arguments: the document jobs (`process_document`, `generate_thumbnail`,
 The periodic tasks work across households and do not take one; see
 [jobs-and-notifications.md](jobs-and-notifications.md) §1.2.3. The email
 poll is one of them, but each message it files is ingested in one household
-(see "Email-in"), so the jobs it queues carry that household, as the consume
+(see "Email-in"), so the jobs it queues carry that household, as the inbox
 folder's do.
 
 ### `process_document(document_id)` — pipeline
@@ -874,7 +874,7 @@ On success:
      has an `uploader_id`, it is attributed to that owner's recipient in the
      household (`get_or_create_user_recipient`). An uploader who is no longer a
      member of the household gets none, and the recipient stays unset. For email, `uploader_id` comes from the
-     forwarder's `From:` (`resolve_sender_owner`); for the **consume folder** and
+     forwarder's `From:` (`resolve_sender_owner`); for the **inbox folder** and
      **paperless importer** — which have no inherent uploader — it comes from the
      `import_default_owner` setting (unset = the document stays unowned and relies
      on rungs 1–2). A user's manual edit still wins over every rung.
@@ -1563,43 +1563,56 @@ Returns the assembled per-page markdown ordered by page number:
 an empty `pages` list (not 404) when the document has no markdown layer.
 Backs the detail-view markdown tab.
 
-## Consume folder (`library.consume`)
+## Inbox folder (`library.inbox`)
 
 A watched drop directory: anything placed there is ingested through the
-same `ingest_file` service as an upload (`source=consume`), in the household
-`LIBRARY_CONSUME_HOUSEHOLD_ID` names (see "Household" below). This is the primary
+same `ingest_file` service as an upload (`source=inbox`), in the household
+`LIBRARY_INBOX_HOUSEHOLD_ID` names (see "Household" below). This is the primary
 scanner flow — iOS Notes scan exports land in a Syncthing-synced folder that is
-(or is mounted at) the consume dir. A consumed file has no inherent uploader, so
+(or is mounted at) the inbox dir. An inbox file has no inherent uploader, so
 set `LIBRARY_IMPORT_DEFAULT_OWNER` to a username to attribute scans to an owner —
 that lets the owner-as-recipient fallback (rung 3) fire when a scan states no
 recipient of its own. Unset = the document stays unowned and relies on the
 recipient named in the document itself. The owner must be a member of the
-consume folder's household: otherwise the watcher logs a warning and files the
+inbox folder's household: otherwise the watcher logs a warning and files the
 document with no uploader.
 
+An unowned document's push goes to every member of the household who asked for
+one, and so does the push for a file the watcher refuses
+([jobs-and-notifications.md](jobs-and-notifications.md) §1.5.2).
+
+**Renamed on 2026-12-23.** This was the "consume folder". The old setting names
+(`LIBRARY_CONSUME_*`, and `LIBRARY_CONSUMED_DIR` for `LIBRARY_PROCESSED_DIR`)
+still work: the new name wins when both are set, and the worker logs a warning
+for each old one in use. Stored documents changed from source `consume` to
+`inbox` in migration 0098; their ingestion events keep the source they
+recorded. An archive that relied on the old default folder (`consumed`, beside
+the inbox) is not moved: rename it to `processed-documents`, or point
+`LIBRARY_PROCESSED_DIR` at it.
+
 The watcher runs **inside the worker process**: when
-`LIBRARY_CONSUME_DIR` is set, `python -m library.worker` starts a
-`ConsumeWatcher` task alongside the Procrastinate worker (same event
+`LIBRARY_INBOX_DIR` is set, `python -m library.worker` starts a
+`InboxWatcher` task alongside the Procrastinate worker (same event
 loop, clean shutdown together). Unset (the default) the feature is off
 and the worker behaves exactly as before.
 
 ### Flow
 
 ```
-file appears in {LIBRARY_CONSUME_DIR}
+file appears in {LIBRARY_INBOX_DIR}
   │
   ├─ candidate? (extension in EXTENSION_TO_MIME; not a dotfile / Syncthing
-  │   temp / *.part; not under the configured consumed/failed archive
+  │   temp / *.part; not under the configured processed/failed archive
   │   dirs) ── no ─► ignored entirely
   ├─ stability wait: size+mtime must be unchanged for
-  │   LIBRARY_CONSUME_STABILITY_S (re-sampled until stable, up to a
+  │   LIBRARY_INBOX_STABILITY_S (re-sampled until stable, up to a
   │   5-minute cap) ── still changing at the cap ─► skipped; retried on
   │   the next filesystem event (or the next startup sweep)
-  ├─ ingest_file(content, filename, source=consume)
+  ├─ ingest_file(content, filename, source=inbox)
   │    ├─ new document ─► row + "received" event + process_document job
   │    └─ duplicate    ─► "duplicate_upload" event on the existing row
-  ├─ success (incl. duplicate) ─► move to {LIBRARY_CONSUMED_DIR}/YYYY/MM/
-  │   (or unlink when LIBRARY_CONSUME_ON_SUCCESS=delete)
+  ├─ success (incl. duplicate) ─► move to {LIBRARY_PROCESSED_DIR}/YYYY/MM/
+  │   (or unlink when LIBRARY_INBOX_ON_SUCCESS=delete)
   └─ rejected (unsupported MIME, oversize, soft-deleted duplicate,
       household storage full, household gone or being erased)
       ─► move to {LIBRARY_FAILED_DIR}/ + warning log
@@ -1608,7 +1621,7 @@ file appears in {LIBRARY_CONSUME_DIR}
 Details and decisions:
 
 - **The extension filter is a pre-filter, not the type decision.**
-  `consume.EXTENSION_TO_MIME` maps each accepted extension to the MIME type it
+  `inbox.EXTENSION_TO_MIME` maps each accepted extension to the MIME type it
   is expected to sniff as; its only job is to avoid reading files that cannot
   possibly be ingestible. The authoritative decision is still `detect_mime` on
   the content inside `ingest_file`. It is a map rather than a bare set of
@@ -1616,11 +1629,11 @@ Details and decisions:
   ALLOWED_MIME_TYPES` is testable — and that equality is what keeps the two
   sides from drifting. They had drifted: `.docx` upload support shipped
   2026-07-07 and every other surface was threaded through, but this filter was
-  not, so a `.docx` dropped in the consume folder was ignored without a trace
+  not, so a `.docx` dropped in the inbox folder was ignored without a trace
   (it is not even moved to `failed/` — a non-candidate is never read).
 - **Stability before ingest.** iOS Notes/Syncthing copies arrive
   incrementally. The watcher samples `(size, mtime)` and only ingests
-  once two samples `LIBRARY_CONSUME_STABILITY_S` apart match. A file
+  once two samples `LIBRARY_INBOX_STABILITY_S` apart match. A file
   still growing after ~5 minutes is **skipped, not force-ingested**:
   ingesting a partial copy would store truncated bytes under their own
   content hash (a junk document that dedup can never repair, since the
@@ -1638,12 +1651,12 @@ Details and decisions:
 - **Ignored names.** Dotfiles (any path component starting with `.`,
   which covers Syncthing's `.syncthing.<name>.tmp` temps), Syncthing's
   legacy `~syncthing~<name>.tmp` pattern, `*.part` partial downloads,
-  and everything under the configured consumed/failed archive dirs
-  (relevant when an override places an archive dir within the consume
+  and everything under the configured processed/failed archive dirs
+  (relevant when an override places an archive dir within the inbox
   tree).
   Syncthing writes to a temp name and renames into place, so the
   finished file appears atomically as a single `added` event.
-- **Duplicates are consumed.** A file whose content already exists gets
+- **Duplicates are archived too.** A file whose content already exists gets
   a `duplicate_upload` event on the existing document and is archived
   like a success — the document is in the household, so the drop is done.
 - **Failures.** Unsupported MIME, content over
@@ -1663,45 +1676,45 @@ Details and decisions:
   5 seconds, doubling with each failure in a row, up to 60 seconds. Each
   retry begins with a sweep, so files dropped while the watch was down are
   filed as soon as it is back. The first failure logs
-  `consume: watching <dir> failed; retrying in 5s` with its traceback; later
+  `inbox: watching <dir> failed; retrying in 5s` with its traceback; later
   ones in the same run log one line each (`failed again (N in a row: ...)`).
   A watch that ran at least 60 seconds before failing starts a fresh run of
-  retries. The case this exists for: the consume folder is an NFS mount, and
+  retries. The case this exists for: the inbox folder is an NFS mount, and
   a NAS reboot leaves its handle stale (`Stale file handle`, errno 116). The
   mount recovers by itself, but until 2026-12-18 the watcher stopped on that
   first error, the worker kept running without it, and every later scan
   waited in the folder until someone restarted the worker. A missing
   household is the one failure that still stops it (see "Household" below).
 - **Household.** Every file is ingested in the household
-  `LIBRARY_CONSUME_HOUSEHOLD_ID` names (default 1): its document, events and
+  `LIBRARY_INBOX_HOUSEHOLD_ID` names (default 1): its document, events and
   jobs belong to that household, and the session that writes them hands it
   to Postgres. One folder files into one household. Before it sweeps or
   watches anything, the watcher checks that the household exists. When it
-  does not, the watcher stops with `the consume folder is not watched:
-  LIBRARY_CONSUME_HOUSEHOLD_ID is N, and there is no household N. Set it to
+  does not, the watcher stops with `the inbox folder is not watched:
+  LIBRARY_INBOX_HOUSEHOLD_ID is N, and there is no household N. Set it to
   the id of an existing household and restart the worker.`, logged by the
   worker, which carries on processing jobs. Files dropped meanwhile wait in
   the folder for the next start. The watcher also checks the household
   before each file: when it is gone or being erased, the file is moved to
-  `{LIBRARY_FAILED_DIR}/` with the warning `consume: <path> not filed:
+  `{LIBRARY_FAILED_DIR}/` with the warning `inbox: <path> not filed:
   household N is being erased; moved to <target>` (or `is gone`), and
   nothing is filed.
 
 ### Archive layout
 
 Successful files are moved to
-`{LIBRARY_CONSUMED_DIR}/YYYY/MM/<original name>` — year/month of
-consumption, so the archive stays browsable. Failures go to
+`{LIBRARY_PROCESSED_DIR}/YYYY/MM/<original name>` — year/month of
+filing, so the archive stays browsable. Failures go to
 `{LIBRARY_FAILED_DIR}/<original name>`. Both dirs default to
-**siblings of the consume dir** (`<parent-of-consume-dir>/consumed` and
-`<parent-of-consume-dir>/failed`) and are created at worker startup, so
-the consume dir itself holds only pending items. Moves are EXDEV-safe:
+**siblings of the inbox dir** (`<parent-of-inbox-dir>/processed-documents` and
+`<parent-of-inbox-dir>/failed`) and are created at worker startup, so
+the inbox dir itself holds only pending items. Moves are EXDEV-safe:
 `os.replace` on the same filesystem, with a copy-based fallback when
 the archive dir sits on a different mount. Name collisions get a
-numeric suffix (`scan-1.pdf`). Set `LIBRARY_CONSUME_ON_SUCCESS=delete`
+numeric suffix (`scan-1.pdf`). Set `LIBRARY_INBOX_ON_SUCCESS=delete`
 to unlink instead of archiving.
 
-Earlier releases kept both archive dirs *within* the consume dir
+Earlier releases kept both archive dirs *within* the inbox dir
 (`consumed/` and `failed/` directly under it). On startup the
 worker runs a one-time migration: any legacy trees found there are
 moved into the configured locations (collision-safe merge, EXDEV-safe)
@@ -1720,28 +1733,28 @@ is rejected by MIME sniffing and lands in `{LIBRARY_FAILED_DIR}/`.
 
 ### Syncthing / NAS notes
 
-- The compose worker sets `LIBRARY_CONSUME_DIR=/data/consume` inside
+- The compose worker sets `LIBRARY_INBOX_DIR=/data/inbox` inside
   the shared `/data` volume. In production, bind-mount your
   Syncthing-synced folder over it (e.g.
-  `- /srv/syncthing/scans:/data/consume`).
+  `- /srv/syncthing/scans:/data/inbox`).
 - **Archive dirs must live on a persistent mount.** The sibling
-  defaults (`<parent-of-consume-dir>/consumed` and `…/failed`) are
-  right when the consume dir sits inside a persistent volume (the
-  compose default resolves to `/data/consumed` and `/data/failed`). But
-  when the consume dir is its **own mount root** — as in production,
-  where the NFS export is bind-mounted directly at `/consume` — the
+  defaults (`<parent-of-inbox-dir>/processed-documents` and `…/failed`) are
+  right when the inbox dir sits inside a persistent volume (the
+  compose default resolves to `/data/processed-documents` and `/data/failed`). But
+  when the inbox dir is its **own mount root** — as in production,
+  where the NFS export is bind-mounted directly at `/inbox` — the
   parent is the ephemeral container root and the archive would be lost
   on container replacement. Production must set
-  `LIBRARY_CONSUMED_DIR=/data/consumed` and
+  `LIBRARY_PROCESSED_DIR=/data/processed-documents` and
   `LIBRARY_FAILED_DIR=/data/failed` explicitly (in the proxmox-setup
   compose) before deploying an image with this behavior.
 - Archived files no longer sync back to the device that dropped them:
-  the archive dirs sit outside the Syncthing-synced consume folder by
-  design, so `/consume` holds only pending items.
-- **inotify does not cross NFS/SMB.** If the consume dir is a network
+  the archive dirs sit outside the Syncthing-synced inbox folder by
+  design, so `/inbox` holds only pending items.
+- **inotify does not cross NFS/SMB.** If the inbox dir is a network
   mount (NAS export, SMB share), file events never reach the container —
-  set `LIBRARY_CONSUME_FORCE_POLLING=true` so watchfiles polls instead
-  (`LIBRARY_CONSUME_POLL_INTERVAL_S` controls the poll cadence). A
+  set `LIBRARY_INBOX_FORCE_POLLING=true` so watchfiles polls instead
+  (`LIBRARY_INBOX_POLL_INTERVAL_S` controls the poll cadence). A
   local bind mount synced by a Syncthing *on the same host* does not
   need polling.
 
@@ -2290,7 +2303,7 @@ or `X-Original-To`. Without those headers the poll falls back to `To:` and
 
 A **note** is a born-digital `text/markdown` document composed inside Library
 rather than uploaded — an additional ingestion channel (`source=note`) alongside
-the existing sources (`upload`, `consume`, `email`, `api`, `mcp`, `import`).
+the existing sources (`upload`, `inbox`, `email`, `api`, `mcp`, `import`).
 Notes flow through the normal pipeline (one
 `DocumentPage`, no OCR/vision call — the markdown body is its own text layer via
 the born-digital passthrough; metadata is still auto-extracted), but they differ
@@ -2565,15 +2578,15 @@ every `LIBRARY_*` variable, is [`.env.example`](../.env.example)):
 | `LIBRARY_STALLED_JOB_HEARTBEAT_SECONDS` | `60.0` | Worker-heartbeat age before an in-flight job is deemed stalled and re-enqueued |
 | `LIBRARY_STALLED_WORKER_PRUNE_SECONDS` | `86400.0` | How long a dead worker's row survives before startup-prune; kept high so the sweep can still see stranded jobs after a redeploy |
 | `LIBRARY_BUDGET_BACKFILL_ENABLED` | `false` | Daily 03:17 UTC re-enqueue of budget-skipped documents (spends; off by default) |
-| `LIBRARY_CONSUME_DIR` | unset | Consume folder to watch; unset disables the watcher |
-| `LIBRARY_CONSUMED_DIR` | `<parent-of-consume-dir>/consumed` | Archive dir for successful files (`YYYY/MM` subtree); created at worker startup. Default only applies when `LIBRARY_CONSUME_DIR` is set |
-| `LIBRARY_FAILED_DIR` | `<parent-of-consume-dir>/failed` | Archive dir for rejected files; created at worker startup. Default only applies when `LIBRARY_CONSUME_DIR` is set |
-| `LIBRARY_CONSUME_FORCE_POLLING` | `false` | Poll instead of inotify — required for NFS/SMB-mounted consume dirs |
-| `LIBRARY_CONSUME_POLL_INTERVAL_S` | `2.0` | Poll cadence when force-polling |
-| `LIBRARY_CONSUME_STABILITY_S` | `3.0` | A file's size+mtime must be unchanged this long before ingest |
-| `LIBRARY_CONSUME_ON_SUCCESS` | `archive` | `archive` → move to `{LIBRARY_CONSUMED_DIR}/YYYY/MM/`; `delete` → unlink |
-| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | Household every consumed file is filed in; the watcher refuses to start when no household has this id, and parks a file in the failed dir while the household is being erased |
-| `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns consume-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Must be a member of the household filed into. Unset = unowned |
+| `LIBRARY_INBOX_DIR` | unset | Inbox folder to watch; unset disables the watcher |
+| `LIBRARY_PROCESSED_DIR` | `<parent-of-inbox-dir>/processed-documents` | Archive dir for successful files (`YYYY/MM` subtree); created at worker startup. Default only applies when `LIBRARY_INBOX_DIR` is set |
+| `LIBRARY_FAILED_DIR` | `<parent-of-inbox-dir>/failed` | Archive dir for rejected files; created at worker startup. Default only applies when `LIBRARY_INBOX_DIR` is set |
+| `LIBRARY_INBOX_FORCE_POLLING` | `false` | Poll instead of inotify — required for NFS/SMB-mounted inbox dirs |
+| `LIBRARY_INBOX_POLL_INTERVAL_S` | `2.0` | Poll cadence when force-polling |
+| `LIBRARY_INBOX_STABILITY_S` | `3.0` | A file's size+mtime must be unchanged this long before ingest |
+| `LIBRARY_INBOX_ON_SUCCESS` | `archive` | `archive` → move to `{LIBRARY_PROCESSED_DIR}/YYYY/MM/`; `delete` → unlink |
+| `LIBRARY_INBOX_HOUSEHOLD_ID` | `1` | Household every inbox file is filed in; the watcher refuses to start when no household has this id, and parks a file in the failed dir while the household is being erased |
+| `LIBRARY_IMPORT_DEFAULT_OWNER` | unset | Username that owns inbox-folder and paperless-import documents (they have no inherent uploader); enables the owner-as-recipient fallback for them. Must be a member of the household filed into. Unset = unowned |
 | `LIBRARY_EMAIL_HOST` | unset | IMAP host; unset disables the email poller |
 | `LIBRARY_EMAIL_PORT` | `993` | IMAP TLS port |
 | `LIBRARY_EMAIL_IMAP_TIMEOUT_SECONDS` | `60.0` | IMAP socket timeout; bounds connect and every subsequent command so a wedged server aborts the poll instead of hanging it |

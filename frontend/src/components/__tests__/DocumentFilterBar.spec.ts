@@ -335,14 +335,80 @@ describe('DocumentFilterBar', () => {
     expect(query).toEqual({ kind: 'invoice', sender_id: '3' })
   })
 
-  it('always shows the pill row (no collapse toggle) and lets it wrap', () => {
+  it('lets the pill row wrap instead of scrolling', () => {
     const w = mountBar()
     const pills = w.get('[data-testid="filter-pills"]')
-    // Visible at every width and wraps onto multiple rows on narrow screens.
     expect(pills.classes()).toContain('flex')
     expect(pills.classes()).toContain('flex-wrap')
-    expect(pills.classes()).not.toContain('hidden')
-    // The Filters collapse toggle has been removed.
-    expect(w.find('[data-testid="filter-toggle"]').exists()).toBe(false)
+  })
+
+  describe('the filters panel', () => {
+    const panel = (w: VueWrapper) => w.get('[data-testid="filter-panel"]')
+    const options = (w: VueWrapper) => w.get('[data-testid="filter-options"]')
+
+    it('starts closed, with the search and Options in sight', async () => {
+      const w = mountBar()
+      await flushPromises()
+      expect(panel(w).isVisible()).toBe(false)
+      expect(w.get('[data-testid="filter-search"]').isVisible()).toBe(true)
+      expect(options(w).isVisible()).toBe(true)
+      expect(options(w).attributes('aria-expanded')).toBe('false')
+      expect(options(w).attributes('aria-controls')).toBe(panel(w).attributes('id'))
+    })
+
+    it('starts closed with filters on, and still shows what they are', async () => {
+      const w = mountBar({ ...EMPTY, kind: 'invoice', facets: { category: 'energy' } })
+      await flushPromises()
+      expect(panel(w).isVisible()).toBe(false)
+      expect(w.get('[data-testid="chip-kind"]').isVisible()).toBe(true)
+      expect(w.get('[data-testid="chip-facet-category"]').isVisible()).toBe(true)
+      expect(w.get('[data-testid="filter-clear-all"]').isVisible()).toBe(true)
+    })
+
+    it('opens when the search is focused, and leaves the focus there', async () => {
+      const w = mountBar()
+      const input = w.get('[data-testid="filter-search"]').element as HTMLInputElement
+      input.focus()
+      await flushPromises()
+      expect(panel(w).isVisible()).toBe(true)
+      expect(options(w).attributes('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(input)
+    })
+
+    it('stays open when the focus leaves the search', async () => {
+      const w = mountBar()
+      const input = w.get('[data-testid="filter-search"]').element as HTMLInputElement
+      input.focus()
+      input.blur()
+      await flushPromises()
+      expect(panel(w).isVisible()).toBe(true)
+    })
+
+    it('Options opens it and closes it again', async () => {
+      const w = mountBar()
+      await options(w).trigger('click')
+      expect(panel(w).isVisible()).toBe(true)
+      await options(w).trigger('click')
+      expect(panel(w).isVisible()).toBe(false)
+      expect(options(w).attributes('aria-expanded')).toBe('false')
+    })
+
+    it('Options closes it after the search opened it', async () => {
+      const w = mountBar()
+      ;(w.get('[data-testid="filter-search"]').element as HTMLInputElement).focus()
+      await flushPromises()
+      await options(w).trigger('click')
+      expect(panel(w).isVisible()).toBe(false)
+    })
+  })
+
+  it('names a facet chip by its labels and removes only that facet', async () => {
+    const w = mountBar({ ...EMPTY, facets: { category: 'energy', scope: 'home' } })
+    await flushPromises() // GET /api/facets
+    expect(w.get('[data-testid="chip-facet-category"]').text()).toContain('Category: Energy')
+    // A facet the vocabulary doesn't know still says what is narrowing the list.
+    expect(w.get('[data-testid="chip-facet-scope"]').text()).toContain('scope: home')
+    await w.get('[data-testid="chip-remove-facet-category"]').trigger('click')
+    expect(w.emitted('apply')!.at(-1)![0]).toEqual({ facet: ['scope:home'] })
   })
 })

@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-13 (§1.1.3: the member list gains `POST /api/documents/{document_id}/findings/resolve` and `/findings/reopen`). Before that, 2026-12-12 (the kinds row: `PATCH /api/admin/kinds/{slug}` also sets the hint extraction reads, #307). Before that, 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
-**Last verified:** 2026-12-13 — method: partial, the §1.1.3 member list read against `auth/route_policy.py` after the two `findings/` routes joined it, with `tests/test_route_policy.py` passing. Before that, 2026-12-12 — method: partial, the kinds row read against `api/admin/taxonomy.py`, with the kind tests in `tests/test_admin_api.py` passing. Before that, 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-23 (wording: "consume folder" is now "inbox folder"). Before that, 2026-12-13 (§1.1.3: the member list gains `POST /api/documents/{document_id}/findings/resolve` and `/findings/reopen`). Before that, 2026-12-12 (the kinds row: `PATCH /api/admin/kinds/{slug}` also sets the hint extraction reads, #307). Before that, 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
+**Last verified:** 2026-12-23 — method: partial, the changed wording read against `inbox.py`; `households/` and the admin routes are unchanged. Before that, 2026-12-13 — method: partial, the §1.1.3 member list read against `auth/route_policy.py` after the two `findings/` routes joined it, with `tests/test_route_policy.py` passing. Before that, 2026-12-12 — method: partial, the kinds row read against `api/admin/taxonomy.py`, with the kind tests in `tests/test_admin_api.py` passing. Before that, 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
@@ -371,7 +371,7 @@ before anything is stored, and nothing the household holds changes:
 | Upload, note (create, or an edit that grows it) | `403` with `code: household_storage_full` and a `detail` that says how full the household is ([api.md §1.2](api.md)) |
 | MCP `ingest_document`, `create_note` | A tool error with the same text |
 | Mail | Held for review as `quota_exceeded`, before the label pass, so it costs no model call; **ingest anyway** files it once there is room |
-| Consume folder | Moved to `failed/`, as any refused file is |
+| Inbox folder | Moved to `failed/`, as any refused file is |
 
 A duplicate stores nothing and is never refused, and a note edit that shrinks
 it always goes through. Lowering a limit below what a household holds removes

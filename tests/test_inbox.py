@@ -1,6 +1,6 @@
-"""Tests for the consume folder watcher (library.consume + worker wiring).
+"""Tests for the inbox watcher (library.inbox + worker wiring).
 
-Strategy: most cases drive ``ConsumeWatcher.process_path`` / ``sweep``
+Strategy: most cases drive ``InboxWatcher.process_path`` / ``sweep``
 directly (deterministic, no filesystem-event timing), with fast
 stability settings injected via the constructor. One end-to-end test
 runs the real ``run()`` loop (startup sweep + live ``awatch`` events +
@@ -15,6 +15,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -27,10 +28,10 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from library import consume, worker
+from library import inbox, worker
 from library.config import Settings, get_settings
-from library.consume import ConsumeWatcher
 from library.docx import DOCX_MIME
+from library.inbox import InboxWatcher
 from library.ingest import ALLOWED_MIME_TYPES
 from library.models import (
     Document,
@@ -75,37 +76,37 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 
 @pytest.fixture
-def consume_root(tmp_path: Path) -> Path:
-    root = tmp_path / "consume"
+def inbox_root(tmp_path: Path) -> Path:
+    root = tmp_path / "inbox"
     root.mkdir()
     return root
 
 
 @pytest.fixture
-def consumed_dir(consume_root: Path) -> Path:
-    """The default archive target: a sibling of the consume dir."""
-    return consume_root.parent / "consumed"
+def processed_dir(inbox_root: Path) -> Path:
+    """The default archive target: a sibling of the inbox dir."""
+    return inbox_root.parent / "processed-documents"
 
 
 @pytest.fixture
-def failed_dir(consume_root: Path) -> Path:
-    """The default rejects target: a sibling of the consume dir."""
-    return consume_root.parent / "failed"
+def failed_dir(inbox_root: Path) -> Path:
+    """The default rejects target: a sibling of the inbox dir."""
+    return inbox_root.parent / "failed"
 
 
 @pytest.fixture
 def watcher(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
-) -> ConsumeWatcher:
+) -> InboxWatcher:
     """A watcher with fast stability settings for tests."""
-    return ConsumeWatcher(
-        consume_root,
+    return InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
@@ -128,57 +129,57 @@ async def documents_named(
         return list(result.scalars().all())
 
 
-def archived_files(consume_root: Path) -> list[Path]:
-    consumed = consume_root.parent / "consumed"  # sibling of the consume dir
-    if not consumed.exists():
+def archived_files(inbox_root: Path) -> list[Path]:
+    archive = inbox_root.parent / "processed-documents"  # sibling of the inbox dir
+    if not archive.exists():
         return []
-    return [path for path in consumed.rglob("*") if path.is_file()]
+    return [path for path in archive.rglob("*") if path.is_file()]
 
 
-def test_consume_settings_defaults() -> None:
+def test_inbox_settings_defaults() -> None:
     settings = Settings()
-    assert settings.consume_dir is None  # feature off by default
-    assert settings.consumed_dir is None  # no consume dir -> no derived siblings
+    assert settings.inbox_dir is None  # feature off by default
+    assert settings.processed_dir is None  # no inbox dir -> no derived siblings
     assert settings.failed_dir is None
-    assert settings.consume_force_polling is False
-    assert settings.consume_poll_interval_s == 2.0
-    assert settings.consume_stability_s == 3.0
-    assert settings.consume_on_success == "archive"
+    assert settings.inbox_force_polling is False
+    assert settings.inbox_poll_interval_s == 2.0
+    assert settings.inbox_stability_s == 3.0
+    assert settings.inbox_on_success == "archive"
 
 
-def test_consume_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LIBRARY_CONSUME_DIR", "/data/consume")
-    monkeypatch.setenv("LIBRARY_CONSUME_FORCE_POLLING", "true")
-    monkeypatch.setenv("LIBRARY_CONSUME_STABILITY_S", "0.5")
-    monkeypatch.setenv("LIBRARY_CONSUME_ON_SUCCESS", "delete")
+def test_inbox_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LIBRARY_INBOX_DIR", "/data/inbox")
+    monkeypatch.setenv("LIBRARY_INBOX_FORCE_POLLING", "true")
+    monkeypatch.setenv("LIBRARY_INBOX_STABILITY_S", "0.5")
+    monkeypatch.setenv("LIBRARY_INBOX_ON_SUCCESS", "delete")
     settings = Settings()
-    assert settings.consume_dir == Path("/data/consume")
-    # Archive dirs default to siblings of the consume dir.
-    assert settings.consumed_dir == Path("/data/consumed")
+    assert settings.inbox_dir == Path("/data/inbox")
+    # Archive dirs default to siblings of the inbox dir.
+    assert settings.processed_dir == Path("/data/processed-documents")
     assert settings.failed_dir == Path("/data/failed")
-    assert settings.consume_force_polling is True
-    assert settings.consume_stability_s == 0.5
-    assert settings.consume_on_success == "delete"
+    assert settings.inbox_force_polling is True
+    assert settings.inbox_stability_s == 0.5
+    assert settings.inbox_on_success == "delete"
 
 
-def test_consume_archive_dirs_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LIBRARY_CONSUME_DIR", "/data/consume")
-    monkeypatch.setenv("LIBRARY_CONSUMED_DIR", "/archive/done")
+def test_inbox_archive_dirs_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LIBRARY_INBOX_DIR", "/data/inbox")
+    monkeypatch.setenv("LIBRARY_PROCESSED_DIR", "/archive/done")
     monkeypatch.setenv("LIBRARY_FAILED_DIR", "/archive/rejects")
     settings = Settings()
-    assert settings.consumed_dir == Path("/archive/done")
+    assert settings.processed_dir == Path("/archive/done")
     assert settings.failed_dir == Path("/archive/rejects")
 
 
 async def test_drop_pdf_attributes_to_default_owner_when_configured(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    """With import_default_owner set, a consumed doc is owned by that user, so the
+    """With import_default_owner set, an inbox doc is owned by that user, so the
     owner-as-recipient fallback can fire for otherwise-ownerless scans."""
     username = f"scanowner-{uuid.uuid4().hex[:8]}"
     async with session_factory() as session:
@@ -189,10 +190,10 @@ async def test_drop_pdf_attributes_to_default_owner_when_configured(
         await session.commit()
         owner_id = user.id
 
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
@@ -200,9 +201,9 @@ async def test_drop_pdf_attributes_to_default_owner_when_configured(
         default_owner_username=username,
     )
     name = f"scan-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
@@ -210,25 +211,25 @@ async def test_drop_pdf_attributes_to_default_owner_when_configured(
 
 
 async def test_a_default_owner_of_another_household_is_not_the_uploader(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A configured owner who is not a member of the consume household is
+    """A configured owner who is not a member of the inbox household is
     refused: the scan is filed with no uploader, and the log says why."""
     username = f"scanstranger-{uuid.uuid4().hex[:8]}"
     async with session_factory() as session:
         session.add(User(username=username, password_hash="x", display_name=""))
         await session.commit()
 
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
@@ -236,10 +237,10 @@ async def test_a_default_owner_of_another_household_is_not_the_uploader(
         default_owner_username=username,
     )
     name = f"scan-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    with caplog.at_level(logging.WARNING, logger="library.consume"):
-        await watcher.process_path(consume_root / name)
+    with caplog.at_level(logging.WARNING, logger="library.inbox"):
+        await watcher.process_path(inbox_root / name)
 
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
@@ -248,26 +249,26 @@ async def test_a_default_owner_of_another_household_is_not_the_uploader(
 
 
 async def test_drop_pdf_creates_document_and_archives(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     name = f"scan-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     document = documents[0]
-    assert document.source is DocumentSource.CONSUME
+    assert document.source is DocumentSource.INBOX
     assert document.uploader_id is None
-    # Archived under the sibling consumed/YYYY/MM/ and gone from the drop dir.
-    assert not (consume_root / name).exists()
-    archived = archived_files(consume_root)
+    # Archived under the sibling processed-documents/YYYY/MM/ and gone from the drop dir.
+    assert not (inbox_root / name).exists()
+    archived = archived_files(inbox_root)
     assert [path.name for path in archived] == [name]
-    relative = archived[0].relative_to(consume_root.parent / "consumed")
+    relative = archived[0].relative_to(inbox_root.parent / "processed-documents")
     year, month = relative.parts[0], relative.parts[1]
     assert len(year) == 4 and year.isdigit()
     assert len(month) == 2 and month.isdigit()
@@ -282,13 +283,13 @@ async def test_drop_pdf_creates_document_and_archives(
 
 
 async def test_markdown_file_is_candidate_and_ingests_as_markdown(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     name = f"note-{uuid.uuid4().hex[:8]}.md"
-    path = consume_root / name
+    path = inbox_root / name
     path.write_bytes(b"# Heading " + uuid.uuid4().hex.encode() + b"\n\nbody text")
 
     assert watcher._is_candidate(path)
@@ -298,19 +299,19 @@ async def test_markdown_file_is_candidate_and_ingests_as_markdown(
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     assert documents[0].mime_type == "text/markdown"
-    assert documents[0].source is DocumentSource.CONSUME
+    assert documents[0].source is DocumentSource.INBOX
     assert not path.exists()  # archived on success
 
 
 async def test_duplicate_drop_archives_without_second_document(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     content = make_pdf()
-    first = consume_root / f"first-{uuid.uuid4().hex[:8]}.pdf"
-    second = consume_root / f"second-{uuid.uuid4().hex[:8]}.pdf"
+    first = inbox_root / f"first-{uuid.uuid4().hex[:8]}.pdf"
+    second = inbox_root / f"second-{uuid.uuid4().hex[:8]}.pdf"
     first.write_bytes(content)
     second.write_bytes(content)
 
@@ -320,8 +321,8 @@ async def test_duplicate_drop_archives_without_second_document(
     documents = await documents_named(session_factory, first.name)
     assert len(documents) == 1
     assert await documents_named(session_factory, second.name) == []
-    # The duplicate still counts as consumed: both files archived.
-    assert sorted(path.name for path in archived_files(consume_root)) == sorted(
+    # The duplicate still counts as filed: both files archived.
+    assert sorted(path.name for path in archived_files(inbox_root)) == sorted(
         [first.name, second.name]
     )
     async with session_factory() as session:
@@ -339,28 +340,28 @@ async def test_duplicate_drop_archives_without_second_document(
         )
     assert len(events) == 1
     assert events[0].detail["filename"] == second.name
-    assert events[0].detail["source"] == "consume"
+    assert events[0].detail["source"] == "inbox"
 
 
 async def test_growing_file_not_ingested_until_stable(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
         stability_timeout_s=0.25,  # give up quickly while the file grows
     )
     name = f"growing-{uuid.uuid4().hex[:8]}.pdf"
-    path = consume_root / name
+    path = inbox_root / name
     path.write_bytes(b"%PDF-1.4\n% ")  # sniffable header; body arrives in chunks
     filler = uuid.uuid4().hex.encode() * 4  # 128 bytes, all chunks non-empty
 
@@ -388,8 +389,8 @@ async def test_growing_file_not_ingested_until_stable(
 
 
 async def test_unsupported_extension_ignored_in_place(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
@@ -408,31 +409,31 @@ async def test_unsupported_extension_ignored_in_place(
     before any sniffing happens.
     """
     name = f"archive-{uuid.uuid4().hex[:8]}.epub"
-    path = consume_root / name
+    path = inbox_root / name
     path.write_bytes(b"\xff\xfe\x00\x01binary payload \x80\x81")
 
     await watcher.sweep()
 
-    assert path.suffix not in consume.SUPPORTED_EXTENSIONS  # the precondition
+    assert path.suffix not in inbox.SUPPORTED_EXTENSIONS  # the precondition
     assert path.exists()  # untouched: not moved to failed/, not ingested
     assert not failed_dir.exists()
     assert await documents_named(session_factory, name) == []
 
 
-async def test_docx_is_ingested_from_the_consume_folder(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+async def test_docx_is_ingested_from_the_inbox_folder(
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
     data_dir: Path,
 ) -> None:
-    """A real .docx dropped in the consume dir is ingested and archived.
+    """A real .docx dropped in the inbox dir is ingested and archived.
 
     ``.docx`` upload support shipped 2026-07-07 but this filter was never
     updated, so the folder path silently ignored them.
     """
     name = f"letter-{uuid.uuid4().hex[:8]}.docx"
-    path = consume_root / name
+    path = inbox_root / name
     # marker= keeps the bytes unique: this suite shares one database and
     # identical content would dedup against another test's document.
     path.write_bytes(make_docx(paragraph="Hierbij de factuur.", marker=uuid.uuid4().hex))
@@ -442,150 +443,205 @@ async def test_docx_is_ingested_from_the_consume_folder(
     documents = await documents_named(session_factory, name)
     assert len(documents) == 1
     assert documents[0].mime_type == DOCX_MIME
-    assert not path.exists()  # archived out of the consume dir
+    assert not path.exists()  # archived out of the inbox dir
 
 
 def test_every_supported_extension_maps_to_an_allowed_mime() -> None:
     """The extension pre-filter and the MIME allowlist must agree exactly.
 
     Two directions, and both matter. A MIME type in ``ALLOWED_MIME_TYPES``
-    with no extension mapped to it is uploadable but invisible to the consume
+    with no extension mapped to it is uploadable but invisible to the inbox
     folder — the ``.docx`` bug. An extension mapping to a MIME the allowlist
     rejects would pass the filter only to be refused after the file was read.
     """
-    assert set(consume.EXTENSION_TO_MIME.values()) == set(ALLOWED_MIME_TYPES)
-    assert frozenset(consume.EXTENSION_TO_MIME) == consume.SUPPORTED_EXTENSIONS
-    assert all(ext.startswith(".") and ext == ext.lower() for ext in consume.EXTENSION_TO_MIME)
+    assert set(inbox.EXTENSION_TO_MIME.values()) == set(ALLOWED_MIME_TYPES)
+    assert frozenset(inbox.EXTENSION_TO_MIME) == inbox.SUPPORTED_EXTENSIONS
+    assert all(ext.startswith(".") and ext == ext.lower() for ext in inbox.EXTENSION_TO_MIME)
 
 
 async def test_unsniffable_content_moved_to_failed(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     name = f"bad-{uuid.uuid4().hex[:8]}.pdf"
     # No known magic bytes and not UTF-8 decodable -> unsupported MIME.
-    (consume_root / name).write_bytes(b"\x00\xff\xfe\xfa garbage " + uuid.uuid4().bytes)
+    (inbox_root / name).write_bytes(b"\x00\xff\xfe\xfa garbage " + uuid.uuid4().bytes)
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
-    assert not (consume_root / name).exists()
+    assert not (inbox_root / name).exists()
     assert (failed_dir / name).exists()  # parked in the sibling failed/
     assert await documents_named(session_factory, name) == []
 
 
 async def test_oversize_file_moved_to_failed(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
         max_bytes=16,
     )
     name = f"huge-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
     assert (failed_dir / name).exists()
     assert await documents_named(session_factory, name) == []
 
 
+@pytest.fixture
+def refusals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """What the watcher asks to have pushed about files it refused."""
+    asked: list[dict[str, object]] = []
+
+    async def record(_factory: object, **kwargs: object) -> bool:
+        asked.append(kwargs)
+        return True
+
+    monkeypatch.setattr(inbox, "dispatch_inbox_refused_notification", record)
+    return asked
+
+
+async def test_a_refused_file_is_pushed_with_its_reason(
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_connector: InMemoryConnector,
+    refusals: list[dict[str, object]],
+) -> None:
+    """Unreadable, too large, or deleted earlier: each says so. A filed one says nothing."""
+    good = f"good-{uuid.uuid4().hex[:8]}.pdf"
+    content = make_pdf()
+    (inbox_root / good).write_bytes(content)
+    await watcher.process_path(inbox_root / good)
+    assert refusals == []  # filed: its push comes from the pipeline
+
+    async with session_factory() as session:
+        document = (
+            await session.execute(select(Document).where(Document.original_filename == good))
+        ).scalar_one()
+        document.deleted_at = datetime.now(tz=UTC)
+        await session.commit()
+    (inbox_root / "again.pdf").write_bytes(content)
+    await watcher.process_path(inbox_root / "again.pdf")
+
+    (inbox_root / "noise.pdf").write_bytes(b"\x00\xff\xfe\xfa garbage " + uuid.uuid4().bytes)
+    await watcher.process_path(inbox_root / "noise.pdf")
+
+    watcher._max_bytes = 16
+    (inbox_root / "huge.pdf").write_bytes(b"%PDF-1.4\n" + b"0" * 2991)
+    await watcher.process_path(inbox_root / "huge.pdf")
+
+    assert [(refusal["filename"], refusal["reason"]) for refusal in refusals] == [
+        (
+            "again.pdf",
+            "The same document was deleted earlier. "
+            "Restore it from Recently deleted if you want it back.",
+        ),
+        ("noise.pdf", "Library can't read this kind of file."),
+        ("huge.pdf", "It is 3.0 KB, and the limit is 16 bytes."),
+    ]
+    assert {refusal["household_id"] for refusal in refusals} == {1}
+
+
 async def test_temp_and_partial_patterns_ignored(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
 ) -> None:
     ignored = [
-        consume_root / ".syncthing.scan.pdf.tmp",
-        consume_root / "~syncthing~scan.pdf.tmp",
-        consume_root / "download.pdf.part",
-        consume_root / ".hidden.pdf",
+        inbox_root / ".syncthing.scan.pdf.tmp",
+        inbox_root / "~syncthing~scan.pdf.tmp",
+        inbox_root / "download.pdf.part",
+        inbox_root / ".hidden.pdf",
     ]
     for path in ignored:
         path.write_bytes(make_pdf())
     # Files already parked in the configured dirs must never be reprocessed.
-    parked_consumed = consumed_dir / "2026" / "01" / "old.pdf"
+    parked_processed = processed_dir / "2026" / "01" / "old.pdf"
     parked_failed = failed_dir / "bad.pdf"
-    for path in (parked_consumed, parked_failed):
+    for path in (parked_processed, parked_failed):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(make_pdf())
 
     await watcher.sweep()
 
-    for path in [*ignored, parked_consumed, parked_failed]:
+    for path in [*ignored, parked_processed, parked_failed]:
         assert path.exists(), path
     for name in ["old.pdf", "bad.pdf"]:
         assert await documents_named(session_factory, name) == []
 
 
-async def test_configured_dirs_inside_consume_root_are_skipped(
-    consume_root: Path,
+async def test_configured_dirs_inside_inbox_root_are_skipped(
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    """An override pointing back inside the consume dir must not re-ingest
+    """An override pointing back inside the inbox dir must not re-ingest
     archived files (the ingest-archive-ingest loop regression)."""
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consume_root / "consumed",
-        failed_dir=consume_root / "failed",
+        processed_dir=inbox_root / "consumed",
+        failed_dir=inbox_root / "failed",
         stability_s=0.05,
         poll_interval_s=0.05,
         stability_timeout_s=5.0,
     )
-    parked_consumed = consume_root / "consumed" / "2026" / "01" / "archived.pdf"
-    parked_failed = consume_root / "failed" / "rejected.pdf"
-    for path in (parked_consumed, parked_failed):
+    parked_processed = inbox_root / "consumed" / "2026" / "01" / "archived.pdf"
+    parked_failed = inbox_root / "failed" / "rejected.pdf"
+    for path in (parked_processed, parked_failed):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(make_pdf())
 
-    assert not watcher._is_candidate(parked_consumed)
+    assert not watcher._is_candidate(parked_processed)
     assert not watcher._is_candidate(parked_failed)
 
     await watcher.sweep()
 
-    for path in (parked_consumed, parked_failed):
+    for path in (parked_processed, parked_failed):
         assert path.exists(), path
     for name in ["archived.pdf", "rejected.pdf"]:
         assert await documents_named(session_factory, name) == []
 
 
 async def test_move_falls_back_when_rename_crosses_filesystems(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When os.replace raises EXDEV (archive dir on another mount), the
     copy-then-rename fallback still delivers the file."""
-    monkeypatch.setattr("library.consume.os.replace", _exdev_into(consumed_dir), raising=True)
+    monkeypatch.setattr("library.inbox.os.replace", _exdev_into(processed_dir), raising=True)
     name = f"exdev-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
     assert len(await documents_named(session_factory, name)) == 1
-    assert not (consume_root / name).exists()
-    assert [path.name for path in archived_files(consume_root)] == [name]
+    assert not (inbox_root / name).exists()
+    assert [path.name for path in archived_files(inbox_root)] == [name]
 
 
 def _exdev_into(archive_dir: Path) -> Callable[[object, object], None]:
@@ -605,71 +661,71 @@ def _exdev_into(archive_dir: Path) -> Callable[[object, object], None]:
 
 
 async def test_exdev_copy_failure_leaves_no_partial_under_final_name(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed copy on the cross-device path must never leave a partial
     file under the final archive name, and must keep the source in the
-    consume dir for a clean retry (``process_path`` logs and never raises)."""
-    monkeypatch.setattr("library.consume.os.replace", _exdev_into(consumed_dir), raising=True)
+    inbox dir for a clean retry (``process_path`` logs and never raises)."""
+    monkeypatch.setattr("library.inbox.os.replace", _exdev_into(processed_dir), raising=True)
 
     def crash_mid_copy(src: object, dst: object, **kwargs: object) -> None:
         Path(str(dst)).write_bytes(b"partial garbage")  # simulate a truncated copy
         raise OSError("simulated crash mid-copy")
 
-    monkeypatch.setattr("library.consume.shutil.copy2", crash_mid_copy, raising=True)
+    monkeypatch.setattr("library.inbox.shutil.copy2", crash_mid_copy, raising=True)
     name = f"crash-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
-    assert (consume_root / name).exists()  # source intact -> retried later
+    assert (inbox_root / name).exists()  # source intact -> retried later
     # Nothing (partial or otherwise) landed under the final archive name.
-    assert archived_files(consume_root) == []
+    assert archived_files(inbox_root) == []
 
 
 async def test_startup_migration_survives_symlink_in_legacy_tree(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Non-regular entries in a legacy tree are left in place with a warning
     instead of crashing the watcher on every startup."""
-    legacy_file = consume_root / "consumed" / "2026" / "01" / "old.pdf"
+    legacy_file = inbox_root / "consumed" / "2026" / "01" / "old.pdf"
     legacy_file.parent.mkdir(parents=True)
     legacy_file.write_bytes(make_pdf())
-    dangling = consume_root / "consumed" / "dangling.pdf"
-    dangling.symlink_to(consume_root / "consumed" / "does-not-exist.pdf")
+    dangling = inbox_root / "consumed" / "dangling.pdf"
+    dangling.symlink_to(inbox_root / "consumed" / "does-not-exist.pdf")
 
-    with caplog.at_level(logging.WARNING, logger="library.consume"):
+    with caplog.at_level(logging.WARNING, logger="library.inbox"):
         await run_until_stopped(watcher)
 
-    assert (consumed_dir / "2026" / "01" / "old.pdf").exists()  # files still migrate
+    assert (processed_dir / "2026" / "01" / "old.pdf").exists()  # files still migrate
     assert dangling.is_symlink()  # left in place, not ours to resolve
     assert any("non-regular entry" in r.getMessage() for r in caplog.records)
 
     await run_until_stopped(watcher)  # second startup must not crash either
-    assert (consumed_dir / "2026" / "01" / "old.pdf").exists()
+    assert (processed_dir / "2026" / "01" / "old.pdf").exists()
 
 
 def test_from_settings_threads_archive_dirs(
-    consume_root: Path,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    settings = Settings(consume_dir=consume_root)
-    watcher = ConsumeWatcher.from_settings(settings, session_factory)
-    assert watcher._consumed_dir == consume_root.parent / "consumed"
-    assert watcher._failed_dir == consume_root.parent / "failed"
+    settings = Settings(inbox_dir=inbox_root)
+    watcher = InboxWatcher.from_settings(settings, session_factory)
+    assert watcher._processed_dir == inbox_root.parent / "processed-documents"
+    assert watcher._failed_dir == inbox_root.parent / "failed"
 
 
 async def test_in_flight_dedup_single_ingest(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Path] = []
@@ -679,7 +735,7 @@ async def test_in_flight_dedup_single_ingest(
         await asyncio.sleep(0.1)
 
     monkeypatch.setattr(watcher, "_process_one", slow_process)
-    path = consume_root / "twice.pdf"
+    path = inbox_root / "twice.pdf"
     path.write_bytes(make_pdf())
 
     # Two events for the same path while the first is still in flight.
@@ -689,20 +745,20 @@ async def test_in_flight_dedup_single_ingest(
 
 
 async def test_run_sweeps_then_watches_then_stops(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     preexisting = f"preexisting-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / preexisting).write_bytes(make_pdf())
+    (inbox_root / preexisting).write_bytes(make_pdf())
 
     stop_event = asyncio.Event()
     run_task = asyncio.create_task(watcher.run(stop_event))
 
     async def archived(name: str) -> bool:
         for _ in range(200):  # up to ~10 s (awatch debounce is 1.6 s)
-            if any(path.name == name for path in archived_files(consume_root)):
+            if any(path.name == name for path in archived_files(inbox_root)):
                 return True
             await asyncio.sleep(0.05)
         return False
@@ -713,7 +769,7 @@ async def test_run_sweeps_then_watches_then_stops(
 
     # A file dropped while watching is picked up via awatch events.
     dropped = f"dropped-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / dropped).write_bytes(make_pdf())
+    (inbox_root / dropped).write_bytes(make_pdf())
     assert await archived(dropped)
     assert len(await documents_named(session_factory, dropped)) == 1
 
@@ -729,23 +785,23 @@ def _stale_handle() -> ExceptionGroup:
     """
     return ExceptionGroup(
         "unhandled errors in a TaskGroup",
-        [OSError(errno.ESTALE, "Stale file handle", "/consume")],
+        [OSError(errno.ESTALE, "Stale file handle", "/inbox")],
     )
 
 
 def _retrying_watcher(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     *,
     retry_initial_s: float,
     retry_max_s: float,
-) -> ConsumeWatcher:
-    return ConsumeWatcher(
-        consume_root,
+) -> InboxWatcher:
+    return InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
@@ -756,8 +812,8 @@ def _retrying_watcher(
 
 
 async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
@@ -771,12 +827,12 @@ async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
     scan waited in the folder until someone restarted the worker.
     """
     waiting = f"waiting-{uuid.uuid4().hex[:8]}.pdf"
-    real_awatch = consume.awatch
+    real_awatch = inbox.awatch
     calls = 0
 
     async def dies_once(*args: object, **kwargs: object) -> AsyncIterator[set[object]]:
         # The scan lands, then the mount goes stale before any event is seen.
-        (consume_root / waiting).write_bytes(make_pdf())
+        (inbox_root / waiting).write_bytes(make_pdf())
         raise _stale_handle()
         yield set()  # pragma: no cover - makes this an async generator
 
@@ -787,10 +843,10 @@ async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
             return dies_once(*args, **kwargs)
         return real_awatch(*args, **kwargs)
 
-    monkeypatch.setattr(consume, "awatch", flaky_awatch)
+    monkeypatch.setattr(inbox, "awatch", flaky_awatch)
     watcher = _retrying_watcher(
-        consume_root,
-        consumed_dir,
+        inbox_root,
+        processed_dir,
         failed_dir,
         session_factory,
         retry_initial_s=0.1,
@@ -800,12 +856,12 @@ async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
 
     async def archived(name: str) -> bool:
         for _ in range(200):  # up to ~10 s (awatch debounce is 1.6 s)
-            if any(path.name == name for path in archived_files(consume_root)):
+            if any(path.name == name for path in archived_files(inbox_root)):
                 return True
             await asyncio.sleep(0.05)
         return False
 
-    with caplog.at_level(logging.INFO, logger="library.consume"):
+    with caplog.at_level(logging.INFO, logger="library.inbox"):
         run_task = asyncio.create_task(watcher.run(stop_event))
         try:
             # The retry's sweep files the scan the dead watch never saw.
@@ -814,7 +870,7 @@ async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
 
             # And the watch is live again: a new drop is picked up by events.
             later = f"later-{uuid.uuid4().hex[:8]}.pdf"
-            (consume_root / later).write_bytes(make_pdf())
+            (inbox_root / later).write_bytes(make_pdf())
             assert await archived(later)
             assert len(await documents_named(session_factory, later)) == 1
         finally:
@@ -822,13 +878,13 @@ async def test_a_stale_handle_is_retried_and_the_waiting_scan_is_filed(
             await asyncio.wait_for(run_task, timeout=10)
 
     assert calls == 2
-    assert f"consume: watching {consume_root} failed; retrying in 0.1s" in caplog.text
+    assert f"inbox: watching {inbox_root} failed; retrying in 0.1s" in caplog.text
     assert "Stale file handle" in caplog.text
 
 
 async def test_failures_in_a_row_log_one_traceback_and_stop_ends_the_pause(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
@@ -844,17 +900,17 @@ async def test_failures_in_a_row_log_one_traceback_and_stop_ends_the_pause(
         raise _stale_handle()
         yield set()  # pragma: no cover - makes this an async generator
 
-    monkeypatch.setattr(consume, "awatch", always_stale)
+    monkeypatch.setattr(inbox, "awatch", always_stale)
     watcher = _retrying_watcher(
-        consume_root,
-        consumed_dir,
+        inbox_root,
+        processed_dir,
         failed_dir,
         session_factory,
         retry_initial_s=0.05,
         retry_max_s=30.0,
     )
     stop_event = asyncio.Event()
-    with caplog.at_level(logging.INFO, logger="library.consume"):
+    with caplog.at_level(logging.INFO, logger="library.inbox"):
         run_task = asyncio.create_task(watcher.run(stop_event))
         for _ in range(200):
             if calls >= 4:
@@ -870,12 +926,12 @@ async def test_failures_in_a_row_log_one_traceback_and_stop_ends_the_pause(
     assert [r.levelno for r in failures[:2]] == [logging.ERROR, logging.WARNING]
     assert sum(1 for r in failures if r.exc_info) == 1
     assert "failed again (2 in a row" in failures[1].getMessage()
-    assert f"consume: watcher for {consume_root} stopped" in caplog.text
+    assert f"inbox: watcher for {inbox_root} stopped" in caplog.text
 
 
 async def test_a_watch_that_ran_a_while_starts_a_fresh_run_of_retries(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
@@ -899,16 +955,16 @@ async def test_a_watch_that_ran_a_while_starts_a_fresh_run_of_retries(
         raise _stale_handle()
         yield set()  # pragma: no cover - makes this an async generator
 
-    monkeypatch.setattr(consume, "awatch", fails_then_runs_a_while)
+    monkeypatch.setattr(inbox, "awatch", fails_then_runs_a_while)
     watcher = _retrying_watcher(
-        consume_root,
-        consumed_dir,
+        inbox_root,
+        processed_dir,
         failed_dir,
         session_factory,
         retry_initial_s=0.05,
         retry_max_s=0.2,
     )
-    with caplog.at_level(logging.INFO, logger="library.consume"):
+    with caplog.at_level(logging.INFO, logger="library.inbox"):
         await asyncio.wait_for(watcher.run(stop_event), timeout=5)
 
     failures = [r for r in caplog.records if "failed" in r.getMessage()]
@@ -920,33 +976,33 @@ async def test_a_watch_that_ran_a_while_starts_a_fresh_run_of_retries(
 
 
 async def test_delete_on_success_unlinks_instead_of_archiving(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
         on_success="delete",
     )
     name = f"deleted-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    await watcher.process_path(consume_root / name)
+    await watcher.process_path(inbox_root / name)
 
     assert len(await documents_named(session_factory, name)) == 1
-    assert not (consume_root / name).exists()
-    assert archived_files(consume_root) == []
+    assert not (inbox_root / name).exists()
+    assert archived_files(inbox_root) == []
 
 
-async def run_until_stopped(watcher: ConsumeWatcher) -> None:
+async def run_until_stopped(watcher: InboxWatcher) -> None:
     """Run the watcher's startup path (mkdir + migration + sweep) and stop."""
     stop_event = asyncio.Event()
     stop_event.set()  # awatch exits after startup once the event is set
@@ -954,106 +1010,106 @@ async def run_until_stopped(watcher: ConsumeWatcher) -> None:
 
 
 async def test_startup_migrates_legacy_archive_trees(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Legacy in-consume archive trees move to the configured dirs on startup."""
-    legacy_consumed = consume_root / "consumed" / "2026" / "01" / "old.pdf"
-    legacy_failed = consume_root / "failed" / "bad.pdf"
-    for path in (legacy_consumed, legacy_failed):
+    """Legacy in-inbox archive trees move to the configured dirs on startup."""
+    legacy_processed = inbox_root / "consumed" / "2026" / "01" / "old.pdf"
+    legacy_failed = inbox_root / "failed" / "bad.pdf"
+    for path in (legacy_processed, legacy_failed):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(make_pdf())
 
     await run_until_stopped(watcher)
 
-    assert (consumed_dir / "2026" / "01" / "old.pdf").exists()
+    assert (processed_dir / "2026" / "01" / "old.pdf").exists()
     assert (failed_dir / "bad.pdf").exists()
-    assert not (consume_root / "consumed").exists()  # emptied tree removed
-    assert not (consume_root / "failed").exists()
+    assert not (inbox_root / "consumed").exists()  # emptied tree removed
+    assert not (inbox_root / "failed").exists()
     # Migrated (pre-migration in-root) files were archived, not re-ingested.
     for name in ["old.pdf", "bad.pdf"]:
         assert await documents_named(session_factory, name) == []
 
     # A second startup finds nothing to migrate and logs no migration line.
-    with caplog.at_level(logging.INFO, logger="library.consume"):
+    with caplog.at_level(logging.INFO, logger="library.inbox"):
         await run_until_stopped(watcher)
     assert not [r for r in caplog.records if "migrated" in r.getMessage()]
 
 
 async def test_startup_migration_suffixes_collisions(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
 ) -> None:
     existing_content = make_pdf("already-at-target")
     legacy_content = make_pdf("legacy-tree")
-    existing = consumed_dir / "2026" / "01" / "dup.pdf"
-    legacy = consume_root / "consumed" / "2026" / "01" / "dup.pdf"
+    existing = processed_dir / "2026" / "01" / "dup.pdf"
+    legacy = inbox_root / "consumed" / "2026" / "01" / "dup.pdf"
     for path, content in ((existing, existing_content), (legacy, legacy_content)):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
     await run_until_stopped(watcher)
 
-    target_dir = consumed_dir / "2026" / "01"
+    target_dir = processed_dir / "2026" / "01"
     assert sorted(path.name for path in target_dir.iterdir()) == ["dup-1.pdf", "dup.pdf"]
     assert {path.read_bytes() for path in target_dir.iterdir()} == {
         existing_content,
         legacy_content,
     }
-    assert not (consume_root / "consumed").exists()
+    assert not (inbox_root / "consumed").exists()
 
 
 async def test_startup_migration_noop_when_configured_dirs_are_legacy_paths(
-    consume_root: Path,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     job_connector: InMemoryConnector,
 ) -> None:
-    """Overrides pointing at the legacy in-consume locations migrate nothing."""
-    watcher = ConsumeWatcher(
-        consume_root,
+    """Overrides pointing at the legacy in-inbox locations migrate nothing."""
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consume_root / "consumed",
-        failed_dir=consume_root / "failed",
+        processed_dir=inbox_root / "consumed",
+        failed_dir=inbox_root / "failed",
         stability_s=0.05,
         poll_interval_s=0.05,
         stability_timeout_s=5.0,
     )
-    parked_consumed = consume_root / "consumed" / "2026" / "01" / "keep.pdf"
-    parked_failed = consume_root / "failed" / "keep-bad.pdf"
-    for path in (parked_consumed, parked_failed):
+    parked_processed = inbox_root / "consumed" / "2026" / "01" / "keep.pdf"
+    parked_failed = inbox_root / "failed" / "keep-bad.pdf"
+    for path in (parked_processed, parked_failed):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(make_pdf())
 
     await run_until_stopped(watcher)
 
-    for path in (parked_consumed, parked_failed):
+    for path in (parked_processed, parked_failed):
         assert path.exists(), path  # untouched in place
     for name in ["keep.pdf", "keep-bad.pdf"]:
         assert await documents_named(session_factory, name) == []
 
 
 async def test_startup_migration_noop_without_legacy_dirs(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
-    consumed_dir: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level(logging.INFO, logger="library.consume"):
+    with caplog.at_level(logging.INFO, logger="library.inbox"):
         await run_until_stopped(watcher)
 
-    assert consumed_dir.is_dir() and failed_dir.is_dir()  # created at startup
-    assert not (consume_root / "consumed").exists()  # nothing invented in-root
-    assert not (consume_root / "failed").exists()
+    assert processed_dir.is_dir() and failed_dir.is_dir()  # created at startup
+    assert not (inbox_root / "consumed").exists()  # nothing invented in-root
+    assert not (inbox_root / "failed").exists()
     assert not [r for r in caplog.records if "migrated" in r.getMessage()]
 
 
@@ -1078,33 +1134,33 @@ class _StubJobApp:
 
 
 async def test_worker_runs_watcher_alongside_and_shuts_down_cleanly(
-    watcher: ConsumeWatcher,
-    consume_root: Path,
+    watcher: InboxWatcher,
+    inbox_root: Path,
     session_factory: async_sessionmaker[AsyncSession],
     job_connector: InMemoryConnector,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """run_worker_with_consume ingests via the watcher and stops with the worker."""
+    """run_worker_with_inbox ingests via the watcher and stops with the worker."""
     stub = _StubJobApp(work_for_s=1.5)
     monkeypatch.setattr(worker, "job_app", stub)
-    monkeypatch.setattr(worker.ConsumeWatcher, "from_settings", lambda *_: watcher)
+    monkeypatch.setattr(worker.InboxWatcher, "from_settings", lambda *_: watcher)
     name = f"worker-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    settings = Settings(consume_dir=consume_root, worker_concurrency=2)
-    await asyncio.wait_for(worker.run_worker_with_consume(settings), timeout=15)
+    settings = Settings(inbox_dir=inbox_root, worker_concurrency=2)
+    await asyncio.wait_for(worker.run_worker_with_inbox(settings), timeout=15)
 
     assert stub.worker_ran
     assert stub.concurrency == 2  # worker_concurrency is threaded through
     assert len(await documents_named(session_factory, name)) == 1
-    assert any(path.name == name for path in archived_files(consume_root))
+    assert any(path.name == name for path in archived_files(inbox_root))
 
 
 @pytest.mark.parametrize("state", ["being erased", "gone"])
 @pytest.mark.usefixtures("created_households")
 async def test_a_household_being_erased_or_gone_takes_no_file(
-    consume_root: Path,
-    consumed_dir: Path,
+    inbox_root: Path,
+    processed_dir: Path,
     failed_dir: Path,
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
@@ -1113,7 +1169,7 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
 ) -> None:
     """The file is parked in failed/ with the reason, not ingested and not retried forever."""
     async with session_factory() as session:
-        household = Household(name=f"Consume {uuid.uuid4().hex[:8]}")
+        household = Household(name=f"Inbox {uuid.uuid4().hex[:8]}")
         session.add(household)
         await session.commit()
         household_id = household.id
@@ -1122,10 +1178,10 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
         else:
             await session.delete(household)
         await session.commit()
-    watcher = ConsumeWatcher(
-        consume_root,
+    watcher = InboxWatcher(
+        inbox_root,
         session_factory,
-        consumed_dir=consumed_dir,
+        processed_dir=processed_dir,
         failed_dir=failed_dir,
         stability_s=0.05,
         poll_interval_s=0.05,
@@ -1133,12 +1189,12 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
         household_id=household_id,
     )
     name = f"refused-{uuid.uuid4().hex[:8]}.pdf"
-    (consume_root / name).write_bytes(make_pdf())
+    (inbox_root / name).write_bytes(make_pdf())
 
-    with caplog.at_level(logging.WARNING, logger="library.consume"):
-        await watcher.process_path(consume_root / name)
+    with caplog.at_level(logging.WARNING, logger="library.inbox"):
+        await watcher.process_path(inbox_root / name)
 
     assert (failed_dir / name).exists()
-    assert not (consume_root / name).exists()
+    assert not (inbox_root / name).exists()
     assert await documents_named(session_factory, name) == []
     assert f"household {household_id} is {state}" in caplog.text

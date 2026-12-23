@@ -1,7 +1,7 @@
 # Roadmap & deferred work
 
-**Status:** active. **Last updated:** 2026-12-05 (§1.1 item 3: the public demo is built and off; what remains is the production rollout, with the owner's approval, and the host switch in the home-server repository; earlier the same day, §1.1 item 2: signup opens without terms, the owner's decision; §1.1 item 4 done and moved to §1.4). Earlier entries are in this file's history. **Supersedes:** none.
-**Last verified:** 2026-12-05 — method: partial, §1.1 item 3 read against `demo/setup.py` (the $2.00 daily cap), `auth/route_policy.py` (`DEMO_DENIED`), `api/demo.py`, `demo/reset.py`, `config.py` (`demo_enabled` defaults to false) and the run's rollout steps; earlier the same day, §1.1 item 2 against `accounts/signup.py`, `api/auth.py` and `SignupView.vue`, and the §1.4 document-page entry against `DocumentDetailView.vue`. The rest carries its earlier verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-23 (wording: "consume folder" is now "inbox folder"). Before that, 2026-12-05 (§1.1 item 3: the public demo is built and off; what remains is the production rollout, with the owner's approval, and the host switch in the home-server repository; earlier the same day, §1.1 item 2: signup opens without terms, the owner's decision; §1.1 item 4 done and moved to §1.4). Earlier entries are in this file's history. **Supersedes:** none.
+**Last verified:** 2026-12-23 — method: partial, wording only; no item's state re-checked. Before that, 2026-12-05 — method: partial, §1.1 item 3 read against `demo/setup.py` (the $2.00 daily cap), `auth/route_policy.py` (`DEMO_DENIED`), `api/demo.py`, `demo/reset.py`, `config.py` (`demo_enabled` defaults to false) and the run's rollout steps; earlier the same day, §1.1 item 2 against `accounts/signup.py`, `api/auth.py` and `SignupView.vue`, and the §1.4 document-page entry against `DocumentDetailView.vue`. The rest carries its earlier verification forward (in this file's history).
 
 Living list of agreed-but-not-yet-built work and explicitly-deferred ideas, so
 they don't get lost between sessions. Most recent context lives in
@@ -108,12 +108,12 @@ refinement cycle:
    inadequate.
 2. **`.epub` ingestion.** Not wanted — the corpus is PDF / images / `.md` /
    `.txt` / `.docx`. (`.docx` shipped 2026-07-07, converted to Markdown on
-   ingest; the consume folder accepts it too as of the `EXTENSION_TO_MIME` map.)
+   ingest; the inbox folder accepts it too as of the `EXTENSION_TO_MIME` map.)
 3. **Document versioning / supersession (non-note files).** Edited-and-re-uploaded
    files create duplicates (SHA-256 content dedup). Now **mooted for in-app notes**
    — they are edited in place with their own `note_versions` history and bypass
    the content dedup (salted sha) — but still relevant for externally-edited
-   files re-synced via the consume folder.
+   files re-synced via the inbox folder.
 4. **Analytics / charts over business matters.** The matters dimension
    (§1.4) ships as a filter/grouping facet only; aggregate views (spend or
    document-count breakdowns *by matter*, over time) were explicitly out of

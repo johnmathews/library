@@ -6,7 +6,30 @@ All notable changes to Library are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+**The consume folder is now the inbox folder**, and its archive default is
+`processed-documents` instead of `consumed`. The API's document source `consume`
+is now `inbox` (migration 0098 renames stored documents).
+
+*Operators:* the `LIBRARY_CONSUME_*` settings are now `LIBRARY_INBOX_*`, and
+`LIBRARY_CONSUMED_DIR` is `LIBRARY_PROCESSED_DIR`. The old names still work and
+log a warning. If you relied on the default archive folder, rename `consumed` to
+`processed-documents`. Rolling back past this version needs the 0098 downgrade
+as well as the older image.
+
+**A calmer Documents page.** The filters start closed: click the search, or the
+new Options button, to open them. Active filters stay in sight as chips, and
+Category, Scope and the other facets have chips too.
+
 ### Added
+
+**Pushes for every way in.** A document nobody is recorded as adding, such as a
+scan from the inbox folder, now sends its push to every household member who
+asked for one. A file the inbox refuses sends one too, with the reason.
+
+**The time a document was added** shows beside its date for the first 48 hours,
+in your own time zone.
 
 **Documents over time** — how many documents were added (or are dated) per
 month, week or day, zero-filled and with coverage, for Ask

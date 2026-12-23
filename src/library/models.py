@@ -104,7 +104,7 @@ class DocumentSource(enum.StrEnum):
     """Channel through which a document entered the system."""
 
     UPLOAD = "upload"
-    CONSUME = "consume"
+    INBOX = "inbox"
     EMAIL = "email"
     API = "api"
     MCP = "mcp"

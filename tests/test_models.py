@@ -98,7 +98,7 @@ async def test_fts_dutch_stemming(session: AsyncSession) -> None:
         Document(
             sha256=SHA_C,
             mime_type="application/pdf",
-            source=DocumentSource.CONSUME,
+            source=DocumentSource.INBOX,
             ocr_text="Hierbij ontvangt u uw rekeningen voor mei.",
         )
     )
