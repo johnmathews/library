@@ -1,7 +1,7 @@
 # REST API
 
-**Status:** active. **Last updated:** 2026-12-22 (§1.10.1 and §1.10.5: `include_image` in the notification settings). Before that, 2026-12-13 (§1.4, §1.5, §1.8.3, §1.8.3.1 and §1.8.3.2: resolve one validation finding, Undo, and verify recording a resolution for every open finding). Before that, 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
-**Last verified:** 2026-12-22 — method: partial, §1.10.5's `include_image` read against `api/settings.py` and `schemas.py`, with `tests/test_settings_api.py` passing. Before that, 2026-12-13 — method: partial, §1.4 `validation`, §1.5 revalidation, §1.8.3, §1.8.3.1 and §1.8.3.2 read against `api/documents.py`, `documents_service.py` and `extraction/validation.py`, with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-23 (§1.10.5: a document with no owner is told to every member; the source value `consume` is now `inbox`). Before that, 2026-12-22 (§1.10.1 and §1.10.5: `include_image` in the notification settings). Before that, 2026-12-13 (§1.4, §1.5, §1.8.3, §1.8.3.1 and §1.8.3.2: resolve one validation finding, Undo, and verify recording a resolution for every open finding). Before that, 2026-12-12 (§1.8.4, §1.8.4.1 and §1.18.5: a kind carries a `hint`, set on create and with `PATCH /api/admin/kinds/{slug}`, #307). Before that, 2026-12-07 (§1.27, new: `GET /api/stats/documents-over-time`, the documents-added series; §1.1 lists it). Earlier entries are in this file's history.
+**Last verified:** 2026-12-23 — method: partial, §1.10.5 read against `_document_recipients` in `notifications.py`, and the source values against `DocumentSource` in `models.py` and migration 0098. Before that, 2026-12-22 — method: partial, §1.10.5's `include_image` read against `api/settings.py` and `schemas.py`, with `tests/test_settings_api.py` passing. Before that, 2026-12-13 — method: partial, §1.4 `validation`, §1.5 revalidation, §1.8.3, §1.8.3.1 and §1.8.3.2 read against `api/documents.py`, `documents_service.py` and `extraction/validation.py`, with `tests/test_finding_resolutions.py` passing. Before that, 2026-12-12 — method: partial, §1.8.4, §1.8.4.1 and §1.18.5 read against `api/taxonomy.py` and `api/admin/taxonomy.py`, with the kind tests in `tests/test_taxonomy_api.py` and `tests/test_admin_api.py` passing. Before that, 2026-12-07 — method: partial, §1.27 read against `api/stats.py` and `schemas.py`, with `tests/test_api_stats.py` and `tests/test_route_policy.py` passing and the example body taken from a real call. The rest carries its 2026-12-04 verification forward (in this file's history).
 **Covers:** src/library/api/auth.py, src/library/api/demo.py, src/library/api/households.py, src/library/api/stats.py
 
 The REST API is a first-class product surface: everything the web app can
@@ -1524,16 +1524,16 @@ documents from. Auth + CSRF apply. Returns the full resolved preference set
 (same shape as GET).
 
 **Notification model.** Each user supplies their **own** Pushover application
-token and user key (register a free app at pushover.net). Notifications target
-the document **owner** (`uploader_id`): on completion the worker sends a single
-push (the `needs_review` message when the document was flagged and the owner
+token and user key (register a free app at pushover.net). Notifications go to
+the document's **owner** (`uploader_id`), or to every member of its household
+when it has none, as a scan from the inbox folder usually does. On completion the worker sends a single
+push (the `needs_review` message when the document was flagged and the recipient
 subscribed, otherwise `document_success`); a failure sends `processing_error`;
 and an ingest-time `duplicate` sends from the ingest path — each only if the
-owner subscribed to that event. See
+recipient subscribed to that event. See
 [jobs-and-notifications.md](jobs-and-notifications.md) §1.5 for the full rule.
-Only a member of the document's household is told: an uploader who has left
-it hears nothing more of its documents. Documents with no owner
-(inbox-folder, paperless import) notify no one.
+Only a member of the document's household is told: an owner who has left
+it hears nothing more of its documents.
 
 **Request body:**
 

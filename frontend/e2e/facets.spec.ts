@@ -25,6 +25,7 @@ import { expect, test } from '@playwright/test'
 
 import { requireStack } from './fixtures/require-stack'
 import { signIn } from './fixtures/auth'
+import { openFilters } from './fixtures/filters'
 
 requireStack()
 
@@ -104,6 +105,7 @@ test('a facet can be created, applied to a document, and filtered on', async ({
   // The dashboard is '/' — there is no '/documents' route (see
   // src/router/index.ts; only '/documents/:id' exists) and no catch-all.
   await page.goto('/')
+  await openFilters(page)
   await page.getByTestId(`facet-select-${key}`).selectOption('alpha')
   await expect(page.locator('[data-testid="doc-card"]')).toHaveCount(1)
 
