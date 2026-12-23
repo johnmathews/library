@@ -20,7 +20,7 @@ restart policies, healthchecks and memory limits are already in it):
 | `db-roles` | same as `db` | Gives the two runtime database roles their login and password (§1.1.1), exits; `migrate` waits for it |
 | `migrate` | built from `Dockerfile` | Runs `alembic upgrade head` as the owner role, exits; the others wait for it |
 | `api` | same image | FastAPI: `/api`, `/mcp`, `/healthz`, and the built web app at `/` |
-| `worker` | same image | OCR, Claude extraction, thumbnails, embedding, consume-folder watcher, email poller |
+| `worker` | same image | OCR, Claude extraction, thumbnails, embedding, inbox watcher, email poller |
 
 > **Naming note — read this if you're looking for the frontend.** There
 > is no frontend container, no separate REST container, and no separate
@@ -181,11 +181,11 @@ sees every household's data and logs only a warning.
 
 ### 1.1.2 Which household the folder and the mailbox file into
 
-The consume folder and the email mailbox each file into one household:
+The inbox folder and the email mailbox each file into one household:
 
 | Variable | Default | Read by |
 |----------|---------|---------|
-| `LIBRARY_CONSUME_HOUSEHOLD_ID` | `1` | The consume watcher in the `worker` |
+| `LIBRARY_INBOX_HOUSEHOLD_ID` | `1` | The inbox watcher in the `worker` |
 | `LIBRARY_EMAIL_HOUSEHOLD_ID` | `1` | The email poll in the `worker`, while `LIBRARY_EMAIL_ADDRESS` is unset; after that, only which household is the operator's for `LIBRARY_EMAIL_ALLOWED_SENDERS` and `LIBRARY_EMAIL_DEFAULT_OWNER` |
 
 Household 1 is the instance's first household, and a deployment with one
@@ -196,7 +196,7 @@ different households. The mailbox routes by address once
 whose address it was delivered to, and `LIBRARY_EMAIL_HOUSEHOLD_ID` no longer
 picks where mail is filed. An id that is not a household, or a household
 being erased, stops the channel and says so in the worker log (§1.8, and
-[ingestion.md](ingestion.md), "Consume folder" and "Email-in"); a file for
+[ingestion.md](ingestion.md), "Inbox folder" and "Email-in"); a file for
 such a household while the watcher runs is moved to `failed/` with the
 reason.
 
@@ -295,16 +295,16 @@ instead, also default 1.
    `LIBRARY_COOKIE_SECURE=false` while there is no TLS yet) or to your
    proxied HTTPS hostname (1.5), sign in, upload a PDF on `/upload`, and
    watch it reach **Indexed**.
-7. **Optional channels** — consume folder (bind-mount your
-   Syncthing-synced scan folder over `/data/consume` on the `worker`
+7. **Optional channels** — inbox folder (bind-mount your
+   Syncthing-synced scan folder over `/data/inbox` on the `worker`
    service), email-in (`LIBRARY_EMAIL_*`), paperless-ngx import
    (`docs/migration.md`): all configured via `.env`; see
-   [ingestion.md](ingestion.md). Consumed/failed files are archived to
-   **siblings of the consume dir** by default
-   (`LIBRARY_CONSUMED_DIR`/`LIBRARY_FAILED_DIR`, defaulting to
-   `<parent-of-consume-dir>/consumed` and `…/failed`). That default is
-   fine when the consume dir lives inside a persistent volume (here:
-   `/data/consumed`, `/data/failed`), but if you bind-mount the consume
+   [ingestion.md](ingestion.md). Filed and refused files are archived to
+   **siblings of the inbox dir** by default
+   (`LIBRARY_PROCESSED_DIR`/`LIBRARY_FAILED_DIR`, defaulting to
+   `<parent-of-inbox-dir>/processed-documents` and `…/failed`). That default is
+   fine when the inbox dir lives inside a persistent volume (here:
+   `/data/processed-documents`, `/data/failed`), but if you bind-mount the inbox
    dir as its **own mount root** the parent is ephemeral container
    storage — set both vars explicitly to persistent paths.
 
@@ -331,7 +331,7 @@ crash-loop under `restart: unless-stopped` — worse than an honest
 "no matching manifest" pull error.
 
 **What you lose without the embedder running:** semantic search and the semantic
-half of Ask retrieval. Everything else — upload, the consume folder, OCR,
+half of Ask retrieval. Everything else — upload, the inbox folder, OCR,
 extraction, the markdown layer, full-text search, and Ask over full-text hits —
 works normally. Documents still reach `indexed`, each carrying an
 `embedding_failed` event.
@@ -948,13 +948,13 @@ image; proxmox-setup owns how it is run. Concrete details:
    `/srv/apps/library/embedder-cache`), `library-migrate` (one-shot),
    `library-webserver` (`:8010`→8000), `library-worker`. Images are
    `ghcr.io/johnmathews/library:latest`.
-3. **Storage & backups (see §1.6).** Library's file store (`/data`) and consume
+3. **Storage & backups (see §1.6).** Library's file store (`/data`) and inbox
    folder are bind-mounted from the **TrueNAS `document-store` NFS dataset**
-   (`/mnt/nfs/document-store` → `data/`→`/data`, `consume/`→`/consume`), so the
-   corpus is not on the 16 GB LXC rootfs. Because `/consume` is its **own mount
-   root**, the automatic sibling default for the consume archive dirs would
-   resolve to the ephemeral container root (`/consumed`, `/failed`) — the
-   `library-worker` service **must** set `LIBRARY_CONSUMED_DIR=/data/consumed`
+   (`/mnt/nfs/document-store` → `data/`→`/data`, `inbox/`→`/inbox`), so the
+   corpus is not on the 16 GB LXC rootfs. Because `/inbox` is its **own mount
+   root**, the automatic sibling default for the inbox archive dirs would
+   resolve to the ephemeral container root (`/processed-documents`, `/failed`) — the
+   `library-worker` service **must** set `LIBRARY_PROCESSED_DIR=/data/processed-documents`
    and `LIBRARY_FAILED_DIR=/data/failed` explicitly in the proxmox-setup compose
    **before** pulling an image with the sibling-archive change (the startup
    auto-migration moves the archive to wherever these resolve). The database
@@ -1318,11 +1318,11 @@ then changes nothing. Past that point, restore the pre-upgrade dump (§1.7).
   `Secure` session cookie. Browsers use the HTTPS origin (§1.5); production
   keeps the cookie `Secure`. Set `LIBRARY_COOKIE_SECURE=false` only on a
   local test stack.
-- **Consume folder ignores files on a NAS mount** — inotify does not
-  cross NFS/SMB: set `LIBRARY_CONSUME_FORCE_POLLING=true`
+- **Inbox folder ignores files on a NAS mount** — inotify does not
+  cross NFS/SMB: set `LIBRARY_INBOX_FORCE_POLLING=true`
   ([ingestion.md](ingestion.md), "Syncthing / NAS notes").
-- **Consume folder not watched, or the email poll skipped** — the worker log
-  says `the consume folder is not watched: LIBRARY_CONSUME_HOUSEHOLD_ID is
+- **Inbox folder not watched, or the email poll skipped** — the worker log
+  says `the inbox folder is not watched: LIBRARY_INBOX_HOUSEHOLD_ID is
   N, and there is no household N`, or, at every poll, `email poll skipped:
   LIBRARY_EMAIL_HOUSEHOLD_ID is N, and there is no household N`. Set the
   variable to an existing household's id, or unset it for household 1, and

@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from library.config import Settings, get_settings
+from library.config import (
+    RENAMED_SETTINGS,
+    Settings,
+    get_settings,
+    renamed_settings_in_use,
+)
 
 _ENV_EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
 
@@ -204,3 +209,54 @@ def test_env_example_has_no_live_values() -> None:
         if re.match(r"^\s*LIBRARY_[A-Z0-9_]+\s*=", line)
     ]
     assert live == [], f"uncommented assignments in .env.example: {live}"
+
+
+def _clear_inbox_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for old, field in RENAMED_SETTINGS.items():
+        monkeypatch.delenv(old, raising=False)
+        monkeypatch.delenv(f"LIBRARY_{field.upper()}", raising=False)
+
+
+def test_a_server_still_on_the_consume_names_keeps_its_inbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deploy lands before the host's settings change: on the old names
+    alone the watcher must watch, archive and poll exactly as it did."""
+    _clear_inbox_env(monkeypatch)
+    monkeypatch.setenv("LIBRARY_CONSUME_DIR", "/consume")
+    monkeypatch.setenv("LIBRARY_CONSUMED_DIR", "/data/consumed")
+    monkeypatch.setenv("LIBRARY_FAILED_DIR", "/data/failed")
+    monkeypatch.setenv("LIBRARY_CONSUME_FORCE_POLLING", "true")
+    monkeypatch.setenv("LIBRARY_CONSUME_POLL_INTERVAL_S", "7.5")
+    monkeypatch.setenv("LIBRARY_CONSUME_STABILITY_S", "1.5")
+    monkeypatch.setenv("LIBRARY_CONSUME_ON_SUCCESS", "delete")
+    monkeypatch.setenv("LIBRARY_CONSUME_HOUSEHOLD_ID", "4")
+
+    settings = Settings()
+
+    assert settings.inbox_dir == Path("/consume")
+    assert settings.processed_dir == Path("/data/consumed")
+    assert settings.failed_dir == Path("/data/failed")
+    assert settings.inbox_force_polling is True
+    assert settings.inbox_poll_interval_s == 7.5
+    assert settings.inbox_stability_s == 1.5
+    assert settings.inbox_on_success == "delete"
+    assert settings.inbox_household_id == 4
+    assert ("LIBRARY_CONSUMED_DIR", "LIBRARY_PROCESSED_DIR") in renamed_settings_in_use()
+
+
+def test_the_new_inbox_name_wins_over_the_old_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_inbox_env(monkeypatch)
+    monkeypatch.setenv("LIBRARY_CONSUME_DIR", "/consume")
+    monkeypatch.setenv("LIBRARY_INBOX_DIR", "/inbox")
+    assert Settings().inbox_dir == Path("/inbox")
+
+
+def test_the_inbox_archives_beside_itself_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_inbox_env(monkeypatch)
+    monkeypatch.delenv("LIBRARY_FAILED_DIR", raising=False)
+    monkeypatch.setenv("LIBRARY_INBOX_DIR", "/data/inbox")
+    settings = Settings()
+    assert settings.processed_dir == Path("/data/processed-documents")
+    assert settings.failed_dir == Path("/data/failed")
+    assert renamed_settings_in_use() == []

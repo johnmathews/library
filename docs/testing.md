@@ -28,7 +28,7 @@ Two rules apply to every test:
   `current_household` set to 1, where the suite's fixtures and seed data live.
   The app under test does not inherit it: `build_test_app` starts each request
   and the lifespan with no household, as a deployment does. A test of an entry
-  point that must set its own household (a job, the CLI, the consume folder,
+  point that must set its own household (a job, the CLI, the inbox folder,
   the email poll, an MCP tool call) is marked
   `@pytest.mark.no_test_household` and starts with none.
 

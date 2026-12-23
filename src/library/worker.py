@@ -2,8 +2,8 @@
 
 Runs the worker programmatically against the job app defined in
 ``library.jobs`` (this is the command of the ``worker`` service in
-docker-compose). When ``LIBRARY_CONSUME_DIR`` is set, the consume
-folder watcher (``library.consume``) runs as a sibling asyncio task in
+docker-compose). When ``LIBRARY_INBOX_DIR`` is set, the inbox
+folder watcher (``library.inbox``) runs as a sibling asyncio task in
 the same process; unset, behavior is unchanged.
 """
 
@@ -11,9 +11,9 @@ import asyncio
 import contextlib
 import logging
 
-from library.config import Settings, get_settings
-from library.consume import ConsumeHouseholdError, ConsumeWatcher
+from library.config import Settings, get_settings, renamed_settings_in_use
 from library.db import DatabaseRoleError, check_database_roles, get_sessionmaker
+from library.inbox import InboxHouseholdError, InboxWatcher
 from library.jobs import job_app
 from library.storage import LegacyStorageError, refuse_legacy_storage
 from library.telemetry import configure_logging
@@ -33,14 +33,14 @@ def _log_watcher_exit(task: asyncio.Task[None]) -> None:
     if task.cancelled() or task.exception() is None:
         return
     exception = task.exception()
-    if isinstance(exception, ConsumeHouseholdError):
+    if isinstance(exception, InboxHouseholdError):
         logger.error("%s", exception)
         return
-    logger.error("consume watcher crashed", exc_info=exception)
+    logger.error("inbox watcher crashed", exc_info=exception)
 
 
-async def run_worker_with_consume(settings: Settings) -> None:
-    """Run the Procrastinate worker and the consume watcher together.
+async def run_worker_with_inbox(settings: Settings) -> None:
+    """Run the Procrastinate worker and the inbox watcher together.
 
     The watcher catches per-file errors and retries a failed watch (a stale
     NFS handle after a NAS reboot) by itself. If it still ends, the reason is
@@ -48,7 +48,7 @@ async def run_worker_with_consume(settings: Settings) -> None:
     When the worker stops (signal/cancellation), the watcher is asked to
     stop via its stop event and awaited for a clean shutdown.
     """
-    watcher = ConsumeWatcher.from_settings(settings, get_sessionmaker())
+    watcher = InboxWatcher.from_settings(settings, get_sessionmaker())
     stop_event = asyncio.Event()
     async with job_app.open_async():
         watcher_task = asyncio.create_task(watcher.run(stop_event))
@@ -76,6 +76,8 @@ def main() -> None:
     """
     configure_logging(logging.INFO)
     settings = get_settings()
+    for old, new in renamed_settings_in_use():
+        logger.warning("%s is now called %s; the old name still works, for now", old, new)
     try:
         asyncio.run(check_database_roles(settings))
     except DatabaseRoleError as error:
@@ -85,14 +87,14 @@ def main() -> None:
         refuse_legacy_storage()
     except LegacyStorageError:
         raise SystemExit(1) from None
-    if settings.consume_dir is None:
+    if settings.inbox_dir is None:
         with job_app.open():
             job_app.run_worker(
                 concurrency=settings.worker_concurrency,
                 stalled_worker_timeout=settings.stalled_worker_prune_seconds,
             )
         return
-    asyncio.run(run_worker_with_consume(settings))
+    asyncio.run(run_worker_with_inbox(settings))
 
 
 if __name__ == "__main__":

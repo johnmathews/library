@@ -1741,7 +1741,7 @@ async def documents_over_time(
         Field(
             description=(
                 "Split each period's count by how documents arrived (email, upload, "
-                "consume, import, note, api, mcp): adds by_source to every row."
+                "inbox, import, note, api, mcp): adds by_source to every row."
             )
         ),
     ] = False,

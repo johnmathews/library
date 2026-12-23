@@ -10,7 +10,7 @@
  *
  * Drawing follows the design system's ChartStyle card, through the same
  * shared rules as `SpendingChart` (`@/utils/chartStyle`):
- * - **Colours by identity** (the design system's chart rule: by identity, never rank): email, upload, scan folder (consume),
+ * - **Colours by identity** (the design system's chart rule: by identity, never rank): email, upload, inbox,
  *   import and note hold `category-1` to `category-5` whatever their counts,
  *   and api and mcp fold into Other in `category-other`. The order is by the
  *   range's total (largest on the baseline, Other on top), but a source's
@@ -70,7 +70,7 @@ const MONTHS_SHOWN = 12
 
 // --- Sources and their bands -------------------------------------------------
 
-type BandKey = 'email' | 'upload' | 'consume' | 'import' | 'note' | 'other'
+type BandKey = 'email' | 'upload' | 'inbox' | 'import' | 'note' | 'other'
 
 interface BandSpec {
   key: BandKey
@@ -87,7 +87,7 @@ interface BandSpec {
 const BAND_SPECS: readonly BandSpec[] = [
   { key: 'email', label: 'Email', colour: SPLIT_PALETTE[0]!.colour },
   { key: 'upload', label: 'Upload', colour: SPLIT_PALETTE[1]!.colour },
-  { key: 'consume', label: 'Scan folder', colour: SPLIT_PALETTE[2]!.colour },
+  { key: 'inbox', label: 'Inbox', colour: SPLIT_PALETTE[2]!.colour },
   { key: 'import', label: 'Import', colour: SPLIT_PALETTE[3]!.colour },
   { key: 'note', label: 'Note', colour: SPLIT_PALETTE[4]!.colour },
   { key: 'other', label: 'Other', colour: OTHER_COLOUR },
@@ -103,7 +103,7 @@ function bandOf(source: string): BandKey {
 }
 
 function countsByBand(row: PeriodCount): Record<BandKey, number> {
-  const counts: Record<BandKey, number> = { email: 0, upload: 0, consume: 0, import: 0, note: 0, other: 0 }
+  const counts: Record<BandKey, number> = { email: 0, upload: 0, inbox: 0, import: 0, note: 0, other: 0 }
   for (const [source, n] of Object.entries(row.by_source ?? {})) counts[bandOf(source)] += n ?? 0
   return counts
 }

@@ -371,7 +371,7 @@ before anything is stored, and nothing the household holds changes:
 | Upload, note (create, or an edit that grows it) | `403` with `code: household_storage_full` and a `detail` that says how full the household is ([api.md §1.2](api.md)) |
 | MCP `ingest_document`, `create_note` | A tool error with the same text |
 | Mail | Held for review as `quota_exceeded`, before the label pass, so it costs no model call; **ingest anyway** files it once there is room |
-| Consume folder | Moved to `failed/`, as any refused file is |
+| Inbox folder | Moved to `failed/`, as any refused file is |
 
 A duplicate stores nothing and is never refused, and a note edit that shrinks
 it always goes through. Lowering a limit below what a household holds removes

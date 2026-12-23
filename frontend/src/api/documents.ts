@@ -22,7 +22,7 @@ import { facetQueryParams } from './facets'
 
 export type DocumentLanguage = 'nld' | 'eng' | 'mixed' | 'unknown'
 export type DocumentStatus = 'received' | 'ocr' | 'extract' | 'indexed' | 'failed'
-export type DocumentSource = 'upload' | 'consume' | 'email' | 'api' | 'mcp' | 'import' | 'note'
+export type DocumentSource = 'upload' | 'inbox' | 'email' | 'api' | 'mcp' | 'import' | 'note'
 export type ReviewStatus = 'verified' | 'needs_review' | 'unreviewed'
 
 export interface KindRef {

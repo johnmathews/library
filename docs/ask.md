@@ -171,7 +171,7 @@ question ─▶ Claude (tool-use loop) ─┬─▶ semantic_search ──▶ hy
    as 0, next to `coverage` and a `timeline` block whose `partial_last_period` tells
    the model the last period is still running, so it compares complete periods or
    says so. Series rows carry no document ids, so they add nothing to the
-   citations. The `source` filter (`upload`, `consume`, `email`, `api`, `mcp`,
+   citations. The `source` filter (`upload`, `inbox`, `email`, `api`, `mcp`,
    `import`, `note`) narrows any aggregate. An unknown source, a bad `interval`
    or `date_field`, or a `group_by` that does not fit the aggregate comes back as
    `{"error": ...}` naming the valid values: an ignored source would count every

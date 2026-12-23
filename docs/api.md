@@ -262,7 +262,7 @@ This `429` carries no `code`, which tells it apart from the AI budget's
 | `status` | enum | `received` / `ocr` / `extract` / `markdown` / `embed` / `indexed` / `failed` |
 | `date_from`, `date_to` | date | Inclusive bounds on `document_date` |
 | `review_status` | enum | `verified` / `needs_review` / `unreviewed` — filter by extraction-quality review state |
-| `source` | enum | `upload` / `consume` / `email` / `api` / `mcp` / `import` / `note` |
+| `source` | enum | `upload` / `inbox` / `email` / `api` / `mcp` / `import` / `note` |
 | `sort` | enum | `document_date` (default) / `added_date`. Field the non-search list is ordered by. **Ignored when `q` is set** — search always orders by relevance rank |
 | `direction` | enum | `desc` (default) / `asc`. Direction for `sort`. Ignored when `q` is set |
 | `limit` | int | Page size, default 25, max 100 |
@@ -1533,7 +1533,7 @@ owner subscribed to that event. See
 [jobs-and-notifications.md](jobs-and-notifications.md) §1.5 for the full rule.
 Only a member of the document's household is told: an uploader who has left
 it hears nothing more of its documents. Documents with no owner
-(consume-folder, paperless import) notify no one.
+(inbox-folder, paperless import) notify no one.
 
 **Request body:**
 
@@ -2925,7 +2925,7 @@ Query parameters (all optional). Any other parameter is a `422`, not ignored.
 | `split` | `source` | Adds `by_source` to each row. |
 | `date_from`, `date_to` | ISO dates | Inclusive window on the counted field. Without them the series starts at the earliest period with a document and ends at the current period (`added`) or the latest dated one (`document_date`). |
 | `kind` | kind slug | Only documents of this kind. |
-| `source` | `upload`, `email`, `consume`, `import`, `note`, `api`, `mcp` | Only documents that came in this way. |
+| `source` | `upload`, `email`, `inbox`, `import`, `note`, `api`, `mcp` | Only documents that came in this way. |
 
 ```json
 {

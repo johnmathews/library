@@ -1,7 +1,7 @@
-"""The CLI, the consume folder and the email poll each work in a household.
+"""The CLI, the inbox folder and the email poll each work in a household.
 
 Besides requests and jobs, three entry points write rows: the operator's CLI,
-the consume-folder watcher and the email poll (MCP has its own file,
+the inbox watcher and the email poll (MCP has its own file,
 ``tests/test_mcp_households.py``). Each must say which household it works
 in: with none set, the ``household_id`` default (migration 0082) refuses a
 row that does not name one. The tests here show that none of them writes
@@ -33,11 +33,11 @@ from typer.testing import CliRunner
 
 import library.cli as cli_module
 import library.facets.seed as facet_seed
-from library import consume, db, email_ingest, tenancy, worker
+from library import db, email_ingest, inbox, tenancy, worker
 from library.cli import app
 from library.config import Settings, get_settings
-from library.consume import ConsumeWatcher
 from library.email_ingest import EmailPollSummary, poll_mailbox_async
+from library.inbox import InboxWatcher
 from library.jobs import job_app
 from library.models import Document, DocumentSource, Sender
 from tests.conftest import _fetch_all, fetch_all
@@ -311,7 +311,7 @@ def test_user_add_puts_the_member_and_their_recipient_in_the_household_named(
     ) == [(1, 1)]
 
 
-# ------------------------------------------------------------- consume folder
+# ------------------------------------------------------------- inbox folder
 
 
 @pytest.fixture
@@ -323,16 +323,16 @@ async def app_engine(app_database_url: str) -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def consume_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Settings]:
-    """Settings for a consume folder under ``tmp_path`` filing into a household."""
+def inbox_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Settings]:
+    """Settings for a inbox folder under ``tmp_path`` filing into a household."""
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path / "data"))
     get_settings.cache_clear()
 
     def build(household_id: int) -> Settings:
         return Settings(
-            consume_dir=tmp_path / "consume",
-            consume_stability_s=0.05,
-            consume_household_id=household_id,
+            inbox_dir=tmp_path / "inbox",
+            inbox_stability_s=0.05,
+            inbox_household_id=household_id,
         )
 
     return build
@@ -340,25 +340,25 @@ def consume_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callabl
 
 @pytest.fixture
 def ingest_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, bool, int | None]]:
-    """Record where the consume watcher's ``ingest_file`` runs."""
+    """Record where the inbox watcher's ``ingest_file`` runs."""
     seen: list[tuple[str, str | None, bool, int | None]] = []
-    real = consume.ingest_file
+    real = inbox.ingest_file
 
     async def spy(session: AsyncSession, **kwargs: Any) -> Any:
         seen.append(await _where_am_i(session))
         return await real(session, **kwargs)
 
-    monkeypatch.setattr(consume, "ingest_file", spy)
+    monkeypatch.setattr(inbox, "ingest_file", spy)
     return seen
 
 
-async def _consume_one(watcher: ConsumeWatcher, settings: Settings) -> str:
+async def _inbox_one(watcher: InboxWatcher, settings: Settings) -> str:
     """Drop one PDF in the folder and process it; its filename."""
-    assert settings.consume_dir is not None
-    settings.consume_dir.mkdir(parents=True, exist_ok=True)
+    assert settings.inbox_dir is not None
+    settings.inbox_dir.mkdir(parents=True, exist_ok=True)
     name = f"scan-{uuid.uuid4().hex[:8]}.pdf"
-    (settings.consume_dir / name).write_bytes(_pdf())
-    await watcher.process_path(settings.consume_dir / name)
+    (settings.inbox_dir / name).write_bytes(_pdf())
+    await watcher.process_path(settings.inbox_dir / name)
     return name
 
 
@@ -379,20 +379,20 @@ async def _households_of_document(database_url: str, filename: str) -> dict[str,
     return {"document": [household_id], "events": [row[0] for row in events]}
 
 
-async def test_the_consume_folder_files_into_its_configured_household(
+async def test_the_inbox_folder_files_into_its_configured_household(
     api_database_url: str,
     app_engine: AsyncEngine,
-    consume_settings: Callable[[int], Settings],
+    inbox_settings: Callable[[int], Settings],
     ingest_spy: list[tuple[str, str | None, bool, int | None]],
     second_household: int,
     job_connector: InMemoryConnector,
 ) -> None:
-    settings = consume_settings(second_household)
-    watcher = ConsumeWatcher.from_settings(
+    settings = inbox_settings(second_household)
+    watcher = InboxWatcher.from_settings(
         settings, async_sessionmaker(app_engine, expire_on_commit=False)
     )
 
-    name = await _consume_one(watcher, settings)
+    name = await _inbox_one(watcher, settings)
 
     assert ingest_spy == [("library_app", str(second_household), False, second_household)]
     assert await _households_of_document(api_database_url, name) == {
@@ -404,25 +404,25 @@ async def test_the_consume_folder_files_into_its_configured_household(
     ]
 
 
-async def test_the_consume_folder_is_not_watched_without_its_household(
+async def test_the_inbox_folder_is_not_watched_without_its_household(
     app_engine: AsyncEngine,
-    consume_settings: Callable[[int], Settings],
+    inbox_settings: Callable[[int], Settings],
     ingest_spy: list[tuple[str, str | None, bool, int | None]],
 ) -> None:
-    settings = consume_settings(MISSING_HOUSEHOLD)
-    assert settings.consume_dir is not None
-    settings.consume_dir.mkdir(parents=True)
-    dropped = settings.consume_dir / f"scan-{uuid.uuid4().hex[:8]}.pdf"
+    settings = inbox_settings(MISSING_HOUSEHOLD)
+    assert settings.inbox_dir is not None
+    settings.inbox_dir.mkdir(parents=True)
+    dropped = settings.inbox_dir / f"scan-{uuid.uuid4().hex[:8]}.pdf"
     dropped.write_bytes(_pdf())
-    watcher = ConsumeWatcher.from_settings(
+    watcher = InboxWatcher.from_settings(
         settings, async_sessionmaker(app_engine, expire_on_commit=False)
     )
 
-    with pytest.raises(consume.ConsumeHouseholdError) as raised:
+    with pytest.raises(inbox.InboxHouseholdError) as raised:
         await asyncio.wait_for(watcher.run(asyncio.Event()), timeout=10)
 
     assert str(raised.value) == (
-        f"the consume folder is not watched: LIBRARY_CONSUME_HOUSEHOLD_ID is "
+        f"the inbox folder is not watched: LIBRARY_INBOX_HOUSEHOLD_ID is "
         f"{MISSING_HOUSEHOLD}, and there is no household {MISSING_HOUSEHOLD}. Set it to "
         "the id of an existing household and restart the worker."
     )
@@ -430,19 +430,19 @@ async def test_the_consume_folder_is_not_watched_without_its_household(
     assert dropped.exists()
 
 
-async def test_the_consume_folder_runs_with_strict_on(
+async def test_the_inbox_folder_runs_with_strict_on(
     api_database_url: str,
     app_engine: AsyncEngine,
-    consume_settings: Callable[[int], Settings],
+    inbox_settings: Callable[[int], Settings],
     monkeypatch: pytest.MonkeyPatch,
     job_connector: InMemoryConnector,
 ) -> None:
-    settings = consume_settings(1)
-    watcher = ConsumeWatcher.from_settings(
+    settings = inbox_settings(1)
+    watcher = InboxWatcher.from_settings(
         settings, async_sessionmaker(app_engine, expire_on_commit=False)
     )
 
-    name = await _consume_one(watcher, settings)
+    name = await _inbox_one(watcher, settings)
 
     assert await _households_of_document(api_database_url, name) == {
         "document": [1],
@@ -622,20 +622,20 @@ async def test_the_email_poll_runs_with_strict_on(
     assert await _fetch_all(api_database_url, "SELECT household_id FROM held_emails") == [(1,)]
 
 
-async def test_the_worker_logs_a_missing_consume_household_in_one_line(
+async def test_the_worker_logs_a_missing_inbox_household_in_one_line(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The refusal is configuration to fix, so it is logged without a traceback."""
 
     async def refuse() -> None:
-        raise consume.ConsumeHouseholdError("the consume folder is not watched: because")
+        raise inbox.InboxHouseholdError("the inbox folder is not watched: because")
 
     task = asyncio.create_task(refuse())
-    with pytest.raises(consume.ConsumeHouseholdError):
+    with pytest.raises(inbox.InboxHouseholdError):
         await task
     with caplog.at_level(logging.ERROR, logger="library.worker"):
         worker._log_watcher_exit(task)
 
     assert [(record.getMessage(), record.exc_info) for record in caplog.records] == [
-        ("the consume folder is not watched: because", None)
+        ("the inbox folder is not watched: because", None)
     ]

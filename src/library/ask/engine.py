@@ -213,7 +213,7 @@ _FILTER_PROPERTIES: dict[str, Any] = {
         "type": "string",
         "enum": [member.value for member in DocumentSource],
         "description": (
-            "How the document arrived in the archive: upload, consume (watched "
+            "How the document arrived in the archive: upload, inbox (watched "
             "folder), email, api, mcp, import (from Paperless) or note."
         ),
     },

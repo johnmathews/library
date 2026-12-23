@@ -62,7 +62,7 @@ def test_the_worker_exits_with_a_legacy_file_before_taking_a_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("LIBRARY_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("LIBRARY_CONSUME_DIR", raising=False)
+    monkeypatch.delenv("LIBRARY_INBOX_DIR", raising=False)
     get_settings.cache_clear()
     legacy = _legacy_file(tmp_path)
 

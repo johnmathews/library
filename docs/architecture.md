@@ -24,7 +24,7 @@ one shared data volume. `migrate` runs as the database owner; `api` and
 ```
                 ┌────────────────────────────────────────┐
  iOS Notes ──┐  │ worker: OCR, Claude extraction,        │
- scanner   ──┼─▶│ consume-folder watcher, email poller   │──┐
+ scanner   ──┼─▶│ inbox watcher, email poller   │──┐
  email     ──┘  │ (Procrastinate jobs)                   │  │
                 └────────────────────────────────────────┘  │
                                                             ▼
@@ -52,7 +52,7 @@ one shared data volume. `migrate` runs as the database owner; `api` and
   > of the app, beside `worker` and `db` — not what it speaks.
 - **worker** — same image, different entrypoint: a Procrastinate worker
   consuming jobs from Postgres (OCR, metadata extraction, thumbnails),
-  plus the consume-folder watcher and periodic email poll. No Redis —
+  plus the inbox watcher and periodic email poll. No Redis —
   Procrastinate queues jobs in Postgres via LISTEN/NOTIFY.
 - **db** — PostgreSQL 17 with **pgvector**. Documents metadata, full-text
   search (generated tsvector columns in both `dutch` and `english` configs,
@@ -70,7 +70,7 @@ Every ingested file follows the same lifecycle, recorded on the document
 row: `received → ocr → extract → markdown → embed → indexed` (or `failed`
 at any stage, with the reason in `ingestion_events`).
 
-1. **Ingest** (any channel: web upload, consume folder, email, REST, MCP).
+1. **Ingest** (any channel: web upload, inbox folder, email, REST, MCP).
    The file is hashed (SHA-256) and stored content-addressed under its
    household's root, `/data/households/<h>/originals/ab/cd/<sha256>`.
    Duplicate content is detected by hash within the household and not
@@ -395,7 +395,7 @@ A new row's `household_id` comes from the household the code is working in
 (§1.5.2), through the database default on every `household_id` column, the
 link tables' included: `app_household_id()`, the household `library.tenancy`
 hands the transaction. Every path that writes rows sets one: requests, the
-worker's jobs, the CLI, MCP tool calls, the consume folder and the email
+worker's jobs, the CLI, MCP tool calls, the inbox folder and the email
 poll. A row written where none is set is refused (`NOT NULL`), never filed
 into household 1. A session with no household of its own (a system session,
 or one opened in a job) hands Postgres the context's household when its
@@ -925,12 +925,12 @@ periodic tasks work across households on system sessions. Both are in
 - **MCP.** A middleware next to the metrics one picks each tool call's
   household and runs the call inside `household_context(h)`; every session a
   tool opens is bound to it ([mcp.md §1.4](mcp.md)).
-- **Consume folder and email.** The consume folder files into the household
-  `LIBRARY_CONSUME_HOUSEHOLD_ID` names (default 1). The email poll files each
+- **Inbox folder and email.** The inbox folder files into the household
+  `LIBRARY_INBOX_HOUSEHOLD_ID` names (default 1). The email poll files each
   message into the household whose plus-address it was delivered to
   (`library.email_routing`), or, while `LIBRARY_EMAIL_ADDRESS` is unset
   (deprecated), into `LIBRARY_EMAIL_HOUSEHOLD_ID`'s
-  ([ingestion.md](ingestion.md), "Consume folder" and "Email-in").
+  ([ingestion.md](ingestion.md), "Inbox folder" and "Email-in").
 
 **Logs.** A filter on the root handlers adds `household=<id>` to every log
 line from the api and the worker, and `household=-` when there is none.
@@ -1140,7 +1140,7 @@ top-level modules.
 | `src/library/mcp_server.py` | The MCP server: FastMCP tools over the archive (§1.4). |
 | `src/library/notifications.py` | Pushover push notifications (per-user, opt-in). |
 | `src/library/search.py` | Shared document queries: the filter conditions, full-text search and ordering behind the REST list and MCP `search_documents` (`build_document_query`), and the hybrid vector + full-text retrieval with its coverage counts behind Ask's and MCP's `semantic_search` (`hybrid_search`). |
-| `src/library/consume.py` | Consume-folder watcher: ingest files dropped into a watched directory. |
+| `src/library/inbox.py` | Inbox watcher: ingest files dropped into a watched directory. |
 | `src/library/ingest.py` | Ingestion service: bytes in, `Document` row + queued job out. |
 | `src/library/storage.py` | Content-addressed file storage, one root per household under `households/<h>/`: every function takes the document's `household_id`; `adopt_legacy` moves the legacy layout into household 1's root, and `check_no_legacy_files` stops startup while a file is left there (§1.3.2). |
 | `src/library/documents_service.py` | The one document-metadata edit path shared by the PATCH route, Ask and MCP (`edit_document`), and the edit preview (`preview_update`), which reads the stored values back from a rolled-back dry run. |

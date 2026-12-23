@@ -1,13 +1,20 @@
 """Application settings, loaded from the environment with the LIBRARY_ prefix."""
 
+import os
 from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from library.extraction.pricing import MODEL_PRICING_USD_PER_MTOK
 
@@ -33,12 +40,66 @@ _PRICED_MODEL_FIELDS: tuple[str, ...] = (
 )
 
 
+#: Settings renamed on 2026-12-23, when the consume folder became the inbox:
+#: old variable → field. The old name is read only when the new one is unset,
+#: so a server configured before the rename keeps watching its folder.
+RENAMED_SETTINGS: dict[str, str] = {
+    "LIBRARY_CONSUME_DIR": "inbox_dir",
+    "LIBRARY_CONSUME_FORCE_POLLING": "inbox_force_polling",
+    "LIBRARY_CONSUME_POLL_INTERVAL_S": "inbox_poll_interval_s",
+    "LIBRARY_CONSUME_STABILITY_S": "inbox_stability_s",
+    "LIBRARY_CONSUME_ON_SUCCESS": "inbox_on_success",
+    "LIBRARY_CONSUME_HOUSEHOLD_ID": "inbox_household_id",
+    "LIBRARY_CONSUMED_DIR": "processed_dir",
+}
+
+
+def renamed_settings_in_use() -> list[tuple[str, str]]:
+    """The old variable names the environment still sets, each with its new name."""
+    return [
+        (old, f"LIBRARY_{field.upper()}")
+        for old, field in RENAMED_SETTINGS.items()
+        if old in os.environ
+    ]
+
+
+class _RenamedSettingsSource(PydanticBaseSettingsSource):
+    """Reads the old names in :data:`RENAMED_SETTINGS`, below every other source."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        """Unused: ``__call__`` answers for every field at once."""
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return {
+            field: os.environ[old] for old, field in RENAMED_SETTINGS.items() if old in os.environ
+        }
+
+
 class Settings(BaseSettings):
     """Runtime configuration for the Library backend."""
 
     # hide_input_in_errors: a bad value never reaches the start-up error and so
     # the container log; some of these values are secrets (LIBRARY_SECRET_KEY).
     model_config = SettingsConfigDict(env_prefix="LIBRARY_", hide_input_in_errors=True)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """The usual sources, then the names used before a setting was renamed."""
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            _RenamedSettingsSource(settings_cls),
+        )
 
     # The role the api, worker and CLI connect as. In a compose deployment it
     # is library_app, which is not a superuser and has no BYPASSRLS, so
@@ -287,24 +348,24 @@ class Settings(BaseSettings):
     # confidently wrong label silently moves money between charts, so the
     # default is deliberately cautious.
     facet_label_min_confidence: float = 0.6
-    # Consume folder watcher (see docs/ingestion.md, "Consume folder" section).
-    consume_dir: Path | None = None  # unset = watcher off
-    consume_force_polling: bool = False  # required for NFS/SMB mounts (no inotify)
-    consume_poll_interval_s: float = 2.0
-    consume_stability_s: float = 3.0
-    consume_on_success: Literal["archive", "delete"] = "archive"
-    # Where successfully ingested files are archived (consumed/YYYY/MM/) and
-    # rejected files are parked. Unset, both default to siblings of the
-    # consume dir (filled by ``_default_consume_archive_dirs`` below) so the
+    # Inbox watcher (see docs/ingestion.md, "Inbox folder" section).
+    inbox_dir: Path | None = None  # unset = watcher off
+    inbox_force_polling: bool = False  # required for NFS/SMB mounts (no inotify)
+    inbox_poll_interval_s: float = 2.0
+    inbox_stability_s: float = 3.0
+    inbox_on_success: Literal["archive", "delete"] = "archive"
+    # Where filed files are archived (processed-documents/YYYY/MM/) and
+    # refused files are parked. Unset, both default to siblings of the
+    # inbox dir (filled by ``_default_inbox_archive_dirs`` below) so the
     # watched folder holds only pending items. Set them explicitly when the
-    # consume dir is the root of its own mount — the sibling default would
+    # inbox dir is the root of its own mount — the sibling default would
     # otherwise land outside the persistent volume.
-    consumed_dir: Path | None = None
+    processed_dir: Path | None = None
     failed_dir: Path | None = None
-    # The household every consumed file is filed in. One folder, one
+    # The household every inbox file is filed in. One folder, one
     # household; the watcher refuses to start when no household has this id.
-    consume_household_id: int = Field(default=1, ge=1)
-    # Username that owns documents ingested via the consume folder and the
+    inbox_household_id: int = Field(default=1, ge=1)
+    # Username that owns documents ingested via the inbox folder and the
     # paperless importer — neither channel has an inherent uploader, so these
     # documents cannot fall back to an owner-as-recipient without this. Unset =
     # such documents stay unowned (recipient then relies on the name stated in
@@ -336,7 +397,7 @@ class Settings(BaseSettings):
     # untouched, when no household has this id or it is being erased. With
     # email_address set, mail is routed by address, and this names the
     # household email_allowed_senders and email_default_owner apply to. A
-    # separate setting from the consume folder's: the two channels may belong
+    # separate setting from the inbox folder's: the two channels may belong
     # to different households.
     email_household_id: int = Field(default=1, ge=1)
     # The dropbox's plain address, local@domain. Set, each household gets its
@@ -659,17 +720,17 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _default_consume_archive_dirs(self) -> "Settings":
-        """Default ``consumed_dir``/``failed_dir`` to siblings of the consume dir.
+    def _default_inbox_archive_dirs(self) -> "Settings":
+        """Default ``processed_dir``/``failed_dir`` to siblings of the inbox dir.
 
         Only fills fields left unset, and only when the watcher is on
-        (``consume_dir`` set) — with the watcher off both stay ``None``.
+        (``inbox_dir`` set) — with the watcher off both stay ``None``.
         """
-        if self.consume_dir is not None:
-            if self.consumed_dir is None:
-                self.consumed_dir = self.consume_dir.parent / "consumed"
+        if self.inbox_dir is not None:
+            if self.processed_dir is None:
+                self.processed_dir = self.inbox_dir.parent / "processed-documents"
             if self.failed_dir is None:
-                self.failed_dir = self.consume_dir.parent / "failed"
+                self.failed_dir = self.inbox_dir.parent / "failed"
         return self
 
     @model_validator(mode="after")

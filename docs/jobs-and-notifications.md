@@ -335,7 +335,7 @@ the owner is still a **member of the document's household**: someone who has
 left it, or been removed, is told nothing about its documents again. The
 document-less pushes (attachments dropped, email held) follow the same rule for
 the household the email was filed into. A document with
-no owner notifies no one — but the consume folder and the paperless importer are
+no owner notifies no one — but the inbox folder and the paperless importer are
 **not** examples of that: both attribute an owner from
 `LIBRARY_IMPORT_DEFAULT_OWNER` when it is set (and only leave documents ownerless
 when it is not). Email-in documents are

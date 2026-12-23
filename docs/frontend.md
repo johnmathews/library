@@ -1580,7 +1580,7 @@ either itself:
   its own. It draws:
   - one stacked bar per month, in the order the rows came. Each source has a
     **fixed slot by identity**, never by rank: email `category-1`, upload
-    `category-2`, scan folder (`consume`) `category-3`, import `category-4`,
+    `category-2`, inbox (`inbox`) `category-3`, import `category-4`,
     note `category-5`, and api, mcp and any later source folded into
     **Other** in `category-other`. Bands stack largest first by the range's
     total, Other on top, and a source keeps its colour when the order

@@ -108,12 +108,12 @@ refinement cycle:
    inadequate.
 2. **`.epub` ingestion.** Not wanted — the corpus is PDF / images / `.md` /
    `.txt` / `.docx`. (`.docx` shipped 2026-07-07, converted to Markdown on
-   ingest; the consume folder accepts it too as of the `EXTENSION_TO_MIME` map.)
+   ingest; the inbox folder accepts it too as of the `EXTENSION_TO_MIME` map.)
 3. **Document versioning / supersession (non-note files).** Edited-and-re-uploaded
    files create duplicates (SHA-256 content dedup). Now **mooted for in-app notes**
    — they are edited in place with their own `note_versions` history and bypass
    the content dedup (salted sha) — but still relevant for externally-edited
-   files re-synced via the consume folder.
+   files re-synced via the inbox folder.
 4. **Analytics / charts over business matters.** The matters dimension
    (§1.4) ships as a filter/grouping facet only; aggregate views (spend or
    document-count breakdowns *by matter*, over time) were explicitly out of

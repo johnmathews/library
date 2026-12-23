@@ -173,7 +173,7 @@ COUNT_OVER_TIME_GUIDE: str = (
     "`timeline.partial_last_period` true means the last period is still "
     "running: compare complete periods, or say the last one is partial. "
     "group_by='source' splits each period by how documents arrived (email, "
-    "upload, consume, import, note, api, mcp). Undated documents are reported "
+    "upload, inbox, import, note, api, mcp). Undated documents are reported "
     "as `coverage.excluded.no_document_date`."
 )
 
