@@ -92,6 +92,8 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(EXTENSION_TO_MIME)
 #: startup migration to the configured (sibling by default) dirs.
 LEGACY_PROCESSED_DIR_NAME: str = "consumed"
 LEGACY_FAILED_DIR_NAME: str = "failed"
+# What the folder itself was called: the compose default was /data/consume.
+LEGACY_INBOX_DIR_NAME: str = "consume"
 
 #: Give up waiting for a still-growing file after this long; it is *not*
 #: force-ingested (a partial copy would be stored under its own hash as a
@@ -208,6 +210,7 @@ class InboxWatcher:
         one line each.
         """
         await self._require_household()
+        await asyncio.to_thread(self._warn_about_old_folder)
         delay = self._retry_initial_s
         failures = 0
         while True:
@@ -393,6 +396,26 @@ class InboxWatcher:
             return False
         return path.is_file()
 
+    def _warn_about_old_folder(self) -> None:
+        """Say so when files wait in the folder's old default place.
+
+        A deployment that mounted its scans over the old compose default,
+        ``/data/consume``, set no variable that could be read under its old
+        name, so without this its scans would pile up unread and unmentioned.
+        """
+        old = self._root.with_name(LEGACY_INBOX_DIR_NAME)
+        try:
+            waiting = old != self._root and old.is_dir() and any(old.iterdir())
+        except OSError:
+            return
+        if waiting:
+            logger.warning(
+                "inbox: %s has files in it but is not watched: the inbox folder is now %s. "
+                "Move the files or the mount there, or set LIBRARY_INBOX_DIR to the old folder",
+                old,
+                self._root,
+            )
+
     async def _process_one(self, path: Path) -> None:
         if not await self._wait_until_stable(path):
             logger.info("inbox: %s still changing or gone; will retry later", path)
@@ -401,6 +424,20 @@ class InboxWatcher:
             content = await asyncio.to_thread(path.read_bytes)
         except FileNotFoundError:
             return  # renamed away under us (e.g. Syncthing temp promotion)
+        refusal = await self._household_refusal()
+        if refusal is not None:
+            # Retrying cannot help: park it with the reason. Checked before
+            # anything that pushes, so nobody hears about a household on its
+            # way out.
+            target = self._move_into(path, self._failed_dir)
+            logger.warning(
+                "inbox: %s not filed: household %s is %s; moved to %s",
+                path,
+                self._household_id,
+                refusal,
+                target,
+            )
+            return
         if len(content) > self._max_bytes:
             target = self._move_into(path, self._failed_dir)
             logger.warning(
@@ -414,18 +451,6 @@ class InboxWatcher:
                 path.name,
                 f"It is {readable_size(len(content))}, "
                 f"and the limit is {readable_size(self._max_bytes)}.",
-            )
-            return
-        refusal = await self._household_refusal()
-        if refusal is not None:
-            # Retrying cannot help either: park it with the reason.
-            target = self._move_into(path, self._failed_dir)
-            logger.warning(
-                "inbox: %s not filed: household %s is %s; moved to %s",
-                path,
-                self._household_id,
-                refusal,
-                target,
             )
             return
         try:

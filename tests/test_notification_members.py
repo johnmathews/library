@@ -340,5 +340,5 @@ async def test_a_refused_inbox_file_is_pushed_to_the_members_who_want_errors(
         "scan.pdf was not added. Library can't read this kind of file. "
         "The file is in the failed folder."
     )
-    assert sends[0]["url"] == "https://library.example.com/documents"
+    assert sends[0]["url"] == "https://library.example.com/"
     assert sends[0]["priority"] == 1

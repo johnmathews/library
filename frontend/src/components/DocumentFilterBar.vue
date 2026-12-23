@@ -286,6 +286,12 @@ interface Chip {
   remove: () => void
 }
 
+const REVIEW_NAMES: Record<string, string> = {
+  needs_review: 'Needs review',
+  unreviewed: 'Not reviewed',
+  verified: 'Verified',
+}
+
 const chips = computed<Chip[]>(() => {
   const a = props.applied
   const out: Chip[] = []
@@ -350,6 +356,12 @@ const chips = computed<Chip[]>(() => {
       key: 'status',
       label: `Status: ${statusName(a.status)}`,
       remove: () => emitWith({ status: '' as DocumentStatus }),
+    })
+  if (a.review)
+    out.push({
+      key: 'review',
+      label: `Review: ${REVIEW_NAMES[a.review] ?? a.review}`,
+      remove: () => emitWith({ review: '' }),
     })
   if (a.dateFrom)
     out.push({

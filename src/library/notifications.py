@@ -666,7 +666,7 @@ async def dispatch_attachments_dropped_notification(
         if creds is None or NotificationEvent.PROCESSING_ERROR not in creds.events:
             return False
         _, priority = _EVENT_PREFIXES[NotificationEvent.PROCESSING_ERROR]
-        url = f"{document_url_base.rstrip('/')}/documents" if document_url_base else None
+        url = f"{document_url_base.rstrip('/')}/" if document_url_base else None
         result = await send_pushover(
             app_token=creds.app_token,
             user_key=creds.user_key,
@@ -788,7 +788,7 @@ async def dispatch_inbox_refused_notification(
         logger.warning("could not dispatch the refused-file push; continuing", exc_info=True)
         return False
     _, priority = _EVENT_PREFIXES[NotificationEvent.PROCESSING_ERROR]
-    url = f"{library_url_base.rstrip('/')}/documents" if library_url_base else None
+    url = f"{library_url_base.rstrip('/')}/" if library_url_base else None
     sent = False
     for creds in credentials:
         if creds is None or NotificationEvent.PROCESSING_ERROR not in creds.events:

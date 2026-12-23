@@ -14,22 +14,27 @@ is now `inbox` (migration 0098 renames stored documents).
 
 *Operators:* the `LIBRARY_CONSUME_*` settings are now `LIBRARY_INBOX_*`, and
 `LIBRARY_CONSUMED_DIR` is `LIBRARY_PROCESSED_DIR`. The old names still work and
-log a warning. If you relied on the default archive folder, rename `consumed` to
-`processed-documents`. Rolling back past this version needs the 0098 downgrade
+log a warning. If you mounted your scan folder over the old default,
+`/data/consume`, move the mount to `/data/inbox` or set
+`LIBRARY_INBOX_DIR=/data/consume`: nothing reads the old folder otherwise. If you
+relied on the default archive folder, rename `consumed` to `processed-documents`. Rolling back past this version needs the 0098 downgrade
 as well as the older image.
 
 **A calmer Documents page.** The filters start closed: click the search, or the
-new Options button, to open them. Active filters stay in sight as chips, and
-Category, Scope and the other facets have chips too.
+new Options button, to open them. Active filters stay in sight as chips,
+including the facets (Category, Scope and the rest) and the review filter.
+
+**"Open Library" in the push about dropped email attachments** opens the Documents
+page. It led to an empty one.
 
 ### Added
 
-**Pushes for every way in.** A document nobody is recorded as adding, such as a
+**Pushes for scans.** A document nobody is recorded as adding, such as a
 scan from the inbox folder, now sends its push to every household member who
 asked for one. A file the inbox refuses sends one too, with the reason.
 
-**The time a document was added** shows beside its date for the first 48 hours,
-in your own time zone.
+**The time a document was added** shows beside its date on the Documents page for
+the first 48 hours, in your own time zone.
 
 **Documents over time** — how many documents were added (or are dated) per
 month, week or day, zero-filled and with coverage, for Ask

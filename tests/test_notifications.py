@@ -487,6 +487,7 @@ async def test_attachments_dropped_notifies_owner(captured_sends) -> None:
         household_id=1,
         subject="Scan batch",
         filenames=["invoice-1.pdf", "invoice-2.pdf"],
+        document_url_base="https://library.example.com/",
     )
     assert sent is True
     assert captured_sends[0]["title"] == "Attachments not added"
@@ -495,6 +496,8 @@ async def test_attachments_dropped_notifies_owner(captured_sends) -> None:
     assert "2 attachments" in message
     assert "invoice-1.pdf" in message and "invoice-2.pdf" in message
     assert "Scan batch" in message
+    # The Documents page is the app's root; there is no /documents page.
+    assert captured_sends[0]["url"] == "https://library.example.com/"
 
 
 async def test_attachments_dropped_respects_opt_in(captured_sends) -> None:

@@ -795,7 +795,7 @@ in sync automatically.
   `aria-pressed="true"`) removes just that one. Resets to page 1 like any other
   filter change. (A document-type quick-filter row was removed 2026-07-20 to
   declutter the bar — kind filtering remains via the **Kind** dropdown pill.)
-- **Active-filter chips:** each applied filter, facets included, renders as a
+- **Active-filter chips:** each applied filter, facets and the review state included, renders as a
   removable chip below the panel, whether it is open or closed; a **Clear all**
   button removes every active filter at once.
 - **Mobile:** inside the panel the pill row **wraps** onto multiple rows; the
