@@ -38,3 +38,12 @@ tolerable risk.
 
 GHSA-rr9w-vmjp-9cg9 (ImageMath integer division and modulo, medium) affects Pillow up to
 13.0.0, the newest release on PyPI, and lists no patched version. It stays open.
+
+## 4. Later the same day: Python stays on 3.13
+
+After #326 merged, Dependabot rebased #304 into "bump python from 3.13-slim-bookworm to
+3.15-slim-bookworm". It was closed. A 3.15 runtime would break every compiled extension in the
+venv the uv builder stage builds for 3.13. `.github/dependabot.yml` now ignores minor and major
+updates of `python`, so only digest refreshes of the 3.13 tag arrive. The builder image
+(`ghcr.io/astral-sh/uv:python3.13-bookworm-slim`) encodes Python in a tag Dependabot does not
+read as a version, so it gets digest refreshes only and needs no rule.
