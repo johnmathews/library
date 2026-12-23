@@ -23,6 +23,16 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(docker)"
+    # The runtime image stays on Python 3.13: the venv copied in from the uv
+    # builder stage is compiled for 3.13, so a 3.15 runtime breaks every C
+    # extension. Digest refreshes of the 3.13 tag still come through. Moving
+    # Python is a deliberate change to both stages and .python-version.
+    # Dependabot once rewrote a 3.13 digest PR into 3.15 (#304, 2026-12-23).
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
     directory: "/"
