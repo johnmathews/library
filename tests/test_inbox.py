@@ -15,6 +15,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -500,6 +501,61 @@ async def test_oversize_file_moved_to_failed(
 
     assert (failed_dir / name).exists()
     assert await documents_named(session_factory, name) == []
+
+
+@pytest.fixture
+def refusals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """What the watcher asks to have pushed about files it refused."""
+    asked: list[dict[str, object]] = []
+
+    async def record(_factory: object, **kwargs: object) -> bool:
+        asked.append(kwargs)
+        return True
+
+    monkeypatch.setattr(inbox, "dispatch_inbox_refused_notification", record)
+    return asked
+
+
+async def test_a_refused_file_is_pushed_with_its_reason(
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    session_factory: async_sessionmaker[AsyncSession],
+    job_connector: InMemoryConnector,
+    refusals: list[dict[str, object]],
+) -> None:
+    """Unreadable, too large, or deleted earlier: each says so. A filed one says nothing."""
+    good = f"good-{uuid.uuid4().hex[:8]}.pdf"
+    content = make_pdf()
+    (inbox_root / good).write_bytes(content)
+    await watcher.process_path(inbox_root / good)
+    assert refusals == []  # filed: its push comes from the pipeline
+
+    async with session_factory() as session:
+        document = (
+            await session.execute(select(Document).where(Document.original_filename == good))
+        ).scalar_one()
+        document.deleted_at = datetime.now(tz=UTC)
+        await session.commit()
+    (inbox_root / "again.pdf").write_bytes(content)
+    await watcher.process_path(inbox_root / "again.pdf")
+
+    (inbox_root / "noise.pdf").write_bytes(b"\x00\xff\xfe\xfa garbage " + uuid.uuid4().bytes)
+    await watcher.process_path(inbox_root / "noise.pdf")
+
+    watcher._max_bytes = 16
+    (inbox_root / "huge.pdf").write_bytes(b"%PDF-1.4\n" + b"0" * 2991)
+    await watcher.process_path(inbox_root / "huge.pdf")
+
+    assert [(refusal["filename"], refusal["reason"]) for refusal in refusals] == [
+        (
+            "again.pdf",
+            "The same document was deleted earlier. "
+            "Restore it from Recently deleted if you want it back.",
+        ),
+        ("noise.pdf", "Library can't read this kind of file."),
+        ("huge.pdf", "It is 3.0 KB, and the limit is 16 bytes."),
+    ]
+    assert {refusal["household_id"] for refusal in refusals} == {1}
 
 
 async def test_temp_and_partial_patterns_ignored(

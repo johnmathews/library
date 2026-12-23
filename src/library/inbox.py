@@ -40,14 +40,18 @@ from watchfiles import Change, awatch
 
 from library.config import Settings
 from library.docx import DOCX_MIME
+from library.households.quota import readable_size
 from library.ingest import (
+    DeletedDuplicateError,
     IngestError,
     IngestResult,
     OwnerNotMemberError,
+    UnsupportedMimeTypeError,
     ingest_file,
     resolve_owner_id,
 )
 from library.models import DocumentSource, Household
+from library.notifications import dispatch_inbox_refused_notification
 from library.tenancy import household_context
 
 logger = logging.getLogger(__name__)
@@ -105,6 +109,19 @@ WATCH_RETRY_MAX_S: float = 60.0
 _RELEVANT_CHANGES: frozenset[Change] = frozenset({Change.added, Change.modified})
 
 
+def _refusal_reason(error: IngestError) -> str:
+    """Why a file was refused, in plain words, for the push about it."""
+    if isinstance(error, UnsupportedMimeTypeError):
+        return "Library can't read this kind of file."
+    if isinstance(error, DeletedDuplicateError):
+        return (
+            "The same document was deleted earlier. "
+            "Restore it from Recently deleted if you want it back."
+        )
+    # The rest say what happened themselves (the storage quota's message).
+    return f"{str(error).rstrip('.')}."
+
+
 class InboxHouseholdError(RuntimeError):
     """The household the inbox folder files into does not exist."""
 
@@ -127,6 +144,7 @@ class InboxWatcher:
         max_bytes: int = 100 * 1024 * 1024,
         default_owner_username: str | None = None,
         household_id: int = 1,
+        public_base_url: str | None = None,
         retry_initial_s: float = WATCH_RETRY_INITIAL_S,
         retry_max_s: float = WATCH_RETRY_MAX_S,
     ) -> None:
@@ -134,6 +152,7 @@ class InboxWatcher:
         self._retry_initial_s = retry_initial_s
         self._retry_max_s = retry_max_s
         self._household_id = household_id
+        self._public_base_url = public_base_url
         self._session_factory = session_factory
         self._processed_dir = processed_dir
         self._failed_dir = failed_dir
@@ -170,6 +189,7 @@ class InboxWatcher:
             max_bytes=settings.max_upload_bytes,
             default_owner_username=settings.import_default_owner,
             household_id=settings.inbox_household_id,
+            public_base_url=settings.public_base_url,
         )
 
     async def run(self, stop_event: asyncio.Event | None = None) -> None:
@@ -390,6 +410,11 @@ class InboxWatcher:
                 self._max_bytes,
                 target,
             )
+            await self._tell_refused(
+                path.name,
+                f"It is {readable_size(len(content))}, "
+                f"and the limit is {readable_size(self._max_bytes)}.",
+            )
             return
         refusal = await self._household_refusal()
         if refusal is not None:
@@ -416,6 +441,7 @@ class InboxWatcher:
             # document row and events require one (see docs/ingestion.md).
             target = self._move_into(path, self._failed_dir)
             logger.warning("inbox: %s rejected (%s); moved to %s", path, exc, target)
+            await self._tell_refused(path.name, _refusal_reason(exc))
             return
         self._finish(path)
         logger.info(
@@ -424,6 +450,17 @@ class InboxWatcher:
             result.document.id,
             result.duplicate,
         )
+
+    async def _tell_refused(self, filename: str, reason: str) -> None:
+        """Push that a file went to the failed folder. Never raises."""
+        with household_context(self._household_id):
+            await dispatch_inbox_refused_notification(
+                self._session_factory,
+                household_id=self._household_id,
+                filename=filename,
+                reason=reason,
+                library_url_base=self._public_base_url,
+            )
 
     async def _ingest(self, session: AsyncSession, filename: str, content: bytes) -> IngestResult:
         try:
