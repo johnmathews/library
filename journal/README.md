@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-269 entries.
+270 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -14,6 +14,7 @@ CI checks it is current.
 ## December 2026
 
 - **2026-12-23** — [The inbox folder, pushes for scans, and a quieter Documents page](261223-inbox-pushes-and-calm-filters.md)
+- **2026-12-23** — [Dependabot backlog cleared](261223-dependabot-backlog.md)
 - **2026-12-22** — [Pushes that say what the document is](261222-richer-pushover-notifications.md)
 - **2026-12-18** — [Two review flags that kept coming back](261218-review-queue-false-flags.md)
 - **2026-12-18** — [The consume watcher retries a stale NFS handle](261218-consume-watcher-retries.md)
