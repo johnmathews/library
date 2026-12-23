@@ -330,14 +330,16 @@ Five opt-in event kinds: `document_success`, `processing_error`, `needs_review`
 (processed but extraction flagged it low-confidence), `duplicate`, and
 `email_held` (an inbound email was held for review instead of filed). A
 push goes out whichever way the document came in: upload, inbox folder, email,
-API, MCP or import. Who gets it depends on whether somebody is recorded as
+API or MCP. A paperless import that reuses paperless's own text is the
+exception: it skips the pipeline, so a bulk import sends no success or review
+push per document. Who gets it depends on whether somebody is recorded as
 adding the document (`uploader_id`):
 
 | The document has | The push goes to |
 | --- | --- |
 | An owner who is a member of its household | That person only |
 | An owner who has left the household | Nobody: they are told nothing about its documents again, and nobody else inherits them |
-| No owner | Every member of the household |
+| No owner, which includes a document whose uploader's account was deleted | Every member of the household |
 
 Each of them gets it only if their own Pushover keys are set and they opted
 into that event, and one person's failed push does not stop the next.
@@ -428,7 +430,9 @@ pipeline. The document-less
 (`dispatch_attachments_dropped_notification`, once per message with drops, only
 after the message's successful Processed move), and the document-less
 **email-held** push (`dispatch_email_held_notification`) fires from the same
-poller after a fresh `held_emails` row commits. All
+poller after a fresh `held_emails` row commits. The document-less
+**refused-file** push (`dispatch_inbox_refused_notification`) fires from the
+**inbox watcher**, once the file is in the failed folder. All
 are **best-effort**: the Pushover HTTP call (async `httpx`) runs after the
 relevant state is committed, and any failure is logged and swallowed — it can
 never fail a job, an upload, or a poll.
@@ -440,9 +444,9 @@ e.g. `https://library.example.com`) to make every push carry a link straight to
 what it refers to. The dispatcher attaches it as Pushover's supplementary URL:
 for the **document-scoped** pushes that is `url_title` "Open in Library"
 pointing at `{LIBRARY_PUBLIC_BASE_URL}/documents/{id}` — so tapping the
-notification on your phone opens that document in the app. The two
-document-less pushes link elsewhere: attachments-dropped uses "Open Library"
-(the app root), and the held-email push uses "Open held emails", pointing at
+notification on your phone opens that document in the app. The three
+document-less pushes link elsewhere: attachments-dropped and refused-file use
+"Open Library" (the app root), and the held-email push uses "Open held emails", pointing at
 `{LIBRARY_PUBLIC_BASE_URL}/held-emails`.
 
 When the variable is **unset** the feature silently no-ops: notifications still

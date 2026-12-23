@@ -1156,6 +1156,7 @@ async def test_worker_runs_watcher_alongside_and_shuts_down_cleanly(
     assert any(path.name == name for path in archived_files(inbox_root))
 
 
+@pytest.mark.parametrize("size", ["small", "too large"])
 @pytest.mark.parametrize("state", ["being erased", "gone"])
 @pytest.mark.usefixtures("created_households")
 async def test_a_household_being_erased_or_gone_takes_no_file(
@@ -1165,9 +1166,18 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
     session_factory: async_sessionmaker[AsyncSession],
     data_dir: Path,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     state: str,
+    size: str,
 ) -> None:
-    """The file is parked in failed/ with the reason, not ingested and not retried forever."""
+    """The file is parked in failed/ with the reason: not ingested, not retried, not pushed."""
+    pushes: list[dict[str, object]] = []
+
+    async def record(*_: object, **kwargs: object) -> bool:
+        pushes.append(kwargs)
+        return True
+
+    monkeypatch.setattr(inbox, "dispatch_inbox_refused_notification", record)
     async with session_factory() as session:
         household = Household(name=f"Inbox {uuid.uuid4().hex[:8]}")
         session.add(household)
@@ -1187,6 +1197,7 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
         poll_interval_s=0.05,
         stability_timeout_s=5.0,
         household_id=household_id,
+        max_bytes=10 if size == "too large" else 100 * 1024 * 1024,
     )
     name = f"refused-{uuid.uuid4().hex[:8]}.pdf"
     (inbox_root / name).write_bytes(make_pdf())
@@ -1198,3 +1209,29 @@ async def test_a_household_being_erased_or_gone_takes_no_file(
     assert not (inbox_root / name).exists()
     assert await documents_named(session_factory, name) == []
     assert f"household {household_id} is {state}" in caplog.text
+    assert pushes == []
+
+
+@pytest.mark.parametrize(
+    ("old_folder", "warned"), [("with files", True), ("empty", False), ("missing", False)]
+)
+async def test_files_waiting_in_the_old_default_folder_are_mentioned(
+    watcher: InboxWatcher,
+    inbox_root: Path,
+    caplog: pytest.LogCaptureFixture,
+    old_folder: str,
+    warned: bool,
+) -> None:
+    """A mount left on /data/consume is not read, so the log has to say so."""
+    old = inbox_root.with_name("consume")
+    if old_folder != "missing":
+        old.mkdir()
+    if old_folder == "with files":
+        (old / "scan.pdf").write_bytes(make_pdf())
+    stop = asyncio.Event()
+    stop.set()
+
+    with caplog.at_level(logging.WARNING, logger="library.inbox"):
+        await asyncio.wait_for(watcher.run(stop), timeout=15)
+
+    assert (f"{old} has files in it but is not watched" in caplog.text) is warned

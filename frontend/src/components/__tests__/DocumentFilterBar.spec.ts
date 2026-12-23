@@ -402,6 +402,14 @@ describe('DocumentFilterBar', () => {
     })
   })
 
+  it('gives the review filter a chip, which removes it', async () => {
+    const w = mountBar({ ...EMPTY, review: 'needs_review', kind: 'invoice' })
+    await flushPromises()
+    expect(w.get('[data-testid="chip-review"]').text()).toContain('Review: Needs review')
+    await w.get('[data-testid="chip-remove-review"]').trigger('click')
+    expect(w.emitted('apply')!.at(-1)![0]).toEqual({ kind: 'invoice' })
+  })
+
   it('names a facet chip by its labels and removes only that facet', async () => {
     const w = mountBar({ ...EMPTY, facets: { category: 'energy', scope: 'home' } })
     await flushPromises() // GET /api/facets

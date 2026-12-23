@@ -42,3 +42,27 @@ else: the owner also becomes the addressee when a document names none.
 - **The archive default moved too,** from `consumed` to `processed-documents`.
 - **Ingestion events keep `consume`.** They record what happened at the time.
 - **Older journal entries keep the old word** for the same reason.
+
+## 5. Found after the merge
+
+A documentation audit and a code review of #323, both by fresh readers, found
+what its author had missed. All confirmed in the code and fixed the same day:
+
+- **The refused-file push linked to `/documents`,** which is not a page. It was
+  copied from the dropped-attachments push, wrong for as long, and the test
+  asserted the wrong address.
+- **The compose default folder moved without a word.** A scan folder mounted over
+  `/data/consume` would have piled up unread. The worker now warns, and the
+  changelog says what to do. The live server sets its folder, so it never
+  applied there.
+- **A file too large still pushed while its household was being erased.** The
+  household is now checked first.
+- **The review filter had no chip,** although every active filter was meant to.
+
+## 6. What is deliberately not done
+
+- **A deleted account's documents push to everyone.** Deleting an account clears
+  who added its documents, so they look like scans. Telling them apart needs a
+  new column, for a rare push.
+- **A bulk paperless import stays silent.** One push per imported document would
+  be hundreds at once.

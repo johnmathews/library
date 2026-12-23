@@ -1588,7 +1588,10 @@ for each old one in use. Stored documents changed from source `consume` to
 `inbox` in migration 0098; their ingestion events keep the source they
 recorded. An archive that relied on the old default folder (`consumed`, beside
 the inbox) is not moved: rename it to `processed-documents`, or point
-`LIBRARY_PROCESSED_DIR` at it.
+`LIBRARY_PROCESSED_DIR` at it. The compose default folder moved from
+`/data/consume` to `/data/inbox`. A scan folder still mounted over the old one is
+not read, and the worker logs a warning at startup while files wait in it: move
+the mount, or set `LIBRARY_INBOX_DIR=/data/consume`.
 
 The watcher runs **inside the worker process**: when
 `LIBRARY_INBOX_DIR` is set, `python -m library.worker` starts a
