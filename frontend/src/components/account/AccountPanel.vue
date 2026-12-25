@@ -12,7 +12,7 @@
  *     nothing of the account stays in memory (D13).
  *
  * A public-demo account (`auth.isDemo`) sees the Email card only: it has no
- * password, and the nightly reset deletes it.
+ * password, and the daily reset deletes it.
  *
  * Every call goes through api/account.ts (docs/api.md §1.9).
  */
@@ -148,7 +148,7 @@ async function confirmDelete(): Promise<void> {
       <p v-else class="text-sm text-ink-secondary">This account has no email address.</p>
     </section>
 
-    <!-- A demo account has no password to change, and the nightly reset
+    <!-- A demo account has no password to change, and the daily reset
          deletes it (docs/frontend.md "Demo accounts"). -->
     <section v-if="!auth.isDemo" class="card p-5 space-y-3" aria-labelledby="account-password-title">
       <h2 id="account-password-title" class="text-base font-[650] text-ink">Change password</h2>

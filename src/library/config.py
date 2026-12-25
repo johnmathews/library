@@ -550,7 +550,7 @@ class Settings(BaseSettings):
     # a proxy it needs the trusted client-IP header and proxy networks).
     demo_logins_per_client_per_hour: int = Field(default=10, ge=1)
     # Live demo accounts at most; at the ceiling a new visitor gets 503 until
-    # the nightly reset deletes them.
+    # the daily reset deletes them.
     demo_max_accounts: int = Field(default=300, ge=1)
 
     @model_validator(mode="after")

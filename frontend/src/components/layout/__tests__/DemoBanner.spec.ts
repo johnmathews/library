@@ -33,7 +33,7 @@ describe('DemoBanner', () => {
     const w = await mountAt('/')
     const banner = w.get('[data-testid="demo-banner"]')
     expect(banner.attributes('role')).toBe('note')
-    expect(banner.text()).toBe('Demo library. The documents are made up, and everything resets every night.')
+    expect(banner.text()).toBe('Demo library. The documents are made up, and everything resets every day.')
     expect(banner.get('strong').text()).toBe('Demo library.')
     // The information kind: an info icon, hidden from assistive technology.
     expect(banner.get('svg').attributes('aria-hidden')).toBe('true')

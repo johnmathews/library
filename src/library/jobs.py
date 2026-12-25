@@ -1536,13 +1536,15 @@ async def prune_finished_jobs(timestamp: int) -> None:
     logger.info("prune_finished_jobs (scheduled for %s): deleted %s job(s)", timestamp, deleted)
 
 
-#: The nightly demo reset's name, and its lock and queueing lock.
+#: The daily demo reset's name, and its lock and queueing lock.
 DEMO_RESET_TASK: str = "library.jobs.demo_reset"
 
 
-# 04:07 UTC: 05:07 in Amsterdam in winter, 06:07 in summer. Its own lock, so a
-# reset still waiting for the demo's jobs is never joined by a second one.
-@job_app.periodic(cron="7 4 * * *")
+# 08:07 UTC: 09:07 in Amsterdam in winter, 10:07 in summer. By day on purpose: the
+# reset writes to the document store, and at night that wakes the host's sleeping
+# disks. Its own lock, so a reset still waiting for the demo's jobs is never
+# joined by a second one.
+@job_app.periodic(cron="7 8 * * *")
 @job_app.task(
     name=DEMO_RESET_TASK,
     queueing_lock=DEMO_RESET_TASK,

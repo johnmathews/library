@@ -802,7 +802,7 @@ class User(Base):
     signed_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: A throwaway account of the public demo, made for one visit (migration
     #: 0093). The route gate refuses it ``auth.route_policy.DEMO_DENIED``, it
-    #: gets no recipient in a household it joins, and the nightly reset
+    #: gets no recipient in a household it joins, and the daily reset
     #: deletes it.
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 

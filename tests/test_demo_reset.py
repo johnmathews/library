@@ -1,4 +1,4 @@
-"""The nightly demo reset (``library.demo.reset``, the ``demo_reset`` periodic task).
+"""The daily demo reset (``library.demo.reset``, the ``demo_reset`` periodic task).
 
 docs/admin.md §1.1.8 and docs/jobs-and-notifications.md §1.2.3. The
 acceptance criteria this proves (plan W5):
@@ -14,7 +14,7 @@ acceptance criteria this proves (plan W5):
   one that outlasts the wait stops the reset with a refusal the task turns
   into a failed job;
 - the periodic task does nothing while ``LIBRARY_DEMO_ENABLED`` is off, and
-  runs at 04:07 UTC under its own lock.
+  runs at 08:07 UTC under its own lock.
 
 On the worker's process-wide engines pointed at the test database
 (``worker_database``): app role for the seed, system role for the rest. The
@@ -444,9 +444,9 @@ async def test_the_periodic_task_does_nothing_while_the_demo_is_off(
     assert reset_spy == [1]
 
 
-def test_the_periodic_task_runs_at_0407_utc_under_its_own_lock() -> None:
+def test_the_periodic_task_runs_at_0807_utc_under_its_own_lock() -> None:
     periodic = jobs.job_app.periodic_registry.periodic_tasks[("library.jobs.demo_reset", "")]
-    assert periodic.cron == "7 4 * * *"
+    assert periodic.cron == "7 8 * * *"
     assert periodic.task is jobs.demo_reset
     assert periodic.task.lock == periodic.task.queueing_lock == "library.jobs.demo_reset"
     assert periodic.task.priority == jobs.PERIODIC_PRIORITY

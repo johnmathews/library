@@ -3,7 +3,7 @@
 "Try the demo" (``POST /api/auth/demo``, ``library.api.demo``) makes one
 account per visit: a viewer of the demo household (``households.is_demo``,
 at most one), marked ``users.is_demo`` so the route gate refuses it what a
-visitor must not have (``auth.route_policy.DEMO_DENIED``) and the nightly
+visitor must not have (``auth.route_policy.DEMO_DENIED``) and the daily
 reset deletes it. The account has no email and no ``signed_up_at``, so
 signup, verification, the signup purge and invites never meet it, and
 public signup can be turned on without touching the demo. It has no

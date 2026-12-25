@@ -4,7 +4,7 @@
 
 1. an account named "Demo owner" (username :data:`OWNER_USERNAME`) that
    cannot sign in: no email, a password nobody knows, and ``is_active``
-   false. It is not a demo account (``users.is_demo``), so the nightly
+   false. It is not a demo account (``users.is_demo``), so the daily
    reset (``library.demo.reset``) keeps it, and it owns the household so
    that a visitor leaving never leaves the household empty;
 2. the household "Demo library" (:data:`HOUSEHOLD_NAME`) owned by it, marked

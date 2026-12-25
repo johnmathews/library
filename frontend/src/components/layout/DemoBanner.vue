@@ -46,6 +46,6 @@ const shown = computed(() => auth.isDemo && route.meta.fullHeight !== true)
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 11v5.5M12 7.5v.01" />
     </svg>
-    <span class="min-w-0 flex-1"><strong class="font-[650]">Demo library.</strong> The documents are made up, and everything resets every night.</span>
+    <span class="min-w-0 flex-1"><strong class="font-[650]">Demo library.</strong> The documents are made up, and everything resets every day.</span>
   </div>
 </template>
