@@ -36,7 +36,7 @@ import { requireStack } from './fixtures/require-stack'
 requireStack()
 
 const BANNER = '[data-testid="demo-banner"]'
-const BANNER_TEXT = 'Demo library. The documents are made up, and everything resets every night.'
+const BANNER_TEXT = 'Demo library. The documents are made up, and everything resets every day.'
 const PROJECTS = ['chromium', 'mobile-webkit', 'tablet-webkit']
 
 test.beforeEach(async ({ page, request }, info) => {

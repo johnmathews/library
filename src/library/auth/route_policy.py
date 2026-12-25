@@ -44,7 +44,7 @@ of the public demo's household, made for one visit. Every route it can reach
   and mail-in set-up, or learn the demo household's mail-in address.
 - :data:`DEMO_ALLOWED`: everything else a viewer has: reading the
   documents, and what is the caller's alone (their Ask conversations, saved
-  views and display preferences), which the nightly reset deletes with
+  views and display preferences), which the daily reset deletes with
   the account.
 
 ``tests/test_route_policy.py`` fails while a ``PUBLIC``, ``SELF`` or

@@ -1,7 +1,7 @@
 # Roles, permissions and admin views
 
-**Status:** active. **Last updated:** 2026-12-23 (wording: "consume folder" is now "inbox folder"). Before that, 2026-12-13 (§1.1.3: the member list gains `POST /api/documents/{document_id}/findings/resolve` and `/findings/reopen`). Before that, 2026-12-12 (the kinds row: `PATCH /api/admin/kinds/{slug}` also sets the hint extraction reads, #307). Before that, 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
-**Last verified:** 2026-12-23 — method: partial, the changed wording read against `inbox.py`; `households/` and the admin routes are unchanged. Before that, 2026-12-13 — method: partial, the §1.1.3 member list read against `auth/route_policy.py` after the two `findings/` routes joined it, with `tests/test_route_policy.py` passing. Before that, 2026-12-12 — method: partial, the kinds row read against `api/admin/taxonomy.py`, with the kind tests in `tests/test_admin_api.py` passing. Before that, 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
+**Status:** active. **Last updated:** 2026-12-25 (§1.1.8: the demo reset runs at 08:07 UTC, by day). Before that, 2026-12-23 (wording: "consume folder" is now "inbox folder"). Before that, 2026-12-13 (§1.1.3: the member list gains `POST /api/documents/{document_id}/findings/resolve` and `/findings/reopen`). Before that, 2026-12-12 (the kinds row: `PATCH /api/admin/kinds/{slug}` also sets the hint extraction reads, #307). Before that, 2026-12-11 (a new household's default kinds are sixteen: Tax joined them, migration 0096). Earlier, 2026-12-07 (§1.1.3: the viewer list gains `GET /api/stats/documents-over-time`, a demo-allowed read). Earlier entries are in this file's history.
+**Last verified:** 2026-12-25 — method: partial, §1.1.8's reset time read against `jobs.py`, with `tests/test_demo_reset.py` passing. Before that, 2026-12-23 — method: partial, the changed wording read against `inbox.py`; `households/` and the admin routes are unchanged. Before that, 2026-12-13 — method: partial, the §1.1.3 member list read against `auth/route_policy.py` after the two `findings/` routes joined it, with `tests/test_route_policy.py` passing. Before that, 2026-12-12 — method: partial, the kinds row read against `api/admin/taxonomy.py`, with the kind tests in `tests/test_admin_api.py` passing. Before that, 2026-12-11 — method: partial, the default-kinds sentence read against `households/seed.py` `DEFAULT_KINDS`, with `tests/test_household_seed.py` passing. The rest carries its 2026-12-07 verification forward (in this file's history).
 **Covers:** src/library/households/quota.py, src/library/api/admin/users.py, src/library/auth/deps.py, src/library/auth/route_policy.py, src/library/households/service.py, src/library/households/invites.py, src/library/households/erase.py, src/library/households/export.py, src/library/demo/setup.py, src/library/demo/reset.py
 
 Library has two kinds of authority, and they do not mix:
@@ -387,7 +387,7 @@ missing.
 
 The public demo is one household of made-up documents that any stranger can
 try without an account. "Try the demo" on the sign-in page makes a throwaway
-viewer account for the visit (a demo account, §1.1.3), and every night the
+viewer account for the visit (a demo account, §1.1.3), and every day the
 household goes back to its seeded state and every demo account is deleted.
 The operator runs all of it from the host, in the worker container, which has
 the system role (`docker compose exec worker library demo ...`).
@@ -403,7 +403,7 @@ It makes:
 
 - **An owner that cannot sign in.** An account named "Demo owner"
   (username `demo-owner`) with no email, a password nobody knows, and
-  disabled. It is not a demo account, so the nightly reset keeps it, and it
+  disabled. It is not a demo account, so the daily reset keeps it, and it
   is the household's only owner, so the household never runs out of members.
   Its name is a recipient in the household's vocabulary, as every member's
   is. You are not made a member: your name would then be a recipient every
@@ -432,14 +432,17 @@ does, and says what to do.
 `LIBRARY_DEMO_ENABLED` is on ([deployment.md §1.5.7](deployment.md), which
 also has the per-visitor limits and why they need the real client address).
 With it off, the sign-in page offers no "Try the demo", `POST /api/auth/demo`
-answers `404`, and the nightly reset does nothing. The api and the worker
+answers `404`, and the daily reset does nothing. The api and the worker
 read the setting when they start, so recreate both after changing it
 (`docker compose up -d api worker`; a plain `restart` keeps the old
 environment).
 
-**The nightly reset.** The worker's `demo_reset` task runs at 04:07 UTC
-(05:07 in Amsterdam in winter, 06:07 in summer) while `LIBRARY_DEMO_ENABLED`
-is on ([jobs-and-notifications.md §1.2.3](jobs-and-notifications.md)). It:
+**The daily reset.** The worker's `demo_reset` task runs at 08:07 UTC
+(09:07 in Amsterdam in winter, 10:07 in summer) while `LIBRARY_DEMO_ENABLED`
+is on ([jobs-and-notifications.md §1.2.3](jobs-and-notifications.md)). It runs
+by day because it writes to the document store, and at night that wakes a
+host's sleeping disks. A visitor who is in the demo at that moment is signed
+out. The task:
 
 1. deletes every demo account, and with it each account's sessions, API
    tokens, MCP connections, Ask conversations and saved views;
@@ -458,13 +461,13 @@ spend from before the reset still counts against the day's cap. If a job of
 the household is still running after the 10 minutes, the accounts are gone
 but the content is not reset: the task fails, so it shows on the Jobs page,
 and the log has `demo reset: refused`. Run the reset by hand then, or wait for
-the next night. An account whose deletion is refused is kept and logged as
+the next day. An account whose deletion is refused is kept and logged as
 `demo reset: kept demo account user_id=<id>`; that is a bug to look into.
 
 **By hand.** These run whether or not `LIBRARY_DEMO_ENABLED` is on:
 
 ```bash
-library demo reset    # the nightly reset, now
+library demo reset    # the daily reset, now
 library demo seed     # seed the demo household again, once it is empty
 ```
 

@@ -1,8 +1,8 @@
-"""The nightly reset of the public demo (docs/admin.md §1.1.8).
+"""The daily reset of the public demo (docs/admin.md §1.1.8).
 
 :func:`reset_demo` puts the demo household back to the seeded archive and
 removes every visitor. The periodic task ``library.jobs.demo_reset`` runs it
-at 04:07 UTC while ``LIBRARY_DEMO_ENABLED`` is on; ``library demo reset``
+at 08:07 UTC while ``LIBRARY_DEMO_ENABLED`` is on; ``library demo reset``
 runs it by hand. In order:
 
 1. **Every demo account goes** (``users.is_demo``), through

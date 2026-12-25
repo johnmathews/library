@@ -819,7 +819,7 @@ def demo_seed() -> None:
 
 @demo_app.command("reset")
 def demo_reset_command() -> None:
-    """Reset the demo now, as the nightly task does: delete every visitor's account,
+    """Reset the demo now, as the daily task does: delete every visitor's account,
     empty the demo household and seed it again.
 
     Waits up to ten minutes for the demo household's running jobs first.

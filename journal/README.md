@@ -5,7 +5,7 @@
 > Dated entries recording decisions, progress and context — why things are
 > the way they are. Newest first.
 
-270 entries.
+271 entries.
 
 **This file is generated** by `scripts/build_journal_index.py` from each
 entry's H1. Do not edit it by hand — add your entry and re-run the script.
@@ -13,6 +13,7 @@ CI checks it is current.
 
 ## December 2026
 
+- **2026-12-25** — [The demo reset moves to the morning](261225-demo-reset-by-day.md)
 - **2026-12-23** — [The inbox folder, pushes for scans, and a quieter Documents page](261223-inbox-pushes-and-calm-filters.md)
 - **2026-12-23** — [Dependabot backlog cleared](261223-dependabot-backlog.md)
 - **2026-12-22** — [Pushes that say what the document is](261222-richer-pushover-notifications.md)
