@@ -1,8 +1,8 @@
 /**
  * Real-browser spec for the Ask chat layout (2026-10): one edge-to-edge column
  * under the app header, a centred reading column shared by the answers and
- * the composer, conversations switched from the title's ▾ menu, and an
- * optional document view at lg+.
+ * the composer, conversations switched from the title's ▾ menu, and the
+ * document view at lg+, with conversation as the other choice.
  *
  * Almost everything worth asserting here is geometry, which jsdom cannot see —
  * `AskView.spec.ts` covers the behaviour; these assertions are about rects.
@@ -23,7 +23,7 @@ import { signIn } from './fixtures/auth'
 
 const TRANSCRIPT = '[data-testid="ask-transcript"]'
 const VIEW_MODE = '[data-testid="ask-view-mode"]'
-const STORAGE_KEY = 'library:ask-view-mode-v2'
+const STORAGE_KEY = 'library:ask-view-mode-v3'
 
 /** A seven-column table — the shape that used to pan the whole transcript. */
 const TABLE_ANSWER = [
@@ -133,7 +133,7 @@ test.describe('Ask chat layout', () => {
     }
   })
 
-  test('conversation is the default; document view is remembered across a reload', async ({
+  test('document view is the default; conversation is remembered across a reload', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'chromium', 'document view is lg+ only')
@@ -141,15 +141,15 @@ test.describe('Ask chat layout', () => {
     await signIn(page)
     await askOnce(page, 'ask-chat-layout-e2e: default')
 
-    await expect(page.getByTestId('ask-question-bubble').first()).toBeVisible()
-    await expect(page.getByTestId('ask-doc-block')).toHaveCount(0)
-
-    await page.getByTestId('ask-view-mode-document').click()
     await expect(page.getByTestId('ask-doc-block').first()).toBeVisible()
-    expect(await page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBe('document')
+    await expect(page.getByTestId('ask-question-bubble')).toHaveCount(0)
+
+    await page.getByTestId('ask-view-mode-conversation').click()
+    await expect(page.getByTestId('ask-question-bubble').first()).toBeVisible()
+    expect(await page.evaluate((k) => localStorage.getItem(k), STORAGE_KEY)).toBe('conversation')
 
     await askOnce(page, 'ask-chat-layout-e2e: after reload')
-    await expect(page.getByTestId('ask-doc-block').first()).toBeVisible()
+    await expect(page.getByTestId('ask-question-bubble').first()).toBeVisible()
   })
 
   test('a stored document preference does not apply on a phone', async ({ page }, testInfo) => {

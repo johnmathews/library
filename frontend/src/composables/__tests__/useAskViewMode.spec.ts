@@ -11,18 +11,18 @@ describe('useAskViewMode', () => {
     localStorage.clear()
   })
 
-  it('defaults to conversation mode on a wide screen', () => {
+  it('defaults to document mode on a wide screen', () => {
     const { viewMode, effectiveViewMode, isDocumentMode } = useAskViewMode(ref(true))
-    expect(viewMode.value).toBe('conversation')
-    expect(effectiveViewMode.value).toBe('conversation')
-    expect(isDocumentMode.value).toBe(false)
-  })
-
-  it('renders document mode on a large screen once selected', () => {
-    const { viewMode, effectiveViewMode, isDocumentMode } = useAskViewMode(ref(true))
-    viewMode.value = 'document'
+    expect(viewMode.value).toBe('document')
     expect(effectiveViewMode.value).toBe('document')
     expect(isDocumentMode.value).toBe(true)
+  })
+
+  it('renders conversation mode on a large screen once selected', () => {
+    const { viewMode, effectiveViewMode, isDocumentMode } = useAskViewMode(ref(true))
+    viewMode.value = 'conversation'
+    expect(effectiveViewMode.value).toBe('conversation')
+    expect(isDocumentMode.value).toBe(false)
   })
 
   it('renders conversation on a narrow screen without overwriting a document preference', () => {
@@ -54,35 +54,35 @@ describe('useAskViewMode', () => {
 
   it('persists the preference under a versioned library: key', async () => {
     const { viewMode } = useAskViewMode(ref(true))
-    viewMode.value = 'document'
+    viewMode.value = 'conversation'
     await nextTick()
-    expect(ASK_VIEW_MODE_STORAGE_KEY).toBe('library:ask-view-mode-v2')
-    expect(localStorage.getItem(ASK_VIEW_MODE_STORAGE_KEY)).toBe('document')
+    expect(ASK_VIEW_MODE_STORAGE_KEY).toBe('library:ask-view-mode-v3')
+    expect(localStorage.getItem(ASK_VIEW_MODE_STORAGE_KEY)).toBe('conversation')
   })
 
   it('honours a preference stored before the composable is called', () => {
     // Seeds the NON-default, so this proves storage is actually read.
-    localStorage.setItem(ASK_VIEW_MODE_STORAGE_KEY, 'document')
+    localStorage.setItem(ASK_VIEW_MODE_STORAGE_KEY, 'conversation')
     const { viewMode, effectiveViewMode } = useAskViewMode(ref(true))
-    expect(viewMode.value).toBe('document')
-    expect(effectiveViewMode.value).toBe('document')
+    expect(viewMode.value).toBe('conversation')
+    expect(effectiveViewMode.value).toBe('conversation')
   })
 
-  it('ignores the pre-v2 key, which holds the old default for everyone', () => {
-    // useStorage wrote 'document' into every browser that opened Ask while it
-    // was the default. Reading that key would keep the old layout for exactly
-    // the people the new default is for.
-    localStorage.setItem('library:ask-view-mode', 'document')
+  it('ignores the v2 key, which holds the old default for everyone', () => {
+    // useStorage wrote 'conversation' into every browser that opened Ask while
+    // it was the default. Reading that key would keep the old layout for
+    // exactly the people the new default is for.
+    localStorage.setItem('library:ask-view-mode-v2', 'conversation')
     const { viewMode } = useAskViewMode(ref(true))
-    expect(viewMode.value).toBe('conversation')
+    expect(viewMode.value).toBe('document')
   })
 
   it('shares the preference across instances', async () => {
     const first = useAskViewMode(ref(true))
-    first.viewMode.value = 'document'
+    first.viewMode.value = 'conversation'
     await nextTick()
     const second = useAskViewMode(ref(true))
-    expect(second.viewMode.value).toBe('document')
+    expect(second.viewMode.value).toBe('conversation')
   })
 
   it('exposes the two modes in render order', () => {

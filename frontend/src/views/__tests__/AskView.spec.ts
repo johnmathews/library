@@ -622,30 +622,28 @@ describe('AskView', () => {
 
   // ── Layout ─────────────────────────────────────────────────────────────────
 
-  it('renders the conversation layout by default on a desktop', async () => {
+  it('renders the document layout by default on a desktop', async () => {
     stubDesktopViewport()
     askQuestionMock.mockResolvedValueOnce(sampleResponse())
     const w = mountView()
     await typeAndSubmit(w, 'which invoices are due?')
-
-    expect(w.find('[data-testid="ask-question-bubble"]').exists()).toBe(true)
-    expect(w.find('[data-testid="ask-doc-block"]').exists()).toBe(false)
-    expect(w.get('[data-testid="ask-view-mode-conversation"]').attributes('aria-pressed')).toBe(
-      'true',
-    )
-  })
-
-  it('switches to the document layout and remembers it', async () => {
-    stubDesktopViewport()
-    askQuestionMock.mockResolvedValueOnce(sampleResponse())
-    const w = mountView()
-    await typeAndSubmit(w, 'which invoices are due?')
-
-    await w.get('[data-testid="ask-view-mode-document"]').trigger('click')
 
     expect(w.find('[data-testid="ask-doc-block"]').exists()).toBe(true)
     expect(w.find('[data-testid="ask-question-bubble"]').exists()).toBe(false)
-    expect(localStorage.getItem(ASK_VIEW_MODE_STORAGE_KEY)).toBe('document')
+    expect(w.get('[data-testid="ask-view-mode-document"]').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('switches to the conversation layout and remembers it', async () => {
+    stubDesktopViewport()
+    askQuestionMock.mockResolvedValueOnce(sampleResponse())
+    const w = mountView()
+    await typeAndSubmit(w, 'which invoices are due?')
+
+    await w.get('[data-testid="ask-view-mode-conversation"]').trigger('click')
+
+    expect(w.find('[data-testid="ask-question-bubble"]').exists()).toBe(true)
+    expect(w.find('[data-testid="ask-doc-block"]').exists()).toBe(false)
+    expect(localStorage.getItem(ASK_VIEW_MODE_STORAGE_KEY)).toBe('conversation')
   })
 
   it('offers no layout toggle on a phone', () => {
