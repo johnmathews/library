@@ -1,7 +1,7 @@
 # Ask — semantic question answering
 
-**Status:** active. **Last updated:** 2026-12-23 (the `source` filter's value `consume` is now `inbox`). Before that, 2026-12-18 (the `amount_grounding` gloss: a sum of two printed figures counts as present). Before that, 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
-**Last verified:** 2026-12-25 — method: partial, the diff of `cli.py` read: one wording change (the demo resets by day), which this doc does not describe. Before that, 2026-12-23 — method: partial, the source values read against `structured_query.py` and `ask/engine.py`. Before that, 2026-12-18 — method: partial, the `amount_grounding` sentence read against `extraction/validation.py` (`_amount_appears`); nothing else re-verified. Before that, 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the Ask CLI commands it does describe are unchanged. Before that, 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
+**Status:** active. **Last updated:** 2026-12-26 (§1.6: document is the default layout). Before that, 2026-12-23 (the `source` filter's value `consume` is now `inbox`). Before that, 2026-12-18 (the `amount_grounding` gloss: a sum of two printed figures counts as present). Before that, 2026-12-07 (`query_documents` gains `count_over_time`, the `source` filter and `interval`/`date_field`, §3). Earlier entries are in this file's history.
+**Last verified:** 2026-12-26 — method: partial, the layout toggle's paragraph read against `useAskViewMode.ts` and `AskTurn.vue`, with their specs passing. Before that, 2026-12-25 — method: partial, the diff of `cli.py` read: one wording change (the demo resets by day), which this doc does not describe. Before that, 2026-12-23 — method: partial, the source values read against `structured_query.py` and `ask/engine.py`. Before that, 2026-12-18 — method: partial, the `amount_grounding` sentence read against `extraction/validation.py` (`_amount_appears`); nothing else re-verified. Before that, 2026-12-13 — method: partial, `cli.py`'s `backfill-validation` now runs `revalidate_document`; this doc does not describe that command, and the Ask CLI commands it does describe are unchanged. Before that, 2026-12-07 — method: partial, §3 and the system-prompt bullet read against `ask/engine.py` and `structured_query.py`, with `tests/test_ask_tool_filters.py` passing. The rest as of 2026-12-05 (full read 2026-12-04).
 **Covers:** src/library/ask/, src/library/embedding/, src/library/search.py, src/library/cli.py, src/library/filter_vocabulary.py, .github/workflows/e2e-nightly.yml, migrations/versions/0043_ask_turn_accounting.py
 
 Ask lets you put a natural-language question to the archive and get a prose
@@ -1260,8 +1260,9 @@ the same switcher with the search focused. Choosing a conversation goes to
 Enter or Save commits, Esc or Cancel aborts, and a blank or unchanged title is a
 no-op. Delete asks for confirmation first, then opens a new conversation.
 
-**A turn** (`AskTurn.vue`) is the question in a right-aligned bubble and the
-answer as plain text in the column, with no card around either. What the answer
+**A turn** (`AskTurn.vue`) is the question, in a full-width tinted block or a
+right-aligned bubble (the layout toggle, below), and the answer as plain text in
+the column, with no card around either. What the answer
 rests on folds into one-line disclosures under it: **Used N tools ›** and
 **Citations (N) ›**, both closed by default. A citation links to the document,
 with `?page=` when the citation carries a page. Under those sits the action row:
@@ -1290,17 +1291,18 @@ fade above the composer softens the transcript instead of cutting text off at
 the box's edge.
 
 **The layout toggle** (`[data-testid="ask-view-mode"]`, `lg+` only) switches
-between **conversation** (the default) and **document**, which labels each side
-(`You` / `Library`) and draws the question as a full-width tinted block.
-Conversation became the default with this redesign: document view had been the
-wide-screen default because a bubble beside a 288px conversation rail wasted
-width, and the rail is gone. The preference persists per machine under
-`library:ask-view-mode-v2` (`useAskViewMode.ts`). The key is versioned because
-`useStorage` had written the old default into every browser that had opened Ask,
-so changing the default alone would have changed nothing for them. Below `lg`
-the layout is **clamped, not overwritten**: a phone renders conversation, and a
-stored desktop choice survives. The toggle is rendered with `v-if`, so it is
-absent from a phone's tab order rather than hidden but focusable.
+between **document** (the default), which labels each side (`You` / `Library`)
+and draws the question as a full-width tinted block above its answer, and
+**conversation**, with the question in a bubble on the right. Document has been
+the default again since 2026-12-26, because conversation is almost never used.
+Conversation had been the default since the redesign. The preference persists
+per machine under `library:ask-view-mode-v3` (`useAskViewMode.ts`). The key gets
+a new version with every change of default, because `useStorage` writes the
+default into every browser that opens Ask, so changing the default alone would
+change nothing for them. Below `lg` the layout is **clamped, not overwritten**:
+a phone renders conversation, and a stored desktop choice survives. The toggle
+is rendered with `v-if`, so it is absent from a phone's tab order rather than
+hidden but focusable.
 
 **Opening a conversation starts at its beginning.** Scroll-to-bottom is right
 when a turn arrives and wrong when you open a thread to read it, where it would

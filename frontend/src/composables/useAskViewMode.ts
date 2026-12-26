@@ -2,20 +2,19 @@ import { computed, type ComputedRef, type Ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 
 /**
- * Ask transcript view mode — `conversation` (the default: your question in a
- * bubble, the answer as plain text in one centred column, the Claude layout)
- * or `document` (role-labelled blocks, offered at lg+ from the title menu).
+ * Ask transcript view mode — `document` (the default at lg+: role-labelled
+ * blocks, the question on a full-width tint above its answer) or
+ * `conversation` (the question in a bubble on the right, the answer as plain
+ * text under it), offered at lg+ from the thread bar.
  *
- * Document mode was the wide-screen default while answers sat inside a
- * bordered card beside a conversation rail, where a right-aligned bubble
- * wasted width the answer needed. The 2026-10 layout removed the card and the
- * rail, and answers already run the full reading column, so the default moved
- * to conversation. The storage key moved with it (`-v2`): `useStorage` had
- * written the old default into every browser, so changing the default alone
- * would have changed nothing for anyone who had ever opened Ask. It is a
- * display-size preference about *this screen*, so it lives in localStorage
- * under the app's `library:` key convention rather than the server-side user
- * profile (docs/frontend-view-principles.md §4).
+ * Document is the household's choice (2026-12-26): conversation is almost
+ * never used. It had been the default since the 2026-10 layout. The storage
+ * key moves with every change of default (`-v3` now): `useStorage` writes the
+ * default into every browser that opens Ask, so changing the default alone
+ * would change nothing for anyone who had. It is a display-size preference
+ * about *this screen*, so it lives in localStorage under the app's `library:`
+ * key convention rather than the server-side user profile
+ * (docs/frontend-view-principles.md §4).
  *
  * Two refs, deliberately:
  *
@@ -37,7 +36,7 @@ import { useStorage } from '@vueuse/core'
 export type AskViewMode = 'conversation' | 'document'
 
 /** Storage key for the per-machine transcript view preference. */
-export const ASK_VIEW_MODE_STORAGE_KEY = 'library:ask-view-mode-v2'
+export const ASK_VIEW_MODE_STORAGE_KEY = 'library:ask-view-mode-v3'
 
 export interface AskViewModeApi {
   /** The persisted, two-way bindable preference. Not clamped. */
@@ -55,7 +54,7 @@ export function useAskViewMode(isLargeScreen: Ref<boolean>): AskViewModeApi {
   // table-heavy, so the layout that suits them is the one most people should
   // get without going looking for a setting. `effectiveViewMode` still clamps
   // it away below `lg`, so a phone is unaffected by this default.
-  const viewMode = useStorage<AskViewMode>(ASK_VIEW_MODE_STORAGE_KEY, 'conversation')
+  const viewMode = useStorage<AskViewMode>(ASK_VIEW_MODE_STORAGE_KEY, 'document')
 
   const effectiveViewMode = computed<AskViewMode>(() =>
     isLargeScreen.value && viewMode.value === 'document' ? 'document' : 'conversation',
